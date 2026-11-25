@@ -1,5 +1,6 @@
+use std::ops::Range;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
@@ -10,19 +11,20 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div, hsla,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, Window, actions, div, hsla, prelude::FluentBuilder as _, px, relative,
+    uniform_list,
 };
 use keepassz_core::{
-    AppConfig, EntryDetail, EntryDraft, EntrySummary, SidebarFilter, SortOrder, SyncBackendConfig,
-    SyncProfile, build_backend, estimate_strength, sync_vault,
+    AppConfig, EntryDetail, EntryDraft, EntrySummary, SidebarFilter, SidebarSnapshot, SortOrder,
+    SyncBackendConfig, SyncProfile, SyncState, build_backend, estimate_strength, sync_vault,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
 
 use crate::generator::{GeneratorDrawer, GeneratorEvent};
-use crate::sync_drawer::{SyncDrawer, SyncDrawerEvent};
+use crate::settings_view::SettingsSection;
 use crate::ui_helpers::{avatar_badge, strength_badge};
 use crate::unlock::UnlockedVault;
 
@@ -32,22 +34,23 @@ actions!(
         FocusSearch,
         NewItem,
         ToggleGenerator,
+        OpenSettings,
+        CloseSettings,
         LockVault,
         SaveItem,
         SyncNow,
-        CancelEdit
+        CancelEdit,
+        SelectPrev,
+        SelectNext,
     ]
 );
 
 pub enum WorkspaceEvent {
     Lock,
     ToggleTheme,
+    OpenSettings(SettingsSection),
     SyncProfileChanged,
-    OAuthAppUpdated {
-        dropbox_app_key: String,
-        google_client_id: String,
-        google_client_secret: String,
-    },
+    SyncStatusChanged,
 }
 
 struct EditorForm {
@@ -67,21 +70,37 @@ struct EditorForm {
 pub struct VaultWorkspace {
     unlocked: UnlockedVault,
     clipboard_clear_secs: u64,
+    auto_lock_minutes: u64,
+    compact_density: bool,
+    last_activity: Instant,
+
     focus_handle: FocusHandle,
+    list_scroll_handle: UniformListScrollHandle,
     filter: SidebarFilter,
     sort: SortOrder,
     search_input: Entity<InputState>,
     query: String,
     selected_id: Option<Uuid>,
     reveal_password: bool,
+
+    // Cached snapshots so render() stays O(visible rows) even on 500+ entry vaults
+    cached_sidebar: SidebarSnapshot,
+    cached_items: Vec<EntrySummary>,
+
+    // Responsive sidebar override (None = auto based on window width)
+    sidebar_override: Option<bool>,
+
     editor: Option<EditorForm>,
     adding_group: bool,
     new_group_input: Entity<InputState>,
     generator: Entity<GeneratorDrawer>,
     show_generator: bool,
+
+    // Background save state (prevents Argon2 save from blocking UI thread)
+    saving: bool,
+    save_pending: bool,
+
     sync_profile: Option<SyncProfile>,
-    sync_drawer: Entity<SyncDrawer>,
-    show_sync_drawer: bool,
     syncing: bool,
     sync_error: Option<String>,
     status_toast: Option<String>,
@@ -107,24 +126,22 @@ impl VaultWorkspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let clipboard_clear_secs = app_config.clipboard_clear_secs;
-        let initial_selected = unlocked
+        let auto_lock_minutes = app_config.auto_lock_minutes;
+        let compact_density = app_config.compact_density;
+
+        let cached_sidebar = unlocked.vault.sidebar_snapshot();
+        let cached_items = unlocked
             .vault
-            .list_entries(&SidebarFilter::All, "", SortOrder::TitleAsc)
-            .first()
-            .map(|e| e.id);
+            .list_entries(&SidebarFilter::All, "", SortOrder::TitleAsc);
+        let initial_selected = cached_items.first().map(|e| e.id);
 
-        let default_file_name = unlocked
-            .path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("Personal.kdbx")
-            .to_string();
-
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search vault..."));
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search vault... (Ctrl+K)"));
         let sub_search = cx.subscribe_in(&search_input, window, |this, state, ev, _, cx| {
             if matches!(ev, InputEvent::Change) {
+                this.note_activity();
                 this.query = state.read(cx).value().to_string();
-                this.sync_selection();
+                this.refresh_items_cache();
                 cx.notify();
             }
         });
@@ -156,64 +173,19 @@ impl VaultWorkspace {
             }
         });
 
-        let sync_drawer = cx.new(|cx| {
-            SyncDrawer::new(
-                sync_profile.as_ref(),
-                app_config,
-                &default_file_name,
-                window,
-                cx,
-            )
-        });
-        let sub_sync = cx.subscribe_in(&sync_drawer, window, |this, drawer, ev, _, cx| match ev {
-            SyncDrawerEvent::Close => {
-                this.show_sync_drawer = false;
-                cx.notify();
-            }
-            SyncDrawerEvent::Save { sync_now } => {
-                if let Some(profile) = drawer.update(cx, |d, _| d.take_profile()) {
-                    this.sync_profile = Some(profile.clone());
-                    this.sync_error = None;
-                    this.sync_drawer.update(cx, |d, cx| {
-                        d.set_status(true, false, Some(profile.state.clone()), None, cx);
-                    });
-                    cx.emit(WorkspaceEvent::SyncProfileChanged);
-                    if *sync_now {
-                        this.trigger_sync(cx);
-                    } else {
-                        this.show_toast("Saved sync settings", cx);
-                    }
-                    cx.notify();
-                }
-            }
-            SyncDrawerEvent::Disconnect => {
-                this.sync_profile = None;
-                this.sync_error = None;
-                this.sync_drawer
-                    .update(cx, |d, cx| d.set_status(false, false, None, None, cx));
-                cx.emit(WorkspaceEvent::SyncProfileChanged);
-                this.show_toast("Sync disconnected", cx);
-                cx.notify();
-            }
-            SyncDrawerEvent::OAuthAppUpdated {
-                dropbox_app_key,
-                google_client_id,
-                google_client_secret,
-            } => {
-                cx.emit(WorkspaceEvent::OAuthAppUpdated {
-                    dropbox_app_key: dropbox_app_key.clone(),
-                    google_client_id: google_client_id.clone(),
-                    google_client_secret: google_client_secret.clone(),
-                });
-            }
-        });
-
-        // 1-second timer to keep live TOTP countdown codes ticking.
+        // 1-second timer for live TOTP countdowns + idle auto-lock check.
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let keep_going = this
                     .update(cx, |this, cx| {
+                        if this.auto_lock_minutes > 0
+                            && this.last_activity.elapsed()
+                                >= Duration::from_secs(this.auto_lock_minutes * 60)
+                        {
+                            cx.emit(WorkspaceEvent::Lock);
+                            return;
+                        }
                         let has_totp = this
                             .selected_id
                             .and_then(|id| this.unlocked.vault.get_entry(id).ok())
@@ -238,27 +210,34 @@ impl VaultWorkspace {
         let mut this = Self {
             unlocked,
             clipboard_clear_secs,
+            auto_lock_minutes,
+            compact_density,
+            last_activity: Instant::now(),
             focus_handle,
+            list_scroll_handle: UniformListScrollHandle::new(),
             filter: SidebarFilter::All,
             sort: SortOrder::TitleAsc,
             search_input,
             query: String::new(),
             selected_id: initial_selected,
             reveal_password: false,
+            cached_sidebar,
+            cached_items,
+            sidebar_override: None,
             editor: None,
             adding_group: false,
             new_group_input,
             generator,
             show_generator: false,
+            saving: false,
+            save_pending: false,
             sync_profile,
-            sync_drawer,
-            show_sync_drawer: false,
             syncing: false,
             sync_error: None,
             status_toast: None,
             toast_generation: 0,
             clipboard_generation: 0,
-            _subscriptions: vec![sub_search, sub_group, sub_gen, sub_sync],
+            _subscriptions: vec![sub_search, sub_group, sub_gen],
         };
         if should_auto_sync {
             this.trigger_sync(cx);
@@ -266,26 +245,134 @@ impl VaultWorkspace {
         this
     }
 
+    pub fn note_activity(&mut self) {
+        self.last_activity = Instant::now();
+    }
+
+    pub fn default_file_name(&self) -> String {
+        self.unlocked
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Personal.kdbx")
+            .to_string()
+    }
+
     pub fn sync_profile_snapshot(&self) -> (PathBuf, Option<SyncProfile>) {
         (self.unlocked.path.clone(), self.sync_profile.clone())
     }
 
+    pub fn sync_status_snapshot(&self) -> (bool, bool, Option<SyncState>, Option<String>) {
+        (
+            self.sync_profile.is_some(),
+            self.syncing,
+            self.sync_profile.as_ref().map(|p| p.state.clone()),
+            self.sync_error.clone(),
+        )
+    }
+
+    pub fn apply_preferences(
+        &mut self,
+        compact_density: bool,
+        clipboard_clear_secs: u64,
+        auto_lock_minutes: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        self.compact_density = compact_density;
+        self.clipboard_clear_secs = clipboard_clear_secs;
+        self.auto_lock_minutes = auto_lock_minutes;
+        cx.notify();
+    }
+
+    pub fn apply_sync_profile(
+        &mut self,
+        profile: SyncProfile,
+        sync_now: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        self.sync_profile = Some(profile);
+        self.sync_error = None;
+        cx.emit(WorkspaceEvent::SyncProfileChanged);
+        cx.emit(WorkspaceEvent::SyncStatusChanged);
+        if sync_now {
+            self.trigger_sync(cx);
+        } else {
+            self.show_toast("Saved sync settings", cx);
+        }
+        cx.notify();
+    }
+
+    pub fn disconnect_sync(&mut self, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.sync_profile = None;
+        self.sync_error = None;
+        cx.emit(WorkspaceEvent::SyncProfileChanged);
+        cx.emit(WorkspaceEvent::SyncStatusChanged);
+        self.show_toast("Sync disconnected", cx);
+        cx.notify();
+    }
+
+    fn refresh_all_caches(&mut self) {
+        self.cached_sidebar = self.unlocked.vault.sidebar_snapshot();
+        self.refresh_items_cache();
+    }
+
+    fn refresh_items_cache(&mut self) {
+        self.cached_items =
+            self.unlocked
+                .vault
+                .list_entries(&self.filter, &self.query, self.sort);
+        if !self
+            .cached_items
+            .iter()
+            .any(|e| Some(e.id) == self.selected_id)
+        {
+            self.selected_id = self.cached_items.first().map(|e| e.id);
+            self.reveal_password = false;
+        }
+    }
+
+    fn select_delta(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.editor.is_some() || self.show_generator || self.adding_group {
+            return;
+        }
+        if self.cached_items.is_empty() {
+            return;
+        }
+        self.note_activity();
+        let current_idx = self
+            .selected_id
+            .and_then(|id| self.cached_items.iter().position(|e| e.id == id))
+            .unwrap_or(0);
+        let next_idx = if delta < 0 {
+            current_idx.saturating_sub((-delta) as usize)
+        } else {
+            (current_idx + delta as usize).min(self.cached_items.len() - 1)
+        };
+        if let Some(entry) = self.cached_items.get(next_idx) {
+            self.selected_id = Some(entry.id);
+            self.reveal_password = false;
+            self.list_scroll_handle
+                .scroll_to_item(next_idx, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
     pub fn trigger_sync(&mut self, cx: &mut Context<Self>) {
+        self.note_activity();
         if self.syncing {
             return;
         }
         let Some(profile) = self.sync_profile.clone() else {
-            self.show_sync_drawer = true;
-            self.show_generator = false;
-            cx.notify();
+            cx.emit(WorkspaceEvent::OpenSettings(SettingsSection::Sync));
             return;
         };
 
         self.syncing = true;
         self.sync_error = None;
-        self.sync_drawer.update(cx, |d, cx| {
-            d.set_status(true, true, Some(profile.state.clone()), None, cx);
-        });
+        cx.emit(WorkspaceEvent::SyncStatusChanged);
         cx.notify();
 
         let local_path = self.unlocked.path.clone();
@@ -316,7 +403,7 @@ impl VaultWorkspace {
                         let summary = res.outcome.summary();
                         if let Some(updated_vault) = res.updated_vault {
                             this.unlocked.vault = updated_vault;
-                            this.sync_selection();
+                            this.refresh_all_caches();
                         }
                         if let Some(prof) = &mut this.sync_profile {
                             prof.state = res.state.clone();
@@ -331,19 +418,14 @@ impl VaultWorkspace {
                             }
                         }
                         this.sync_error = None;
-                        this.sync_drawer.update(cx, |d, cx| {
-                            d.set_status(true, false, Some(res.state), None, cx);
-                        });
                         cx.emit(WorkspaceEvent::SyncProfileChanged);
+                        cx.emit(WorkspaceEvent::SyncStatusChanged);
                         this.show_toast(format!("Sync: {summary}"), cx);
                     }
                     Err(err) => {
                         let msg = err.to_string();
                         this.sync_error = Some(msg.clone());
-                        let state = this.sync_profile.as_ref().map(|p| p.state.clone());
-                        this.sync_drawer.update(cx, |d, cx| {
-                            d.set_status(true, false, state, Some(msg.clone()), cx);
-                        });
+                        cx.emit(WorkspaceEvent::SyncStatusChanged);
                         this.show_toast(format!("Sync error: {msg}"), cx);
                     }
                 }
@@ -353,23 +435,54 @@ impl VaultWorkspace {
         .detach();
     }
 
-    fn persist_vault(&mut self, cx: &mut Context<Self>) -> bool {
-        match self.unlocked.vault.save_file(
-            &self.unlocked.path,
-            &self.unlocked.master_password,
-            self.unlocked.keyfile.as_deref(),
-        ) {
-            Ok(()) => {
-                if self.sync_profile.as_ref().is_some_and(|p| p.auto_sync) {
-                    self.trigger_sync(cx);
-                }
-                true
-            }
-            Err(err) => {
-                self.show_toast(format!("Save failed: {err}"), cx);
-                false
-            }
+    /// Saves an in-memory snapshot of the vault on a background thread so Argon2 encryption
+    /// never freezes the UI thread, even on 500+ entry vaults.
+    fn persist_vault(&mut self, done_toast: Option<String>, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.refresh_all_caches();
+        if self.saving {
+            self.save_pending = true;
+            cx.notify();
+            return;
         }
+        self.saving = true;
+        cx.notify();
+
+        let vault_snapshot = self.unlocked.vault.clone();
+        let path = self.unlocked.path.clone();
+        let password = SecretString::from(self.unlocked.master_password.expose_secret().to_string());
+        let keyfile = self.unlocked.keyfile.clone();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { vault_snapshot.save_file(&path, &password, keyfile.as_deref()) })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                if this.save_pending {
+                    this.save_pending = false;
+                    this.persist_vault(done_toast, cx);
+                    return;
+                }
+                match res {
+                    Ok(()) => {
+                        if let Some(msg) = done_toast {
+                            this.show_toast(msg, cx);
+                        }
+                        if this.sync_profile.as_ref().is_some_and(|p| p.auto_sync) {
+                            this.trigger_sync(cx);
+                        }
+                    }
+                    Err(err) => {
+                        this.show_toast(format!("Save failed: {err}"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
@@ -397,6 +510,7 @@ impl VaultWorkspace {
         sensitive: bool,
         cx: &mut Context<Self>,
     ) {
+        self.note_activity();
         cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
         if sensitive && self.clipboard_clear_secs > 0 {
             let secs = self.clipboard_clear_secs;
@@ -426,32 +540,25 @@ impl VaultWorkspace {
         }
     }
 
-    fn current_items(&self) -> Vec<EntrySummary> {
-        self.unlocked
-            .vault
-            .list_entries(&self.filter, &self.query, self.sort)
-    }
-
-    fn sync_selection(&mut self) {
-        let items = self.current_items();
-        if !items.iter().any(|e| Some(e.id) == self.selected_id) {
-            self.selected_id = items.first().map(|e| e.id);
-            self.reveal_password = false;
-        }
-    }
-
     fn open_new_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_activity();
         let default_group = match &self.filter {
             SidebarFilter::Group(gid) => Some(*gid),
             _ => None,
         };
-        self.open_editor_with(None, EntryDraft {
-            group_id: default_group,
-            ..Default::default()
-        }, window, cx);
+        self.open_editor_with(
+            None,
+            EntryDraft {
+                group_id: default_group,
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
     }
 
     fn open_edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_activity();
         let Some(id) = self.selected_id else { return };
         let Ok(detail) = self.unlocked.vault.get_entry(id) else {
             return;
@@ -541,6 +648,7 @@ impl VaultWorkspace {
     }
 
     fn cancel_editor(&mut self, cx: &mut Context<Self>) {
+        self.note_activity();
         self.editor = None;
         self.generator
             .update(cx, |g, cx| g.set_can_apply(false, cx));
@@ -548,6 +656,7 @@ impl VaultWorkspace {
     }
 
     fn save_editor(&mut self, cx: &mut Context<Self>) {
+        self.note_activity();
         let Some(form) = &self.editor else { return };
         let title = form.title.read(cx).value().trim().to_string();
         if title.is_empty() {
@@ -591,16 +700,12 @@ impl VaultWorkspace {
                 if matches!(self.filter, SidebarFilter::Trash) {
                     self.filter = SidebarFilter::All;
                 }
-                if self.persist_vault(cx) {
-                    self.show_toast(
-                        if editing_id.is_some() {
-                            "Saved changes to vault"
-                        } else {
-                            "Created item & saved vault"
-                        },
-                        cx,
-                    );
-                }
+                let toast = if editing_id.is_some() {
+                    "Saved changes to vault".to_string()
+                } else {
+                    "Created item & saved vault".to_string()
+                };
+                self.persist_vault(Some(toast), cx);
             }
             Err(err) => {
                 self.show_toast(format!("Failed to save item: {err}"), cx);
@@ -614,10 +719,7 @@ impl VaultWorkspace {
         if !name.is_empty() {
             let gid = self.unlocked.vault.add_group(name);
             self.filter = SidebarFilter::Group(gid);
-            self.sync_selection();
-            if self.persist_vault(cx) {
-                self.show_toast("Group created", cx);
-            }
+            self.persist_vault(Some("Group created".into()), cx);
         }
         self.adding_group = false;
         self.new_group_input
@@ -626,19 +728,29 @@ impl VaultWorkspace {
     }
 
     fn cycle_sort(&mut self, cx: &mut Context<Self>) {
+        self.note_activity();
         self.sort = match self.sort {
             SortOrder::TitleAsc => SortOrder::TitleDesc,
             SortOrder::TitleDesc => SortOrder::ModifiedDesc,
             SortOrder::ModifiedDesc => SortOrder::TitleAsc,
         };
+        self.refresh_items_cache();
         cx.notify();
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_toolbar(
+        &self,
+        narrow: bool,
+        very_narrow: bool,
+        sidebar_visible: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let is_dark = theme.is_dark();
         let vault_name = self.unlocked.vault.name().to_string();
-        let sync_subtitle = if self.syncing {
+        let sync_subtitle = if self.saving {
+            "Saving...".to_string()
+        } else if self.syncing {
             "Syncing...".to_string()
         } else if self.sync_error.is_some() {
             "Sync error".to_string()
@@ -654,18 +766,35 @@ impl VaultWorkspace {
             .items_center()
             .justify_between()
             .h(px(52.0))
-            .px_4()
-            .gap_3()
+            .px_3()
+            .gap_2p5()
             .bg(theme.sidebar)
             .border_b_1()
             .border_color(theme.sidebar_border)
-            // Left: brand & vault name
+            .min_w_0()
+            // Left: sidebar toggle + brand & vault name
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .w(px(204.0))
+                    .flex_shrink_0()
+                    .when(!narrow, |el| el.w(px(208.0)))
+                    .child(
+                        Button::new("toolbar-toggle-sidebar")
+                            .ghost()
+                            .small()
+                            .icon(if sidebar_visible {
+                                IconName::PanelLeftClose
+                            } else {
+                                IconName::PanelLeftOpen
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.note_activity();
+                                this.sidebar_override = Some(!sidebar_visible);
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         div()
                             .flex()
@@ -674,36 +803,48 @@ impl VaultWorkspace {
                             .w(px(28.0))
                             .h(px(28.0))
                             .rounded_md()
-                            .bg(hsla(0.58, 0.72, 0.50, 0.16))
-                            .text_color(hsla(0.58, 0.78, 0.48, 1.0))
+                            .flex_shrink_0()
+                            .bg(hsla(0.60, 0.80, 0.56, 0.16))
+                            .text_color(hsla(0.60, 0.85, 0.62, 1.0))
                             .child(Icon::new(IconName::Shield).size_4()),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .child(SharedString::from(vault_name)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(if self.sync_error.is_some() {
-                                        hsla(0.0, 0.80, 0.55, 1.0)
-                                    } else {
-                                        theme.muted_foreground
-                                    })
-                                    .child(SharedString::from(sync_subtitle)),
-                            ),
-                    ),
+                    .when(!very_narrow, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .max_w(px(140.0))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(SharedString::from(vault_name)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_color(if self.sync_error.is_some() {
+                                            hsla(0.0, 0.80, 0.58, 1.0)
+                                        } else {
+                                            theme.muted_foreground
+                                        })
+                                        .child(SharedString::from(sync_subtitle)),
+                                ),
+                        )
+                    }),
             )
             // Center: global search
             .child(
                 div()
                     .flex_1()
+                    .min_w(px(120.0))
                     .max_w(px(460.0))
                     .child(
                         Input::new(&self.search_input)
@@ -711,75 +852,72 @@ impl VaultWorkspace {
                             .prefix(Icon::new(IconName::Search).size_4()),
                     ),
             )
-            // Right: primary & utility actions
+            // Right: primary & utility actions (compact on narrower viewports so nothing clips)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("toolbar-new-item")
+                    .gap_1p5()
+                    .flex_shrink_0()
+                    .child({
+                        let b = Button::new("toolbar-new-item")
                             .primary()
                             .small()
-                            .icon(IconName::Plus)
-                            .label("New Item")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_new_editor(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("toolbar-sync")
-                            .when(self.show_sync_drawer, |b| b.secondary())
-                            .when(!self.show_sync_drawer, |b| b.outline())
-                            .small()
-                            .icon(if self.sync_error.is_some() {
-                                IconName::CloudOff
-                            } else if sync_configured {
-                                IconName::CloudCheck
-                            } else {
-                                IconName::Cloud
-                            })
-                            .label(if self.syncing { "Syncing..." } else { "Sync" })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.sync_profile.is_some() {
-                                    this.trigger_sync(cx);
-                                } else {
-                                    this.show_sync_drawer = !this.show_sync_drawer;
-                                    if this.show_sync_drawer {
-                                        this.show_generator = false;
-                                    }
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .when(sync_configured, |el| {
-                        el.child(
-                            Button::new("toolbar-sync-settings")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Settings)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_sync_drawer = !this.show_sync_drawer;
-                                    if this.show_sync_drawer {
-                                        this.show_generator = false;
-                                    }
-                                    cx.notify();
-                                })),
-                        )
+                            .icon(IconName::Plus);
+                        if narrow {
+                            b
+                        } else {
+                            b.label("New Item")
+                        }
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_new_editor(window, cx);
+                        }))
                     })
-                    .child(
-                        Button::new("toolbar-generator")
+                    .child({
+                        let icon = if self.syncing {
+                            IconName::LoaderCircle
+                        } else if self.sync_error.is_some() {
+                            IconName::CloudOff
+                        } else if sync_configured {
+                            IconName::CloudCheck
+                        } else {
+                            IconName::Cloud
+                        };
+                        let b = Button::new("toolbar-sync").outline().small().icon(icon);
+                        if narrow {
+                            b
+                        } else {
+                            b.label(if self.syncing { "Syncing..." } else { "Sync" })
+                        }
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.trigger_sync(cx);
+                        }))
+                    })
+                    .child({
+                        let b = Button::new("toolbar-generator")
                             .when(self.show_generator, |b| b.secondary())
                             .when(!self.show_generator, |b| b.outline())
                             .small()
-                            .icon(IconName::Sparkles)
-                            .label("Generator")
+                            .icon(IconName::Sparkles);
+                        if narrow {
+                            b
+                        } else {
+                            b.label("Generator")
+                        }
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.note_activity();
+                            this.show_generator = !this.show_generator;
+                            cx.notify();
+                        }))
+                    })
+                    .child(
+                        Button::new("toolbar-settings")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Settings)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_generator = !this.show_generator;
-                                if this.show_generator {
-                                    this.show_sync_drawer = false;
-                                }
-                                cx.notify();
+                                this.note_activity();
+                                cx.emit(WorkspaceEvent::OpenSettings(SettingsSection::General));
                             })),
                     )
                     .child(
@@ -787,54 +925,62 @@ impl VaultWorkspace {
                             .ghost()
                             .small()
                             .icon(if is_dark { IconName::Sun } else { IconName::Moon })
-                            .on_click(cx.listener(|_, _, _, cx| {
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.note_activity();
                                 cx.emit(WorkspaceEvent::ToggleTheme);
                             })),
                     )
-                    .child(
-                        Button::new("toolbar-lock")
+                    .child({
+                        let b = Button::new("toolbar-lock")
                             .ghost()
                             .small()
-                            .icon(IconName::Lock)
-                            .label("Lock")
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(WorkspaceEvent::Lock);
-                            })),
-                    ),
+                            .icon(IconName::Lock);
+                        if narrow {
+                            b
+                        } else {
+                            b.label("Lock")
+                        }
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(WorkspaceEvent::Lock);
+                        }))
+                    }),
             )
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_sidebar(
+        &self,
+        width: gpui_kit::Pixels,
+        is_overlay: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let sidebar_bg = cx.theme().sidebar;
         let sidebar_border = cx.theme().sidebar_border;
         let muted_fg = cx.theme().muted_foreground;
 
-        let active_count = self.unlocked.vault.active_count();
-        let fav_count = self.unlocked.vault.favorites_count();
-        let trash_count = self.unlocked.vault.trash_count();
-        let groups = self.unlocked.vault.groups();
-        let tags = self.unlocked.vault.tags();
-
+        let snap = &self.cached_sidebar;
         let all_row = self.sidebar_row(
             "nav-all",
             IconName::Inbox,
             "All Items",
-            active_count,
+            snap.active_count,
             self.filter == SidebarFilter::All,
             SidebarFilter::All,
+            is_overlay,
             cx,
         );
         let fav_row = self.sidebar_row(
             "nav-fav",
             IconName::Star,
             "Favorites",
-            fav_count,
+            snap.favorites_count,
             self.filter == SidebarFilter::Favorites,
             SidebarFilter::Favorites,
+            is_overlay,
             cx,
         );
-        let group_rows: Vec<_> = groups
-            .into_iter()
+        let group_rows: Vec<_> = snap
+            .groups
+            .iter()
             .map(|g| {
                 let target = SidebarFilter::Group(g.id);
                 let active = self.filter == target;
@@ -845,12 +991,14 @@ impl VaultWorkspace {
                     g.count,
                     active,
                     target,
+                    is_overlay,
                     cx,
                 )
             })
             .collect();
-        let tag_rows: Vec<_> = tags
-            .into_iter()
+        let tag_rows: Vec<_> = snap
+            .tags
+            .iter()
             .map(|t| {
                 let target = SidebarFilter::Tag(t.name.clone());
                 let active = self.filter == target;
@@ -861,6 +1009,7 @@ impl VaultWorkspace {
                     t.count,
                     active,
                     target,
+                    is_overlay,
                     cx,
                 )
             })
@@ -869,9 +1018,10 @@ impl VaultWorkspace {
             "nav-trash",
             IconName::Trash,
             "Trash",
-            trash_count,
+            snap.trash_count,
             self.filter == SidebarFilter::Trash,
             SidebarFilter::Trash,
+            is_overlay,
             cx,
         );
         let has_tags = !tag_rows.is_empty();
@@ -880,16 +1030,27 @@ impl VaultWorkspace {
             .flex()
             .flex_col()
             .justify_between()
-            .w(px(220.0))
+            .w(width)
+            .flex_shrink_0()
             .h_full()
             .bg(sidebar_bg)
             .border_r_1()
             .border_color(sidebar_border)
+            .when(is_overlay, |el| el.shadow_xl())
             .p_3()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                if is_overlay {
+                    cx.stop_propagation();
+                }
+            })
             .child(
                 div()
+                    .id("sidebar-scroll")
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .gap_4()
                     // Primary smart filters
                     .child(
@@ -925,6 +1086,7 @@ impl VaultWorkspace {
                                             .xsmall()
                                             .icon(IconName::Plus)
                                             .on_click(cx.listener(|this, _, window, cx| {
+                                                this.note_activity();
                                                 this.adding_group = !this.adding_group;
                                                 if this.adding_group {
                                                     this.new_group_input
@@ -981,25 +1143,35 @@ impl VaultWorkspace {
         count: usize,
         active: bool,
         target: SidebarFilter,
+        close_overlay_on_pick: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
+        let muted_fg = theme.muted_foreground;
+        let sidebar_accent = theme.sidebar_accent;
+        let list_hover = theme.list_hover;
+
         div()
             .id(SharedString::from(id.to_string()))
             .flex()
             .items_center()
             .justify_between()
+            .gap_2()
             .px_2()
             .py_1p5()
             .rounded_md()
             .cursor_pointer()
             .text_sm()
-            .when(active, |el| el.bg(theme.sidebar_accent).font_medium())
-            .when(!active, |el| el.hover(|s| s.bg(theme.list_hover)))
+            .when(active, |el| el.bg(sidebar_accent).font_medium())
+            .when(!active, |el| el.hover(move |s| s.bg(list_hover)))
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.note_activity();
                 this.filter = target.clone();
                 this.editor = None;
-                this.sync_selection();
+                if close_overlay_on_pick {
+                    this.sidebar_override = Some(false);
+                }
+                this.refresh_items_cache();
                 cx.notify();
             }))
             .child(
@@ -1007,26 +1179,42 @@ impl VaultWorkspace {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .flex_1()
+                    .min_w_0()
                     .child(
                         Icon::new(icon)
                             .size_4()
-                            .text_color(theme.muted_foreground),
+                            .flex_shrink_0()
+                            .text_color(muted_fg),
                     )
-                    .child(SharedString::from(label.to_string())),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(SharedString::from(label.to_string())),
+                    ),
             )
             .when(count > 0, |el| {
                 el.child(
                     div()
                         .text_xs()
-                        .text_color(theme.muted_foreground)
+                        .flex_shrink_0()
+                        .text_color(muted_fg)
                         .child(SharedString::from(count.to_string())),
                 )
             })
     }
 
-    fn render_item_list(&self, items: &[EntrySummary], cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_item_list(
+        &self,
+        width: gpui_kit::Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
-        let selected_id = self.selected_id;
+        let item_count = self.cached_items.len();
         let sort_icon = match self.sort {
             SortOrder::TitleAsc => IconName::ArrowDownAZ,
             SortOrder::TitleDesc => IconName::ArrowDownZA,
@@ -1042,7 +1230,8 @@ impl VaultWorkspace {
         div()
             .flex()
             .flex_col()
-            .w(px(300.0))
+            .w(width)
+            .flex_shrink_0()
             .h_full()
             .border_r_1()
             .border_color(theme.border)
@@ -1064,8 +1253,8 @@ impl VaultWorkspace {
                             .text_color(theme.muted_foreground)
                             .child(SharedString::from(format!(
                                 "{} {}",
-                                items.len(),
-                                if items.len() == 1 { "item" } else { "items" }
+                                item_count,
+                                if item_count == 1 { "item" } else { "items" }
                             ))),
                     )
                     .child(
@@ -1073,7 +1262,7 @@ impl VaultWorkspace {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .when(is_trash && !items.is_empty(), |el| {
+                            .when(is_trash && item_count > 0, |el| {
                                 el.child(
                                     Button::new("empty-trash-btn")
                                         .danger()
@@ -1081,11 +1270,7 @@ impl VaultWorkspace {
                                         .label("Empty")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.unlocked.vault.empty_trash();
-                                            this.sync_selection();
-                                            if this.persist_vault(cx) {
-                                                this.show_toast("Trash emptied", cx);
-                                            }
-                                            cx.notify();
+                                            this.persist_vault(Some("Trash emptied".into()), cx);
                                         })),
                                 )
                             })
@@ -1101,132 +1286,178 @@ impl VaultWorkspace {
                             ),
                     ),
             )
-            // Item rows or empty state
-            .child(
-                div()
-                    .id("entry-list-scroll")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .p_2()
-                    .gap_1()
-                    .when(items.is_empty(), |el| {
-                        el.items_center().justify_center().p_6().child(
+            // Virtualized item rows (smooth at 500+ / 5,000+ entries) or empty state
+            .when(item_count == 0, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .p_6()
+                        .gap_3()
+                        .text_center()
+                        .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap_3()
-                                .text_center()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(theme.muted_foreground)
-                                        .child(if !self.query.is_empty() {
-                                            "No matching items"
-                                        } else if is_trash {
-                                            "Trash is empty"
-                                        } else {
-                                            "No items yet"
-                                        }),
-                                )
-                                .when(!is_trash && self.query.is_empty(), |empty| {
-                                    empty.child(
-                                        Button::new("empty-new-item")
-                                            .outline()
-                                            .small()
-                                            .icon(IconName::Plus)
-                                            .label("New Item")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_new_editor(window, cx);
-                                            })),
-                                    )
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(if !self.query.is_empty() {
+                                    "No matching items"
+                                } else if is_trash {
+                                    "Trash is empty"
+                                } else {
+                                    "No items yet"
                                 }),
                         )
-                    })
-                    .children(items.iter().map(|item| {
-                        let is_selected = Some(item.id) == selected_id;
-                        let id = item.id;
-                        let subtitle = if !item.username.is_empty() {
-                            item.username.clone()
-                        } else {
-                            item.url.clone()
-                        };
+                        .when(!is_trash && self.query.is_empty(), |empty| {
+                            empty.child(
+                                Button::new("empty-new-item")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Plus)
+                                    .label("New Item")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_new_editor(window, cx);
+                                    })),
+                            )
+                        }),
+                )
+            })
+            .when(item_count > 0, |el| {
+                el.child(
+                    uniform_list(
+                        "entry-uniform-list",
+                        item_count,
+                        cx.processor(|this, range: Range<usize>, _window, cx| {
+                            let theme = cx.theme();
+                            let fg = theme.foreground;
+                            let muted_fg = theme.muted_foreground;
+                            let list_active = theme.list_active;
+                            let list_hover = theme.list_hover;
+                            let compact = this.compact_density;
+                            let row_h = if compact { px(48.0) } else { px(60.0) };
+                            let avatar_sz = if compact { 28.0 } else { 34.0 };
+                            let selected_id = this.selected_id;
 
-                        div()
-                            .id(SharedString::from(format!("row-{id}")))
-                            .flex()
-                            .items_center()
-                            .gap_2p5()
-                            .px_2p5()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .when(is_selected, |el| el.bg(theme.list_active))
-                            .when(!is_selected, |el| el.hover(|s| s.bg(theme.list_hover)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.selected_id = Some(id);
-                                this.reveal_password = false;
-                                this.editor = None;
-                                this.generator
-                                    .update(cx, |g, cx| g.set_can_apply(false, cx));
-                                cx.notify();
-                            }))
-                            .child(avatar_badge(&item.title, 34.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .overflow_hidden()
-                                    .child(
+                            range
+                                .filter_map(|ix| this.cached_items.get(ix))
+                                .map(|item| {
+                                    let is_selected = Some(item.id) == selected_id;
+                                    let id = item.id;
+                                    let subtitle = if !item.username.is_empty() {
+                                        item.username.clone()
+                                    } else {
+                                        item.url.clone()
+                                    };
+
+                                    div().h(row_h).px_2().pb_1().child(
                                         div()
+                                            .id(SharedString::from(format!("row-{id}")))
                                             .flex()
                                             .items_center()
-                                            .justify_between()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_medium()
-                                                    .text_color(theme.foreground)
-                                                    .child(SharedString::from(item.title.clone())),
-                                            )
+                                            .size_full()
+                                            .gap_2p5()
+                                            .px_2p5()
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .when(is_selected, |el| el.bg(list_active))
+                                            .when(!is_selected, |el| {
+                                                el.hover(move |s| s.bg(list_hover))
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.note_activity();
+                                                this.selected_id = Some(id);
+                                                this.reveal_password = false;
+                                                this.editor = None;
+                                                this.generator
+                                                    .update(cx, |g, cx| g.set_can_apply(false, cx));
+                                                cx.notify();
+                                            }))
+                                            .child(avatar_badge(&item.title, avatar_sz))
                                             .child(
                                                 div()
                                                     .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .when(item.has_totp, |b| {
-                                                        b.child(
-                                                            Icon::new(IconName::Clock)
-                                                                .size_3()
-                                                                .text_color(theme.muted_foreground),
-                                                        )
-                                                    })
-                                                    .when(item.favorite, |b| {
-                                                        b.child(
-                                                            Icon::new(IconName::Star)
-                                                                .size_3()
-                                                                .text_color(hsla(
-                                                                    0.12, 0.90, 0.50, 1.0,
+                                                    .flex_col()
+                                                    .justify_center()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .gap_1()
+                                                            .min_w_0()
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .text_sm()
+                                                                    .font_medium()
+                                                                    .text_color(fg)
+                                                                    .overflow_hidden()
+                                                                    .whitespace_nowrap()
+                                                                    .text_ellipsis()
+                                                                    .child(SharedString::from(
+                                                                        item.title.clone(),
+                                                                    )),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap_1()
+                                                                    .flex_shrink_0()
+                                                                    .when(item.has_totp, |b| {
+                                                                        b.child(
+                                                                            Icon::new(
+                                                                                IconName::Clock,
+                                                                            )
+                                                                            .size_3()
+                                                                            .text_color(muted_fg),
+                                                                        )
+                                                                    })
+                                                                    .when(item.favorite, |b| {
+                                                                        b.child(
+                                                                            Icon::new(
+                                                                                IconName::StarFill,
+                                                                            )
+                                                                            .size_3()
+                                                                            .text_color(hsla(
+                                                                                0.12, 0.90, 0.52,
+                                                                                1.0,
+                                                                            )),
+                                                                        )
+                                                                    }),
+                                                            ),
+                                                    )
+                                                    .when(!subtitle.is_empty(), |sub| {
+                                                        sub.child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(muted_fg)
+                                                                .overflow_hidden()
+                                                                .whitespace_nowrap()
+                                                                .text_ellipsis()
+                                                                .child(SharedString::from(
+                                                                    subtitle,
                                                                 )),
                                                         )
                                                     }),
                                             ),
                                     )
-                                    .when(!subtitle.is_empty(), |sub| {
-                                        sub.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(SharedString::from(subtitle)),
-                                        )
-                                    }),
-                            )
-                    })),
-            )
+                                })
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(&self.list_scroll_handle)
+                    .flex_1()
+                    .h_full()
+                    .py_1p5(),
+                )
+            })
     }
 
     fn render_right_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1241,12 +1472,48 @@ impl VaultWorkspace {
         let form = self.editor.as_ref().expect("editor checked");
         let is_editing = form.editing_id.is_some();
         let pw_strength = estimate_strength(form.password.read(cx).value().as_ref());
+        let selected_group = form.group_id;
+
+        let group_buttons: Vec<_> = {
+            let mut btns = vec![
+                Button::new("ed-grp-root")
+                    .xsmall()
+                    .when(selected_group.is_none(), |b| b.primary())
+                    .when(selected_group.is_some(), |b| b.outline())
+                    .label(self.unlocked.vault.name().to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(f) = &mut this.editor {
+                            f.group_id = None;
+                            cx.notify();
+                        }
+                    })),
+            ];
+            for g in &self.cached_sidebar.groups {
+                let gid = g.id;
+                let active = selected_group == Some(gid);
+                btns.push(
+                    Button::new(SharedString::from(format!("ed-grp-{gid}")))
+                        .xsmall()
+                        .when(active, |b| b.primary())
+                        .when(!active, |b| b.outline())
+                        .label(g.name.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(f) = &mut this.editor {
+                                f.group_id = Some(gid);
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            btns
+        };
 
         div()
             .id("editor-scroll")
             .flex()
             .flex_col()
             .flex_1()
+            .min_w_0()
             .h_full()
             .overflow_y_scroll()
             .bg(theme.background)
@@ -1256,8 +1523,10 @@ impl VaultWorkspace {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .pb_3()
                     .border_b_1()
                     .border_color(theme.border)
@@ -1298,9 +1567,24 @@ impl VaultWorkspace {
                 div()
                     .flex()
                     .flex_col()
+                    .w_full()
                     .max_w(px(640.0))
                     .gap_3()
                     .child(field_block("Title", Input::new(&form.title), cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Group"),
+                            )
+                            .child(div().flex().flex_wrap().gap_1p5().children(group_buttons)),
+                    )
                     .child(field_block("Username / Email", Input::new(&form.username), cx))
                     .child(
                         div()
@@ -1328,6 +1612,7 @@ impl VaultWorkspace {
                                     .child(
                                         div()
                                             .flex_1()
+                                            .min_w_0()
                                             .child(Input::new(&form.password).mask_toggle()),
                                     )
                                     .child(
@@ -1336,6 +1621,7 @@ impl VaultWorkspace {
                                             .icon(IconName::Sparkles)
                                             .label("Generate")
                                             .on_click(cx.listener(|this, _, _, cx| {
+                                                this.note_activity();
                                                 this.show_generator = true;
                                                 this.generator.update(cx, |g, cx| {
                                                     g.set_can_apply(true, cx);
@@ -1372,6 +1658,7 @@ impl VaultWorkspace {
             .flex()
             .flex_col()
             .flex_1()
+            .min_w_0()
             .h_full()
             .overflow_y_scroll()
             .bg(theme.background)
@@ -1414,12 +1701,14 @@ impl VaultWorkspace {
         };
 
         container
-            // Header
+            // Header (wraps gracefully on narrower windows)
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap_3()
                     .pb_4()
                     .border_b_1()
                     .border_color(theme.border)
@@ -1428,22 +1717,32 @@ impl VaultWorkspace {
                             .flex()
                             .items_center()
                             .gap_3()
+                            .min_w_0()
+                            .flex_1()
                             .child(avatar_badge(&entry.title, 44.0))
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
+                                    .min_w_0()
+                                    .flex_1()
                                     .child(
                                         div()
                                             .text_xl()
                                             .font_semibold()
                                             .text_color(theme.foreground)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
                                             .child(SharedString::from(entry.title.clone())),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
                                             .child(SharedString::from(if entry.in_trash {
                                                 "Trash".to_string()
                                             } else if entry.group_name.is_empty() {
@@ -1458,30 +1757,28 @@ impl VaultWorkspace {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
+                            .flex_shrink_0()
                             .when(!entry.in_trash, |el| {
                                 el.child(
                                     Button::new("detail-fav")
                                         .ghost()
                                         .small()
-                                        .icon(IconName::Star)
-                                        .label(if entry.favorite { "Starred" } else { "Favorite" })
+                                        .icon(if entry.favorite {
+                                            IconName::StarFill
+                                        } else {
+                                            IconName::Star
+                                        })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Ok(fav) =
                                                 this.unlocked.vault.toggle_favorite(entry_id)
                                             {
-                                                if this.persist_vault(cx) {
-                                                    this.show_toast(
-                                                        if fav {
-                                                            "Added to Favorites"
-                                                        } else {
-                                                            "Removed from Favorites"
-                                                        },
-                                                        cx,
-                                                    );
-                                                }
-                                                this.sync_selection();
-                                                cx.notify();
+                                                let msg = if fav {
+                                                    "Added to Favorites"
+                                                } else {
+                                                    "Removed from Favorites"
+                                                };
+                                                this.persist_vault(Some(msg.into()), cx);
                                             }
                                         })),
                                 )
@@ -1502,11 +1799,10 @@ impl VaultWorkspace {
                                         .icon(IconName::Trash)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if this.unlocked.vault.move_to_trash(entry_id).is_ok() {
-                                                this.sync_selection();
-                                                if this.persist_vault(cx) {
-                                                    this.show_toast("Moved to Trash", cx);
-                                                }
-                                                cx.notify();
+                                                this.persist_vault(
+                                                    Some("Moved to Trash".into()),
+                                                    cx,
+                                                );
                                             }
                                         })),
                                 )
@@ -1525,11 +1821,10 @@ impl VaultWorkspace {
                                                 .restore_from_trash(entry_id)
                                                 .is_ok()
                                             {
-                                                this.sync_selection();
-                                                if this.persist_vault(cx) {
-                                                    this.show_toast("Restored item", cx);
-                                                }
-                                                cx.notify();
+                                                this.persist_vault(
+                                                    Some("Restored item".into()),
+                                                    cx,
+                                                );
                                             }
                                         })),
                                 )
@@ -1538,7 +1833,7 @@ impl VaultWorkspace {
                                         .danger()
                                         .small()
                                         .icon(IconName::Trash)
-                                        .label("Delete Permanently")
+                                        .label("Delete")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if this
                                                 .unlocked
@@ -1546,11 +1841,10 @@ impl VaultWorkspace {
                                                 .delete_permanently(entry_id)
                                                 .is_ok()
                                             {
-                                                this.sync_selection();
-                                                if this.persist_vault(cx) {
-                                                    this.show_toast("Permanently deleted", cx);
-                                                }
-                                                cx.notify();
+                                                this.persist_vault(
+                                                    Some("Permanently deleted".into()),
+                                                    cx,
+                                                );
                                             }
                                         })),
                                 )
@@ -1562,6 +1856,7 @@ impl VaultWorkspace {
                 div()
                     .flex()
                     .flex_col()
+                    .w_full()
                     .max_w(px(680.0))
                     .rounded_lg()
                     .border_1()
@@ -1574,6 +1869,7 @@ impl VaultWorkspace {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap_3()
                             .px_4()
                             .py_3()
                             .border_b_1()
@@ -1583,6 +1879,8 @@ impl VaultWorkspace {
                                     .flex()
                                     .flex_col()
                                     .gap_0p5()
+                                    .min_w_0()
+                                    .flex_1()
                                     .child(
                                         div()
                                             .text_xs()
@@ -1593,6 +1891,9 @@ impl VaultWorkspace {
                                         div()
                                             .text_sm()
                                             .text_color(theme.foreground)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
                                             .child(SharedString::from(if user.is_empty() {
                                                 "—".to_string()
                                             } else {
@@ -1621,6 +1922,7 @@ impl VaultWorkspace {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap_3()
                             .px_4()
                             .py_3()
                             .when(has_below, |r| r.border_b_1().border_color(theme.border))
@@ -1629,6 +1931,8 @@ impl VaultWorkspace {
                                     .flex()
                                     .flex_col()
                                     .gap_1()
+                                    .min_w_0()
+                                    .flex_1()
                                     .child(
                                         div()
                                             .flex()
@@ -1648,6 +1952,9 @@ impl VaultWorkspace {
                                         div()
                                             .text_sm()
                                             .text_color(theme.foreground)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
                                             .child(SharedString::from(if pw_display.is_empty() {
                                                 "—".to_string()
                                             } else {
@@ -1661,6 +1968,7 @@ impl VaultWorkspace {
                                         .flex()
                                         .items_center()
                                         .gap_1()
+                                        .flex_shrink_0()
                                         .child(
                                             Button::new("toggle-pw-reveal")
                                                 .ghost()
@@ -1676,6 +1984,7 @@ impl VaultWorkspace {
                                                     "Reveal"
                                                 })
                                                 .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.note_activity();
                                                     this.reveal_password = !this.reveal_password;
                                                     cx.notify();
                                                 })),
@@ -1698,15 +2007,33 @@ impl VaultWorkspace {
                                 )
                             })
                     })
-                    // TOTP
+                    // TOTP with live countdown progress bar
                     .when_some(entry.totp.clone(), |card, totp| {
                         let code = totp.code.clone();
                         let has_url = !entry.url.is_empty();
+                        let frac = if totp.period_secs > 0 {
+                            (totp.remaining_secs as f32 / totp.period_secs as f32).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let urgent = totp.remaining_secs <= 5;
+                        let accent = if urgent {
+                            hsla(0.04, 0.85, 0.56, 1.0)
+                        } else {
+                            hsla(0.60, 0.82, 0.58, 1.0)
+                        };
+                        let accent_bg = if urgent {
+                            hsla(0.04, 0.80, 0.54, 0.16)
+                        } else {
+                            hsla(0.60, 0.78, 0.54, 0.16)
+                        };
+
                         card.child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .gap_3()
                                 .px_4()
                                 .py_3()
                                 .when(has_url, |r| r.border_b_1().border_color(theme.border))
@@ -1714,7 +2041,9 @@ impl VaultWorkspace {
                                     div()
                                         .flex()
                                         .flex_col()
-                                        .gap_0p5()
+                                        .gap_1()
+                                        .min_w_0()
+                                        .flex_1()
                                         .child(
                                             div()
                                                 .flex()
@@ -1731,9 +2060,10 @@ impl VaultWorkspace {
                                                         .px_1p5()
                                                         .py_0p5()
                                                         .rounded_full()
-                                                        .bg(hsla(0.58, 0.72, 0.50, 0.14))
+                                                        .bg(accent_bg)
                                                         .text_xs()
-                                                        .text_color(hsla(0.58, 0.75, 0.45, 1.0))
+                                                        .font_medium()
+                                                        .text_color(accent)
                                                         .child(SharedString::from(format!(
                                                             "{}s",
                                                             totp.remaining_secs
@@ -1742,10 +2072,24 @@ impl VaultWorkspace {
                                         )
                                         .child(
                                             div()
-                                                .text_lg()
+                                                .text_xl()
                                                 .font_semibold()
                                                 .text_color(theme.foreground)
                                                 .child(SharedString::from(totp.formatted)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(140.0))
+                                                .h(px(3.0))
+                                                .rounded_full()
+                                                .bg(theme.border)
+                                                .overflow_hidden()
+                                                .child(
+                                                    div()
+                                                        .h_full()
+                                                        .w(relative(frac))
+                                                        .bg(accent),
+                                                ),
                                         ),
                                 )
                                 .child(
@@ -1760,14 +2104,16 @@ impl VaultWorkspace {
                                 ),
                         )
                     })
-                    // Website
+                    // Website (with Open in Browser + Copy)
                     .when(!entry.url.is_empty(), |card| {
-                        let url = entry.url.clone();
+                        let url_copy = entry.url.clone();
+                        let url_open = entry.url.clone();
                         card.child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .gap_3()
                                 .px_4()
                                 .py_3()
                                 .child(
@@ -1775,6 +2121,8 @@ impl VaultWorkspace {
                                         .flex()
                                         .flex_col()
                                         .gap_0p5()
+                                        .min_w_0()
+                                        .flex_1()
                                         .child(
                                             div()
                                                 .text_xs()
@@ -1786,21 +2134,65 @@ impl VaultWorkspace {
                                                 .flex()
                                                 .items_center()
                                                 .gap_1p5()
+                                                .min_w_0()
                                                 .text_sm()
-                                                .text_color(hsla(0.58, 0.78, 0.48, 1.0))
-                                                .child(Icon::new(IconName::Globe).size_3p5())
-                                                .child(SharedString::from(url.clone())),
+                                                .text_color(theme.link)
+                                                .child(
+                                                    Icon::new(IconName::Globe)
+                                                        .size_3p5()
+                                                        .flex_shrink_0(),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .text_ellipsis()
+                                                        .child(SharedString::from(
+                                                            entry.url.clone(),
+                                                        )),
+                                                ),
                                         ),
                                 )
                                 .child(
-                                    Button::new("copy-url")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Copy)
-                                        .label("Copy")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.copy_secret("website URL", url.clone(), false, cx);
-                                        })),
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .flex_shrink_0()
+                                        .child(
+                                            Button::new("open-url")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::ExternalLink)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.note_activity();
+                                                    let target = if url_open.starts_with("http://")
+                                                        || url_open.starts_with("https://")
+                                                    {
+                                                        url_open.clone()
+                                                    } else {
+                                                        format!("https://{url_open}")
+                                                    };
+                                                    cx.open_url(&target);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("copy-url")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::Copy)
+                                                .label("Copy")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.copy_secret(
+                                                        "website URL",
+                                                        url_copy.clone(),
+                                                        false,
+                                                        cx,
+                                                    );
+                                                })),
+                                        ),
                                 ),
                         )
                     }),
@@ -1812,6 +2204,7 @@ impl VaultWorkspace {
                         .flex()
                         .flex_wrap()
                         .gap_1p5()
+                        .w_full()
                         .max_w(px(680.0))
                         .children(entry.tags.iter().map(|tag| {
                             div()
@@ -1837,6 +2230,7 @@ impl VaultWorkspace {
                     div()
                         .flex()
                         .flex_col()
+                        .w_full()
                         .max_w(px(680.0))
                         .gap_1p5()
                         .p_4()
@@ -1904,23 +2298,45 @@ fn field_block(
 }
 
 impl Render for VaultWorkspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
         let fg = cx.theme().foreground;
-        let items = self.current_items();
+        let vw = window.viewport_size().width;
+        let very_narrow = vw < px(700.0);
+        let narrow = vw < px(920.0);
+        let medium = vw < px(1140.0);
+
+        let sidebar_visible = self.sidebar_override.unwrap_or(!narrow);
+        let sidebar_is_overlay = sidebar_visible && narrow;
+        let sidebar_width = if medium { px(198.0) } else { px(220.0) };
+        let list_width = if very_narrow {
+            px(216.0)
+        } else if narrow {
+            px(244.0)
+        } else if medium {
+            px(264.0)
+        } else {
+            px(292.0)
+        };
 
         div()
             .key_context("KeePassZWorkspace")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.note_activity();
                 this.search_input.update(cx, |s, cx| s.focus(window, cx));
             }))
             .on_action(cx.listener(|this, _: &NewItem, window, cx| {
                 this.open_new_editor(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleGenerator, _, cx| {
+                this.note_activity();
                 this.show_generator = !this.show_generator;
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                this.note_activity();
+                cx.emit(WorkspaceEvent::OpenSettings(SettingsSection::General));
             }))
             .on_action(cx.listener(|_, _: &LockVault, _, cx| {
                 cx.emit(WorkspaceEvent::Lock);
@@ -1933,17 +2349,23 @@ impl Render for VaultWorkspace {
             .on_action(cx.listener(|this, _: &SyncNow, _, cx| {
                 this.trigger_sync(cx);
             }))
+            .on_action(cx.listener(|this, _: &SelectPrev, _, cx| {
+                this.select_delta(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
+                this.select_delta(1, cx);
+            }))
             .on_action(cx.listener(|this, _: &CancelEdit, _, cx| {
-                if this.show_sync_drawer {
-                    this.show_sync_drawer = false;
-                    cx.notify();
-                } else if this.show_generator {
+                if this.show_generator {
                     this.show_generator = false;
                     cx.notify();
                 } else if this.editor.is_some() {
                     this.cancel_editor(cx);
                 } else if this.adding_group {
                     this.adding_group = false;
+                    cx.notify();
+                } else if this.sidebar_override == Some(true) {
+                    this.sidebar_override = Some(false);
                     cx.notify();
                 }
             }))
@@ -1953,19 +2375,62 @@ impl Render for VaultWorkspace {
             .size_full()
             .bg(bg)
             .text_color(fg)
-            .child(self.render_toolbar(cx))
+            .child(self.render_toolbar(narrow, very_narrow, sidebar_visible, cx))
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_sidebar(cx))
-                    .child(self.render_item_list(&items, cx))
+                    .min_w_0()
+                    .when(sidebar_visible && !sidebar_is_overlay, |el| {
+                        el.child(self.render_sidebar(sidebar_width, false, cx))
+                    })
+                    .child(self.render_item_list(list_width, cx))
                     .child(self.render_right_pane(cx))
-                    .when(self.show_generator, |el| el.child(self.generator.clone()))
-                    .when(self.show_sync_drawer, |el| el.child(self.sync_drawer.clone())),
+                    // Narrow-viewport overlay sidebar drawer
+                    .when(sidebar_is_overlay, |el| {
+                        el.child(
+                            div()
+                                .id("sidebar-backdrop")
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .bg(hsla(0.0, 0.0, 0.0, 0.35))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.sidebar_override = Some(false);
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(self.render_sidebar(px(236.0), true, cx)),
+                        )
+                    }),
             )
+            // Centered Password Generator modal overlay
+            .when(self.show_generator, |el| {
+                el.child(
+                    div()
+                        .id("generator-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p_4()
+                        .bg(hsla(0.0, 0.0, 0.0, 0.48))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.show_generator = false;
+                                cx.notify();
+                            }),
+                        )
+                        .child(self.generator.clone()),
+                )
+            })
             // Subtle bottom-right status toast
             .when_some(self.status_toast.clone(), |el, msg| {
                 el.child(

@@ -15,6 +15,9 @@ pub const DEFAULT_OAUTH_PORT: u16 = 53682;
 pub const DROPBOX_REDIRECT_URI: &str = "http://127.0.0.1:53682/oauth/dropbox/callback";
 pub const GOOGLE_REDIRECT_URI: &str = "http://127.0.0.1:53682/oauth/google/callback";
 
+/// Built-in public PKCE App Key for KeePassZ Dropbox integration (dev status; no client secret).
+pub const BUILTIN_DROPBOX_APP_KEY: &str = "n6b3pv7vzfza41o";
+
 const DROPBOX_AUTH_URL: &str = "https://www.dropbox.com/oauth2/authorize";
 const DROPBOX_TOKEN_URL: &str = "https://api.dropboxapi.com/oauth2/token";
 const DROPBOX_ACCOUNT_URL: &str = "https://api.dropboxapi.com/2/users/get_current_account";
@@ -50,7 +53,7 @@ pub fn default_dropbox_app_key() -> String {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| option_env!("KEEPASSZ_DROPBOX_APP_KEY").map(String::from))
-        .unwrap_or_default()
+        .unwrap_or_else(|| BUILTIN_DROPBOX_APP_KEY.to_string())
 }
 
 pub fn default_google_client_id() -> String {

@@ -45,6 +45,16 @@ pub struct TagSummary {
     pub count: usize,
 }
 
+/// Precomputed sidebar statistics captured in a single traversal (fast even for 1,000+ entries).
+#[derive(Debug, Clone, Default)]
+pub struct SidebarSnapshot {
+    pub active_count: usize,
+    pub favorites_count: usize,
+    pub trash_count: usize,
+    pub groups: Vec<GroupSummary>,
+    pub tags: Vec<TagSummary>,
+}
+
 /// Lightweight summary of a vault entry for list views and search results.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntrySummary {
@@ -105,6 +115,7 @@ pub struct EntryDetail {
 }
 
 /// In-memory unlocked KeePassZ vault backed by `keepass-rs`.
+#[derive(Clone)]
 pub struct Vault {
     db: Database,
 }
@@ -421,6 +432,67 @@ impl Vault {
     pub fn trash_count(&self) -> usize {
         self.list_entries(&SidebarFilter::Trash, "", SortOrder::TitleAsc)
             .len()
+    }
+
+    /// Compute all sidebar counts, groups, and tags in one pass for smooth UI rendering.
+    pub fn sidebar_snapshot(&self) -> SidebarSnapshot {
+        let bin_id = self.recycle_bin_id();
+        let mut active_count = 0usize;
+        let mut favorites_count = 0usize;
+        let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
+
+        fn walk_active(
+            group: GroupRef<'_>,
+            bin_id: Option<GroupId>,
+            active_count: &mut usize,
+            favorites_count: &mut usize,
+            tag_counts: &mut BTreeMap<String, usize>,
+        ) {
+            if Some(group.id()) == bin_id {
+                return;
+            }
+            for entry in group.entries() {
+                *active_count += 1;
+                if has_favorite_tag(&entry.tags) {
+                    *favorites_count += 1;
+                }
+                for tag in &entry.tags {
+                    if !tag.eq_ignore_ascii_case(FAVORITE_TAG) {
+                        *tag_counts.entry(tag.clone()).or_insert(0) += 1;
+                    }
+                }
+            }
+            for sub in group.groups() {
+                walk_active(sub, bin_id, active_count, favorites_count, tag_counts);
+            }
+        }
+
+        walk_active(
+            self.db.root(),
+            bin_id,
+            &mut active_count,
+            &mut favorites_count,
+            &mut tag_counts,
+        );
+
+        let trash_count = self
+            .db
+            .recycle_bin()
+            .map(|bin| count_entries_recursive(bin, None))
+            .unwrap_or(0);
+        let groups = self.groups();
+        let tags = tag_counts
+            .into_iter()
+            .map(|(name, count)| TagSummary { name, count })
+            .collect();
+
+        SidebarSnapshot {
+            active_count,
+            favorites_count,
+            trash_count,
+            groups,
+            tags,
+        }
     }
 
     /// List entries matching the sidebar filter, search query, and sort order.

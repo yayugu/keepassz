@@ -1,5 +1,6 @@
 mod generator;
-mod sync_drawer;
+mod settings_view;
+mod theme;
 mod ui_helpers;
 mod unlock;
 mod workspace;
@@ -7,18 +8,19 @@ mod workspace;
 use std::borrow::Cow;
 use std::path::PathBuf;
 
-use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{
-    AppContext as _, AssetSource, Bounds, Context, Entity, IntoElement, KeyBinding,
+    AppContext as _, AssetSource, Bounds, Context, Entity, Focusable as _, IntoElement, KeyBinding,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, TitlebarOptions, Window,
     WindowBounds, WindowOptions, div, px, size,
 };
 use keepassz_core::AppConfig;
 
+use crate::settings_view::{SettingsEvent, SettingsSection, SettingsView};
+use crate::theme::apply_keepassz_theme;
 use crate::unlock::{UnlockEvent, UnlockView, UnlockedVault};
 use crate::workspace::{
-    CancelEdit, FocusSearch, LockVault, NewItem, SaveItem, SyncNow, ToggleGenerator,
-    VaultWorkspace, WorkspaceEvent,
+    CancelEdit, CloseSettings, FocusSearch, LockVault, NewItem, OpenSettings, SaveItem, SelectNext,
+    SelectPrev, SyncNow, ToggleGenerator, VaultWorkspace, WorkspaceEvent,
 };
 
 gpui_kit::assets::icon_assets!(
@@ -75,16 +77,18 @@ fn main() {
                 KeyBinding::new("ctrl-k", FocusSearch, Some("KeePassZWorkspace")),
                 KeyBinding::new("ctrl-n", NewItem, Some("KeePassZWorkspace")),
                 KeyBinding::new("ctrl-g", ToggleGenerator, Some("KeePassZWorkspace")),
+                KeyBinding::new("ctrl-,", OpenSettings, Some("KeePassZWorkspace")),
                 KeyBinding::new("ctrl-l", LockVault, Some("KeePassZWorkspace")),
                 KeyBinding::new("ctrl-s", SaveItem, Some("KeePassZWorkspace")),
                 KeyBinding::new("ctrl-shift-s", SyncNow, Some("KeePassZWorkspace")),
+                KeyBinding::new("up", SelectPrev, Some("KeePassZWorkspace")),
+                KeyBinding::new("down", SelectNext, Some("KeePassZWorkspace")),
                 KeyBinding::new("escape", CancelEdit, Some("KeePassZWorkspace")),
+                KeyBinding::new("escape", CloseSettings, Some("KeePassZSettings")),
             ]);
 
             let config = AppConfig::load();
-            if config.dark_mode {
-                Theme::change(ThemeMode::Dark, None, cx);
-            }
+            apply_keepassz_theme(config.dark_mode, None, cx);
 
             let bounds = Bounds::centered(None, size(px(1200.0), px(760.0)), cx);
             let initial_path = initial_vault_path.clone();
@@ -115,6 +119,8 @@ struct KeePassZRoot {
     last_vault_path: Option<PathBuf>,
     screen: Screen,
     _screen_sub: Subscription,
+    settings: Option<Entity<SettingsView>>,
+    _settings_sub: Option<Subscription>,
 }
 
 impl KeePassZRoot {
@@ -133,6 +139,8 @@ impl KeePassZRoot {
             last_vault_path,
             screen,
             _screen_sub: sub,
+            settings: None,
+            _settings_sub: None,
         }
     }
 
@@ -151,7 +159,7 @@ impl KeePassZRoot {
                 }
             }
             UnlockEvent::ToggleTheme => {
-                this.toggle_theme(window, cx);
+                this.set_dark_mode(!this.config.dark_mode, window, cx);
             }
             UnlockEvent::OAuthAppUpdated {
                 dropbox_app_key,
@@ -186,15 +194,98 @@ impl KeePassZRoot {
         let _ = self.config.save();
     }
 
-    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.config.dark_mode = !self.config.dark_mode;
-        let mode = if self.config.dark_mode {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
-        Theme::change(mode, Some(window), cx);
+    fn set_dark_mode(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.dark_mode = dark;
+        apply_keepassz_theme(dark, Some(window), cx);
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |s, cx| s.set_dark_mode_indicator(dark, cx));
+        }
         let _ = self.config.save();
+        cx.notify();
+    }
+
+    fn open_settings(
+        &mut self,
+        section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Screen::Unlocked(ws) = &self.screen else {
+            return;
+        };
+        let ws = ws.clone();
+        let (_, profile) = ws.read(cx).sync_profile_snapshot();
+        let default_file_name = ws.read(cx).default_file_name();
+        let (configured, syncing, state, err) = ws.read(cx).sync_status_snapshot();
+
+        let view = cx.new(|cx| {
+            let mut sv = SettingsView::new(
+                section,
+                profile.as_ref(),
+                &self.config,
+                &default_file_name,
+                window,
+                cx,
+            );
+            sv.set_sync_status(configured, syncing, state, err, cx);
+            sv
+        });
+
+        let sub = cx.subscribe_in(&view, window, move |this, sv, ev, window, cx| match ev {
+            SettingsEvent::Close => {
+                this.settings = None;
+                this._settings_sub = None;
+                if let Screen::Unlocked(w) = &this.screen {
+                    let fh = w.read(cx).focus_handle(cx);
+                    window.focus(&fh, cx);
+                }
+                cx.notify();
+            }
+            SettingsEvent::SetDarkMode(dark) => {
+                this.set_dark_mode(*dark, window, cx);
+            }
+            SettingsEvent::SetCompactDensity(compact) => {
+                this.config.compact_density = *compact;
+                let _ = this.config.save();
+                let clip = this.config.clipboard_clear_secs;
+                let lock = this.config.auto_lock_minutes;
+                ws.update(cx, |w, cx| w.apply_preferences(*compact, clip, lock, cx));
+            }
+            SettingsEvent::SetSecurity {
+                clipboard_clear_secs,
+                auto_lock_minutes,
+            } => {
+                this.config.clipboard_clear_secs = *clipboard_clear_secs;
+                this.config.auto_lock_minutes = *auto_lock_minutes;
+                let _ = this.config.save();
+                let compact = this.config.compact_density;
+                ws.update(cx, |w, cx| {
+                    w.apply_preferences(compact, *clipboard_clear_secs, *auto_lock_minutes, cx);
+                });
+            }
+            SettingsEvent::SaveSync { sync_now } => {
+                if let Some(profile) = sv.update(cx, |s, _| s.take_profile()) {
+                    ws.update(cx, |w, cx| w.apply_sync_profile(profile, *sync_now, cx));
+                }
+            }
+            SettingsEvent::DisconnectSync => {
+                ws.update(cx, |w, cx| w.disconnect_sync(cx));
+            }
+            SettingsEvent::OAuthAppUpdated {
+                dropbox_app_key,
+                google_client_id,
+                google_client_secret,
+            } => {
+                this.save_oauth_app_settings(
+                    dropbox_app_key,
+                    google_client_id,
+                    google_client_secret,
+                );
+            }
+        });
+
+        self.settings = Some(view);
+        self._settings_sub = Some(sub);
         cx.notify();
     }
 
@@ -218,7 +309,10 @@ impl KeePassZRoot {
                 this.lock_vault(window, cx);
             }
             WorkspaceEvent::ToggleTheme => {
-                this.toggle_theme(window, cx);
+                this.set_dark_mode(!this.config.dark_mode, window, cx);
+            }
+            WorkspaceEvent::OpenSettings(section) => {
+                this.open_settings(*section, window, cx);
             }
             WorkspaceEvent::SyncProfileChanged => {
                 let (path, profile) = ws.read(cx).sync_profile_snapshot();
@@ -228,24 +322,25 @@ impl KeePassZRoot {
                 }
                 let _ = this.config.save();
             }
-            WorkspaceEvent::OAuthAppUpdated {
-                dropbox_app_key,
-                google_client_id,
-                google_client_secret,
-            } => {
-                this.save_oauth_app_settings(
-                    dropbox_app_key,
-                    google_client_id,
-                    google_client_secret,
-                );
+            WorkspaceEvent::SyncStatusChanged => {
+                if let Some(settings) = &this.settings {
+                    let (configured, syncing, state, err) = ws.read(cx).sync_status_snapshot();
+                    settings.update(cx, |s, cx| {
+                        s.set_sync_status(configured, syncing, state, err, cx);
+                    });
+                }
             }
         });
+        self.settings = None;
+        self._settings_sub = None;
         self.screen = Screen::Unlocked(ws);
         self._screen_sub = sub;
         cx.notify();
     }
 
     fn lock_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        self._settings_sub = None;
         let (screen, sub) =
             Self::build_unlock_screen(self.last_vault_path.clone(), &self.config, window, cx);
         // Replacing `self.screen` drops the `VaultWorkspace` entity and releases the decrypted Vault.
@@ -257,6 +352,11 @@ impl KeePassZRoot {
 
 impl Render for KeePassZRoot {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if let Some(settings) = &self.settings {
+            return div()
+                .size_full()
+                .child(settings.clone().into_any_element());
+        }
         div().size_full().child(match &self.screen {
             Screen::Locked(view) => view.clone().into_any_element(),
             Screen::Unlocked(ws) => ws.clone().into_any_element(),

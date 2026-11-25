@@ -6,8 +6,8 @@ use gpui_kit::component::{
     checkbox::Checkbox,
 };
 use gpui_kit::{
-    Context, EventEmitter, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    Context, EventEmitter, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Render, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use keepassz_core::{
     PassphraseOptions, PasswordOptions, estimate_strength, generate_passphrase, generate_password,
@@ -71,17 +71,22 @@ impl Render for GeneratorDrawer {
         let generated = self.current.clone();
         let is_pw = self.mode == GeneratorMode::Password;
 
+        // Centered modal card so narrow viewports are never crushed by a side strip.
         div()
             .flex()
             .flex_col()
-            .w(px(360.0))
-            .h_full()
+            .w_full()
+            .max_w(px(420.0))
             .bg(theme.background)
-            .border_l_1()
+            .border_1()
             .border_color(theme.border)
-            .shadow_lg()
-            .p_4()
+            .rounded_xl()
+            .shadow_xl()
+            .p_5()
             .gap_4()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .child(
                 div()
                     .flex()
@@ -113,7 +118,7 @@ impl Render for GeneratorDrawer {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .p_3()
+                    .p_3p5()
                     .rounded_lg()
                     .border_1()
                     .border_color(theme.border)
@@ -123,6 +128,7 @@ impl Render for GeneratorDrawer {
                             .text_sm()
                             .font_medium()
                             .text_color(theme.foreground)
+                            .min_w_0()
                             .child(SharedString::from(generated.clone())),
                     )
                     .child(
@@ -146,6 +152,7 @@ impl Render for GeneratorDrawer {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .child(
@@ -189,29 +196,35 @@ impl Render for GeneratorDrawer {
                     .flex()
                     .gap_1()
                     .p_1()
-                    .rounded_md()
+                    .rounded_lg()
                     .bg(theme.secondary)
                     .child(
-                        Button::new("gen-mode-pw")
-                            .small()
-                            .when(is_pw, |b| b.primary())
-                            .when(!is_pw, |b| b.ghost())
-                            .label("Random")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.mode = GeneratorMode::Password;
-                                this.regenerate(cx);
-                            })),
+                        div().flex_1().child(
+                            Button::new("gen-mode-pw")
+                                .w_full()
+                                .small()
+                                .when(is_pw, |b| b.primary())
+                                .when(!is_pw, |b| b.ghost())
+                                .label("Random")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.mode = GeneratorMode::Password;
+                                    this.regenerate(cx);
+                                })),
+                        ),
                     )
                     .child(
-                        Button::new("gen-mode-phrase")
-                            .small()
-                            .when(!is_pw, |b| b.primary())
-                            .when(is_pw, |b| b.ghost())
-                            .label("Passphrase")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.mode = GeneratorMode::Passphrase;
-                                this.regenerate(cx);
-                            })),
+                        div().flex_1().child(
+                            Button::new("gen-mode-phrase")
+                                .w_full()
+                                .small()
+                                .when(!is_pw, |b| b.primary())
+                                .when(is_pw, |b| b.ghost())
+                                .label("Passphrase")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.mode = GeneratorMode::Passphrase;
+                                    this.regenerate(cx);
+                                })),
+                        ),
                     ),
             )
             // Options
@@ -239,8 +252,11 @@ impl Render for GeneratorDrawer {
                                                 .xsmall()
                                                 .label("-")
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.pw_opts.length =
-                                                        this.pw_opts.length.saturating_sub(2).max(8);
+                                                    this.pw_opts.length = this
+                                                        .pw_opts
+                                                        .length
+                                                        .saturating_sub(2)
+                                                        .max(8);
                                                     this.regenerate(cx);
                                                 })),
                                         )

@@ -1,0 +1,121 @@
+//! Generate a realistic large KDBX4 fixture vault (default 500 entries) for
+//! performance, scrolling, search, and UI polish verification.
+//!
+//! Usage:
+//!   cargo run -p keepassz-core --example gen_fixture -- /tmp/fixture_500.kdbx 500 demo1234
+
+use std::path::PathBuf;
+
+use keepassz_core::{EntryDraft, PasswordOptions, Vault, generate_password};
+use secrecy::SecretString;
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let out_path = PathBuf::from(
+        args.get(1)
+            .map(String::as_str)
+            .unwrap_or("/tmp/keepassz_fixture_500.kdbx"),
+    );
+    let count: usize = args
+        .get(2)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(500);
+    let master_pw = args
+        .get(3)
+        .map(String::as_str)
+        .unwrap_or("fixture-pass-2026");
+
+    let mut vault = Vault::new("Benchmark Vault");
+    let group_names = ["Login", "Finance", "Work", "Shopping", "Developer", "Travel"];
+    let group_ids: Vec<_> = group_names.iter().map(|n| vault.add_group(*n)).collect();
+
+    let services = [
+        ("GitHub", "github.com", "dev"),
+        ("AWS Console", "console.aws.amazon.com", "cloud"),
+        ("Google Workspace", "accounts.google.com", "work"),
+        ("Cloudflare", "dash.cloudflare.com", "infra"),
+        ("Amazon JP", "www.amazon.co.jp", "shopping"),
+        ("楽天カード (Rakuten)", "www.rakuten-card.co.jp", "finance"),
+        ("三菱UFJ銀行", "entry11.bk.mufg.jp", "finance"),
+        ("Airbnb", "www.airbnb.com/login", "travel"),
+        ("ANA マイレージクラブ", "www.ana.co.jp", "travel"),
+        ("Notion", "www.notion.so", "work"),
+        ("Linear", "linear.app", "dev"),
+        ("Stripe Dashboard", "dashboard.stripe.com", "finance"),
+        ("Dropbox", "www.dropbox.com", "cloud"),
+        ("1Password Test", "my.1password.com", "security"),
+        ("ヨドバシ・ドット・コム", "www.yodobashi.com", "shopping"),
+        ("Docker Hub", "hub.docker.com", "dev"),
+        ("Figma", "www.figma.com", "work"),
+        ("Vercel", "vercel.com", "cloud"),
+        ("Fastmail", "www.fastmail.com", "personal"),
+        ("Discord", "discord.com/login", "social"),
+    ];
+
+    let pw_opts = PasswordOptions {
+        length: 20,
+        ..Default::default()
+    };
+
+    for i in 0..count {
+        let (base_title, domain, tag) = services[i % services.len()];
+        let suffix = if i < services.len() {
+            String::new()
+        } else {
+            format!(" #{:03}", i + 1)
+        };
+        let title = format!("{base_title}{suffix}");
+        let username = match i % 4 {
+            0 => format!("yayugu+{}@example.com", i + 1),
+            1 => format!("admin_{:03}", i + 1),
+            2 => "yayugu@gmail.com".to_string(),
+            _ => format!("dev.user.{}@company.co.jp", i + 1),
+        };
+        let totp_uri = if i % 5 == 0 {
+            "JBSWY3DPEHPK3PXP".to_string()
+        } else {
+            String::new()
+        };
+        let url = if i % 11 == 0 {
+            format!("https://{domain}/auth/oauth2/authorize?client_id=very_long_url_parameter_test_{i}&redirect_uri=https://callback.example.com/v2/session")
+        } else {
+            format!("https://{domain}")
+        };
+        let notes = if i % 3 == 0 {
+            format!("Fixture entry #{i} for testing 500+ entry scrolling, search, and detail layout.")
+        } else {
+            String::new()
+        };
+        let mut tags = vec![tag.to_string()];
+        if !totp_uri.is_empty() {
+            tags.push("2fa".to_string());
+        }
+        let gid = group_ids[i % group_ids.len()];
+
+        vault
+            .add_entry(EntryDraft {
+                title,
+                username,
+                password: generate_password(&pw_opts),
+                url,
+                totp_uri,
+                notes,
+                tags,
+                favorite: i % 17 == 0,
+                group_id: Some(gid),
+            })
+            .expect("add fixture entry");
+    }
+
+    let secret = SecretString::from(master_pw.to_string());
+    vault
+        .save_file(&out_path, &secret, None)
+        .expect("save fixture vault");
+
+    println!(
+        "Generated {} ({} entries, master password: {})",
+        out_path.display(),
+        vault.active_count(),
+        master_pw
+    );
+}

@@ -13,8 +13,12 @@ pub struct AppConfig {
     pub recent_vaults: Vec<PathBuf>,
     #[serde(default)]
     pub dark_mode: bool,
+    #[serde(default)]
+    pub compact_density: bool,
     #[serde(default = "default_clipboard_clear_secs")]
     pub clipboard_clear_secs: u64,
+    #[serde(default = "default_auto_lock_minutes")]
+    pub auto_lock_minutes: u64,
     #[serde(default)]
     pub sync_profiles: BTreeMap<String, SyncProfile>,
     #[serde(default)]
@@ -29,12 +33,18 @@ fn default_clipboard_clear_secs() -> u64 {
     30
 }
 
+fn default_auto_lock_minutes() -> u64 {
+    15
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
             recent_vaults: Vec::new(),
             dark_mode: false,
+            compact_density: false,
             clipboard_clear_secs: default_clipboard_clear_secs(),
+            auto_lock_minutes: default_auto_lock_minutes(),
             sync_profiles: BTreeMap::new(),
             oauth_dropbox_app_key: String::new(),
             oauth_google_client_id: String::new(),

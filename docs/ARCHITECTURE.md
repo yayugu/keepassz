@@ -39,6 +39,9 @@ Built-in synchronization is a core differentiator of KeePassZ. Because mobile co
   - Maintain automatic local rotating backups before every merge/overwrite.
 - **OAuth & Credentials**:
   - Store cloud OAuth tokens / sync credentials in the OS keyring (Linux Secret Service / macOS Keychain / Windows Credential Manager) or an encrypted local config, never in plaintext.
+  - **Cloud OAuth Production TODO**:
+    - Dropbox currently ships with a development public PKCE App Key (`Full Dropbox` access) for early testing; submit for Dropbox Production approval before public release, and consider offering an optional `App Folder Only` second App Key (mirroring KeePassium's two-scope pattern).
+    - Register official public OAuth apps for Google Drive and OneDrive, and migrate stored OAuth tokens / sync passwords from `chmod 0600` config into OS Keyring.
 
 ## Browser Integration (KeePassXC-Browser Compatibility)
 
