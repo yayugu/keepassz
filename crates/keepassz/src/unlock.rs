@@ -752,9 +752,9 @@ impl UnlockView {
                         this.pending_unlocked = Some(unlocked);
                         cx.notify();
                     });
-                    // Let the crisp 90-degree keyhole turn + emerald ring completion play out.
+                    // Crisp beat showing emerald unlock confirmation before twin vault doors split open.
                     cx.background_executor()
-                        .timer(Duration::from_millis(260))
+                        .timer(Duration::from_millis(120))
                         .await;
                     let _ = this.update_in(cx, |_, _, cx| {
                         cx.emit(UnlockEvent::Unlocked);
@@ -874,311 +874,14 @@ impl UnlockView {
         .detach();
     }
 
-    /// High-DPI vector vault-keyhole emblem painted directly on a GPUI canvas.
-    ///
-    /// Keeps a single consistent lock/keyhole metaphor across every state:
-    /// - Idle: crisp Enpass-inspired luminous blue-indigo gradient ring + bold keyhole badge.
-    /// - Unlocking: smooth 60/120fps rotating gradient sweep arc + subtle ambient pulse.
-    /// - Success: ring completes into emerald with an expanding halo while the keyhole
-    ///   cylinder smoothly turns 90 degrees open.
+    /// High-DPI vector vault-keyhole emblem rendered via shared `paint_keyhole_emblem`.
     fn render_lock_emblem(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
         let is_dark = cx.theme().is_dark();
         let unlocking = self.unlocking;
         let started_at = self.unlock_started_at;
         let success_at = self.unlock_success_at;
-
-        div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(144.0))
-            .h(px(144.0))
-            .flex_shrink_0()
-            .child(
-                canvas(
-                    |bounds, _, _| bounds,
-                    move |bounds, _, window, _| {
-                        let cx_f = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
-                        let cy_f =
-                            f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-
-                        let elapsed = started_at
-                            .map(|t| t.elapsed().as_secs_f32())
-                            .unwrap_or(0.0);
-                        let success_t = success_at
-                            .map(|t| (t.elapsed().as_secs_f32() / 0.24).clamp(0.0, 1.0))
-                            .unwrap_or(0.0);
-                        let success_p = ease_out_cubic(success_t);
-                        let is_success = success_at.is_some();
-
-                        if unlocking || (is_success && success_t < 1.0) {
-                            window.request_animation_frame();
-                        }
-
-                        let lerp_hsla = |a: Hsla, b: Hsla, t: f32| -> Hsla {
-                            hsla(
-                                a.h + (b.h - a.h) * t,
-                                a.s + (b.s - a.s) * t,
-                                a.l + (b.l - a.l) * t,
-                                a.a + (b.a - a.a) * t,
-                            )
-                        };
-
-                        let fill_circle = |cx: f32, cy: f32, r: f32, segs: usize| {
-                            let mut pb = PathBuilder::fill();
-                            for i in 0..segs {
-                                let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
-                                let p = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
-                                if i == 0 {
-                                    pb.move_to(p);
-                                } else {
-                                    pb.line_to(p);
-                                }
-                            }
-                            pb.close();
-                            pb.build().ok()
-                        };
-
-                        let stroke_arc = |cx: f32,
-                                          cy: f32,
-                                          r: f32,
-                                          a0: f32,
-                                          a1: f32,
-                                          width: f32,
-                                          steps: usize| {
-                            let mut pb = PathBuilder::stroke(px(width));
-                            for i in 0..=steps {
-                                let t = i as f32 / steps as f32;
-                                let a = a0 + (a1 - a0) * t;
-                                let p = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
-                                if i == 0 {
-                                    pb.move_to(p);
-                                } else {
-                                    pb.line_to(p);
-                                }
-                            }
-                            pb.build().ok()
-                        };
-
-                        let blue_deep = hsla(0.615, 0.88, 0.54, 1.0);
-                        let blue_sky = hsla(0.585, 0.92, 0.58, 1.0);
-                        let indigo = hsla(0.675, 0.82, 0.60, 1.0);
-                        let emerald = hsla(0.44, 0.78, 0.44, 1.0);
-
-                        // 1. Ambient glow while decrypting or expanding completion halo on unlock
-                        if unlocking {
-                            let pulse = 0.5 + 0.5 * (elapsed * 4.5).sin();
-                            let glow_r = 56.0 + 4.5 * pulse;
-                            if let Some(p) = fill_circle(cx_f, cy_f, glow_r, 48) {
-                                window.paint_path(
-                                    p,
-                                    hsla(
-                                        0.61,
-                                        0.88,
-                                        if is_dark { 0.60 } else { 0.55 },
-                                        0.06 + 0.05 * pulse,
-                                    ),
-                                );
-                            }
-                        } else if is_success {
-                            let halo_r = 50.0 + 18.0 * success_p;
-                            let halo_alpha = (1.0 - success_p) * 0.55;
-                            if halo_alpha > 0.01
-                                && let Some(p) =
-                                    stroke_arc(cx_f, cy_f, halo_r, 0.0, std::f32::consts::TAU, 2.5, 48)
-                            {
-                                window.paint_path(p, hsla(0.44, 0.80, 0.48, halo_alpha));
-                            }
-                        }
-
-                        // 2. Clean inner disc (breaks the architectural horizon line cleanly)
-                        let ring_r = 50.0;
-                        if let Some(p) = fill_circle(cx_f, cy_f, ring_r, 64) {
-                            window.paint_path(p, bg);
-                        }
-
-                        // 3. Outer luminous ring (5.5px seamless GPU linear-gradient stroke)
-                        let ring_stroke = 5.5;
-                        let closed_ring = |cx: f32, cy: f32, r: f32, width: f32, steps: usize| {
-                            let mut pb = PathBuilder::stroke(px(width));
-                            for i in 0..=steps {
-                                let a = (i as f32 / steps as f32) * std::f32::consts::TAU;
-                                let p = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
-                                if i == 0 {
-                                    pb.move_to(p);
-                                } else {
-                                    pb.line_to(p);
-                                }
-                            }
-                            pb.close();
-                            pb.build().ok()
-                        };
-
-                        if unlocking {
-                            // Subtle full circular track
-                            let track_color = if is_dark {
-                                hsla(0.61, 0.22, 0.36, 0.34)
-                            } else {
-                                hsla(0.61, 0.25, 0.74, 0.36)
-                            };
-                            if let Some(p) = closed_ring(cx_f, cy_f, ring_r, ring_stroke, 96) {
-                                window.paint_path(p, track_color);
-                            }
-
-                            // Seamless rotating gradient comet arc (~235 deg)
-                            let head = elapsed * std::f32::consts::TAU * 1.25
-                                - std::f32::consts::FRAC_PI_2;
-                            let sweep = 4.10_f32;
-                            if let Some(p) =
-                                stroke_arc(cx_f, cy_f, ring_r, head - sweep, head, ring_stroke, 64)
-                            {
-                                let grad_angle = (head.to_degrees() + 90.0).rem_euclid(360.0);
-                                let tail_c = hsla(blue_sky.h, blue_sky.s, blue_sky.l, 0.08);
-                                window.paint_path(
-                                    p,
-                                    linear_gradient(
-                                        grad_angle,
-                                        linear_color_stop(tail_c, 0.0),
-                                        linear_color_stop(indigo, 1.0),
-                                    ),
-                                );
-                            }
-                            // Crisp rounded cap at the comet leading edge
-                            let cap_x = cx_f + ring_r * head.cos();
-                            let cap_y = cy_f + ring_r * head.sin();
-                            if let Some(cap) = fill_circle(cap_x, cap_y, ring_stroke * 0.5, 16) {
-                                window.paint_path(cap, indigo);
-                            }
-                        } else if let Some(p) = closed_ring(cx_f, cy_f, ring_r, ring_stroke, 96) {
-                            // Seamless 2-stop gradient ring (indigo top -> sky-blue bottom -> emerald on unlock)
-                            let top_c = if is_success {
-                                lerp_hsla(indigo, hsla(0.45, 0.78, 0.48, 1.0), success_p)
-                            } else {
-                                indigo
-                            };
-                            let bot_c = if is_success {
-                                lerp_hsla(blue_sky, emerald, success_p)
-                            } else {
-                                blue_sky
-                            };
-                            window.paint_path(
-                                p,
-                                linear_gradient(
-                                    180.0,
-                                    linear_color_stop(top_c, 0.0),
-                                    linear_color_stop(bot_c, 1.0),
-                                ),
-                            );
-                        }
-
-                        // 4. Bold center vault-lock badge (rounded tapered shield/cylinder body)
-                        let badge_top = if is_success {
-                            lerp_hsla(hsla(0.64, 0.86, 0.56, 1.0), hsla(0.45, 0.78, 0.46, 1.0), success_p)
-                        } else {
-                            hsla(0.64, 0.86, 0.56, 1.0)
-                        };
-                        let badge_bot = if is_success {
-                            lerp_hsla(blue_deep, hsla(0.43, 0.80, 0.38, 1.0), success_p)
-                        } else {
-                            blue_deep
-                        };
-                        let mut badge = PathBuilder::fill();
-                        badge.move_to(point(px(cx_f - 14.5), px(cy_f - 20.0)));
-                        badge.line_to(point(px(cx_f + 14.5), px(cy_f - 20.0)));
-                        badge.cubic_bezier_to(
-                            point(px(cx_f + 22.8), px(cy_f - 11.5)),
-                            point(px(cx_f + 20.5), px(cy_f - 20.0)),
-                            point(px(cx_f + 23.6), px(cy_f - 16.5)),
-                        );
-                        badge.line_to(point(px(cx_f + 19.2), px(cy_f + 11.5)));
-                        badge.cubic_bezier_to(
-                            point(px(cx_f + 10.5), px(cy_f + 21.0)),
-                            point(px(cx_f + 18.2), px(cy_f + 18.0)),
-                            point(px(cx_f + 15.6), px(cy_f + 21.0)),
-                        );
-                        badge.line_to(point(px(cx_f - 10.5), px(cy_f + 21.0)));
-                        badge.cubic_bezier_to(
-                            point(px(cx_f - 19.2), px(cy_f + 11.5)),
-                            point(px(cx_f - 15.6), px(cy_f + 21.0)),
-                            point(px(cx_f - 18.2), px(cy_f + 18.0)),
-                        );
-                        badge.line_to(point(px(cx_f - 22.8), px(cy_f - 11.5)));
-                        badge.cubic_bezier_to(
-                            point(px(cx_f - 14.5), px(cy_f - 20.0)),
-                            point(px(cx_f - 23.6), px(cy_f - 16.5)),
-                            point(px(cx_f - 20.5), px(cy_f - 20.0)),
-                        );
-                        badge.close();
-                        if let Ok(p) = badge.build() {
-                            window.paint_path(
-                                p,
-                                linear_gradient(
-                                    180.0,
-                                    linear_color_stop(badge_top, 0.0),
-                                    linear_color_stop(badge_bot, 1.0),
-                                ),
-                            );
-                        }
-
-                        // 5. Crisp center keyhole cutout — rotates smoothly 90 deg on unlock!
-                        let pivot_x = cx_f;
-                        let pivot_y = cy_f - 0.5;
-                        let turn_angle = if is_success {
-                            std::f32::consts::FRAC_PI_2 * success_p
-                        } else {
-                            0.0
-                        };
-                        let cos_a = turn_angle.cos();
-                        let sin_a = turn_angle.sin();
-                        let rot = |dx: f32, dy: f32| -> Point<Pixels> {
-                            point(
-                                px(pivot_x + dx * cos_a - dy * sin_a),
-                                px(pivot_y + dx * sin_a + dy * cos_a),
-                            )
-                        };
-
-                        // Keyhole head circle centered at local (0, -4.5), r = 6.5
-                        let mut kh_head = PathBuilder::fill();
-                        let kh_segs = 28usize;
-                        for i in 0..kh_segs {
-                            let a = (i as f32 / kh_segs as f32) * std::f32::consts::TAU;
-                            let p = rot(6.5 * a.cos(), -4.5 + 6.5 * a.sin());
-                            if i == 0 {
-                                kh_head.move_to(p);
-                            } else {
-                                kh_head.line_to(p);
-                            }
-                        }
-                        kh_head.close();
-                        if let Ok(p) = kh_head.build() {
-                            window.paint_path(p, bg);
-                        }
-
-                        // Keyhole lower stem (clean rounded slot extending down from circle)
-                        let mut kh_stem = PathBuilder::fill();
-                        kh_stem.move_to(rot(-3.1, -1.5));
-                        kh_stem.line_to(rot(3.1, -1.5));
-                        kh_stem.line_to(rot(4.3, 10.6));
-                        kh_stem.cubic_bezier_to(
-                            rot(2.0, 12.8),
-                            rot(4.3, 12.0),
-                            rot(3.4, 12.8),
-                        );
-                        kh_stem.line_to(rot(-2.0, 12.8));
-                        kh_stem.cubic_bezier_to(
-                            rot(-4.3, 10.6),
-                            rot(-3.4, 12.8),
-                            rot(-4.3, 12.0),
-                        );
-                        kh_stem.close();
-                        if let Ok(p) = kh_stem.build() {
-                            window.paint_path(p, bg);
-                        }
-                    },
-                )
-                .size_full(),
-            )
+        render_keyhole_emblem_canvas(bg, is_dark, unlocking, started_at, success_at, None)
     }
 
     /// Focused, serene password-first Lock / Unlock screen (Enpass + 1Password fusion).
@@ -2331,6 +2034,292 @@ impl UnlockView {
                     ),
             )
     }
+}
+
+/// Shared high-DPI vector vault-keyhole emblem painted directly on a GPUI canvas.
+///
+/// Used both on the QuickUnlock screen and split cleanly across the twin parting
+/// vault doors in `KeePassZRoot` (via `overflow_hidden()` on each door half).
+///
+/// - Idle: seamless indigo -> sky-blue gradient ring + tapered vault badge + upright keyhole.
+/// - Unlocking: smooth 60/120fps rotating gradient comet sweep + subtle ambient pulse.
+/// - Unlocked: crisp emerald confirmation ring & badge while the keyhole stays upright,
+///   ready to cleave down its symmetry axis as the twin vault doors part open.
+pub fn render_keyhole_emblem_canvas(
+    bg: Hsla,
+    is_dark: bool,
+    unlocking: bool,
+    started_at: Option<Instant>,
+    success_at: Option<Instant>,
+    forced_unlocked_p: Option<f32>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(144.0))
+        .h(px(144.0))
+        .flex_shrink_0()
+        .child(
+            canvas(
+                |bounds, _, _| bounds,
+                move |bounds, _, window, _| {
+                    let cx_f = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+                    let cy_f = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+
+                    let elapsed = started_at
+                        .map(|t| t.elapsed().as_secs_f32())
+                        .unwrap_or(0.0);
+                    let (is_success, success_t) = if let Some(p) = forced_unlocked_p {
+                        (p > 0.0, p.clamp(0.0, 1.0))
+                    } else if let Some(t) = success_at {
+                        (true, (t.elapsed().as_secs_f32() / 0.11).clamp(0.0, 1.0))
+                    } else {
+                        (false, 0.0)
+                    };
+                    let success_p = ease_out_cubic(success_t);
+
+                    if unlocking || (forced_unlocked_p.is_none() && is_success && success_t < 1.0) {
+                        window.request_animation_frame();
+                    }
+
+                    let lerp_hsla = |a: Hsla, b: Hsla, t: f32| -> Hsla {
+                        hsla(
+                            a.h + (b.h - a.h) * t,
+                            a.s + (b.s - a.s) * t,
+                            a.l + (b.l - a.l) * t,
+                            a.a + (b.a - a.a) * t,
+                        )
+                    };
+
+                    let fill_circle = |cx: f32, cy: f32, r: f32, segs: usize| {
+                        let mut pb = PathBuilder::fill();
+                        for i in 0..segs {
+                            let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                            let p = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
+                            if i == 0 {
+                                pb.move_to(p);
+                            } else {
+                                pb.line_to(p);
+                            }
+                        }
+                        pb.close();
+                        pb.build().ok()
+                    };
+
+                    let stroke_arc = |cx: f32,
+                                      cy: f32,
+                                      r: f32,
+                                      a0: f32,
+                                      a1: f32,
+                                      width: f32,
+                                      steps: usize| {
+                        let mut pb = PathBuilder::stroke(px(width));
+                        for i in 0..=steps {
+                            let t = i as f32 / steps as f32;
+                            let a = a0 + (a1 - a0) * t;
+                            let p = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
+                            if i == 0 {
+                                pb.move_to(p);
+                            } else {
+                                pb.line_to(p);
+                            }
+                        }
+                        pb.build().ok()
+                    };
+
+                    let closed_ring = |cx: f32, cy: f32, r: f32, width: f32, steps: usize| {
+                        let mut pb = PathBuilder::stroke(px(width));
+                        for i in 0..=steps {
+                            let a = (i as f32 / steps as f32) * std::f32::consts::TAU;
+                            let p = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
+                            if i == 0 {
+                                pb.move_to(p);
+                            } else {
+                                pb.line_to(p);
+                            }
+                        }
+                        pb.close();
+                        pb.build().ok()
+                    };
+
+                    let blue_deep = hsla(0.615, 0.88, 0.54, 1.0);
+                    let blue_sky = hsla(0.585, 0.92, 0.58, 1.0);
+                    let indigo = hsla(0.675, 0.82, 0.60, 1.0);
+                    let emerald = hsla(0.44, 0.78, 0.44, 1.0);
+
+                    // 1. Subtle ambient glow while decrypting
+                    if unlocking {
+                        let pulse = 0.5 + 0.5 * (elapsed * 4.5).sin();
+                        let glow_r = 56.0 + 4.5 * pulse;
+                        if let Some(p) = fill_circle(cx_f, cy_f, glow_r, 48) {
+                            window.paint_path(
+                                p,
+                                hsla(
+                                    0.61,
+                                    0.88,
+                                    if is_dark { 0.60 } else { 0.55 },
+                                    0.06 + 0.05 * pulse,
+                                ),
+                            );
+                        }
+                    }
+
+                    // 2. Clean inner disc (breaks the architectural horizon line cleanly)
+                    let ring_r = 50.0;
+                    if let Some(p) = fill_circle(cx_f, cy_f, ring_r, 64) {
+                        window.paint_path(p, bg);
+                    }
+
+                    // 3. Outer luminous ring (5.5px seamless GPU linear-gradient stroke)
+                    let ring_stroke = 5.5;
+                    if unlocking {
+                        let track_color = if is_dark {
+                            hsla(0.61, 0.22, 0.36, 0.34)
+                        } else {
+                            hsla(0.61, 0.25, 0.74, 0.36)
+                        };
+                        if let Some(p) = closed_ring(cx_f, cy_f, ring_r, ring_stroke, 96) {
+                            window.paint_path(p, track_color);
+                        }
+
+                        // Seamless rotating gradient comet arc (~235 deg)
+                        let head = elapsed * std::f32::consts::TAU * 1.25
+                            - std::f32::consts::FRAC_PI_2;
+                        let sweep = 4.10_f32;
+                        if let Some(p) =
+                            stroke_arc(cx_f, cy_f, ring_r, head - sweep, head, ring_stroke, 64)
+                        {
+                            let grad_angle = (head.to_degrees() + 90.0).rem_euclid(360.0);
+                            let tail_c = hsla(blue_sky.h, blue_sky.s, blue_sky.l, 0.08);
+                            window.paint_path(
+                                p,
+                                linear_gradient(
+                                    grad_angle,
+                                    linear_color_stop(tail_c, 0.0),
+                                    linear_color_stop(indigo, 1.0),
+                                ),
+                            );
+                        }
+                        let cap_x = cx_f + ring_r * head.cos();
+                        let cap_y = cy_f + ring_r * head.sin();
+                        if let Some(cap) = fill_circle(cap_x, cap_y, ring_stroke * 0.5, 16) {
+                            window.paint_path(cap, indigo);
+                        }
+                    } else if let Some(p) = closed_ring(cx_f, cy_f, ring_r, ring_stroke, 96) {
+                        let top_c = if is_success {
+                            lerp_hsla(indigo, hsla(0.45, 0.78, 0.48, 1.0), success_p)
+                        } else {
+                            indigo
+                        };
+                        let bot_c = if is_success {
+                            lerp_hsla(blue_sky, emerald, success_p)
+                        } else {
+                            blue_sky
+                        };
+                        window.paint_path(
+                            p,
+                            linear_gradient(
+                                180.0,
+                                linear_color_stop(top_c, 0.0),
+                                linear_color_stop(bot_c, 1.0),
+                            ),
+                        );
+                    }
+
+                    // 4. Bold center vault-lock badge (rounded tapered shield/cylinder body)
+                    let badge_top = if is_success {
+                        lerp_hsla(
+                            hsla(0.64, 0.86, 0.56, 1.0),
+                            hsla(0.45, 0.78, 0.46, 1.0),
+                            success_p,
+                        )
+                    } else {
+                        hsla(0.64, 0.86, 0.56, 1.0)
+                    };
+                    let badge_bot = if is_success {
+                        lerp_hsla(blue_deep, hsla(0.43, 0.80, 0.38, 1.0), success_p)
+                    } else {
+                        blue_deep
+                    };
+                    let mut badge = PathBuilder::fill();
+                    badge.move_to(point(px(cx_f - 14.5), px(cy_f - 20.0)));
+                    badge.line_to(point(px(cx_f + 14.5), px(cy_f - 20.0)));
+                    badge.cubic_bezier_to(
+                        point(px(cx_f + 22.8), px(cy_f - 11.5)),
+                        point(px(cx_f + 20.5), px(cy_f - 20.0)),
+                        point(px(cx_f + 23.6), px(cy_f - 16.5)),
+                    );
+                    badge.line_to(point(px(cx_f + 19.2), px(cy_f + 11.5)));
+                    badge.cubic_bezier_to(
+                        point(px(cx_f + 10.5), px(cy_f + 21.0)),
+                        point(px(cx_f + 18.2), px(cy_f + 18.0)),
+                        point(px(cx_f + 15.6), px(cy_f + 21.0)),
+                    );
+                    badge.line_to(point(px(cx_f - 10.5), px(cy_f + 21.0)));
+                    badge.cubic_bezier_to(
+                        point(px(cx_f - 19.2), px(cy_f + 11.5)),
+                        point(px(cx_f - 15.6), px(cy_f + 21.0)),
+                        point(px(cx_f - 18.2), px(cy_f + 18.0)),
+                    );
+                    badge.line_to(point(px(cx_f - 22.8), px(cy_f - 11.5)));
+                    badge.cubic_bezier_to(
+                        point(px(cx_f - 14.5), px(cy_f - 20.0)),
+                        point(px(cx_f - 23.6), px(cy_f - 16.5)),
+                        point(px(cx_f - 20.5), px(cy_f - 20.0)),
+                    );
+                    badge.close();
+                    if let Ok(p) = badge.build() {
+                        window.paint_path(
+                            p,
+                            linear_gradient(
+                                180.0,
+                                linear_color_stop(badge_top, 0.0),
+                                linear_color_stop(badge_bot, 1.0),
+                            ),
+                        );
+                    }
+
+                    // 5. Crisp upright center keyhole cutout (symmetric along x = cx_f for clean door split)
+                    let pivot_x = cx_f;
+                    let pivot_y = cy_f - 0.5;
+                    let pt = |dx: f32, dy: f32| -> Point<Pixels> {
+                        point(px(pivot_x + dx), px(pivot_y + dy))
+                    };
+
+                    // Keyhole head circle centered at (0, -4.5), r = 6.5
+                    let mut kh_head = PathBuilder::fill();
+                    let kh_segs = 28usize;
+                    for i in 0..kh_segs {
+                        let a = (i as f32 / kh_segs as f32) * std::f32::consts::TAU;
+                        let p = pt(6.5 * a.cos(), -4.5 + 6.5 * a.sin());
+                        if i == 0 {
+                            kh_head.move_to(p);
+                        } else {
+                            kh_head.line_to(p);
+                        }
+                    }
+                    kh_head.close();
+                    if let Ok(p) = kh_head.build() {
+                        window.paint_path(p, bg);
+                    }
+
+                    // Keyhole lower stem
+                    let mut kh_stem = PathBuilder::fill();
+                    kh_stem.move_to(pt(-3.1, -1.5));
+                    kh_stem.line_to(pt(3.1, -1.5));
+                    kh_stem.line_to(pt(4.3, 10.6));
+                    kh_stem.cubic_bezier_to(pt(2.0, 12.8), pt(4.3, 12.0), pt(3.4, 12.8));
+                    kh_stem.line_to(pt(-2.0, 12.8));
+                    kh_stem.cubic_bezier_to(pt(-4.3, 10.6), pt(-3.4, 12.8), pt(-4.3, 12.0));
+                    kh_stem.close();
+                    if let Ok(p) = kh_stem.build() {
+                        window.paint_path(p, bg);
+                    }
+                },
+            )
+            .size_full(),
+        )
 }
 
 fn default_vault_save_path(filename: &str) -> PathBuf {

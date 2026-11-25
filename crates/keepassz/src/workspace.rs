@@ -2175,15 +2175,14 @@ impl VaultWorkspace {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_0p5()
+                                .gap_1()
                                 .flex_shrink_0()
-                                .opacity(0.72)
+                                .opacity(0.82)
                                 .hover(|s| s.opacity(1.0))
                                 .when(cf_prot, |btns| {
                                     btns.child(
                                         Button::new(SharedString::from(format!("cf-rev-{idx}")))
                                             .ghost()
-                                            .xsmall()
                                             .tooltip(if revealed { "Hide" } else { "Show" })
                                             .icon(if revealed {
                                                 IconName::EyeOff
@@ -2206,7 +2205,6 @@ impl VaultWorkspace {
                                 .child(
                                     Button::new(SharedString::from(format!("cf-copy-{idx}")))
                                         .ghost()
-                                        .xsmall()
                                         .tooltip("Copy")
                                         .icon(IconName::Copy)
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2319,12 +2317,11 @@ impl VaultWorkspace {
                                                         .flex()
                                                         .items_center()
                                                         .flex_shrink_0()
-                                                        .opacity(0.72)
+                                                        .opacity(0.82)
                                                         .hover(|s| s.opacity(1.0))
                                                         .child(
                                                             Button::new("copy-username")
                                                                 .ghost()
-                                                                .xsmall()
                                                                 .tooltip("Copy")
                                                                 .icon(IconName::Copy)
                                                                 .on_click(cx.listener(
@@ -2399,14 +2396,13 @@ impl VaultWorkspace {
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap_0p5()
+                                                        .gap_1()
                                                         .flex_shrink_0()
-                                                        .opacity(0.72)
+                                                        .opacity(0.82)
                                                         .hover(|s| s.opacity(1.0))
                                                         .child(
                                                             Button::new("toggle-pw-reveal")
                                                                 .ghost()
-                                                                .xsmall()
                                                                 .tooltip(if self.reveal_password {
                                                                     "Hide"
                                                                 } else {
@@ -2429,7 +2425,6 @@ impl VaultWorkspace {
                                                         .child(
                                                             Button::new("copy-password")
                                                                 .ghost()
-                                                                .xsmall()
                                                                 .tooltip("Copy")
                                                                 .icon(IconName::Copy)
                                                                 .on_click(cx.listener(
@@ -2544,12 +2539,11 @@ impl VaultWorkspace {
                                                         .flex()
                                                         .items_center()
                                                         .flex_shrink_0()
-                                                        .opacity(0.72)
+                                                        .opacity(0.82)
                                                         .hover(|s| s.opacity(1.0))
                                                         .child(
                                                             Button::new("copy-totp")
                                                                 .ghost()
-                                                                .xsmall()
                                                                 .tooltip("Copy")
                                                                 .icon(IconName::Copy)
                                                                 .on_click(cx.listener(
@@ -2622,14 +2616,13 @@ impl VaultWorkspace {
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap_0p5()
+                                                        .gap_1()
                                                         .flex_shrink_0()
-                                                        .opacity(0.72)
+                                                        .opacity(0.82)
                                                         .hover(|s| s.opacity(1.0))
                                                         .child(
                                                             Button::new("open-url")
                                                                 .ghost()
-                                                                .xsmall()
                                                                 .tooltip("Open website")
                                                                 .icon(IconName::ExternalLink)
                                                                 .on_click(cx.listener(
@@ -2655,7 +2648,6 @@ impl VaultWorkspace {
                                                         .child(
                                                             Button::new("copy-url")
                                                                 .ghost()
-                                                                .xsmall()
                                                                 .tooltip("Copy")
                                                                 .icon(IconName::Copy)
                                                                 .on_click(cx.listener(
@@ -3317,11 +3309,6 @@ impl Render for VaultWorkspace {
             .size_full()
             .bg(bg)
             .text_color(fg)
-            .with_animation(
-                "workspace-unlock-enter",
-                Animation::new(Duration::from_millis(180)).with_easing(ease_out_cubic),
-                |el, delta| el.opacity(delta),
-            )
             // Outer resizable split: Full-height Left Sidebar | Right Content Area (Unified Top Bar + Resizable List/Detail)
             .child(
                 h_resizable("workspace-outer")

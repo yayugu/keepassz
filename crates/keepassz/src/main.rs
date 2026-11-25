@@ -7,17 +7,19 @@ mod workspace;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AppContext as _, AssetSource, Bounds, Context, Entity, Focusable as _, IntoElement, KeyBinding,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, px, size,
+    WindowBounds, WindowOptions, div, hsla, px, size,
 };
 use keepassz_core::AppConfig;
 
 use crate::settings_view::{SettingsEvent, SettingsSection, SettingsView};
 use crate::theme::apply_keepassz_theme;
-use crate::unlock::{UnlockEvent, UnlockView, UnlockedVault};
+use crate::unlock::{UnlockEvent, UnlockView, UnlockedVault, render_keyhole_emblem_canvas};
 use crate::workspace::{
     CancelEdit, CloseSettings, FocusSearch, LockVault, NewItem, OpenSettings, SaveItem, SelectNext,
     SelectPrev, SyncNow, ToggleGenerator, VaultWorkspace, WorkspaceEvent,
@@ -122,6 +124,8 @@ struct KeePassZRoot {
     _screen_sub: Subscription,
     settings: Option<Entity<SettingsView>>,
     _settings_sub: Option<Subscription>,
+    /// Active twin vault-door split reveal animation played directly over the live workspace.
+    door_reveal_at: Option<Instant>,
 }
 
 impl KeePassZRoot {
@@ -142,6 +146,7 @@ impl KeePassZRoot {
             _screen_sub: sub,
             settings: None,
             _settings_sub: None,
+            door_reveal_at: None,
         }
     }
 
@@ -334,14 +339,28 @@ impl KeePassZRoot {
         });
         self.settings = None;
         self._settings_sub = None;
-        self.screen = Screen::Unlocked(ws);
+        self.screen = Screen::Unlocked(ws.clone());
         self._screen_sub = sub;
+        self.door_reveal_at = Some(Instant::now());
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(450))
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.door_reveal_at = None;
+                let fh = ws.read(cx).focus_handle(cx);
+                window.focus(&fh, cx);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
     fn lock_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self._settings_sub = None;
+        self.door_reveal_at = None;
         let (screen, sub) =
             Self::build_unlock_screen(self.last_vault_path.clone(), &self.config, window, cx);
         // Replacing `self.screen` drops the `VaultWorkspace` entity and releases the decrypted Vault.
@@ -351,16 +370,154 @@ impl KeePassZRoot {
     }
 }
 
+fn ease_in_out_cubic(t: f32) -> f32 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) * 0.5
+    }
+}
+
 impl Render for KeePassZRoot {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(settings) = &self.settings {
             return div()
                 .size_full()
                 .child(settings.clone().into_any_element());
         }
-        div().size_full().child(match &self.screen {
+
+        let base = match &self.screen {
             Screen::Locked(view) => view.clone().into_any_element(),
             Screen::Unlocked(ws) => ws.clone().into_any_element(),
-        })
+        };
+
+        let mut root = div().relative().size_full().overflow_hidden().child(base);
+
+        // Twin vault-door split reveal directly over the live unlocked workspace
+        if let Some(started_at) = self.door_reveal_at {
+            let t = (started_at.elapsed().as_secs_f32() / 0.42).clamp(0.0, 1.0);
+            if t < 1.0 {
+                window.request_animation_frame();
+
+                let p = ease_in_out_cubic(t);
+                let vp = window.viewport_size();
+                let w = f32::from(vp.width);
+                let h = f32::from(vp.height);
+                let left_w = (w * 0.5).floor();
+                let right_w = w - left_w;
+                let horizon_y = h * 0.42;
+                let slide = (left_w.max(right_w) + 24.0) * p;
+
+                let theme = cx.theme();
+                let bg = theme.background;
+                let sidebar_bg = theme.sidebar;
+                let border = theme.border;
+                let is_dark = theme.is_dark();
+                let seam_color = if t < 0.25 {
+                    hsla(0.44, 0.78, 0.46, 0.55 * (1.0 - t / 0.25))
+                } else {
+                    border
+                };
+
+                // Subtle depth scrim behind the parting doors so the vault brightens into focus
+                let scrim_alpha = (1.0 - p) * if is_dark { 0.34 } else { 0.16 };
+                if scrim_alpha > 0.005 {
+                    root = root.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(hsla(0.0, 0.0, 0.0, scrim_alpha)),
+                    );
+                }
+
+                // Left vault door (carries left half of horizon + left half of keyhole emblem)
+                root = root.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(-slide))
+                        .w(px(left_w))
+                        .overflow_hidden()
+                        .shadow_2xl()
+                        .border_r_1()
+                        .border_color(seam_color)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .size_full()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(horizon_y))
+                                        .bg(sidebar_bg)
+                                        .border_b_1()
+                                        .border_color(border),
+                                )
+                                .child(div().w_full().flex_1().bg(bg)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(horizon_y - 72.0))
+                                .right(px(-72.0))
+                                .child(render_keyhole_emblem_canvas(
+                                    bg,
+                                    is_dark,
+                                    false,
+                                    None,
+                                    None,
+                                    Some(1.0),
+                                )),
+                        ),
+                );
+
+                // Right vault door (carries right half of horizon + right half of keyhole emblem)
+                root = root.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(left_w + slide))
+                        .w(px(right_w))
+                        .overflow_hidden()
+                        .shadow_2xl()
+                        .border_l_1()
+                        .border_color(seam_color)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .size_full()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(horizon_y))
+                                        .bg(sidebar_bg)
+                                        .border_b_1()
+                                        .border_color(border),
+                                )
+                                .child(div().w_full().flex_1().bg(bg)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(horizon_y - 72.0))
+                                .left(px(-72.0))
+                                .child(render_keyhole_emblem_canvas(
+                                    bg,
+                                    is_dark,
+                                    false,
+                                    None,
+                                    None,
+                                    Some(1.0),
+                                )),
+                        ),
+                );
+            }
+        }
+
+        root
     }
 }
