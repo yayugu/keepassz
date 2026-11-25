@@ -13,6 +13,15 @@ pub enum VaultError {
 
     #[error("entry not found: {0}")]
     EntryNotFound(uuid::Uuid),
+
+    #[error("group not found: {0}")]
+    GroupNotFound(uuid::Uuid),
+
+    #[error("failed to move entry: {0}")]
+    MoveEntry(String),
+
+    #[error("config error: {0}")]
+    Config(String),
 }
 
 pub type Result<T> = std::result::Result<T, VaultError>;

@@ -12,6 +12,10 @@ keepass.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 secrecy.workspace = true
+chrono.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

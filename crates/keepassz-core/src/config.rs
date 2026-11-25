@@ -1,0 +1,79 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Result, VaultError};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub recent_vaults: Vec<PathBuf>,
+    #[serde(default)]
+    pub dark_mode: bool,
+    #[serde(default = "default_clipboard_clear_secs")]
+    pub clipboard_clear_secs: u64,
+}
+
+fn default_clipboard_clear_secs() -> u64 {
+    30
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            recent_vaults: Vec::new(),
+            dark_mode: false,
+            clipboard_clear_secs: default_clipboard_clear_secs(),
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn default_path() -> Option<PathBuf> {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+            && !xdg.is_empty()
+        {
+            return Some(PathBuf::from(xdg).join("keepassz").join("config.json"));
+        }
+        std::env::var("HOME")
+            .ok()
+            .filter(|h| !h.is_empty())
+            .map(|h| PathBuf::from(h).join(".config").join("keepassz").join("config.json"))
+    }
+
+    pub fn load() -> Self {
+        let Some(path) = Self::default_path() else {
+            return Self::default();
+        };
+        Self::load_from(&path).unwrap_or_default()
+    }
+
+    pub fn load_from(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)?;
+        serde_json::from_str(&raw).map_err(|e| VaultError::Config(e.to_string()))
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let Some(path) = Self::default_path() else {
+            return Ok(());
+        };
+        self.save_to(&path)
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let body =
+            serde_json::to_string_pretty(self).map_err(|e| VaultError::Config(e.to_string()))?;
+        fs::write(path, body)?;
+        Ok(())
+    }
+
+    pub fn remember_vault(&mut self, vault_path: PathBuf) {
+        self.recent_vaults.retain(|p| p != &vault_path);
+        self.recent_vaults.insert(0, vault_path);
+        self.recent_vaults.truncate(10);
+    }
+}

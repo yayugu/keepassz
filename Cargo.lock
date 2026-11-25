@@ -3828,6 +3828,7 @@ dependencies = [
 name = "keepassz"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "gpui-kit",
  "keepassz-core",
  "secrecy",
@@ -3838,8 +3839,12 @@ dependencies = [
 name = "keepassz-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "getrandom 0.4.3",
  "keepass",
  "secrecy",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "uuid",

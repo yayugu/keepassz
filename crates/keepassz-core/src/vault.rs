@@ -1,0 +1,767 @@
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::Path;
+
+use chrono::{NaiveDateTime, Utc};
+use keepass::DatabaseKey;
+use keepass::db::{Database, GroupId, GroupRef, fields};
+use secrecy::{ExposeSecret, SecretString};
+use uuid::Uuid;
+
+use crate::error::{Result, VaultError};
+
+pub const FAVORITE_TAG: &str = "Favorite";
+
+/// Sidebar navigation filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SidebarFilter {
+    All,
+    Favorites,
+    Group(Uuid),
+    Tag(String),
+    Trash,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortOrder {
+    TitleAsc,
+    TitleDesc,
+    ModifiedDesc,
+}
+
+/// Summary of a user-visible group (excluding Recycle Bin).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub count: usize,
+}
+
+/// Summary of a tag across active entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagSummary {
+    pub name: String,
+    pub count: usize,
+}
+
+/// Lightweight summary of a vault entry for list views and search results.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntrySummary {
+    pub id: Uuid,
+    pub title: String,
+    pub username: String,
+    pub url: String,
+    pub group_id: Uuid,
+    pub group_name: String,
+    pub tags: Vec<String>,
+    pub favorite: bool,
+    pub in_trash: bool,
+    pub has_totp: bool,
+    pub last_modified: Option<NaiveDateTime>,
+}
+
+/// Editable fields for creating or updating an entry.
+#[derive(Debug, Clone, Default)]
+pub struct EntryDraft {
+    pub title: String,
+    pub username: String,
+    pub password: String,
+    pub url: String,
+    pub totp_uri: String,
+    pub notes: String,
+    pub tags: Vec<String>,
+    pub favorite: bool,
+    pub group_id: Option<Uuid>,
+}
+
+/// Current TOTP code snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TotpSnapshot {
+    pub code: String,
+    pub formatted: String,
+    pub remaining_secs: u64,
+    pub period_secs: u64,
+}
+
+/// Full view of a single entry (password remains wrapped until explicitly exposed).
+#[derive(Debug, Clone)]
+pub struct EntryDetail {
+    pub id: Uuid,
+    pub title: String,
+    pub username: String,
+    pub password: SecretString,
+    pub url: String,
+    pub totp_uri: String,
+    pub totp: Option<TotpSnapshot>,
+    pub notes: String,
+    pub tags: Vec<String>,
+    pub favorite: bool,
+    pub in_trash: bool,
+    pub group_id: Uuid,
+    pub group_name: String,
+    pub created: Option<NaiveDateTime>,
+    pub last_modified: Option<NaiveDateTime>,
+}
+
+/// In-memory unlocked KeePassZ vault backed by `keepass-rs`.
+pub struct Vault {
+    db: Database,
+}
+
+impl Vault {
+    /// Create a brand-new empty KDBX4 vault with Recycle Bin enabled.
+    pub fn new(name: impl Into<String>) -> Self {
+        let mut db = Database::new();
+        db.meta.database_name = Some(name.into());
+        db.meta.recyclebin_enabled = Some(true);
+        Self { db }
+    }
+
+    /// Open an existing `.kdbx` file from disk using a master password (and optional keyfile).
+    pub fn open_file(
+        path: impl AsRef<Path>,
+        password: &SecretString,
+        keyfile: Option<&Path>,
+    ) -> Result<Self> {
+        let mut file = File::open(path)?;
+        let key = build_database_key(password, keyfile)?;
+        let db = Database::open(&mut file, key)?;
+        Ok(Self { db })
+    }
+
+    /// Atomically save the vault to disk (write temp file in same directory -> sync -> rename).
+    pub fn save_file(
+        &self,
+        path: impl AsRef<Path>,
+        password: &SecretString,
+        keyfile: Option<&Path>,
+    ) -> Result<()> {
+        let path = path.as_ref();
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("vault.kdbx");
+        let tmp_path = parent.join(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
+
+        let key = build_database_key(password, keyfile)?;
+        {
+            let mut tmp_file = File::create(&tmp_path)?;
+            self.db.save(&mut tmp_file, key)?;
+            tmp_file.flush()?;
+            tmp_file.sync_all()?;
+        }
+
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    }
+
+    pub fn name(&self) -> &str {
+        self.db
+            .meta
+            .database_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Vault")
+    }
+
+    pub fn root_group_id(&self) -> Uuid {
+        self.db.root().id().uuid()
+    }
+
+    fn recycle_bin_id(&self) -> Option<GroupId> {
+        self.db.recycle_bin().map(|g| g.id())
+    }
+
+    fn ensure_recycle_bin(&mut self) -> GroupId {
+        if let Some(id) = self.recycle_bin_id() {
+            return id;
+        }
+        let mut root = self.db.root_mut();
+        let mut bin = root.add_group();
+        bin.name = "Recycle Bin".to_string();
+        let bin_id = bin.id();
+        self.db.meta.recyclebin_enabled = Some(true);
+        self.db.meta.recyclebin_uuid = Some(bin_id.uuid());
+        self.db.meta.recyclebin_changed = Some(Utc::now().naive_utc());
+        bin_id
+    }
+
+    /// Add a top-level group under the root group.
+    pub fn add_group(&mut self, name: impl Into<String>) -> Uuid {
+        let mut root = self.db.root_mut();
+        let mut group = root.add_group();
+        group.name = name.into();
+        group.id().uuid()
+    }
+
+    /// Add a new entry and return its UUID.
+    pub fn add_entry(&mut self, draft: EntryDraft) -> Result<Uuid> {
+        let target_group_id = draft
+            .group_id
+            .map(GroupId::from_uuid)
+            .unwrap_or_else(|| self.db.root().id());
+        let now = Utc::now().naive_utc();
+        let mut group = self
+            .db
+            .group_mut(target_group_id)
+            .ok_or_else(|| VaultError::GroupNotFound(target_group_id.uuid()))?;
+        let mut entry = group.add_entry();
+        apply_draft_fields(&mut entry, &draft);
+        entry.times.creation = Some(now);
+        entry.times.last_modification = Some(now);
+        entry.times.last_access = Some(now);
+        Ok(entry.id().uuid())
+    }
+
+    /// Update an existing entry while recording its prior version in KDBX history.
+    pub fn update_entry(&mut self, id: Uuid, draft: EntryDraft) -> Result<()> {
+        let now = Utc::now().naive_utc();
+        let mut entry = self
+            .db
+            .entry_mut(id.into())
+            .ok_or(VaultError::EntryNotFound(id))?;
+        entry.track_changes().edit(|e| {
+            apply_draft_fields(e, &draft);
+            e.times.last_modification = Some(now);
+        });
+        if let Some(target_gid) = draft.group_id {
+            let current_parent = self
+                .db
+                .entry(id.into())
+                .map(|e| e.parent().id().uuid());
+            if current_parent != Some(target_gid) {
+                let mut entry = self
+                    .db
+                    .entry_mut(id.into())
+                    .ok_or(VaultError::EntryNotFound(id))?;
+                entry
+                    .move_to(GroupId::from_uuid(target_gid))
+                    .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Toggle whether an entry is marked as Favorite.
+    pub fn toggle_favorite(&mut self, id: Uuid) -> Result<bool> {
+        let now = Utc::now().naive_utc();
+        let mut entry = self
+            .db
+            .entry_mut(id.into())
+            .ok_or(VaultError::EntryNotFound(id))?;
+        let is_fav = has_favorite_tag(&entry.tags);
+        if is_fav {
+            entry.tags.retain(|t| !t.eq_ignore_ascii_case(FAVORITE_TAG));
+        } else {
+            entry.tags.push(FAVORITE_TAG.to_string());
+        }
+        entry.times.last_modification = Some(now);
+        Ok(!is_fav)
+    }
+
+    /// Move an entry to the Recycle Bin (or delete permanently if already in Trash).
+    pub fn move_to_trash(&mut self, id: Uuid) -> Result<()> {
+        if self.is_entry_in_trash(id) {
+            return self.delete_permanently(id);
+        }
+        let bin_id = self.ensure_recycle_bin();
+        let mut entry = self
+            .db
+            .entry_mut(id.into())
+            .ok_or(VaultError::EntryNotFound(id))?;
+        entry
+            .move_to(bin_id)
+            .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Restore an entry from the Recycle Bin back to the root group.
+    pub fn restore_from_trash(&mut self, id: Uuid) -> Result<()> {
+        let root_id = self.db.root().id();
+        let mut entry = self
+            .db
+            .entry_mut(id.into())
+            .ok_or(VaultError::EntryNotFound(id))?;
+        entry
+            .move_to(root_id)
+            .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Permanently delete an entry from the database.
+    pub fn delete_permanently(&mut self, id: Uuid) -> Result<()> {
+        let entry = self
+            .db
+            .entry_mut(id.into())
+            .ok_or(VaultError::EntryNotFound(id))?;
+        entry.remove();
+        Ok(())
+    }
+
+    /// Permanently delete all entries currently in the Recycle Bin.
+    pub fn empty_trash(&mut self) {
+        let Some(bin_id) = self.recycle_bin_id() else {
+            return;
+        };
+        let ids: Vec<Uuid> = self
+            .db
+            .group(bin_id)
+            .map(|bin| {
+                let mut v = Vec::new();
+                collect_entry_ids(bin, &mut v);
+                v
+            })
+            .unwrap_or_default();
+        for id in ids {
+            let _ = self.delete_permanently(id);
+        }
+    }
+
+    fn is_entry_in_trash(&self, id: Uuid) -> bool {
+        let Some(bin_id) = self.recycle_bin_id() else {
+            return false;
+        };
+        let Some(entry) = self.db.entry(id.into()) else {
+            return false;
+        };
+        let mut current = Some(entry.parent().id());
+        while let Some(gid) = current {
+            if gid == bin_id {
+                return true;
+            }
+            current = self.db.group(gid).and_then(|g| g.parent().map(|p| p.id()));
+        }
+        false
+    }
+
+    /// List all non-trash subgroups under root with recursive entry counts.
+    pub fn groups(&self) -> Vec<GroupSummary> {
+        let bin_id = self.recycle_bin_id();
+        let mut out = Vec::new();
+        for sub in self.db.root().groups() {
+            if Some(sub.id()) == bin_id {
+                continue;
+            }
+            out.push(GroupSummary {
+                id: sub.id().uuid(),
+                name: sub.name.clone(),
+                count: count_entries_recursive(sub, bin_id),
+            });
+        }
+        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out
+    }
+
+    /// List all user tags across active (non-trash) entries, excluding the internal Favorite tag.
+    pub fn tags(&self) -> Vec<TagSummary> {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for item in self.list_entries(&SidebarFilter::All, "", SortOrder::TitleAsc) {
+            for tag in item.tags {
+                if !tag.eq_ignore_ascii_case(FAVORITE_TAG) {
+                    *counts.entry(tag).or_insert(0) += 1;
+                }
+            }
+        }
+        counts
+            .into_iter()
+            .map(|(name, count)| TagSummary { name, count })
+            .collect()
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.list_entries(&SidebarFilter::All, "", SortOrder::TitleAsc)
+            .len()
+    }
+
+    pub fn favorites_count(&self) -> usize {
+        self.list_entries(&SidebarFilter::Favorites, "", SortOrder::TitleAsc)
+            .len()
+    }
+
+    pub fn trash_count(&self) -> usize {
+        self.list_entries(&SidebarFilter::Trash, "", SortOrder::TitleAsc)
+            .len()
+    }
+
+    /// List entries matching the sidebar filter, search query, and sort order.
+    pub fn list_entries(
+        &self,
+        filter: &SidebarFilter,
+        query: &str,
+        sort: SortOrder,
+    ) -> Vec<EntrySummary> {
+        let q = query.trim().to_lowercase();
+        let bin_id = self.recycle_bin_id();
+        let mut out = Vec::new();
+
+        match filter {
+            SidebarFilter::Trash => {
+                if let Some(bin) = self.db.recycle_bin() {
+                    collect_entries(bin, true, None, &q, &mut out);
+                }
+            }
+            SidebarFilter::Group(gid) => {
+                if let Some(group) = self.db.group(GroupId::from_uuid(*gid)) {
+                    collect_entries(group, false, bin_id, &q, &mut out);
+                }
+            }
+            SidebarFilter::All | SidebarFilter::Favorites | SidebarFilter::Tag(_) => {
+                collect_entries(self.db.root(), false, bin_id, &q, &mut out);
+                if matches!(filter, SidebarFilter::Favorites) {
+                    out.retain(|e| e.favorite);
+                } else if let SidebarFilter::Tag(tag) = filter {
+                    out.retain(|e| e.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
+                }
+            }
+        }
+
+        match sort {
+            SortOrder::TitleAsc => {
+                out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+            }
+            SortOrder::TitleDesc => {
+                out.sort_by(|a, b| b.title.to_lowercase().cmp(&a.title.to_lowercase()));
+            }
+            SortOrder::ModifiedDesc => {
+                out.sort_by(|a, b| {
+                    b.last_modified
+                        .cmp(&a.last_modified)
+                        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                });
+            }
+        }
+        out
+    }
+
+    /// Convenience search across all active entries sorted alphabetically.
+    pub fn search_entries(&self, query: &str) -> Vec<EntrySummary> {
+        self.list_entries(&SidebarFilter::All, query, SortOrder::TitleAsc)
+    }
+
+    /// Retrieve full entry details (including current live TOTP snapshot) by UUID.
+    pub fn get_entry(&self, id: Uuid) -> Result<EntryDetail> {
+        let entry = self
+            .db
+            .entry(id.into())
+            .ok_or(VaultError::EntryNotFound(id))?;
+        let totp_uri = entry.get(fields::OTP).unwrap_or_default().to_string();
+        let totp = entry.get_otp().ok().and_then(|otp| {
+            otp.value_now().ok().map(|val| TotpSnapshot {
+                formatted: format_otp_code(&val.code),
+                code: val.code,
+                remaining_secs: val.valid_for.as_secs(),
+                period_secs: val.period.as_secs(),
+            })
+        });
+        let parent = entry.parent();
+        let tags: Vec<String> = entry
+            .tags
+            .iter()
+            .filter(|t| !t.eq_ignore_ascii_case(FAVORITE_TAG))
+            .cloned()
+            .collect();
+
+        Ok(EntryDetail {
+            id: entry.id().uuid(),
+            title: entry.get(fields::TITLE).unwrap_or_default().to_string(),
+            username: entry.get(fields::USERNAME).unwrap_or_default().to_string(),
+            password: SecretString::from(
+                entry.get(fields::PASSWORD).unwrap_or_default().to_string(),
+            ),
+            url: entry.get(fields::URL).unwrap_or_default().to_string(),
+            totp_uri,
+            totp,
+            notes: entry.get(fields::NOTES).unwrap_or_default().to_string(),
+            tags,
+            favorite: has_favorite_tag(&entry.tags),
+            in_trash: self.is_entry_in_trash(id),
+            group_id: parent.id().uuid(),
+            group_name: parent.name.clone(),
+            created: entry.times.creation,
+            last_modified: entry.times.last_modification,
+        })
+    }
+
+    /// Return the total number of entries in the vault (including trash).
+    pub fn len(&self) -> usize {
+        self.db.num_entries()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Normalize user TOTP input: accepts either a full `otpauth://` URI or a raw Base32 secret.
+pub fn normalize_totp_uri(input: &str, title: &str, username: &str) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with("otpauth://") {
+        return trimmed.to_string();
+    }
+    let clean_secret: String = trimmed
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let issuer = if title.trim().is_empty() {
+        "KeePassZ"
+    } else {
+        title.trim()
+    };
+    let account = if username.trim().is_empty() {
+        "account"
+    } else {
+        username.trim()
+    };
+    format!("otpauth://totp/{issuer}:{account}?secret={clean_secret}&period=30&digits=6&issuer={issuer}")
+}
+
+fn format_otp_code(code: &str) -> String {
+    if code.len() == 6 {
+        format!("{} {}", &code[..3], &code[3..])
+    } else if code.len() == 8 {
+        format!("{} {}", &code[..4], &code[4..])
+    } else {
+        code.to_string()
+    }
+}
+
+fn has_favorite_tag(tags: &[String]) -> bool {
+    tags.iter().any(|t| t.eq_ignore_ascii_case(FAVORITE_TAG))
+}
+
+fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft) {
+    entry.set_unprotected(fields::TITLE, draft.title.trim());
+    entry.set_unprotected(fields::USERNAME, draft.username.trim());
+    entry.set_protected(fields::PASSWORD, draft.password.clone());
+
+    if draft.url.trim().is_empty() {
+        entry.fields.remove(fields::URL);
+    } else {
+        entry.set_unprotected(fields::URL, draft.url.trim());
+    }
+
+    if draft.notes.is_empty() {
+        entry.fields.remove(fields::NOTES);
+    } else {
+        entry.set_unprotected(fields::NOTES, draft.notes.clone());
+    }
+
+    let otp_uri = normalize_totp_uri(&draft.totp_uri, &draft.title, &draft.username);
+    if otp_uri.is_empty() {
+        entry.fields.remove(fields::OTP);
+    } else {
+        entry.set_protected(fields::OTP, otp_uri);
+    }
+
+    let mut clean_tags: Vec<String> = draft
+        .tags
+        .iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(FAVORITE_TAG))
+        .collect();
+    clean_tags.sort();
+    clean_tags.dedup();
+    if draft.favorite {
+        clean_tags.push(FAVORITE_TAG.to_string());
+    }
+    entry.tags = clean_tags;
+}
+
+fn build_database_key(password: &SecretString, keyfile: Option<&Path>) -> Result<DatabaseKey> {
+    let mut key = DatabaseKey::new().with_password(password.expose_secret());
+    if let Some(kf_path) = keyfile {
+        let mut kf = File::open(kf_path)?;
+        key = key.with_keyfile(&mut kf)?;
+    }
+    Ok(key)
+}
+
+fn count_entries_recursive(group: GroupRef<'_>, skip_group: Option<GroupId>) -> usize {
+    if Some(group.id()) == skip_group {
+        return 0;
+    }
+    let mut total = group.entries().count();
+    for sub in group.groups() {
+        total += count_entries_recursive(sub, skip_group);
+    }
+    total
+}
+
+fn collect_entry_ids(group: GroupRef<'_>, out: &mut Vec<Uuid>) {
+    for e in group.entries() {
+        out.push(e.id().uuid());
+    }
+    for sub in group.groups() {
+        collect_entry_ids(sub, out);
+    }
+}
+
+fn collect_entries(
+    group: GroupRef<'_>,
+    in_trash: bool,
+    skip_group: Option<GroupId>,
+    query_lower: &str,
+    out: &mut Vec<EntrySummary>,
+) {
+    if Some(group.id()) == skip_group {
+        return;
+    }
+    let group_id = group.id().uuid();
+    let group_name = group.name.clone();
+
+    for entry in group.entries() {
+        let title = entry.get(fields::TITLE).unwrap_or_default().to_string();
+        let username = entry.get(fields::USERNAME).unwrap_or_default().to_string();
+        let url = entry.get(fields::URL).unwrap_or_default().to_string();
+        let favorite = has_favorite_tag(&entry.tags);
+        let tags: Vec<String> = entry
+            .tags
+            .iter()
+            .filter(|t| !t.eq_ignore_ascii_case(FAVORITE_TAG))
+            .cloned()
+            .collect();
+
+        let matches = query_lower.is_empty()
+            || title.to_lowercase().contains(query_lower)
+            || username.to_lowercase().contains(query_lower)
+            || url.to_lowercase().contains(query_lower)
+            || tags.iter().any(|t| t.to_lowercase().contains(query_lower));
+
+        if matches {
+            out.push(EntrySummary {
+                id: entry.id().uuid(),
+                title,
+                username,
+                url,
+                group_id,
+                group_name: group_name.clone(),
+                tags,
+                favorite,
+                in_trash,
+                has_totp: entry.get(fields::OTP).is_some(),
+                last_modified: entry.times.last_modification,
+            });
+        }
+    }
+
+    for sub in group.groups() {
+        collect_entries(sub, in_trash, skip_group, query_lower, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn create_update_totp_trash_and_reopen_kdbx4() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.kdbx");
+        let master = SecretString::from("correct-horse-battery-staple".to_string());
+
+        let mut vault = Vault::new("Personal");
+        let work_gid = vault.add_group("Work");
+
+        let id = vault
+            .add_entry(EntryDraft {
+                title: "GitHub".into(),
+                username: "yayugu".into(),
+                password: "S3cur3!Password".into(),
+                url: "https://github.com".into(),
+                totp_uri: "JBSWY3DPEHPK3PXP".into(),
+                notes: "OSS account".into(),
+                tags: vec!["dev".into()],
+                favorite: true,
+                group_id: Some(work_gid),
+            })
+            .unwrap();
+
+        assert_eq!(vault.active_count(), 1);
+        assert_eq!(vault.favorites_count(), 1);
+        assert_eq!(vault.groups().len(), 1);
+        assert_eq!(vault.groups()[0].count, 1);
+
+        // Update entry & verify TOTP generation
+        vault
+            .update_entry(
+                id,
+                EntryDraft {
+                    title: "GitHub Main".into(),
+                    username: "yayugu".into(),
+                    password: "New!Stronger!Password2026".into(),
+                    url: "https://github.com".into(),
+                    totp_uri: "JBSWY3DPEHPK3PXP".into(),
+                    notes: "Updated".into(),
+                    tags: vec!["dev".into(), "oss".into()],
+                    favorite: true,
+                    group_id: Some(work_gid),
+                },
+            )
+            .unwrap();
+
+        let detail = vault.get_entry(id).unwrap();
+        assert_eq!(detail.title, "GitHub Main");
+        assert_eq!(detail.password.expose_secret(), "New!Stronger!Password2026");
+        let totp = detail.totp.expect("TOTP should compute from base32 secret");
+        assert_eq!(totp.code.len(), 6);
+        assert_eq!(totp.formatted.len(), 7); // "123 456"
+
+        // Save atomically & reopen
+        vault.save_file(&path, &master, None).unwrap();
+        let mut reopened = Vault::open_file(&path, &master, None).unwrap();
+        assert_eq!(reopened.name(), "Personal");
+        assert_eq!(reopened.active_count(), 1);
+        assert_eq!(reopened.tags().len(), 2);
+
+        // Move to Trash & Restore
+        reopened.move_to_trash(id).unwrap();
+        assert_eq!(reopened.active_count(), 0);
+        assert_eq!(reopened.trash_count(), 1);
+        assert!(reopened.get_entry(id).unwrap().in_trash);
+
+        reopened.restore_from_trash(id).unwrap();
+        assert_eq!(reopened.active_count(), 1);
+        assert_eq!(reopened.trash_count(), 0);
+
+        // Permanent delete via second move_to_trash
+        reopened.move_to_trash(id).unwrap();
+        reopened.empty_trash();
+        assert_eq!(reopened.trash_count(), 0);
+        assert!(reopened.is_empty());
+
+        // Optional KDBX4 interoperability check with keepassxc-cli when installed.
+        if let Ok(mut child) = Command::new("keepassxc-cli")
+            .args(["ls", "-q", "-R", path.to_str().unwrap()])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                writeln!(stdin, "{}", master.expose_secret()).unwrap();
+            }
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "keepassxc-cli failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                stdout.contains("GitHub Main"),
+                "expected GitHub Main in keepassxc-cli output, got: {stdout}"
+            );
+        }
+    }
+}

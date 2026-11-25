@@ -12,3 +12,4 @@ keepassz-core = { path = "../keepassz-core" }
 gpui-kit.workspace = true
 secrecy.workspace = true
 uuid.workspace = true
+chrono.workspace = true

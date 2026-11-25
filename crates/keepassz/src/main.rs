@@ -1,353 +1,217 @@
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName,
-    button::Button,
-    input::{Input, InputEvent, InputState},
-};
-use gpui_kit::base::StyledExt as _;
+mod generator;
+mod ui_helpers;
+mod unlock;
+mod workspace;
+
+use std::borrow::Cow;
+use std::path::PathBuf;
+
+use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{
-    AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px, size,
+    AppContext as _, AssetSource, Bounds, Context, Entity, IntoElement, KeyBinding,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, px, size,
 };
-use keepassz_core::{EntryDraft, EntrySummary, Vault};
-use uuid::Uuid;
+use keepassz_core::AppConfig;
+
+use crate::unlock::{UnlockEvent, UnlockView, UnlockedVault};
+use crate::workspace::{
+    CancelEdit, FocusSearch, LockVault, NewItem, SaveItem, ToggleGenerator, VaultWorkspace,
+    WorkspaceEvent,
+};
+
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [
+        ArrowDownAZ,
+        ArrowDownZA,
+        ArrowUpDown,
+        Clock,
+        KeyRound,
+        Lock,
+        Pencil,
+        RotateCcw,
+        Shield,
+        Sparkles,
+        Tag,
+        Trash,
+        X,
+    ]
+);
+
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if let Some(bytes) = ExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
 
 fn main() {
+    let initial_vault_path = std::env::args().nth(1).map(PathBuf::from);
+
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(|cx| {
+        .with_assets(AppAssets)
+        .run(move |cx| {
             gpui_kit::init(cx);
-            let bounds = Bounds::centered(None, size(px(1160.0), px(740.0)), cx);
+            cx.bind_keys([
+                KeyBinding::new("ctrl-f", FocusSearch, Some("KeePassZWorkspace")),
+                KeyBinding::new("ctrl-k", FocusSearch, Some("KeePassZWorkspace")),
+                KeyBinding::new("ctrl-n", NewItem, Some("KeePassZWorkspace")),
+                KeyBinding::new("ctrl-g", ToggleGenerator, Some("KeePassZWorkspace")),
+                KeyBinding::new("ctrl-l", LockVault, Some("KeePassZWorkspace")),
+                KeyBinding::new("ctrl-s", SaveItem, Some("KeePassZWorkspace")),
+                KeyBinding::new("escape", CancelEdit, Some("KeePassZWorkspace")),
+            ]);
+
+            let config = AppConfig::load();
+            if config.dark_mode {
+                Theme::change(ThemeMode::Dark, None, cx);
+            }
+
+            let bounds = Bounds::centered(None, size(px(1200.0), px(760.0)), cx);
+            let initial_path = initial_vault_path.clone();
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("KeePassZ".into()),
+                        ..Default::default()
+                    }),
+                    app_id: Some("keepassz".into()),
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| KeePassZApp::new(window, cx)),
+                move |window, cx| cx.new(|cx| KeePassZRoot::new(initial_path, config, window, cx)),
             )
             .expect("failed to open KeePassZ window");
         });
 }
 
-struct KeePassZApp {
-    vault: Vault,
-    search_input: Entity<InputState>,
-    query: String,
-    selected_id: Option<Uuid>,
-    reveal_password: bool,
-    _subscriptions: Vec<Subscription>,
+enum Screen {
+    Locked(Entity<UnlockView>),
+    Unlocked(Entity<VaultWorkspace>),
 }
 
-impl KeePassZApp {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut vault = Vault::new("Personal");
-        let first_id = vault.add_entry(EntryDraft {
-            title: "GitHub".into(),
-            username: "yayugu".into(),
-            password: "demo-github-password".into(),
-            url: "https://github.com".into(),
-            notes: "KeePassZ repository & OSS account.".into(),
-            tags: vec!["Developer".into()],
-        });
-        vault.add_entry(EntryDraft {
-            title: "Cloud Storage (Dropbox)".into(),
-            username: "yayugu@example.com".into(),
-            password: "demo-dropbox-password".into(),
-            url: "https://www.dropbox.com".into(),
-            notes: "KDBX sync backend.".into(),
-            tags: vec!["Sync".into()],
-        });
-        vault.add_entry(EntryDraft {
-            title: "Mail".into(),
-            username: "yayugu@example.com".into(),
-            password: "demo-mail-password".into(),
-            url: "https://mail.example.com".into(),
-            notes: String::new(),
-            tags: vec!["Personal".into()],
-        });
+struct KeePassZRoot {
+    config: AppConfig,
+    last_vault_path: Option<PathBuf>,
+    screen: Screen,
+    _screen_sub: Subscription,
+}
 
-        let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search items..."));
-        let sub = cx.subscribe_in(&search_input, window, |this, state, event, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.query = state.read(cx).value().to_string();
-                let items = this.vault.search_entries(&this.query);
-                if !items.iter().any(|e| Some(e.id) == this.selected_id) {
-                    this.selected_id = items.first().map(|e| e.id);
-                    this.reveal_password = false;
-                }
-                cx.notify();
-            }
-        });
-
+impl KeePassZRoot {
+    fn new(
+        initial_path: Option<PathBuf>,
+        config: AppConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let last_vault_path = initial_path
+            .clone()
+            .or_else(|| config.recent_vaults.first().cloned());
+        let (screen, sub) = Self::build_unlock_screen(
+            initial_path,
+            config.recent_vaults.clone(),
+            window,
+            cx,
+        );
         Self {
-            vault,
-            search_input,
-            query: String::new(),
-            selected_id: Some(first_id),
-            reveal_password: false,
-            _subscriptions: vec![sub],
+            config,
+            last_vault_path,
+            screen,
+            _screen_sub: sub,
         }
     }
 
-    fn render_sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .flex()
-            .flex_col()
-            .w(px(220.0))
-            .h_full()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
-            .p_3()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .text_base()
-                    .font_semibold()
-                    .child(Icon::new(IconName::Folder).size_4())
-                    .child(SharedString::from(self.vault.name().to_string())),
-            )
-            .child(
-                div()
-                    .mt_2()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(sidebar_item("All Items", self.vault.len(), true, cx))
-                    .child(sidebar_item("Favorites", 0, false, cx))
-                    .child(sidebar_item("Trash", 0, false, cx)),
-            )
+    fn build_unlock_screen(
+        initial_path: Option<PathBuf>,
+        recent_vaults: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Screen, Subscription) {
+        let view = cx.new(|cx| UnlockView::new(initial_path, recent_vaults, window, cx));
+        let sub = cx.subscribe_in(&view, window, |this, view, ev, window, cx| match ev {
+            UnlockEvent::Unlocked => {
+                let unlocked = view.update(cx, |v, _| v.take_unlocked());
+                if let Some(unlocked) = unlocked {
+                    this.enter_workspace(unlocked, window, cx);
+                }
+            }
+            UnlockEvent::ToggleTheme => {
+                this.toggle_theme(window, cx);
+            }
+        });
+        (Screen::Locked(view), sub)
     }
 
-    fn render_item_list(&self, items: &[EntrySummary], cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let selected_id = self.selected_id;
-
-        div()
-            .flex()
-            .flex_col()
-            .w(px(300.0))
-            .h_full()
-            .border_r_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .child(
-                div()
-                    .p_3()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(Input::new(&self.search_input)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .p_2()
-                    .gap_1()
-                    .children(items.iter().map(|item| {
-                        let is_selected = Some(item.id) == selected_id;
-                        let id = item.id;
-                        div()
-                            .id(SharedString::from(id.to_string()))
-                            .flex()
-                            .flex_col()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .when(is_selected, |el| el.bg(theme.list_active))
-                            .when(!is_selected, |el| el.hover(|s| s.bg(theme.list_hover)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.selected_id = Some(id);
-                                this.reveal_password = false;
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_medium()
-                                    .text_color(theme.foreground)
-                                    .child(SharedString::from(item.title.clone())),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(SharedString::from(item.username.clone())),
-                            )
-                    })),
-            )
-    }
-
-    fn render_detail(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let detail = self
-            .selected_id
-            .and_then(|id| self.vault.get_entry(id).ok());
-
-        let container = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .h_full()
-            .bg(theme.background)
-            .p_6()
-            .gap_4();
-
-        let Some(entry) = detail else {
-            return container
-                .items_center()
-                .justify_center()
-                .text_color(theme.muted_foreground)
-                .child("Select an item to view details");
-        };
-
-        let password_display = if self.reveal_password {
-            use secrecy::ExposeSecret as _;
-            entry.password.expose_secret().to_string()
+    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.dark_mode = !self.config.dark_mode;
+        let mode = if self.config.dark_mode {
+            ThemeMode::Dark
         } else {
-            "••••••••••••".to_string()
+            ThemeMode::Light
         };
+        Theme::change(mode, Some(window), cx);
+        let _ = self.config.save();
+        cx.notify();
+    }
 
-        container
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pb_3()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_semibold()
-                            .text_color(theme.foreground)
-                            .child(SharedString::from(entry.title)),
-                    )
-                    .child(
-                        Button::new("toggle-reveal")
-                            .outline()
-                            .label(if self.reveal_password {
-                                "Hide Password"
-                            } else {
-                                "Reveal Password"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reveal_password = !this.reveal_password;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.secondary)
-                    .child(detail_row("Username", &entry.username, true, cx))
-                    .child(detail_row("Password", &password_display, !entry.url.is_empty(), cx))
-                    .when(!entry.url.is_empty(), |el| {
-                        el.child(detail_row("Website", &entry.url, false, cx))
-                    }),
-            )
-            .when(!entry.notes.is_empty(), |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .p_3()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("Notes"),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.foreground)
-                                .child(SharedString::from(entry.notes)),
-                        ),
-                )
-            })
+    fn enter_workspace(
+        &mut self,
+        unlocked: UnlockedVault,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_vault_path = Some(unlocked.path.clone());
+        self.config.remember_vault(unlocked.path.clone());
+        let _ = self.config.save();
+
+        let clear_secs = self.config.clipboard_clear_secs;
+        let ws = cx.new(|cx| VaultWorkspace::new(unlocked, clear_secs, window, cx));
+        let sub = cx.subscribe_in(&ws, window, |this, _, ev, window, cx| match ev {
+            WorkspaceEvent::Lock => {
+                this.lock_vault(window, cx);
+            }
+            WorkspaceEvent::ToggleTheme => {
+                this.toggle_theme(window, cx);
+            }
+        });
+        self.screen = Screen::Unlocked(ws);
+        self._screen_sub = sub;
+        cx.notify();
+    }
+
+    fn lock_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (screen, sub) = Self::build_unlock_screen(
+            self.last_vault_path.clone(),
+            self.config.recent_vaults.clone(),
+            window,
+            cx,
+        );
+        // Replacing `self.screen` drops the `VaultWorkspace` entity and releases the decrypted Vault.
+        self.screen = screen;
+        self._screen_sub = sub;
+        cx.notify();
     }
 }
 
-fn sidebar_item(label: &str, count: usize, active: bool, cx: &Context<KeePassZApp>) -> impl IntoElement {
-    let theme = cx.theme();
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .px_2()
-        .py_1p5()
-        .rounded_md()
-        .text_sm()
-        .when(active, |el| el.bg(theme.sidebar_accent).font_medium())
-        .child(SharedString::from(label.to_string()))
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(SharedString::from(count.to_string())),
-        )
-}
-
-fn detail_row(
-    label: &str,
-    value: &str,
-    bottom_border: bool,
-    cx: &Context<KeePassZApp>,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    div()
-        .flex()
-        .flex_col()
-        .gap_0p5()
-        .px_4()
-        .py_3()
-        .when(bottom_border, |el| el.border_b_1().border_color(theme.border))
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(SharedString::from(label.to_string())),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(theme.foreground)
-                .child(SharedString::from(value.to_string())),
-        )
-}
-
-impl Render for KeePassZApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let items = self.vault.search_entries(&self.query);
-        div()
-            .flex()
-            .flex_row()
-            .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(self.render_sidebar(cx))
-            .child(self.render_item_list(&items, cx))
-            .child(self.render_detail(cx))
+impl Render for KeePassZRoot {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(match &self.screen {
+            Screen::Locked(view) => view.clone().into_any_element(),
+            Screen::Unlocked(ws) => ws.clone().into_any_element(),
+        })
     }
 }
