@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use keepassz_core::{EntryDraft, PasswordOptions, Vault, generate_password};
+use keepassz_core::{CustomField, EntryDraft, PasswordOptions, Vault, generate_password};
 use secrecy::SecretString;
 
 fn main() {
@@ -28,6 +28,50 @@ fn main() {
     let mut vault = Vault::new("Benchmark Vault");
     let group_names = ["Login", "Finance", "Work", "Shopping", "Developer", "Travel"];
     let group_ids: Vec<_> = group_names.iter().map(|n| vault.add_group(*n)).collect();
+    let cards_gid = vault.add_group("クレジットカード");
+
+    // Realistic credit card items (empty username/password, rich custom fields)
+    for (name, holder, brand, number, exp, cvv) in [
+        ("JCB", "YAYUGU TARO", "JCB Gold", "3528-0000-1234-5678", "08/29", "412"),
+        ("三井住友カード (NL Gold)", "YAYUGU TARO", "Mastercard", "5123-4567-8901-2345", "11/28", "839"),
+        ("楽天カード VISA", "YAYUGU TARO", "VISA", "4532-1111-2222-3333", "04/30", "195"),
+    ] {
+        vault
+            .add_entry(EntryDraft {
+                title: name.into(),
+                custom_fields: vec![
+                    CustomField {
+                        name: "Cardholder".into(),
+                        value: holder.into(),
+                        protected: false,
+                    },
+                    CustomField {
+                        name: "Brand".into(),
+                        value: brand.into(),
+                        protected: false,
+                    },
+                    CustomField {
+                        name: "Card Number".into(),
+                        value: number.into(),
+                        protected: true,
+                    },
+                    CustomField {
+                        name: "Expiration".into(),
+                        value: exp.into(),
+                        protected: false,
+                    },
+                    CustomField {
+                        name: "CVV".into(),
+                        value: cvv.into(),
+                        protected: true,
+                    },
+                ],
+                favorite: name == "JCB",
+                group_id: Some(cards_gid),
+                ..Default::default()
+            })
+            .expect("add card fixture");
+    }
 
     let services = [
         ("GitHub", "github.com", "dev"),
@@ -100,6 +144,7 @@ fn main() {
                 url,
                 totp_uri,
                 notes,
+                custom_fields: Vec::new(),
                 tags,
                 favorite: i % 17 == 0,
                 group_id: Some(gid),

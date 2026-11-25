@@ -5,7 +5,7 @@ use std::path::Path;
 
 use chrono::{NaiveDateTime, Utc};
 use keepass::DatabaseKey;
-use keepass::db::{Database, GroupId, GroupRef, fields};
+use keepass::db::{Database, GroupId, GroupRef, Value, fields};
 use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
 
@@ -55,6 +55,14 @@ pub struct SidebarSnapshot {
     pub tags: Vec<TagSummary>,
 }
 
+/// User-defined custom KDBX string field (plain or memory-protected secret).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomField {
+    pub name: String,
+    pub value: String,
+    pub protected: bool,
+}
+
 /// Lightweight summary of a vault entry for list views and search results.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntrySummary {
@@ -62,6 +70,8 @@ pub struct EntrySummary {
     pub title: String,
     pub username: String,
     pub url: String,
+    /// Best secondary preview text for list rows (username -> url -> first plain custom field).
+    pub subtitle: String,
     pub group_id: Uuid,
     pub group_name: String,
     pub tags: Vec<String>,
@@ -80,6 +90,7 @@ pub struct EntryDraft {
     pub url: String,
     pub totp_uri: String,
     pub notes: String,
+    pub custom_fields: Vec<CustomField>,
     pub tags: Vec<String>,
     pub favorite: bool,
     pub group_id: Option<Uuid>,
@@ -105,6 +116,7 @@ pub struct EntryDetail {
     pub totp_uri: String,
     pub totp: Option<TotpSnapshot>,
     pub notes: String,
+    pub custom_fields: Vec<CustomField>,
     pub tags: Vec<String>,
     pub favorite: bool,
     pub in_trash: bool,
@@ -573,6 +585,25 @@ impl Vault {
             .cloned()
             .collect();
 
+        let mut custom_fields: Vec<CustomField> = entry
+            .fields
+            .iter()
+            .filter(|(k, _)| !is_standard_field(k))
+            .map(|(k, v)| match v {
+                Value::Unprotected(s) => CustomField {
+                    name: k.clone(),
+                    value: s.clone(),
+                    protected: false,
+                },
+                Value::Protected(sec) => CustomField {
+                    name: k.clone(),
+                    value: sec.expose_secret().clone(),
+                    protected: true,
+                },
+            })
+            .collect();
+        custom_fields.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+
         Ok(EntryDetail {
             id: entry.id().uuid(),
             title: entry.get(fields::TITLE).unwrap_or_default().to_string(),
@@ -584,6 +615,7 @@ impl Vault {
             totp_uri,
             totp,
             notes: entry.get(fields::NOTES).unwrap_or_default().to_string(),
+            custom_fields,
             tags,
             favorite: has_favorite_tag(&entry.tags),
             in_trash: self.is_entry_in_trash(id),
@@ -663,10 +695,30 @@ fn has_favorite_tag(tags: &[String]) -> bool {
     tags.iter().any(|t| t.eq_ignore_ascii_case(FAVORITE_TAG))
 }
 
+fn is_standard_field(key: &str) -> bool {
+    matches!(
+        key,
+        fields::TITLE
+            | fields::USERNAME
+            | fields::PASSWORD
+            | fields::URL
+            | fields::NOTES
+            | fields::OTP
+    )
+}
+
 fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft) {
     entry.set_unprotected(fields::TITLE, draft.title.trim());
-    entry.set_unprotected(fields::USERNAME, draft.username.trim());
-    entry.set_protected(fields::PASSWORD, draft.password.clone());
+    if draft.username.trim().is_empty() {
+        entry.fields.remove(fields::USERNAME);
+    } else {
+        entry.set_unprotected(fields::USERNAME, draft.username.trim());
+    }
+    if draft.password.is_empty() {
+        entry.fields.remove(fields::PASSWORD);
+    } else {
+        entry.set_protected(fields::PASSWORD, draft.password.clone());
+    }
 
     if draft.url.trim().is_empty() {
         entry.fields.remove(fields::URL);
@@ -685,6 +737,20 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft) {
         entry.fields.remove(fields::OTP);
     } else {
         entry.set_protected(fields::OTP, otp_uri);
+    }
+
+    // Replace all non-standard custom fields cleanly (keeping KDBX history via track_changes).
+    entry.fields.retain(|k, _| is_standard_field(k));
+    for cf in &draft.custom_fields {
+        let name = cf.name.trim();
+        if name.is_empty() || is_standard_field(name) {
+            continue;
+        }
+        if cf.protected {
+            entry.set_protected(name, cf.value.clone());
+        } else {
+            entry.set_unprotected(name, cf.value.clone());
+        }
     }
 
     let mut clean_tags: Vec<String> = draft
@@ -755,18 +821,58 @@ fn collect_entries(
             .cloned()
             .collect();
 
+        let matches_custom = !query_lower.is_empty()
+            && entry.fields.iter().any(|(k, v)| {
+                if is_standard_field(k) {
+                    return false;
+                }
+                if k.to_lowercase().contains(query_lower) {
+                    return true;
+                }
+                match v {
+                    Value::Unprotected(s) => s.to_lowercase().contains(query_lower),
+                    Value::Protected(_) => false,
+                }
+            });
+
         let matches = query_lower.is_empty()
             || title.to_lowercase().contains(query_lower)
             || username.to_lowercase().contains(query_lower)
             || url.to_lowercase().contains(query_lower)
-            || tags.iter().any(|t| t.to_lowercase().contains(query_lower));
+            || tags.iter().any(|t| t.to_lowercase().contains(query_lower))
+            || matches_custom;
 
         if matches {
+            let subtitle = if !username.is_empty() {
+                username.clone()
+            } else if !url.is_empty() {
+                url.clone()
+            } else {
+                // Show first non-empty unprotected custom field (e.g., Cardholder / Brand / Bank)
+                let mut plain_customs: Vec<(&str, &str)> = entry
+                    .fields
+                    .iter()
+                    .filter(|(k, _)| !is_standard_field(k))
+                    .filter_map(|(k, v)| match v {
+                        Value::Unprotected(s) if !s.trim().is_empty() => {
+                            Some((k.as_str(), s.trim()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                plain_customs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+                plain_customs
+                    .first()
+                    .map(|(_, v)| v.lines().next().unwrap_or_default().to_string())
+                    .unwrap_or_default()
+            };
+
             out.push(EntrySummary {
                 id: entry.id().uuid(),
                 title,
                 username,
                 url,
+                subtitle,
                 group_id,
                 group_name: group_name.clone(),
                 tags,
@@ -799,12 +905,24 @@ mod tests {
 
         let id = vault
             .add_entry(EntryDraft {
-                title: "GitHub".into(),
+                title: "GitHub #1".into(),
                 username: "yayugu".into(),
                 password: "S3cur3!Password".into(),
                 url: "https://github.com".into(),
                 totp_uri: "JBSWY3DPEHPK3PXP".into(),
                 notes: "OSS account".into(),
+                custom_fields: vec![
+                    CustomField {
+                        name: "Recovery Email".into(),
+                        value: "backup@example.com".into(),
+                        protected: false,
+                    },
+                    CustomField {
+                        name: "PIN".into(),
+                        value: "9482".into(),
+                        protected: true,
+                    },
+                ],
                 tags: vec!["dev".into()],
                 favorite: true,
                 group_id: Some(work_gid),
@@ -815,8 +933,10 @@ mod tests {
         assert_eq!(vault.favorites_count(), 1);
         assert_eq!(vault.groups().len(), 1);
         assert_eq!(vault.groups()[0].count, 1);
+        assert_eq!(vault.search_entries("backup@example.com").len(), 1);
+        assert!(vault.get_entry(id).unwrap().totp.is_some());
 
-        // Update entry & verify TOTP generation
+        // Update entry & verify TOTP + custom field persistence
         vault
             .update_entry(
                 id,
@@ -827,6 +947,18 @@ mod tests {
                     url: "https://github.com".into(),
                     totp_uri: "JBSWY3DPEHPK3PXP".into(),
                     notes: "Updated".into(),
+                    custom_fields: vec![
+                        CustomField {
+                            name: "Cardholder".into(),
+                            value: "TARO YAMADA".into(),
+                            protected: false,
+                        },
+                        CustomField {
+                            name: "Security Code".into(),
+                            value: "742".into(),
+                            protected: true,
+                        },
+                    ],
                     tags: vec!["dev".into(), "oss".into()],
                     favorite: true,
                     group_id: Some(work_gid),
@@ -837,6 +969,11 @@ mod tests {
         let detail = vault.get_entry(id).unwrap();
         assert_eq!(detail.title, "GitHub Main");
         assert_eq!(detail.password.expose_secret(), "New!Stronger!Password2026");
+        assert_eq!(detail.custom_fields.len(), 2);
+        assert_eq!(detail.custom_fields[0].name, "Cardholder");
+        assert!(!detail.custom_fields[0].protected);
+        assert_eq!(detail.custom_fields[1].name, "Security Code");
+        assert!(detail.custom_fields[1].protected);
         let totp = detail.totp.expect("TOTP should compute from base32 secret");
         assert_eq!(totp.code.len(), 6);
         assert_eq!(totp.formatted.len(), 7); // "123 456"
@@ -847,6 +984,10 @@ mod tests {
         assert_eq!(reopened.name(), "Personal");
         assert_eq!(reopened.active_count(), 1);
         assert_eq!(reopened.tags().len(), 2);
+        let reopened_detail = reopened.get_entry(id).unwrap();
+        assert_eq!(reopened_detail.custom_fields.len(), 2);
+        assert_eq!(reopened_detail.custom_fields[1].value, "742");
+        assert!(reopened_detail.custom_fields[1].protected);
 
         // Move to Trash & Restore
         reopened.move_to_trash(id).unwrap();

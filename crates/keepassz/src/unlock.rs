@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use chrono::Utc;
 use gpui_kit::assets::IconName;
@@ -10,9 +11,10 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, hsla, prelude::FluentBuilder as _, px,
+    Animation, AnimationExt as _, AppContext as _, Context, Entity, EventEmitter,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, hsla,
+    prelude::FluentBuilder as _, px, relative,
 };
 use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, RemoteVaultFile,
@@ -24,11 +26,21 @@ use secrecy::SecretString;
 
 use crate::ui_helpers::strength_badge;
 
+fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UnlockMode {
+enum SetupTab {
     Open,
     Create,
     Cloud,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnlockScreen {
+    QuickUnlock,
+    Setup(SetupTab),
 }
 
 pub struct UnlockedVault {
@@ -51,8 +63,11 @@ pub enum UnlockEvent {
 }
 
 pub struct UnlockView {
-    mode: UnlockMode,
+    screen: UnlockScreen,
     recent_vaults: Vec<PathBuf>,
+    sync_label_hint: Option<String>,
+    show_quick_keyfile: bool,
+
     open_path_input: Entity<InputState>,
     open_password_input: Entity<InputState>,
     open_keyfile_input: Entity<InputState>,
@@ -64,6 +79,7 @@ pub struct UnlockView {
     // Background unlock / create state (prevents Argon2 from freezing the UI thread)
     unlocking: bool,
     unlock_status: String,
+    error_shake_gen: u64,
 
     // Open from Cloud state
     cloud_kind: SyncBackendKind,
@@ -98,18 +114,24 @@ impl UnlockView {
         cx: &mut Context<Self>,
     ) -> Self {
         let recent_vaults = app_config.recent_vaults.clone();
-        let default_open = initial_path
-            .or_else(|| recent_vaults.first().cloned())
+        let active_path = initial_path.or_else(|| recent_vaults.first().cloned());
+        let sync_label_hint = active_path
+            .as_deref()
+            .and_then(|p| app_config.get_sync_profile(p))
+            .map(|prof| prof.backend.kind().label().to_string());
+        let default_open = active_path
+            .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         let default_new_path = default_vault_save_path("Personal.kdbx")
             .display()
             .to_string();
 
-        let mode = if default_open.is_empty() {
-            UnlockMode::Create
+        // Once a vault is configured, launch directly into focused password-only QuickUnlock.
+        let screen = if default_open.is_empty() {
+            UnlockScreen::Setup(SetupTab::Create)
         } else {
-            UnlockMode::Open
+            UnlockScreen::QuickUnlock
         };
 
         let dbx_app_key = if !app_config.oauth_dropbox_app_key.is_empty() {
@@ -131,7 +153,7 @@ impl UnlockView {
         let open_password_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Master password")
+                .placeholder("Enter your master password")
         });
         let open_keyfile_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Optional keyfile path")
@@ -222,13 +244,15 @@ impl UnlockView {
             }
         });
 
-        if mode == UnlockMode::Open {
+        if matches!(screen, UnlockScreen::QuickUnlock) {
             open_password_input.update(cx, |state, cx| state.focus(window, cx));
         }
 
         Self {
-            mode,
+            screen,
             recent_vaults,
+            sync_label_hint,
+            show_quick_keyfile: false,
             open_path_input,
             open_password_input,
             open_keyfile_input,
@@ -238,6 +262,7 @@ impl UnlockView {
             create_confirm_input,
             unlocking: false,
             unlock_status: String::new(),
+            error_shake_gen: 0,
             cloud_kind: SyncBackendKind::Dropbox,
             cloud_busy: false,
             show_cloud_advanced: false,
@@ -262,6 +287,20 @@ impl UnlockView {
 
     pub fn take_unlocked(&mut self) -> Option<UnlockedVault> {
         self.pending_unlocked.take()
+    }
+
+    fn select_recent_vault(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let full = path.display().to_string();
+        let cfg = AppConfig::load();
+        self.sync_label_hint = cfg
+            .get_sync_profile(path)
+            .map(|prof| prof.backend.kind().label().to_string());
+        self.open_path_input
+            .update(cx, |s, cx| s.set_value(full, window, cx));
+        self.open_password_input
+            .update(cx, |s, cx| s.focus(window, cx));
+        self.error_message = None;
+        cx.notify();
     }
 
     fn switch_cloud_provider(
@@ -655,24 +694,32 @@ impl UnlockView {
         let path_str = self.open_path_input.read(cx).value().trim().to_string();
         if path_str.is_empty() {
             self.error_message = Some("Please select or enter a .kdbx vault path.".into());
+            self.error_shake_gen += 1;
             cx.notify();
             return;
         }
         let path = PathBuf::from(&path_str);
-        let password = SecretString::from(self.open_password_input.read(cx).value().to_string());
+        let pw_raw = self.open_password_input.read(cx).value().to_string();
         let keyfile_str = self.open_keyfile_input.read(cx).value().trim().to_string();
         let keyfile = if keyfile_str.is_empty() {
             None
         } else {
             Some(PathBuf::from(keyfile_str))
         };
+        if pw_raw.is_empty() && keyfile.is_none() {
+            self.error_message = Some("Enter your master password.".into());
+            self.error_shake_gen += 1;
+            cx.notify();
+            return;
+        }
+        let password = SecretString::from(pw_raw);
 
         self.unlocking = true;
         self.unlock_status = "Unlocking vault...".into();
         self.error_message = None;
         cx.notify();
 
-        // Run Argon2 KDF + XML decryption off the main UI thread so the window never freezes.
+        // Run Argon2 KDF + XML decryption off the main UI thread so animations stay smooth.
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -688,7 +735,7 @@ impl UnlockView {
                 })
                 .await;
 
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.unlocking = false;
                 this.unlock_status.clear();
                 match res {
@@ -698,7 +745,20 @@ impl UnlockView {
                         cx.emit(UnlockEvent::Unlocked);
                     }
                     Err(err) => {
-                        this.error_message = Some(format!("Unable to unlock vault: {err}"));
+                        this.error_shake_gen += 1;
+                        let msg = err.to_string();
+                        if msg.to_lowercase().contains("invalid")
+                            || msg.to_lowercase().contains("hmac")
+                            || msg.to_lowercase().contains("incorrect")
+                        {
+                            this.error_message = Some("Incorrect master password.".into());
+                        } else {
+                            this.error_message = Some(format!("Unable to unlock vault: {err}"));
+                        }
+                        this.open_password_input.update(cx, |s, cx| {
+                            s.set_value("", window, cx);
+                            s.focus(window, cx);
+                        });
                         cx.notify();
                     }
                 }
@@ -792,18 +852,483 @@ impl UnlockView {
         })
         .detach();
     }
-}
 
-fn default_vault_save_path(filename: &str) -> PathBuf {
-    std::env::var("HOME")
-        .ok()
-        .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join("Documents").join(filename))
-        .unwrap_or_else(|| PathBuf::from(filename))
-}
+    /// Dimensional animated lock emblem (inspired by 1Password's iconic circular lock badge).
+    fn render_lock_emblem(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bg = cx.theme().background;
+        let border = cx.theme().border;
+        let primary = cx.theme().primary;
+        let primary_fg = cx.theme().primary_foreground;
+        let unlocking = self.unlocking;
 
-impl Render for UnlockView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(120.0))
+            .h(px(120.0))
+            .flex_shrink_0()
+            // Soft ambient halo
+            .child(
+                div()
+                    .absolute()
+                    .w(px(120.0))
+                    .h(px(120.0))
+                    .rounded_full()
+                    .bg(hsla(0.60, 0.85, 0.56, if unlocking { 0.16 } else { 0.08 })),
+            )
+            // Expanding concentric pulse ring 1 while decrypting
+            .when(unlocking, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .w(px(88.0))
+                        .h(px(88.0))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(hsla(0.60, 0.88, 0.62, 0.75))
+                        .with_animation(
+                            "unlock-pulse-ring-1",
+                            Animation::new(Duration::from_millis(1400))
+                                .repeat()
+                                .with_easing(ease_out_cubic),
+                            |ring, delta| {
+                                let sz = 84.0 + 48.0 * delta;
+                                ring.w(px(sz)).h(px(sz)).opacity((1.0 - delta).max(0.0))
+                            },
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .w(px(88.0))
+                        .h(px(88.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(hsla(0.60, 0.85, 0.60, 0.55))
+                        .with_animation(
+                            "unlock-pulse-ring-2",
+                            Animation::new(Duration::from_millis(1400))
+                                .repeat()
+                                .with_easing(|t| ease_out_cubic((t + 0.5) % 1.0)),
+                            |ring, delta| {
+                                let sz = 84.0 + 48.0 * delta;
+                                ring.w(px(sz)).h(px(sz)).opacity((1.0 - delta).max(0.0))
+                            },
+                        ),
+                )
+            })
+            // Outer architectural bezel
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(88.0))
+                    .h(px(88.0))
+                    .rounded_full()
+                    .bg(bg)
+                    .border_2()
+                    .border_color(border)
+                    .shadow_lg()
+                    // Middle luminous blue ring
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(72.0))
+                            .h(px(72.0))
+                            .rounded_full()
+                            .bg(hsla(0.60, 0.84, 0.55, 0.18))
+                            // Core blue badge
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(54.0))
+                                    .h(px(54.0))
+                                    .rounded_full()
+                                    .bg(primary)
+                                    .text_color(primary_fg)
+                                    .shadow_md()
+                                    .child(
+                                        Icon::new(if unlocking {
+                                            IconName::KeyRound
+                                        } else {
+                                            IconName::Shield
+                                        })
+                                        .size_6(),
+                                    ),
+                            ),
+                    ),
+            )
+    }
+
+    /// Focused, serene password-first Lock / Unlock screen (1Password-inspired).
+    fn render_quick_unlock(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let sidebar_bg = cx.theme().sidebar;
+        let bg = cx.theme().background;
+        let border = cx.theme().border;
+        let fg = cx.theme().foreground;
+        let muted_fg = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
+        let is_dark = cx.theme().is_dark();
+        let narrow = window.viewport_size().width < px(700.0);
+
+        let current_path_str = self.open_path_input.read(cx).value().trim().to_string();
+        let current_path = PathBuf::from(&current_path_str);
+        let vault_title = current_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("KeePassZ Vault")
+            .to_string();
+        let file_name = current_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let subtitle = match (&self.sync_label_hint, file_name.is_empty()) {
+            (Some(sync), false) => format!("{sync} • {file_name}"),
+            (Some(sync), true) => sync.clone(),
+            (None, false) => file_name,
+            (None, true) => String::new(),
+        };
+
+        let other_recents: Vec<PathBuf> = self
+            .recent_vaults
+            .iter()
+            .filter(|p| p.display().to_string() != current_path_str)
+            .cloned()
+            .collect();
+
+        let shake_gen = self.error_shake_gen;
+
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(bg)
+            .text_color(fg)
+            // Subtle architectural left backdrop panel (1Password lock-screen aesthetic)
+            .when(!narrow, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(relative(0.28))
+                        .bg(sidebar_bg)
+                        .border_r_1()
+                        .border_color(border),
+                )
+            })
+            // Top bar: discreet Switch Vault + Theme toggle
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(52.0))
+                    .px_4()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(muted_fg)
+                            .child("KeePassZ"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new("quick-switch-vault")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::FolderOpen)
+                                    .label("Other Vault...")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.unlocking {
+                                            return;
+                                        }
+                                        this.screen = UnlockScreen::Setup(SetupTab::Open);
+                                        this.error_message = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("unlock-theme-toggle")
+                                    .ghost()
+                                    .small()
+                                    .icon(if is_dark { IconName::Sun } else { IconName::Moon })
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(UnlockEvent::ToggleTheme);
+                                    })),
+                            ),
+                    ),
+            )
+            // Main centered hero composition
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .p_6()
+                    .child(
+                        div()
+                            .flex()
+                            .when(narrow, |el| el.flex_col().items_center().gap_6())
+                            .when(!narrow, |el| el.flex_row().items_center().gap_8())
+                            .w_full()
+                            .max_w(px(560.0))
+                            // Left: Dimensional Animated Emblem
+                            .child(self.render_lock_emblem(cx))
+                            // Right: Focused Vault Identity + Password Input
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap_3p5()
+                                    // Vault name & location
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .when(narrow, |el| el.items_center())
+                                            .child(
+                                                div()
+                                                    .text_2xl()
+                                                    .font_semibold()
+                                                    .text_color(fg)
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .child(SharedString::from(vault_title)),
+                                            )
+                                            .when(!subtitle.is_empty(), |el| {
+                                                el.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(muted_fg)
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .text_ellipsis()
+                                                        .child(SharedString::from(subtitle)),
+                                                )
+                                            }),
+                                    )
+                                    // Focused Password Input + Unlock Arrow Button (with shake on error)
+                                    .child({
+                                        let row = div()
+                                            .relative()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div().flex_1().min_w_0().child(
+                                                    Input::new(&self.open_password_input)
+                                                        .large()
+                                                        .mask_toggle(),
+                                                ),
+                                            )
+                                            .child(
+                                                Button::new("unlock-submit")
+                                                    .primary()
+                                                    .large()
+                                                    .icon(if self.unlocking {
+                                                        IconName::LoaderCircle
+                                                    } else {
+                                                        IconName::ArrowRight
+                                                    })
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.submit_open(window, cx);
+                                                    })),
+                                            );
+                                        if shake_gen > 0 {
+                                            row.with_animation(
+                                                SharedString::from(format!(
+                                                    "pw-shake-{shake_gen}"
+                                                )),
+                                                Animation::new(Duration::from_millis(320)),
+                                                |row, delta| {
+                                                    let decay = 1.0 - delta;
+                                                    let offset =
+                                                        (delta * std::f32::consts::TAU * 3.0).sin()
+                                                            * 8.0
+                                                            * decay;
+                                                    row.left(px(offset))
+                                                },
+                                            )
+                                            .into_any_element()
+                                        } else {
+                                            row.into_any_element()
+                                        }
+                                    })
+                                    // Animated progress bar & status while decrypting
+                                    .when(self.unlocking, |el| {
+                                        el.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1p5()
+                                                .child(
+                                                    div()
+                                                        .relative()
+                                                        .w_full()
+                                                        .h(px(3.0))
+                                                        .rounded_full()
+                                                        .bg(border)
+                                                        .overflow_hidden()
+                                                        .child(
+                                                            div()
+                                                                .absolute()
+                                                                .top_0()
+                                                                .bottom_0()
+                                                                .w(relative(0.38))
+                                                                .rounded_full()
+                                                                .bg(primary)
+                                                                .with_animation(
+                                                                    "unlock-shimmer-bar",
+                                                                    Animation::new(
+                                                                        Duration::from_millis(1050),
+                                                                    )
+                                                                    .repeat(),
+                                                                    |bar, delta| {
+                                                                        bar.left(relative(
+                                                                            -0.38 + 1.38 * delta,
+                                                                        ))
+                                                                    },
+                                                                ),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(muted_fg)
+                                                        .child(SharedString::from(
+                                                            self.unlock_status.clone(),
+                                                        )),
+                                                ),
+                                        )
+                                    })
+                                    // Inline error message
+                                    .when_some(self.error_message.clone(), |el, err| {
+                                        el.child(
+                                            div()
+                                                .text_xs()
+                                                .font_medium()
+                                                .text_color(hsla(0.0, 0.80, 0.56, 1.0))
+                                                .child(SharedString::from(err)),
+                                        )
+                                    })
+                                    // Optional keyfile disclosure
+                                    .when(self.show_quick_keyfile, |el| {
+                                        el.child(
+                                            div()
+                                                .flex()
+                                                .gap_2()
+                                                .child(
+                                                    div().flex_1().min_w_0().child(
+                                                        Input::new(&self.open_keyfile_input)
+                                                            .small(),
+                                                    ),
+                                                )
+                                                .child(
+                                                    Button::new("quick-browse-kf")
+                                                        .outline()
+                                                        .small()
+                                                        .label("Browse")
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.browse_keyfile(window, cx);
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                    })
+                                    // Discreet bottom utility row (keyfile toggle + quick recent switcher)
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                Button::new("quick-toggle-kf")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .icon(IconName::KeyRound)
+                                                    .label(if self.show_quick_keyfile {
+                                                        "Hide keyfile"
+                                                    } else {
+                                                        "Use keyfile"
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.show_quick_keyfile =
+                                                            !this.show_quick_keyfile;
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .children(other_recents.into_iter().enumerate().map(
+                                                |(idx, path)| {
+                                                    let label = path
+                                                        .file_stem()
+                                                        .and_then(|n| n.to_str())
+                                                        .unwrap_or("Vault")
+                                                        .to_string();
+                                                    Button::new(SharedString::from(format!(
+                                                        "quick-recent-{idx}"
+                                                    )))
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .icon(IconName::FolderOpen)
+                                                    .label(label)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.select_recent_vault(
+                                                                &path, window, cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                },
+                                            )),
+                                    ),
+                            )
+                            .with_animation(
+                                "quick-unlock-enter",
+                                Animation::new(Duration::from_millis(220))
+                                    .with_easing(ease_out_cubic),
+                                |el, delta| el.opacity(delta).top(px(10.0 * (1.0 - delta))),
+                            ),
+                    ),
+            )
+    }
+
+    /// Setup / Vault Switcher screen (Open Local / Create New / From Cloud).
+    fn render_setup(
+        &self,
+        tab: SetupTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let sidebar_bg = cx.theme().sidebar;
         let bg = cx.theme().background;
         let border = cx.theme().border;
@@ -814,7 +1339,7 @@ impl Render for UnlockView {
         let is_dark = cx.theme().is_dark();
         let compact = window.viewport_size().width < px(600.0);
 
-        let mode = self.mode;
+        let has_existing_path = !self.open_path_input.read(cx).value().trim().is_empty();
         let create_pw_strength =
             estimate_strength(self.create_password_input.read(cx).value().as_ref());
         let cloud_kind = self.cloud_kind;
@@ -881,7 +1406,7 @@ impl Render for UnlockView {
             .collect();
 
         div()
-            .id("unlock-root-scroll")
+            .id("unlock-setup-scroll")
             .flex()
             .flex_col()
             .size_full()
@@ -891,8 +1416,26 @@ impl Render for UnlockView {
             .child(
                 div()
                     .flex()
-                    .justify_end()
-                    .p_3()
+                    .items_center()
+                    .justify_between()
+                    .h(px(52.0))
+                    .px_4()
+                    .child(div().when(has_existing_path, |el| {
+                        el.child(
+                            Button::new("setup-back-quick")
+                                .ghost()
+                                .small()
+                                .icon(IconName::ArrowLeft)
+                                .label("Back to Unlock")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.screen = UnlockScreen::QuickUnlock;
+                                    this.error_message = None;
+                                    this.open_password_input
+                                        .update(cx, |s, cx| s.focus(window, cx));
+                                    cx.notify();
+                                })),
+                        )
+                    }))
                     .child(
                         Button::new("unlock-theme-toggle")
                             .ghost()
@@ -959,14 +1502,15 @@ impl Render for UnlockView {
                                             Button::new("mode-open")
                                                 .w_full()
                                                 .small()
-                                                .when(mode == UnlockMode::Open, |b| b.primary())
-                                                .when(mode != UnlockMode::Open, |b| b.ghost())
+                                                .when(tab == SetupTab::Open, |b| b.primary())
+                                                .when(tab != SetupTab::Open, |b| b.ghost())
                                                 .label("Open Local")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     if this.unlocking {
                                                         return;
                                                     }
-                                                    this.mode = UnlockMode::Open;
+                                                    this.screen =
+                                                        UnlockScreen::Setup(SetupTab::Open);
                                                     this.error_message = None;
                                                     this.open_password_input.update(cx, |s, cx| {
                                                         s.focus(window, cx);
@@ -980,14 +1524,15 @@ impl Render for UnlockView {
                                             Button::new("mode-create")
                                                 .w_full()
                                                 .small()
-                                                .when(mode == UnlockMode::Create, |b| b.primary())
-                                                .when(mode != UnlockMode::Create, |b| b.ghost())
+                                                .when(tab == SetupTab::Create, |b| b.primary())
+                                                .when(tab != SetupTab::Create, |b| b.ghost())
                                                 .label("Create New")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     if this.unlocking {
                                                         return;
                                                     }
-                                                    this.mode = UnlockMode::Create;
+                                                    this.screen =
+                                                        UnlockScreen::Setup(SetupTab::Create);
                                                     this.error_message = None;
                                                     cx.notify();
                                                 })),
@@ -999,14 +1544,15 @@ impl Render for UnlockView {
                                                 .w_full()
                                                 .small()
                                                 .icon(IconName::Cloud)
-                                                .when(mode == UnlockMode::Cloud, |b| b.primary())
-                                                .when(mode != UnlockMode::Cloud, |b| b.ghost())
+                                                .when(tab == SetupTab::Cloud, |b| b.primary())
+                                                .when(tab != SetupTab::Cloud, |b| b.ghost())
                                                 .label("From Cloud")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     if this.unlocking {
                                                         return;
                                                     }
-                                                    this.mode = UnlockMode::Cloud;
+                                                    this.screen =
+                                                        UnlockScreen::Setup(SetupTab::Cloud);
                                                     this.error_message = None;
                                                     cx.notify();
                                                 })),
@@ -1014,7 +1560,7 @@ impl Render for UnlockView {
                                     ),
                             )
                             // Open Local Vault form
-                            .when(mode == UnlockMode::Open, |el| {
+                            .when(tab == SetupTab::Open, |el| {
                                 el.child(
                                     div()
                                         .flex()
@@ -1069,7 +1615,6 @@ impl Render for UnlockView {
                                                                 .and_then(|n| n.to_str())
                                                                 .unwrap_or("vault.kdbx")
                                                                 .to_string();
-                                                            let full = path.display().to_string();
                                                             Button::new(SharedString::from(format!(
                                                                 "recent-{idx}"
                                                             )))
@@ -1079,20 +1624,9 @@ impl Render for UnlockView {
                                                             .label(label)
                                                             .on_click(cx.listener(
                                                                 move |this, _, window, cx| {
-                                                                    this.open_path_input.update(
-                                                                        cx,
-                                                                        |s, cx| {
-                                                                            s.set_value(
-                                                                                full.clone(),
-                                                                                window,
-                                                                                cx,
-                                                                            );
-                                                                        },
+                                                                    this.select_recent_vault(
+                                                                        &path, window, cx,
                                                                     );
-                                                                    this.open_password_input
-                                                                        .update(cx, |s, cx| {
-                                                                            s.focus(window, cx);
-                                                                        });
                                                                 },
                                                             ))
                                                         },
@@ -1174,7 +1708,7 @@ impl Render for UnlockView {
                                 )
                             })
                             // Create New Vault form
-                            .when(mode == UnlockMode::Create, |el| {
+                            .when(tab == SetupTab::Create, |el| {
                                 el.child(
                                     div()
                                         .flex()
@@ -1291,7 +1825,7 @@ impl Render for UnlockView {
                                 )
                             })
                             // Open from Cloud form (Dropbox / Google Drive / WebDAV)
-                            .when(mode == UnlockMode::Cloud, |el| {
+                            .when(tab == SetupTab::Cloud, |el| {
                                 el.child(
                                     div()
                                         .flex()
@@ -1371,7 +1905,6 @@ impl Render for UnlockView {
                                                         )),
                                                 ),
                                         )
-                                        // Dropbox / Google OAuth sign-in
                                         .when(
                                             cloud_kind == SyncBackendKind::Dropbox
                                                 || cloud_kind == SyncBackendKind::GoogleDrive,
@@ -1522,7 +2055,6 @@ impl Render for UnlockView {
                                                 .child(Input::new(&self.cloud_remote_path))
                                             },
                                         )
-                                        // WebDAV fields
                                         .when(cloud_kind == SyncBackendKind::WebDav, |col| {
                                             col.child(Input::new(&self.cloud_webdav_url))
                                                 .child(Input::new(&self.cloud_webdav_user))
@@ -1531,7 +2063,6 @@ impl Render for UnlockView {
                                                         .mask_toggle(),
                                                 )
                                         })
-                                        // Local cache & Master password
                                         .child(
                                             div()
                                                 .flex()
@@ -1596,8 +2127,31 @@ impl Render for UnlockView {
                                         .text_color(hsla(0.0, 0.80, 0.58, 1.0))
                                         .child(SharedString::from(err)),
                                 )
-                            }),
+                            })
+                            .with_animation(
+                                "setup-card-enter",
+                                Animation::new(Duration::from_millis(160))
+                                    .with_easing(ease_out_cubic),
+                                |el, delta| el.opacity(delta).top(px(8.0 * (1.0 - delta))),
+                            ),
                     ),
             )
+    }
+}
+
+fn default_vault_save_path(filename: &str) -> PathBuf {
+    std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join("Documents").join(filename))
+        .unwrap_or_else(|| PathBuf::from(filename))
+}
+
+impl Render for UnlockView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.screen {
+            UnlockScreen::QuickUnlock => self.render_quick_unlock(window, cx).into_any_element(),
+            UnlockScreen::Setup(tab) => self.render_setup(tab, window, cx).into_any_element(),
+        }
     }
 }

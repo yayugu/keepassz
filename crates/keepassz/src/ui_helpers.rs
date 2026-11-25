@@ -26,8 +26,21 @@ pub fn strength_badge(strength: PasswordStrength) -> impl IntoElement {
 
 /// Deterministic monogram avatar badge (similar to 1Password's clean entry icons).
 pub fn avatar_badge(title: &str, size_px: f32) -> impl IntoElement {
+    avatar_badge_styled(title, size_px, false)
+}
+
+/// High-contrast avatar badge variant for active/selected blue list rows.
+pub fn avatar_badge_selected(title: &str, size_px: f32) -> impl IntoElement {
+    avatar_badge_styled(title, size_px, true)
+}
+
+fn avatar_badge_styled(title: &str, size_px: f32, selected: bool) -> impl IntoElement {
     let initials = extract_initials(title);
-    let (bg, fg) = palette_for_title(title);
+    let (bg, fg) = if selected {
+        (hsla(0.0, 0.0, 1.0, 0.22), hsla(0.0, 0.0, 1.0, 1.0))
+    } else {
+        palette_for_title(title)
+    };
     let radius = (size_px * 0.24).clamp(6.0, 12.0);
     let font_px = (size_px * 0.40).clamp(11.0, 20.0);
 
