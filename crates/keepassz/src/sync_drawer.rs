@@ -13,12 +13,21 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, hsla, prelude::FluentBuilder as _, px,
 };
-use keepassz_core::{SyncBackendConfig, SyncBackendKind, SyncProfile, SyncState};
+use keepassz_core::{
+    AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, RemoteVaultFile,
+    SyncBackendConfig, SyncBackendKind, SyncProfile, SyncState, default_dropbox_app_key,
+    default_google_client_id, default_google_client_secret, run_dropbox_oauth, run_google_oauth,
+};
 
 pub enum SyncDrawerEvent {
     Close,
     Save { sync_now: bool },
     Disconnect,
+    OAuthAppUpdated {
+        dropbox_app_key: String,
+        google_client_id: String,
+        google_client_secret: String,
+    },
 }
 
 pub struct SyncDrawer {
@@ -26,9 +35,15 @@ pub struct SyncDrawer {
     auto_sync: bool,
     configured: bool,
     syncing: bool,
+    oauth_in_progress: bool,
+    listing_files: bool,
+    show_manual_tokens: bool,
     last_state: SyncState,
     last_error: Option<String>,
     pending_profile: Option<SyncProfile>,
+    dropbox_account: String,
+    google_account: String,
+    remote_files: Vec<RemoteVaultFile>,
 
     // Local Folder
     local_path: Entity<InputState>,
@@ -67,6 +82,7 @@ impl EventEmitter<SyncDrawerEvent> for SyncDrawer {}
 impl SyncDrawer {
     pub fn new(
         existing: Option<&SyncProfile>,
+        app_config: &AppConfig,
         default_filename: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -76,7 +92,7 @@ impl SyncDrawer {
         let last_state = existing.map(|p| p.state.clone()).unwrap_or_default();
         let kind = existing
             .map(|p| p.backend.kind())
-            .unwrap_or(SyncBackendKind::LocalFolder);
+            .unwrap_or(SyncBackendKind::Dropbox);
 
         let mut local_val = String::new();
         let mut wd_url = String::new();
@@ -92,13 +108,28 @@ impl SyncDrawer {
         let mut dbx_path = format!("/Apps/KeePassZ/{default_filename}");
         let mut dbx_tok = String::new();
         let mut dbx_ref = String::new();
-        let mut dbx_key = String::new();
+        let mut dbx_key = if !app_config.oauth_dropbox_app_key.is_empty() {
+            app_config.oauth_dropbox_app_key.clone()
+        } else {
+            default_dropbox_app_key()
+        };
+        let mut dbx_acc = String::new();
+
         let mut gd_name = default_filename.to_string();
         let mut gd_id = String::new();
         let mut gd_tok = String::new();
         let mut gd_ref = String::new();
-        let mut gd_cid = String::new();
-        let mut gd_csec = String::new();
+        let mut gd_cid = if !app_config.oauth_google_client_id.is_empty() {
+            app_config.oauth_google_client_id.clone()
+        } else {
+            default_google_client_id()
+        };
+        let mut gd_csec = if !app_config.oauth_google_client_secret.is_empty() {
+            app_config.oauth_google_client_secret.clone()
+        } else {
+            default_google_client_secret()
+        };
+        let mut gd_acc = String::new();
 
         if let Some(profile) = existing {
             match &profile.backend {
@@ -136,11 +167,15 @@ impl SyncDrawer {
                     access_token,
                     refresh_token,
                     app_key,
+                    account_label,
                 } => {
                     dbx_path = remote_path.clone();
                     dbx_tok = access_token.clone();
                     dbx_ref = refresh_token.clone();
-                    dbx_key = app_key.clone();
+                    if !app_key.is_empty() {
+                        dbx_key = app_key.clone();
+                    }
+                    dbx_acc = account_label.clone();
                 }
                 SyncBackendConfig::GoogleDrive {
                     file_name,
@@ -149,13 +184,19 @@ impl SyncDrawer {
                     refresh_token,
                     client_id,
                     client_secret,
+                    account_label,
                 } => {
                     gd_name = file_name.clone();
                     gd_id = file_id.clone();
                     gd_tok = access_token.clone();
                     gd_ref = refresh_token.clone();
-                    gd_cid = client_id.clone();
-                    gd_csec = client_secret.clone();
+                    if !client_id.is_empty() {
+                        gd_cid = client_id.clone();
+                    }
+                    if !client_secret.is_empty() {
+                        gd_csec = client_secret.clone();
+                    }
+                    gd_acc = account_label.clone();
                 }
             }
         }
@@ -165,9 +206,15 @@ impl SyncDrawer {
             auto_sync,
             configured,
             syncing: false,
+            oauth_in_progress: false,
+            listing_files: false,
+            show_manual_tokens: false,
             last_state,
             last_error: None,
             pending_profile: None,
+            dropbox_account: dbx_acc,
+            google_account: gd_acc,
+            remote_files: Vec::new(),
             local_path: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("/path/to/cloud-folder/Vault.kdbx")
@@ -234,18 +281,18 @@ impl SyncDrawer {
             dbx_token: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("Dropbox OAuth2 access token")
+                    .placeholder("Populated automatically via Sign in")
                     .default_value(dbx_tok)
             }),
             dbx_refresh: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("Optional refresh token")
+                    .placeholder("Populated automatically via Sign in")
                     .default_value(dbx_ref)
             }),
             dbx_app_key: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Optional Dropbox App Key (for refresh)")
+                    .placeholder("Dropbox App Key")
                     .default_value(dbx_key)
             }),
             gd_file_name: cx.new(|cx| {
@@ -261,24 +308,24 @@ impl SyncDrawer {
             gd_token: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("Google OAuth2 access token")
+                    .placeholder("Populated automatically via Sign in")
                     .default_value(gd_tok)
             }),
             gd_refresh: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("Optional refresh token")
+                    .placeholder("Populated automatically via Sign in")
                     .default_value(gd_ref)
             }),
             gd_client_id: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Optional OAuth Client ID")
+                    .placeholder("Google OAuth Desktop Client ID")
                     .default_value(gd_cid)
             }),
             gd_client_secret: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("Optional OAuth Client Secret")
+                    .placeholder("Optional Google OAuth Client Secret")
                     .default_value(gd_csec)
             }),
         }
@@ -303,6 +350,197 @@ impl SyncDrawer {
 
     pub fn take_profile(&mut self) -> Option<SyncProfile> {
         self.pending_profile.take()
+    }
+
+    fn emit_oauth_app_settings(&self, cx: &mut Context<Self>) {
+        cx.emit(SyncDrawerEvent::OAuthAppUpdated {
+            dropbox_app_key: self.dbx_app_key.read(cx).value().trim().to_string(),
+            google_client_id: self.gd_client_id.read(cx).value().trim().to_string(),
+            google_client_secret: self.gd_client_secret.read(cx).value().trim().to_string(),
+        });
+    }
+
+    fn start_dropbox_oauth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.oauth_in_progress {
+            return;
+        }
+        let app_key = self.dbx_app_key.read(cx).value().trim().to_string();
+        self.emit_oauth_app_settings(cx);
+        self.oauth_in_progress = true;
+        self.last_error = None;
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { run_dropbox_oauth(&app_key) })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.oauth_in_progress = false;
+                match res {
+                    Ok(tokens) => {
+                        this.dbx_token.update(cx, |s, cx| {
+                            s.set_value(tokens.access_token.clone(), window, cx);
+                        });
+                        if !tokens.refresh_token.is_empty() {
+                            this.dbx_refresh.update(cx, |s, cx| {
+                                s.set_value(tokens.refresh_token.clone(), window, cx);
+                            });
+                        }
+                        this.dropbox_account = if tokens.account_label.is_empty() {
+                            "Connected".into()
+                        } else {
+                            tokens.account_label
+                        };
+                        this.last_error = None;
+                        this.fetch_dropbox_files(window, cx);
+                    }
+                    Err(err) => {
+                        this.last_error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn fetch_dropbox_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.listing_files {
+            return;
+        }
+        let token = self.dbx_token.read(cx).value().trim().to_string();
+        let refresh = self.dbx_refresh.read(cx).value().trim().to_string();
+        let app_key = self.dbx_app_key.read(cx).value().trim().to_string();
+        if token.is_empty() && refresh.is_empty() {
+            self.last_error = Some("Sign in with Dropbox first to browse files.".into());
+            cx.notify();
+            return;
+        }
+        self.listing_files = true;
+        self.last_error = None;
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let backend = DropboxBackend::new("/placeholder.kdbx", &token, &refresh, &app_key)?;
+                    backend.list_kdbx_files()
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.listing_files = false;
+                match res {
+                    Ok(files) => {
+                        this.remote_files = files;
+                        this.last_error = None;
+                    }
+                    Err(err) => {
+                        this.last_error = Some(format!("Failed to list Dropbox files: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_google_oauth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.oauth_in_progress {
+            return;
+        }
+        let client_id = self.gd_client_id.read(cx).value().trim().to_string();
+        let client_secret = self.gd_client_secret.read(cx).value().trim().to_string();
+        self.emit_oauth_app_settings(cx);
+        self.oauth_in_progress = true;
+        self.last_error = None;
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { run_google_oauth(&client_id, &client_secret) })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.oauth_in_progress = false;
+                match res {
+                    Ok(tokens) => {
+                        this.gd_token.update(cx, |s, cx| {
+                            s.set_value(tokens.access_token.clone(), window, cx);
+                        });
+                        if !tokens.refresh_token.is_empty() {
+                            this.gd_refresh.update(cx, |s, cx| {
+                                s.set_value(tokens.refresh_token.clone(), window, cx);
+                            });
+                        }
+                        this.google_account = if tokens.account_label.is_empty() {
+                            "Connected".into()
+                        } else {
+                            tokens.account_label
+                        };
+                        this.last_error = None;
+                        this.fetch_google_files(window, cx);
+                    }
+                    Err(err) => {
+                        this.last_error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn fetch_google_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.listing_files {
+            return;
+        }
+        let token = self.gd_token.read(cx).value().trim().to_string();
+        let refresh = self.gd_refresh.read(cx).value().trim().to_string();
+        let client_id = self.gd_client_id.read(cx).value().trim().to_string();
+        let client_secret = self.gd_client_secret.read(cx).value().trim().to_string();
+        if token.is_empty() && refresh.is_empty() {
+            self.last_error = Some("Sign in with Google first to browse files.".into());
+            cx.notify();
+            return;
+        }
+        self.listing_files = true;
+        self.last_error = None;
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let backend = GoogleDriveBackend::new(
+                        "placeholder.kdbx",
+                        "",
+                        &token,
+                        &refresh,
+                        &client_id,
+                        &client_secret,
+                    )?;
+                    backend.list_kdbx_files()
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.listing_files = false;
+                match res {
+                    Ok(files) => {
+                        this.remote_files = files;
+                        this.last_error = None;
+                    }
+                    Err(err) => {
+                        this.last_error = Some(format!("Failed to list Google Drive files: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn build_profile(&self, cx: &Context<Self>) -> Result<SyncProfile, String> {
@@ -359,13 +597,14 @@ impl SyncDrawer {
                     return Err("Dropbox remote path is required.".into());
                 }
                 if access_token.is_empty() && refresh_token.is_empty() {
-                    return Err("Dropbox access token or refresh token is required.".into());
+                    return Err("Sign in with Dropbox first (or enter an access token).".into());
                 }
                 SyncBackendConfig::Dropbox {
                     remote_path,
                     access_token,
                     refresh_token,
                     app_key: self.dbx_app_key.read(cx).value().trim().to_string(),
+                    account_label: self.dropbox_account.clone(),
                 }
             }
             SyncBackendKind::GoogleDrive => {
@@ -377,7 +616,7 @@ impl SyncDrawer {
                     return Err("Google Drive file name or file ID is required.".into());
                 }
                 if access_token.is_empty() && refresh_token.is_empty() {
-                    return Err("Google Drive access token or refresh token is required.".into());
+                    return Err("Sign in with Google first (or enter an access token).".into());
                 }
                 SyncBackendConfig::GoogleDrive {
                     file_name,
@@ -386,6 +625,7 @@ impl SyncDrawer {
                     refresh_token,
                     client_id: self.gd_client_id.read(cx).value().trim().to_string(),
                     client_secret: self.gd_client_secret.read(cx).value().trim().to_string(),
+                    account_label: self.google_account.clone(),
                 }
             }
         };
@@ -398,6 +638,7 @@ impl SyncDrawer {
     }
 
     fn save_clicked(&mut self, sync_now: bool, cx: &mut Context<Self>) {
+        self.emit_oauth_app_settings(cx);
         match self.build_profile(cx) {
             Ok(profile) => {
                 self.last_error = None;
@@ -456,14 +697,15 @@ impl Render for SyncDrawer {
         let secondary = cx.theme().secondary;
         let muted_fg = cx.theme().muted_foreground;
         let fg = cx.theme().foreground;
+        let list_hover = cx.theme().list_hover;
         let current_kind = self.kind;
 
         let provider_buttons: Vec<_> = [
-            SyncBackendKind::LocalFolder,
-            SyncBackendKind::WebDav,
-            SyncBackendKind::Sftp,
             SyncBackendKind::Dropbox,
             SyncBackendKind::GoogleDrive,
+            SyncBackendKind::WebDav,
+            SyncBackendKind::Sftp,
+            SyncBackendKind::LocalFolder,
         ]
         .into_iter()
         .map(|k| {
@@ -476,16 +718,103 @@ impl Render for SyncDrawer {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.kind = k;
                     this.last_error = None;
+                    this.remote_files.clear();
                     cx.notify();
                 }))
         })
         .collect();
 
+        let dbx_connected = !self.dbx_token.read(cx).value().trim().is_empty()
+            || !self.dbx_refresh.read(cx).value().trim().is_empty();
+        let gd_connected = !self.gd_token.read(cx).value().trim().is_empty()
+            || !self.gd_refresh.read(cx).value().trim().is_empty();
+
+        let dbx_file_rows: Vec<_> = if current_kind == SyncBackendKind::Dropbox {
+            self.remote_files
+                .iter()
+                .enumerate()
+                .map(|(idx, f)| {
+                    let path = f.path_or_id.clone();
+                    div()
+                        .id(SharedString::from(format!("dbx-file-{idx}")))
+                        .flex()
+                        .flex_col()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(list_hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.dbx_path
+                                .update(cx, |s, cx| s.set_value(path.clone(), window, cx));
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(fg)
+                                .child(SharedString::from(f.name.clone())),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(SharedString::from(f.path_or_id.clone())),
+                        )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let gd_file_rows: Vec<_> = if current_kind == SyncBackendKind::GoogleDrive {
+            self.remote_files
+                .iter()
+                .enumerate()
+                .map(|(idx, f)| {
+                    let name = f.name.clone();
+                    let id = f.path_or_id.clone();
+                    div()
+                        .id(SharedString::from(format!("gd-file-{idx}")))
+                        .flex()
+                        .flex_col()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(list_hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.gd_file_name
+                                .update(cx, |s, cx| s.set_value(name.clone(), window, cx));
+                            this.gd_file_id
+                                .update(cx, |s, cx| s.set_value(id.clone(), window, cx));
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(fg)
+                                .child(SharedString::from(f.name.clone())),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(SharedString::from(format!("ID: {}", f.path_or_id))),
+                        )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         div()
             .id("sync-drawer-scroll")
             .flex()
             .flex_col()
-            .w(px(390.0))
+            .w(px(400.0))
             .h_full()
             .overflow_y_scroll()
             .bg(bg)
@@ -587,7 +916,273 @@ impl Render for SyncDrawer {
                     )
                     .child(div().flex().flex_wrap().gap_1p5().children(provider_buttons)),
             )
-            // Provider-specific fields
+            // Dropbox panel
+            .when(current_kind == SyncBackendKind::Dropbox, |el| {
+                let acc_text = if self.dropbox_account.is_empty() {
+                    "Connected to Dropbox".to_string()
+                } else {
+                    format!("Connected as {}", self.dropbox_account)
+                };
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2p5()
+                        .when(dbx_connected, |col| {
+                            col.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(hsla(0.41, 0.65, 0.45, 0.14))
+                                    .border_1()
+                                    .border_color(hsla(0.41, 0.65, 0.45, 0.35))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(hsla(0.41, 0.72, 0.44, 1.0))
+                                            .child(Icon::new(IconName::Check).size_3p5())
+                                            .child(SharedString::from(acc_text)),
+                                    ),
+                            )
+                        })
+                        .child(sync_field("Dropbox App Key", Input::new(&self.dbx_app_key), muted_fg))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(SharedString::from(format!(
+                                    "Redirect URI: {DROPBOX_REDIRECT_URI}"
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("dbx-oauth-btn")
+                                        .primary()
+                                        .small()
+                                        .icon(IconName::ExternalLink)
+                                        .label(if self.oauth_in_progress {
+                                            "Waiting for browser..."
+                                        } else if dbx_connected {
+                                            "Re-authorize Dropbox"
+                                        } else {
+                                            "Sign in with Dropbox"
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_dropbox_oauth(window, cx);
+                                        })),
+                                )
+                                .when(dbx_connected, |row| {
+                                    row.child(
+                                        Button::new("dbx-browse-btn")
+                                            .outline()
+                                            .small()
+                                            .icon(IconName::FolderOpen)
+                                            .label(if self.listing_files {
+                                                "Loading..."
+                                            } else {
+                                                "Browse .kdbx"
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.fetch_dropbox_files(window, cx);
+                                            })),
+                                    )
+                                }),
+                        )
+                        .when(!dbx_file_rows.is_empty(), |col| {
+                            col.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .p_2()
+                                    .rounded_md()
+                                    .bg(secondary)
+                                    .border_1()
+                                    .border_color(border)
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .pb_1()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(muted_fg)
+                                            .child("Found .kdbx files (click to select)"),
+                                    )
+                                    .children(dbx_file_rows),
+                            )
+                        })
+                        .child(sync_field("Dropbox Path", Input::new(&self.dbx_path), muted_fg))
+                        .child(
+                            Button::new("dbx-toggle-manual")
+                                .ghost()
+                                .xsmall()
+                                .label(if self.show_manual_tokens {
+                                    "Hide manual tokens"
+                                } else {
+                                    "Advanced / manual tokens"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_manual_tokens = !this.show_manual_tokens;
+                                    cx.notify();
+                                })),
+                        )
+                        .when(self.show_manual_tokens, |col| {
+                            col.child(sync_field(
+                                "Access Token",
+                                Input::new(&self.dbx_token).mask_toggle(),
+                                muted_fg,
+                            ))
+                            .child(sync_field(
+                                "Refresh Token",
+                                Input::new(&self.dbx_refresh).mask_toggle(),
+                                muted_fg,
+                            ))
+                        }),
+                )
+            })
+            // Google Drive panel
+            .when(current_kind == SyncBackendKind::GoogleDrive, |el| {
+                let acc_text = if self.google_account.is_empty() {
+                    "Connected to Google Drive".to_string()
+                } else {
+                    format!("Connected as {}", self.google_account)
+                };
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2p5()
+                        .when(gd_connected, |col| {
+                            col.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(hsla(0.41, 0.65, 0.45, 0.14))
+                                    .border_1()
+                                    .border_color(hsla(0.41, 0.65, 0.45, 0.35))
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(hsla(0.41, 0.72, 0.44, 1.0))
+                                    .child(Icon::new(IconName::Check).size_3p5())
+                                    .child(SharedString::from(acc_text)),
+                            )
+                        })
+                        .child(sync_field(
+                            "Google OAuth Client ID",
+                            Input::new(&self.gd_client_id),
+                            muted_fg,
+                        ))
+                        .child(sync_field(
+                            "Client Secret (if Desktop OAuth requires it)",
+                            Input::new(&self.gd_client_secret).mask_toggle(),
+                            muted_fg,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("gd-oauth-btn")
+                                        .primary()
+                                        .small()
+                                        .icon(IconName::ExternalLink)
+                                        .label(if self.oauth_in_progress {
+                                            "Waiting for browser..."
+                                        } else if gd_connected {
+                                            "Re-authorize Google"
+                                        } else {
+                                            "Sign in with Google"
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_google_oauth(window, cx);
+                                        })),
+                                )
+                                .when(gd_connected, |row| {
+                                    row.child(
+                                        Button::new("gd-browse-btn")
+                                            .outline()
+                                            .small()
+                                            .icon(IconName::FolderOpen)
+                                            .label(if self.listing_files {
+                                                "Loading..."
+                                            } else {
+                                                "Browse .kdbx"
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.fetch_google_files(window, cx);
+                                            })),
+                                    )
+                                }),
+                        )
+                        .when(!gd_file_rows.is_empty(), |col| {
+                            col.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .p_2()
+                                    .rounded_md()
+                                    .bg(secondary)
+                                    .border_1()
+                                    .border_color(border)
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .pb_1()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(muted_fg)
+                                            .child("Found .kdbx files (click to select)"),
+                                    )
+                                    .children(gd_file_rows),
+                            )
+                        })
+                        .child(sync_field("File Name", Input::new(&self.gd_file_name), muted_fg))
+                        .child(sync_field("File ID (optional)", Input::new(&self.gd_file_id), muted_fg))
+                        .child(
+                            Button::new("gd-toggle-manual")
+                                .ghost()
+                                .xsmall()
+                                .label(if self.show_manual_tokens {
+                                    "Hide manual tokens"
+                                } else {
+                                    "Advanced / manual tokens"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_manual_tokens = !this.show_manual_tokens;
+                                    cx.notify();
+                                })),
+                        )
+                        .when(self.show_manual_tokens, |col| {
+                            col.child(sync_field(
+                                "Access Token",
+                                Input::new(&self.gd_token).mask_toggle(),
+                                muted_fg,
+                            ))
+                            .child(sync_field(
+                                "Refresh Token",
+                                Input::new(&self.gd_refresh).mask_toggle(),
+                                muted_fg,
+                            ))
+                        }),
+                )
+            })
+            // Local Folder panel
             .when(current_kind == SyncBackendKind::LocalFolder, |el| {
                 el.child(
                     div()
@@ -619,6 +1214,7 @@ impl Render for SyncDrawer {
                         )),
                 )
             })
+            // WebDAV panel
             .when(current_kind == SyncBackendKind::WebDav, |el| {
                 el.child(
                     div()
@@ -640,6 +1236,7 @@ impl Render for SyncDrawer {
                         )),
                 )
             })
+            // SFTP panel
             .when(current_kind == SyncBackendKind::Sftp, |el| {
                 el.child(
                     div()
@@ -676,72 +1273,6 @@ impl Render for SyncDrawer {
                         .child(sync_field(
                             "Key Passphrase (optional)",
                             Input::new(&self.sftp_passphrase).mask_toggle(),
-                            muted_fg,
-                        )),
-                )
-            })
-            .when(current_kind == SyncBackendKind::Dropbox, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2p5()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted_fg)
-                                .child("Syncs directly via Dropbox API v2 with revision conflict protection (compatible with KeePassium & KeePassDX)."),
-                        )
-                        .child(sync_field("Dropbox Path", Input::new(&self.dbx_path), muted_fg))
-                        .child(sync_field(
-                            "Access Token",
-                            Input::new(&self.dbx_token).mask_toggle(),
-                            muted_fg,
-                        ))
-                        .child(sync_field(
-                            "Refresh Token (optional)",
-                            Input::new(&self.dbx_refresh).mask_toggle(),
-                            muted_fg,
-                        ))
-                        .child(sync_field(
-                            "App Key (optional, for refresh)",
-                            Input::new(&self.dbx_app_key),
-                            muted_fg,
-                        )),
-                )
-            })
-            .when(current_kind == SyncBackendKind::GoogleDrive, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2p5()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted_fg)
-                                .child("Syncs directly via Google Drive API v3 (compatible with KeePassium & KeePassDX)."),
-                        )
-                        .child(sync_field("File Name", Input::new(&self.gd_file_name), muted_fg))
-                        .child(sync_field("File ID (optional)", Input::new(&self.gd_file_id), muted_fg))
-                        .child(sync_field(
-                            "Access Token",
-                            Input::new(&self.gd_token).mask_toggle(),
-                            muted_fg,
-                        ))
-                        .child(sync_field(
-                            "Refresh Token (optional)",
-                            Input::new(&self.gd_refresh).mask_toggle(),
-                            muted_fg,
-                        ))
-                        .child(sync_field(
-                            "OAuth Client ID (optional)",
-                            Input::new(&self.gd_client_id),
-                            muted_fg,
-                        ))
-                        .child(sync_field(
-                            "OAuth Client Secret (optional)",
-                            Input::new(&self.gd_client_secret).mask_toggle(),
                             muted_fg,
                         )),
                 )

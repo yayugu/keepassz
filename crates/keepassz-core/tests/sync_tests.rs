@@ -506,3 +506,178 @@ fn google_drive_backend_sync_lifecycle() {
     assert_eq!(r2.outcome, SyncOutcome::Pushed);
     assert_eq!(r2.state.last_remote_rev.as_deref(), Some("md5_2"));
 }
+
+#[test]
+fn dropbox_auto_refreshes_expired_token_and_lists_kdbx_files() {
+    #[derive(Default)]
+    struct State {
+        data: Option<Vec<u8>>,
+        rev: u64,
+    }
+    let state = Arc::new(Mutex::new(State::default()));
+    let state_srv = Arc::clone(&state);
+
+    let base = spawn_test_server(move |req| {
+        if req.path == "/oauth2/token" {
+            let body = String::from_utf8_lossy(&req.body);
+            if body.contains("refresh_token=rt_valid") {
+                return (
+                    200,
+                    vec![],
+                    serde_json::json!({ "access_token": "fresh_tok_999" })
+                        .to_string()
+                        .into_bytes(),
+                );
+            }
+            return (401, vec![], b"bad refresh".to_vec());
+        }
+        // Reject expired token with 401, accept refreshed token!
+        if req.headers.get("authorization").map(String::as_str) != Some("Bearer fresh_tok_999") {
+            return (401, vec![], b"expired_access_token".to_vec());
+        }
+        let mut st = state_srv.lock().unwrap();
+        match req.path.as_str() {
+            "/2/files/get_metadata" => match &st.data {
+                None => (
+                    409,
+                    vec![],
+                    br#"{"error_summary":"path/not_found/."}"#.to_vec(),
+                ),
+                Some(d) => (
+                    200,
+                    vec![],
+                    serde_json::json!({ "rev": format!("r{}", st.rev), "size": d.len() })
+                        .to_string()
+                        .into_bytes(),
+                ),
+            },
+            "/2/files/upload" => {
+                st.rev += 1;
+                let len = req.body.len();
+                st.data = Some(req.body);
+                (
+                    200,
+                    vec![],
+                    serde_json::json!({ "rev": format!("r{}", st.rev), "size": len })
+                        .to_string()
+                        .into_bytes(),
+                )
+            }
+            "/2/files/list_folder" => (
+                200,
+                vec![],
+                serde_json::json!({
+                    "entries": [
+                        { ".tag": "file", "name": "Personal.kdbx", "path_display": "/Apps/KeePassZ/Personal.kdbx", "size": 2048 },
+                        { ".tag": "file", "name": "notes.txt", "path_display": "/notes.txt", "size": 12 },
+                        { ".tag": "folder", "name": "Apps", "path_display": "/Apps" }
+                    ],
+                    "cursor": "",
+                    "has_more": false
+                })
+                .to_string()
+                .into_bytes(),
+            ),
+            _ => (404, vec![], vec![]),
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let local_path = dir.path().join("Personal.kdbx");
+    let pw = master_pw();
+    Vault::new("Personal").save_file(&local_path, &pw, None).unwrap();
+
+    // Start with an expired access token + valid refresh token!
+    let backend = DropboxBackend::with_endpoints(
+        "/Apps/KeePassZ/Personal.kdbx",
+        "expired_old_tok",
+        "rt_valid",
+        "my_app_key",
+        &base,
+        &base,
+    )
+    .unwrap();
+
+    let res = sync_vault(&local_path, &pw, None, &backend, &SyncState::default()).unwrap();
+    assert_eq!(res.outcome, SyncOutcome::Uploaded);
+    assert_eq!(res.refreshed_access_token.as_deref(), Some("fresh_tok_999"));
+
+    let files = backend.list_kdbx_files().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].name, "Personal.kdbx");
+    assert_eq!(files[0].path_or_id, "/Apps/KeePassZ/Personal.kdbx");
+}
+
+#[test]
+fn oauth_pkce_loopback_callback_and_dropbox_code_exchange() {
+    use keepassz_core::sync::oauth::{
+        exchange_dropbox_code, generate_pkce, generate_state, wait_for_oauth_callback,
+    };
+
+    let token_srv = spawn_test_server(|req| match req.path.as_str() {
+        "/oauth2/token" => {
+            let body = String::from_utf8_lossy(&req.body);
+            assert!(body.contains("code=auth_code_42"));
+            assert!(body.contains("code_verifier="));
+            (
+                200,
+                vec![],
+                serde_json::json!({
+                    "access_token": "acc_123",
+                    "refresh_token": "ref_456"
+                })
+                .to_string()
+                .into_bytes(),
+            )
+        }
+        "/2/users/get_current_account" => (
+            200,
+            vec![],
+            serde_json::json!({
+                "email": "yayugu@example.com",
+                "name": { "display_name": "Yayugu" }
+            })
+            .to_string()
+            .into_bytes(),
+        ),
+        _ => (404, vec![], vec![]),
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let cb_port = listener.local_addr().unwrap().port();
+    let pkce = generate_pkce();
+    let state = generate_state();
+    let state_for_browser = state.clone();
+
+    // Simulate browser redirecting to loopback callback.
+    thread::spawn(move || {
+        thread::sleep(std::time::Duration::from_millis(80));
+        let cb_url = format!(
+            "http://127.0.0.1:{cb_port}/oauth/dropbox/callback?code=auth_code_42&state={state_for_browser}"
+        );
+        let resp = ureq::get(&cb_url).call().unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+    });
+
+    let code = wait_for_oauth_callback(
+        listener,
+        "/oauth/dropbox/callback",
+        &state,
+        std::time::Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(code, "auth_code_42");
+
+    let tokens = exchange_dropbox_code(
+        &format!("{token_srv}/oauth2/token"),
+        &format!("{token_srv}/2/users/get_current_account"),
+        "app_key_demo",
+        &code,
+        &pkce.verifier,
+        &format!("http://127.0.0.1:{cb_port}/oauth/dropbox/callback"),
+    )
+    .unwrap();
+    assert_eq!(tokens.access_token, "acc_123");
+    assert_eq!(tokens.refresh_token, "ref_456");
+    assert_eq!(tokens.account_label, "yayugu@example.com");
+}

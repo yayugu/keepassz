@@ -15,8 +15,8 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 use keepassz_core::{
-    EntryDetail, EntryDraft, EntrySummary, SidebarFilter, SortOrder, SyncProfile, build_backend,
-    estimate_strength, sync_vault,
+    AppConfig, EntryDetail, EntryDraft, EntrySummary, SidebarFilter, SortOrder, SyncBackendConfig,
+    SyncProfile, build_backend, estimate_strength, sync_vault,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
@@ -43,6 +43,11 @@ pub enum WorkspaceEvent {
     Lock,
     ToggleTheme,
     SyncProfileChanged,
+    OAuthAppUpdated {
+        dropbox_app_key: String,
+        google_client_id: String,
+        google_client_secret: String,
+    },
 }
 
 struct EditorForm {
@@ -96,11 +101,12 @@ impl Focusable for VaultWorkspace {
 impl VaultWorkspace {
     pub fn new(
         unlocked: UnlockedVault,
-        clipboard_clear_secs: u64,
+        app_config: &AppConfig,
         sync_profile: Option<SyncProfile>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let clipboard_clear_secs = app_config.clipboard_clear_secs;
         let initial_selected = unlocked
             .vault
             .list_entries(&SidebarFilter::All, "", SortOrder::TitleAsc)
@@ -150,8 +156,15 @@ impl VaultWorkspace {
             }
         });
 
-        let sync_drawer =
-            cx.new(|cx| SyncDrawer::new(sync_profile.as_ref(), &default_file_name, window, cx));
+        let sync_drawer = cx.new(|cx| {
+            SyncDrawer::new(
+                sync_profile.as_ref(),
+                app_config,
+                &default_file_name,
+                window,
+                cx,
+            )
+        });
         let sub_sync = cx.subscribe_in(&sync_drawer, window, |this, drawer, ev, _, cx| match ev {
             SyncDrawerEvent::Close => {
                 this.show_sync_drawer = false;
@@ -181,6 +194,17 @@ impl VaultWorkspace {
                 cx.emit(WorkspaceEvent::SyncProfileChanged);
                 this.show_toast("Sync disconnected", cx);
                 cx.notify();
+            }
+            SyncDrawerEvent::OAuthAppUpdated {
+                dropbox_app_key,
+                google_client_id,
+                google_client_secret,
+            } => {
+                cx.emit(WorkspaceEvent::OAuthAppUpdated {
+                    dropbox_app_key: dropbox_app_key.clone(),
+                    google_client_id: google_client_id.clone(),
+                    google_client_secret: google_client_secret.clone(),
+                });
             }
         });
 
@@ -296,6 +320,15 @@ impl VaultWorkspace {
                         }
                         if let Some(prof) = &mut this.sync_profile {
                             prof.state = res.state.clone();
+                            if let Some(fresh_token) = res.refreshed_access_token {
+                                match &mut prof.backend {
+                                    SyncBackendConfig::Dropbox { access_token, .. }
+                                    | SyncBackendConfig::GoogleDrive { access_token, .. } => {
+                                        *access_token = fresh_token;
+                                    }
+                                    _ => {}
+                                }
+                            }
                         }
                         this.sync_error = None;
                         this.sync_drawer.update(cx, |d, cx| {

@@ -127,12 +127,7 @@ impl KeePassZRoot {
         let last_vault_path = initial_path
             .clone()
             .or_else(|| config.recent_vaults.first().cloned());
-        let (screen, sub) = Self::build_unlock_screen(
-            initial_path,
-            config.recent_vaults.clone(),
-            window,
-            cx,
-        );
+        let (screen, sub) = Self::build_unlock_screen(initial_path, &config, window, cx);
         Self {
             config,
             last_vault_path,
@@ -143,11 +138,11 @@ impl KeePassZRoot {
 
     fn build_unlock_screen(
         initial_path: Option<PathBuf>,
-        recent_vaults: Vec<PathBuf>,
+        config: &AppConfig,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Screen, Subscription) {
-        let view = cx.new(|cx| UnlockView::new(initial_path, recent_vaults, window, cx));
+        let view = cx.new(|cx| UnlockView::new(initial_path, config, window, cx));
         let sub = cx.subscribe_in(&view, window, |this, view, ev, window, cx| match ev {
             UnlockEvent::Unlocked => {
                 let unlocked = view.update(cx, |v, _| v.take_unlocked());
@@ -158,8 +153,37 @@ impl KeePassZRoot {
             UnlockEvent::ToggleTheme => {
                 this.toggle_theme(window, cx);
             }
+            UnlockEvent::OAuthAppUpdated {
+                dropbox_app_key,
+                google_client_id,
+                google_client_secret,
+            } => {
+                this.save_oauth_app_settings(
+                    dropbox_app_key,
+                    google_client_id,
+                    google_client_secret,
+                );
+            }
         });
         (Screen::Locked(view), sub)
+    }
+
+    fn save_oauth_app_settings(
+        &mut self,
+        dropbox_app_key: &str,
+        google_client_id: &str,
+        google_client_secret: &str,
+    ) {
+        if !dropbox_app_key.is_empty() {
+            self.config.oauth_dropbox_app_key = dropbox_app_key.to_string();
+        }
+        if !google_client_id.is_empty() {
+            self.config.oauth_google_client_id = google_client_id.to_string();
+        }
+        if !google_client_secret.is_empty() {
+            self.config.oauth_google_client_secret = google_client_secret.to_string();
+        }
+        let _ = self.config.save();
     }
 
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -176,17 +200,19 @@ impl KeePassZRoot {
 
     fn enter_workspace(
         &mut self,
-        unlocked: UnlockedVault,
+        mut unlocked: UnlockedVault,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.last_vault_path = Some(unlocked.path.clone());
         self.config.remember_vault(unlocked.path.clone());
+        if let Some(initial_profile) = unlocked.initial_sync_profile.take() {
+            self.config.set_sync_profile(&unlocked.path, initial_profile);
+        }
         let _ = self.config.save();
 
-        let clear_secs = self.config.clipboard_clear_secs;
         let sync_profile = self.config.get_sync_profile(&unlocked.path).cloned();
-        let ws = cx.new(|cx| VaultWorkspace::new(unlocked, clear_secs, sync_profile, window, cx));
+        let ws = cx.new(|cx| VaultWorkspace::new(unlocked, &self.config, sync_profile, window, cx));
         let sub = cx.subscribe_in(&ws, window, |this, ws, ev, window, cx| match ev {
             WorkspaceEvent::Lock => {
                 this.lock_vault(window, cx);
@@ -202,6 +228,17 @@ impl KeePassZRoot {
                 }
                 let _ = this.config.save();
             }
+            WorkspaceEvent::OAuthAppUpdated {
+                dropbox_app_key,
+                google_client_id,
+                google_client_secret,
+            } => {
+                this.save_oauth_app_settings(
+                    dropbox_app_key,
+                    google_client_id,
+                    google_client_secret,
+                );
+            }
         });
         self.screen = Screen::Unlocked(ws);
         self._screen_sub = sub;
@@ -209,12 +246,8 @@ impl KeePassZRoot {
     }
 
     fn lock_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (screen, sub) = Self::build_unlock_screen(
-            self.last_vault_path.clone(),
-            self.config.recent_vaults.clone(),
-            window,
-            cx,
-        );
+        let (screen, sub) =
+            Self::build_unlock_screen(self.last_vault_path.clone(), &self.config, window, cx);
         // Replacing `self.screen` drops the `VaultWorkspace` entity and releases the decrypted Vault.
         self.screen = screen;
         self._screen_sub = sub;

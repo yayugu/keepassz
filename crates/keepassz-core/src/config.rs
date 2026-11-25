@@ -17,6 +17,12 @@ pub struct AppConfig {
     pub clipboard_clear_secs: u64,
     #[serde(default)]
     pub sync_profiles: BTreeMap<String, SyncProfile>,
+    #[serde(default)]
+    pub oauth_dropbox_app_key: String,
+    #[serde(default)]
+    pub oauth_google_client_id: String,
+    #[serde(default)]
+    pub oauth_google_client_secret: String,
 }
 
 fn default_clipboard_clear_secs() -> u64 {
@@ -30,6 +36,9 @@ impl Default for AppConfig {
             dark_mode: false,
             clipboard_clear_secs: default_clipboard_clear_secs(),
             sync_profiles: BTreeMap::new(),
+            oauth_dropbox_app_key: String::new(),
+            oauth_google_client_id: String::new(),
+            oauth_google_client_secret: String::new(),
         }
     }
 }

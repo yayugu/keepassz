@@ -1,0 +1,489 @@
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use url::Url;
+
+use crate::sync::{SyncError, SyncResultVal};
+
+pub const DEFAULT_OAUTH_PORT: u16 = 53682;
+pub const DROPBOX_REDIRECT_URI: &str = "http://127.0.0.1:53682/oauth/dropbox/callback";
+pub const GOOGLE_REDIRECT_URI: &str = "http://127.0.0.1:53682/oauth/google/callback";
+
+const DROPBOX_AUTH_URL: &str = "https://www.dropbox.com/oauth2/authorize";
+const DROPBOX_TOKEN_URL: &str = "https://api.dropboxapi.com/oauth2/token";
+const DROPBOX_ACCOUNT_URL: &str = "https://api.dropboxapi.com/2/users/get_current_account";
+
+const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+const GOOGLE_USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PkcePair {
+    pub verifier: String,
+    pub challenge: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct OAuthTokens {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub account_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteVaultFile {
+    pub name: String,
+    /// Full path for Dropbox (`/Apps/KeePassZ/Personal.kdbx`), file ID for Google Drive.
+    pub path_or_id: String,
+    pub size: Option<u64>,
+    pub modified: Option<String>,
+}
+
+pub fn default_dropbox_app_key() -> String {
+    std::env::var("KEEPASSZ_DROPBOX_APP_KEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| option_env!("KEEPASSZ_DROPBOX_APP_KEY").map(String::from))
+        .unwrap_or_default()
+}
+
+pub fn default_google_client_id() -> String {
+    std::env::var("KEEPASSZ_GOOGLE_CLIENT_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| option_env!("KEEPASSZ_GOOGLE_CLIENT_ID").map(String::from))
+        .unwrap_or_default()
+}
+
+pub fn default_google_client_secret() -> String {
+    std::env::var("KEEPASSZ_GOOGLE_CLIENT_SECRET")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| option_env!("KEEPASSZ_GOOGLE_CLIENT_SECRET").map(String::from))
+        .unwrap_or_default()
+}
+
+pub fn generate_pkce() -> PkcePair {
+    let mut random_bytes = [0u8; 32];
+    getrandom::fill(&mut random_bytes).expect("OS CSPRNG failure");
+    let verifier = URL_SAFE_NO_PAD.encode(random_bytes);
+    let mut hasher = Sha256::new();
+    hasher.update(verifier.as_bytes());
+    let challenge = URL_SAFE_NO_PAD.encode(hasher.finalize());
+    PkcePair {
+        verifier,
+        challenge,
+    }
+}
+
+pub fn generate_state() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("OS CSPRNG failure");
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+pub fn open_in_browser(url: &str) -> SyncResultVal<()> {
+    #[cfg(target_os = "linux")]
+    let status = Command::new("xdg-open").arg(url).spawn();
+
+    #[cfg(target_os = "macos")]
+    let status = Command::new("open").arg(url).spawn();
+
+    #[cfg(target_os = "windows")]
+    let status = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+
+    status.map_err(|e| SyncError::Protocol(format!("Failed to open browser: {e}")))?;
+    Ok(())
+}
+
+pub fn build_dropbox_auth_url(app_key: &str, pkce: &PkcePair, state: &str, redirect_uri: &str) -> SyncResultVal<String> {
+    let mut url = Url::parse(DROPBOX_AUTH_URL)
+        .map_err(|e| SyncError::Protocol(e.to_string()))?;
+    url.query_pairs_mut()
+        .append_pair("client_id", app_key)
+        .append_pair("response_type", "code")
+        .append_pair("code_challenge", &pkce.challenge)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("token_access_type", "offline")
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("state", state);
+    Ok(url.into())
+}
+
+pub fn build_google_auth_url(client_id: &str, pkce: &PkcePair, state: &str, redirect_uri: &str) -> SyncResultVal<String> {
+    let mut url = Url::parse(GOOGLE_AUTH_URL)
+        .map_err(|e| SyncError::Protocol(e.to_string()))?;
+    url.query_pairs_mut()
+        .append_pair("client_id", client_id)
+        .append_pair("response_type", "code")
+        .append_pair("scope", "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/userinfo.email")
+        .append_pair("code_challenge", &pkce.challenge)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("access_type", "offline")
+        .append_pair("prompt", "consent")
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("state", state);
+    Ok(url.into())
+}
+
+/// Bind a loopback HTTP listener on `127.0.0.1:<port>`, wait for the OAuth2 redirect callback,
+/// validate `state`, return the authorization `code`, and serve a clean confirmation page.
+pub fn wait_for_oauth_callback(
+    listener: TcpListener,
+    expected_path: &str,
+    expected_state: &str,
+    timeout: Duration,
+) -> SyncResultVal<String> {
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| SyncError::Network(e.to_string()))?;
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        if Instant::now() >= deadline {
+            return Err(SyncError::AuthFailed(
+                "Timed out waiting for browser authorization".into(),
+            ));
+        }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut reader = BufReader::new(stream);
+                let mut first_line = String::new();
+                if reader.read_line(&mut first_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                // Drain remaining request headers.
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0
+                        || line == "\r\n"
+                        || line == "\n"
+                    {
+                        break;
+                    }
+                }
+                let raw_target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let parsed = Url::parse(&format!("http://127.0.0.1{raw_target}"))
+                    .map_err(|e| SyncError::Protocol(e.to_string()))?;
+
+                let mut stream = reader.into_inner();
+                if parsed.path() != expected_path {
+                    send_html_response(
+                        &mut stream,
+                        404,
+                        "Not Found",
+                        "<h2>Not Found</h2><p>Unexpected callback path.</p>",
+                    );
+                    continue;
+                }
+
+                let mut code = None;
+                let mut state = None;
+                let mut error = None;
+                for (k, v) in parsed.query_pairs() {
+                    match k.as_ref() {
+                        "code" => code = Some(v.into_owned()),
+                        "state" => state = Some(v.into_owned()),
+                        "error" => error = Some(v.into_owned()),
+                        _ => {}
+                    }
+                }
+
+                if let Some(err) = error {
+                    send_html_response(
+                        &mut stream,
+                        200,
+                        "Authorization Cancelled",
+                        "<h2>Authorization cancelled</h2><p>You can close this tab and return to KeePassZ.</p>",
+                    );
+                    return Err(SyncError::AuthFailed(format!(
+                        "OAuth authorization denied: {err}"
+                    )));
+                }
+
+                if state.as_deref() != Some(expected_state) {
+                    send_html_response(
+                        &mut stream,
+                        400,
+                        "Invalid State",
+                        "<h2>Invalid OAuth state</h2><p>Please retry sign-in from KeePassZ.</p>",
+                    );
+                    return Err(SyncError::AuthFailed("OAuth state mismatch".into()));
+                }
+
+                let Some(auth_code) = code else {
+                    send_html_response(
+                        &mut stream,
+                        400,
+                        "Missing Code",
+                        "<h2>Missing authorization code</h2>",
+                    );
+                    return Err(SyncError::AuthFailed(
+                        "OAuth callback did not contain a code".into(),
+                    ));
+                };
+
+                send_html_response(
+                    &mut stream,
+                    200,
+                    "Connected to KeePassZ",
+                    "<h2>Connected to KeePassZ</h2><p>Authorization succeeded. You can close this tab and return to KeePassZ.</p>",
+                );
+                return Ok(auth_code);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            Err(e) => return Err(SyncError::Network(e.to_string())),
+        }
+    }
+}
+
+fn send_html_response(stream: &mut std::net::TcpStream, status: u16, title: &str, body_html: &str) {
+    let html = format!(
+        "<!doctype html><html><head><meta charset='utf-8'><title>{title}</title>\
+        <style>body{{font-family:system-ui,sans-serif;max-width:460px;margin:80px auto;padding:24px;\
+        border-radius:12px;border:1px solid #e5e7eb;color:#111827;text-align:center;}}</style></head>\
+        <body>{body_html}</body></html>"
+    );
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        404 => "Not Found",
+        _ => "Status",
+    };
+    let resp = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+        html.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+#[derive(Debug, Deserialize)]
+struct TokenExchangeResp {
+    access_token: String,
+    #[serde(default)]
+    refresh_token: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DropboxAccountResp {
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    name: Option<DropboxAccountName>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DropboxAccountName {
+    #[serde(default)]
+    display_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleUserinfoResp {
+    #[serde(default)]
+    email: String,
+}
+
+pub fn exchange_dropbox_code(
+    token_url: &str,
+    account_url: &str,
+    app_key: &str,
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+) -> SyncResultVal<OAuthTokens> {
+    let config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+
+    let mut resp = agent
+        .post(token_url)
+        .send_form([
+            ("code", code),
+            ("grant_type", "authorization_code"),
+            ("client_id", app_key),
+            ("code_verifier", code_verifier),
+            ("redirect_uri", redirect_uri),
+        ])
+        .map_err(|e| SyncError::Network(e.to_string()))?;
+
+    let status = resp.status().as_u16();
+    if !(200..=299).contains(&status) {
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        return Err(SyncError::AuthFailed(format!(
+            "Dropbox token exchange failed (HTTP {status}): {body}"
+        )));
+    }
+    let tokens: TokenExchangeResp = resp
+        .body_mut()
+        .read_json()
+        .map_err(|e| SyncError::Protocol(e.to_string()))?;
+
+    // Best-effort account email/name lookup.
+    let mut account_label = String::new();
+    if let Ok(mut acc_resp) = agent
+        .post(account_url)
+        .header("Authorization", &format!("Bearer {}", tokens.access_token))
+        .send_empty()
+        && (200..=299).contains(&acc_resp.status().as_u16())
+        && let Ok(acc) = acc_resp.body_mut().read_json::<DropboxAccountResp>()
+    {
+        account_label = if !acc.email.is_empty() {
+            acc.email
+        } else {
+            acc.name.map(|n| n.display_name).unwrap_or_default()
+        };
+    }
+
+    Ok(OAuthTokens {
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        account_label,
+    })
+}
+
+pub fn exchange_google_code(
+    token_url: &str,
+    userinfo_url: &str,
+    client_id: &str,
+    client_secret: &str,
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+) -> SyncResultVal<OAuthTokens> {
+    let config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+
+    let mut form: Vec<(&str, &str)> = vec![
+        ("code", code),
+        ("grant_type", "authorization_code"),
+        ("client_id", client_id),
+        ("code_verifier", code_verifier),
+        ("redirect_uri", redirect_uri),
+    ];
+    if !client_secret.trim().is_empty() {
+        form.push(("client_secret", client_secret.trim()));
+    }
+
+    let mut resp = agent
+        .post(token_url)
+        .send_form(form)
+        .map_err(|e| SyncError::Network(e.to_string()))?;
+
+    let status = resp.status().as_u16();
+    if !(200..=299).contains(&status) {
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        return Err(SyncError::AuthFailed(format!(
+            "Google token exchange failed (HTTP {status}): {body}"
+        )));
+    }
+    let tokens: TokenExchangeResp = resp
+        .body_mut()
+        .read_json()
+        .map_err(|e| SyncError::Protocol(e.to_string()))?;
+
+    let mut account_label = String::new();
+    if let Ok(mut user_resp) = agent
+        .get(userinfo_url)
+        .header("Authorization", &format!("Bearer {}", tokens.access_token))
+        .call()
+        && (200..=299).contains(&user_resp.status().as_u16())
+        && let Ok(u) = user_resp.body_mut().read_json::<GoogleUserinfoResp>()
+    {
+        account_label = u.email;
+    }
+
+    Ok(OAuthTokens {
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        account_label,
+    })
+}
+
+/// Interactive browser OAuth2 PKCE flow for Dropbox.
+pub fn run_dropbox_oauth(app_key: &str) -> SyncResultVal<OAuthTokens> {
+    let app_key = app_key.trim();
+    if app_key.is_empty() {
+        return Err(SyncError::InvalidConfig(
+            "Enter your Dropbox App Key first (register redirect URI http://127.0.0.1:53682/oauth/dropbox/callback in Dropbox App Console)".into(),
+        ));
+    }
+    let listener = TcpListener::bind(("127.0.0.1", DEFAULT_OAUTH_PORT)).map_err(|e| {
+        SyncError::Network(format!(
+            "Failed to bind local OAuth callback port {DEFAULT_OAUTH_PORT}: {e}"
+        ))
+    })?;
+    let pkce = generate_pkce();
+    let state = generate_state();
+    let auth_url = build_dropbox_auth_url(app_key, &pkce, &state, DROPBOX_REDIRECT_URI)?;
+    open_in_browser(&auth_url)?;
+
+    let code = wait_for_oauth_callback(
+        listener,
+        "/oauth/dropbox/callback",
+        &state,
+        Duration::from_secs(180),
+    )?;
+    exchange_dropbox_code(
+        DROPBOX_TOKEN_URL,
+        DROPBOX_ACCOUNT_URL,
+        app_key,
+        &code,
+        &pkce.verifier,
+        DROPBOX_REDIRECT_URI,
+    )
+}
+
+/// Interactive browser OAuth2 PKCE flow for Google Drive.
+pub fn run_google_oauth(client_id: &str, client_secret: &str) -> SyncResultVal<OAuthTokens> {
+    let client_id = client_id.trim();
+    if client_id.is_empty() {
+        return Err(SyncError::InvalidConfig(
+            "Enter your Google OAuth Desktop Client ID first".into(),
+        ));
+    }
+    let listener = TcpListener::bind(("127.0.0.1", DEFAULT_OAUTH_PORT))
+        .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
+        .map_err(|e| SyncError::Network(format!("Failed to bind local OAuth callback: {e}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| SyncError::Network(e.to_string()))?
+        .port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/oauth/google/callback");
+    let pkce = generate_pkce();
+    let state = generate_state();
+    let auth_url = build_google_auth_url(client_id, &pkce, &state, &redirect_uri)?;
+    open_in_browser(&auth_url)?;
+
+    let code = wait_for_oauth_callback(
+        listener,
+        "/oauth/google/callback",
+        &state,
+        Duration::from_secs(180),
+    )?;
+    exchange_google_code(
+        GOOGLE_TOKEN_URL,
+        GOOGLE_USERINFO_URL,
+        client_id,
+        client_secret,
+        &code,
+        &pkce.verifier,
+        &redirect_uri,
+    )
+}

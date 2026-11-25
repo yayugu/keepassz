@@ -21,6 +21,7 @@ hex.workspace = true
 base64.workspace = true
 ureq.workspace = true
 ssh2.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

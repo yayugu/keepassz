@@ -2,6 +2,7 @@ pub mod dropbox;
 pub mod engine;
 pub mod gdrive;
 pub mod local;
+pub mod oauth;
 pub mod sftp;
 pub mod webdav;
 
@@ -17,6 +18,11 @@ pub use dropbox::DropboxBackend;
 pub use engine::{SyncOutcome, SyncResult, create_rotating_backup, sha256_hex, sync_vault};
 pub use gdrive::GoogleDriveBackend;
 pub use local::LocalFolderBackend;
+pub use oauth::{
+    DROPBOX_REDIRECT_URI, GOOGLE_REDIRECT_URI, OAuthTokens, PkcePair, RemoteVaultFile,
+    default_dropbox_app_key, default_google_client_id, default_google_client_secret,
+    run_dropbox_oauth, run_google_oauth,
+};
 pub use sftp::SftpBackend;
 pub use webdav::WebDavBackend;
 
@@ -69,6 +75,12 @@ pub trait SyncBackend: Send + Sync {
     /// Upload encrypted `.kdbx` bytes. When `expected_rev` is `Some`, backends that support
     /// conditional writes return `SyncError::Conflict` if the remote revision no longer matches.
     fn upload(&self, bytes: &[u8], expected_rev: Option<&str>) -> SyncResultVal<RemoteMeta>;
+
+    /// If an OAuth access token was refreshed during this sync session, return the fresh token
+    /// so callers can persist it in configuration.
+    fn refreshed_access_token(&self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +137,8 @@ pub enum SyncBackendConfig {
         refresh_token: String,
         #[serde(default)]
         app_key: String,
+        #[serde(default)]
+        account_label: String,
     },
     GoogleDrive {
         file_name: String,
@@ -137,6 +151,8 @@ pub enum SyncBackendConfig {
         client_id: String,
         #[serde(default)]
         client_secret: String,
+        #[serde(default)]
+        account_label: String,
     },
 }
 
@@ -218,6 +234,7 @@ pub fn build_backend(config: &SyncBackendConfig) -> SyncResultVal<Box<dyn SyncBa
             access_token,
             refresh_token,
             app_key,
+            ..
         } => Ok(Box::new(DropboxBackend::new(
             remote_path,
             access_token,
@@ -231,6 +248,7 @@ pub fn build_backend(config: &SyncBackendConfig) -> SyncResultVal<Box<dyn SyncBa
             refresh_token,
             client_id,
             client_secret,
+            ..
         } => Ok(Box::new(GoogleDriveBackend::new(
             file_name,
             file_id,

@@ -11,9 +11,12 @@ pub use password::{
     generate_password,
 };
 pub use sync::{
-    DropboxBackend, GoogleDriveBackend, LocalFolderBackend, RemoteMeta, SftpBackend, SyncBackend,
-    SyncBackendConfig, SyncBackendKind, SyncError, SyncOutcome, SyncProfile, SyncResult, SyncState,
-    WebDavBackend, build_backend, sync_vault,
+    DROPBOX_REDIRECT_URI, DropboxBackend, GOOGLE_REDIRECT_URI, GoogleDriveBackend,
+    LocalFolderBackend, OAuthTokens, PkcePair, RemoteMeta, RemoteVaultFile, SftpBackend,
+    SyncBackend, SyncBackendConfig, SyncBackendKind, SyncError, SyncOutcome, SyncProfile,
+    SyncResult, SyncState, WebDavBackend, build_backend, default_dropbox_app_key,
+    default_google_client_id, default_google_client_secret, run_dropbox_oauth, run_google_oauth,
+    sync_vault,
 };
 pub use vault::{
     EntryDetail, EntryDraft, EntrySummary, FAVORITE_TAG, GroupSummary, SidebarFilter, SortOrder,

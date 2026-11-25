@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use chrono::Utc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -8,11 +9,16 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window, div, hsla,
-    prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, hsla, prelude::FluentBuilder as _, px,
 };
-use keepassz_core::{Vault, estimate_strength};
+use keepassz_core::{
+    AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, RemoteVaultFile,
+    SyncBackendConfig, SyncBackendKind, SyncProfile, SyncState, Vault, build_backend,
+    default_dropbox_app_key, default_google_client_id, default_google_client_secret,
+    estimate_strength, run_dropbox_oauth, run_google_oauth, sync::sha256_hex,
+};
 use secrecy::SecretString;
 
 use crate::ui_helpers::strength_badge;
@@ -21,6 +27,7 @@ use crate::ui_helpers::strength_badge;
 enum UnlockMode {
     Open,
     Create,
+    Cloud,
 }
 
 pub struct UnlockedVault {
@@ -28,11 +35,18 @@ pub struct UnlockedVault {
     pub vault: Vault,
     pub master_password: SecretString,
     pub keyfile: Option<PathBuf>,
+    /// Optional sync profile automatically attached (e.g., when opened via "Open from Cloud").
+    pub initial_sync_profile: Option<SyncProfile>,
 }
 
 pub enum UnlockEvent {
     Unlocked,
     ToggleTheme,
+    OAuthAppUpdated {
+        dropbox_app_key: String,
+        google_client_id: String,
+        google_client_secret: String,
+    },
 }
 
 pub struct UnlockView {
@@ -45,6 +59,24 @@ pub struct UnlockView {
     create_path_input: Entity<InputState>,
     create_password_input: Entity<InputState>,
     create_confirm_input: Entity<InputState>,
+
+    // Open from Cloud state
+    cloud_kind: SyncBackendKind,
+    cloud_busy: bool,
+    cloud_account: String,
+    cloud_access_token: String,
+    cloud_refresh_token: String,
+    cloud_files: Vec<RemoteVaultFile>,
+    cloud_app_key: Entity<InputState>,
+    cloud_client_secret: Entity<InputState>,
+    cloud_remote_path: Entity<InputState>,
+    cloud_file_id: Entity<InputState>,
+    cloud_webdav_url: Entity<InputState>,
+    cloud_webdav_user: Entity<InputState>,
+    cloud_webdav_pass: Entity<InputState>,
+    cloud_local_cache: Entity<InputState>,
+    cloud_password: Entity<InputState>,
+
     error_message: Option<String>,
     pending_unlocked: Option<UnlockedVault>,
     _subscriptions: Vec<Subscription>,
@@ -55,20 +87,32 @@ impl EventEmitter<UnlockEvent> for UnlockView {}
 impl UnlockView {
     pub fn new(
         initial_path: Option<PathBuf>,
-        recent_vaults: Vec<PathBuf>,
+        app_config: &AppConfig,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let recent_vaults = app_config.recent_vaults.clone();
         let default_open = initial_path
             .or_else(|| recent_vaults.first().cloned())
             .map(|p| p.display().to_string())
             .unwrap_or_default();
-        let default_new_path = default_vault_save_path().display().to_string();
+        let default_new_path = default_vault_save_path("Personal.kdbx").display().to_string();
 
         let mode = if default_open.is_empty() {
             UnlockMode::Create
         } else {
             UnlockMode::Open
+        };
+
+        let dbx_app_key = if !app_config.oauth_dropbox_app_key.is_empty() {
+            app_config.oauth_dropbox_app_key.clone()
+        } else {
+            default_dropbox_app_key()
+        };
+        let gd_csec = if !app_config.oauth_google_client_secret.is_empty() {
+            app_config.oauth_google_client_secret.clone()
+        } else {
+            default_google_client_secret()
         };
 
         let open_path_input = cx.new(|cx| {
@@ -93,7 +137,7 @@ impl UnlockView {
         let create_path_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("/path/to/new-vault.kdbx")
-                .default_value(default_new_path)
+                .default_value(default_new_path.clone())
         });
         let create_password_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -104,6 +148,43 @@ impl UnlockView {
             InputState::new(window, cx)
                 .masked(true)
                 .placeholder("Confirm master password")
+        });
+
+        let cloud_app_key = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Dropbox App Key")
+                .default_value(dbx_app_key)
+        });
+        let cloud_client_secret = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Optional Google Client Secret")
+                .default_value(gd_csec)
+        });
+        let cloud_remote_path = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("/Apps/KeePassZ/Personal.kdbx")
+        });
+        let cloud_file_id = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Optional Google Drive File ID")
+        });
+        let cloud_webdav_url = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://cloud.example.com/dav/Vault.kdbx")
+        });
+        let cloud_webdav_user = cx.new(|cx| InputState::new(window, cx).placeholder("Username"));
+        let cloud_webdav_pass = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("WebDAV password")
+        });
+        let cloud_local_cache = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Local cache .kdbx path")
+                .default_value(default_vault_save_path("CloudVault.kdbx").display().to_string())
+        });
+        let cloud_password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Vault master password")
         });
 
         let sub_open = cx.subscribe_in(&open_password_input, window, |this, _, ev, window, cx| {
@@ -123,8 +204,12 @@ impl UnlockView {
                     this.submit_create(window, cx);
                 }
             });
+        let sub_cloud_pw = cx.subscribe_in(&cloud_password, window, |this, _, ev, window, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.submit_cloud_open(window, cx);
+            }
+        });
 
-        // Focus the password field when opening an existing vault.
         if mode == UnlockMode::Open {
             open_password_input.update(cx, |state, cx| state.focus(window, cx));
         }
@@ -139,14 +224,328 @@ impl UnlockView {
             create_path_input,
             create_password_input,
             create_confirm_input,
+            cloud_kind: SyncBackendKind::Dropbox,
+            cloud_busy: false,
+            cloud_account: String::new(),
+            cloud_access_token: String::new(),
+            cloud_refresh_token: String::new(),
+            cloud_files: Vec::new(),
+            cloud_app_key,
+            cloud_client_secret,
+            cloud_remote_path,
+            cloud_file_id,
+            cloud_webdav_url,
+            cloud_webdav_user,
+            cloud_webdav_pass,
+            cloud_local_cache,
+            cloud_password,
             error_message: None,
             pending_unlocked: None,
-            _subscriptions: vec![sub_open, sub_create_pw, sub_create_confirm],
+            _subscriptions: vec![sub_open, sub_create_pw, sub_create_confirm, sub_cloud_pw],
         }
     }
 
     pub fn take_unlocked(&mut self) -> Option<UnlockedVault> {
         self.pending_unlocked.take()
+    }
+
+    fn switch_cloud_provider(
+        &mut self,
+        kind: SyncBackendKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cloud_kind = kind;
+        self.cloud_account.clear();
+        self.cloud_access_token.clear();
+        self.cloud_refresh_token.clear();
+        self.cloud_files.clear();
+        self.error_message = None;
+
+        let cfg = AppConfig::load();
+        match kind {
+            SyncBackendKind::Dropbox => {
+                let key = if !cfg.oauth_dropbox_app_key.is_empty() {
+                    cfg.oauth_dropbox_app_key
+                } else {
+                    default_dropbox_app_key()
+                };
+                self.cloud_app_key.update(cx, |s, cx| {
+                    s.set_placeholder("Dropbox App Key", window, cx);
+                    s.set_value(key, window, cx);
+                });
+                self.cloud_remote_path.update(cx, |s, cx| {
+                    s.set_placeholder("/Apps/KeePassZ/Personal.kdbx", window, cx);
+                });
+            }
+            SyncBackendKind::GoogleDrive => {
+                let cid = if !cfg.oauth_google_client_id.is_empty() {
+                    cfg.oauth_google_client_id
+                } else {
+                    default_google_client_id()
+                };
+                self.cloud_app_key.update(cx, |s, cx| {
+                    s.set_placeholder("Google OAuth Client ID", window, cx);
+                    s.set_value(cid, window, cx);
+                });
+                self.cloud_remote_path.update(cx, |s, cx| {
+                    s.set_placeholder("Personal.kdbx", window, cx);
+                });
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn start_cloud_oauth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cloud_busy {
+            return;
+        }
+        let kind = self.cloud_kind;
+        let app_key_or_cid = self.cloud_app_key.read(cx).value().trim().to_string();
+        let client_secret = self.cloud_client_secret.read(cx).value().trim().to_string();
+
+        if kind == SyncBackendKind::Dropbox {
+            cx.emit(UnlockEvent::OAuthAppUpdated {
+                dropbox_app_key: app_key_or_cid.clone(),
+                google_client_id: String::new(),
+                google_client_secret: String::new(),
+            });
+        } else if kind == SyncBackendKind::GoogleDrive {
+            cx.emit(UnlockEvent::OAuthAppUpdated {
+                dropbox_app_key: String::new(),
+                google_client_id: app_key_or_cid.clone(),
+                google_client_secret: client_secret.clone(),
+            });
+        }
+
+        self.cloud_busy = true;
+        self.error_message = None;
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    match kind {
+                        SyncBackendKind::Dropbox => {
+                            let tokens = run_dropbox_oauth(&app_key_or_cid)?;
+                            let backend = DropboxBackend::new(
+                                "/placeholder.kdbx",
+                                &tokens.access_token,
+                                &tokens.refresh_token,
+                                &app_key_or_cid,
+                            )?;
+                            let files = backend.list_kdbx_files().unwrap_or_default();
+                            Ok((tokens, files))
+                        }
+                        SyncBackendKind::GoogleDrive => {
+                            let tokens = run_google_oauth(&app_key_or_cid, &client_secret)?;
+                            let backend = GoogleDriveBackend::new(
+                                "placeholder.kdbx",
+                                "",
+                                &tokens.access_token,
+                                &tokens.refresh_token,
+                                &app_key_or_cid,
+                                &client_secret,
+                            )?;
+                            let files = backend.list_kdbx_files().unwrap_or_default();
+                            Ok((tokens, files))
+                        }
+                        _ => Err(keepassz_core::SyncError::InvalidConfig(
+                            "OAuth only applies to Dropbox and Google Drive".into(),
+                        )),
+                    }
+                })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.cloud_busy = false;
+                match res {
+                    Ok((tokens, files)) => {
+                        this.cloud_access_token = tokens.access_token;
+                        this.cloud_refresh_token = tokens.refresh_token;
+                        this.cloud_account = if tokens.account_label.is_empty() {
+                            "Connected".into()
+                        } else {
+                            tokens.account_label
+                        };
+                        if let Some(first) = files.first() {
+                            let local_name = first.name.clone();
+                            this.cloud_local_cache.update(cx, |s, cx| {
+                                s.set_value(
+                                    default_vault_save_path(&local_name).display().to_string(),
+                                    window,
+                                    cx,
+                                );
+                            });
+                            if kind == SyncBackendKind::Dropbox {
+                                this.cloud_remote_path.update(cx, |s, cx| {
+                                    s.set_value(first.path_or_id.clone(), window, cx);
+                                });
+                            } else {
+                                this.cloud_remote_path.update(cx, |s, cx| {
+                                    s.set_value(first.name.clone(), window, cx);
+                                });
+                                this.cloud_file_id.update(cx, |s, cx| {
+                                    s.set_value(first.path_or_id.clone(), window, cx);
+                                });
+                            }
+                        }
+                        this.cloud_files = files;
+                        this.error_message = None;
+                        this.cloud_password.update(cx, |s, cx| s.focus(window, cx));
+                    }
+                    Err(err) => {
+                        this.error_message = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn submit_cloud_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cloud_busy {
+            return;
+        }
+        let local_str = self.cloud_local_cache.read(cx).value().trim().to_string();
+        let password_str = self.cloud_password.read(cx).value().to_string();
+        if local_str.is_empty() {
+            self.error_message = Some("Please enter a local cache .kdbx path.".into());
+            cx.notify();
+            return;
+        }
+        if password_str.is_empty() {
+            self.error_message = Some("Please enter your vault master password.".into());
+            cx.notify();
+            return;
+        }
+
+        let backend_cfg = match self.cloud_kind {
+            SyncBackendKind::Dropbox => {
+                let remote_path = self.cloud_remote_path.read(cx).value().trim().to_string();
+                if self.cloud_access_token.is_empty() && self.cloud_refresh_token.is_empty() {
+                    self.error_message = Some("Sign in with Dropbox first.".into());
+                    cx.notify();
+                    return;
+                }
+                if remote_path.is_empty() {
+                    self.error_message = Some("Select or enter a Dropbox .kdbx path.".into());
+                    cx.notify();
+                    return;
+                }
+                SyncBackendConfig::Dropbox {
+                    remote_path,
+                    access_token: self.cloud_access_token.clone(),
+                    refresh_token: self.cloud_refresh_token.clone(),
+                    app_key: self.cloud_app_key.read(cx).value().trim().to_string(),
+                    account_label: self.cloud_account.clone(),
+                }
+            }
+            SyncBackendKind::GoogleDrive => {
+                let file_name = self.cloud_remote_path.read(cx).value().trim().to_string();
+                let file_id = self.cloud_file_id.read(cx).value().trim().to_string();
+                if self.cloud_access_token.is_empty() && self.cloud_refresh_token.is_empty() {
+                    self.error_message = Some("Sign in with Google first.".into());
+                    cx.notify();
+                    return;
+                }
+                if file_name.is_empty() && file_id.is_empty() {
+                    self.error_message = Some("Select or enter a Google Drive .kdbx file.".into());
+                    cx.notify();
+                    return;
+                }
+                SyncBackendConfig::GoogleDrive {
+                    file_name,
+                    file_id,
+                    access_token: self.cloud_access_token.clone(),
+                    refresh_token: self.cloud_refresh_token.clone(),
+                    client_id: self.cloud_app_key.read(cx).value().trim().to_string(),
+                    client_secret: self.cloud_client_secret.read(cx).value().trim().to_string(),
+                    account_label: self.cloud_account.clone(),
+                }
+            }
+            SyncBackendKind::WebDav => {
+                let url = self.cloud_webdav_url.read(cx).value().trim().to_string();
+                if !url.starts_with("http://") && !url.starts_with("https://") {
+                    self.error_message = Some("Enter a valid WebDAV URL.".into());
+                    cx.notify();
+                    return;
+                }
+                SyncBackendConfig::WebDav {
+                    url,
+                    username: self.cloud_webdav_user.read(cx).value().trim().to_string(),
+                    password: self.cloud_webdav_pass.read(cx).value().to_string(),
+                }
+            }
+            _ => return,
+        };
+
+        let mut local_path = PathBuf::from(local_str);
+        if local_path.extension().is_none() {
+            local_path.set_extension("kdbx");
+        }
+        let master = SecretString::from(password_str);
+
+        self.cloud_busy = true;
+        self.error_message = None;
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let backend = build_backend(&backend_cfg)?;
+                    let meta = backend.stat()?;
+                    let bytes = backend.download()?;
+                    let vault = Vault::open_bytes(&bytes, &master, None)?;
+
+                    if let Some(parent) = local_path.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(&local_path, &bytes)?;
+
+                    let state = SyncState {
+                        last_local_sha256: Some(sha256_hex(&bytes)),
+                        last_remote_rev: meta.map(|m| m.revision),
+                        last_synced_at: Some(Utc::now()),
+                        last_summary: Some("Downloaded from cloud".into()),
+                    };
+                    let profile = SyncProfile {
+                        backend: backend_cfg,
+                        auto_sync: true,
+                        state,
+                    };
+                    Ok::<UnlockedVault, keepassz_core::SyncError>(UnlockedVault {
+                        path: local_path,
+                        vault,
+                        master_password: master,
+                        keyfile: None,
+                        initial_sync_profile: Some(profile),
+                    })
+                })
+                .await;
+
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.cloud_busy = false;
+                match res {
+                    Ok(unlocked) => {
+                        this.error_message = None;
+                        this.pending_unlocked = Some(unlocked);
+                        cx.emit(UnlockEvent::Unlocked);
+                    }
+                    Err(err) => {
+                        this.error_message = Some(format!("Cloud open failed: {err}"));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn browse_open_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -195,7 +594,7 @@ impl UnlockView {
     }
 
     fn browse_create_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let default_dir = default_vault_save_path()
+        let default_dir = default_vault_save_path("Personal.kdbx")
             .parent()
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
@@ -241,6 +640,7 @@ impl UnlockView {
                     vault,
                     master_password: password,
                     keyfile,
+                    initial_sync_profile: None,
                 });
                 cx.emit(UnlockEvent::Unlocked);
             }
@@ -302,6 +702,7 @@ impl UnlockView {
                     vault,
                     master_password: master,
                     keyfile: None,
+                    initial_sync_profile: None,
                 });
                 cx.emit(UnlockEvent::Unlocked);
             }
@@ -313,27 +714,91 @@ impl UnlockView {
     }
 }
 
-fn default_vault_save_path() -> PathBuf {
+fn default_vault_save_path(filename: &str) -> PathBuf {
     std::env::var("HOME")
         .ok()
         .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join("Documents").join("Personal.kdbx"))
-        .unwrap_or_else(|| PathBuf::from("Personal.kdbx"))
+        .map(|h| PathBuf::from(h).join("Documents").join(filename))
+        .unwrap_or_else(|| PathBuf::from(filename))
 }
 
 impl Render for UnlockView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let is_open = self.mode == UnlockMode::Open;
-        let is_dark = theme.is_dark();
-        let create_pw_strength = estimate_strength(self.create_password_input.read(cx).value().as_ref());
+        let sidebar_bg = cx.theme().sidebar;
+        let bg = cx.theme().background;
+        let border = cx.theme().border;
+        let secondary = cx.theme().secondary;
+        let fg = cx.theme().foreground;
+        let muted_fg = cx.theme().muted_foreground;
+        let list_hover = cx.theme().list_hover;
+        let is_dark = cx.theme().is_dark();
+
+        let mode = self.mode;
+        let create_pw_strength =
+            estimate_strength(self.create_password_input.read(cx).value().as_ref());
+        let cloud_kind = self.cloud_kind;
+        let cloud_connected = !self.cloud_access_token.is_empty() || !self.cloud_refresh_token.is_empty();
+
+        let cloud_file_rows: Vec<_> = self
+            .cloud_files
+            .iter()
+            .enumerate()
+            .map(|(idx, f)| {
+                let name = f.name.clone();
+                let path_or_id = f.path_or_id.clone();
+                let is_dbx = cloud_kind == SyncBackendKind::Dropbox;
+                div()
+                    .id(SharedString::from(format!("cloud-pick-{idx}")))
+                    .flex()
+                    .flex_col()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(list_hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.cloud_local_cache.update(cx, |s, cx| {
+                            s.set_value(
+                                default_vault_save_path(&name).display().to_string(),
+                                window,
+                                cx,
+                            );
+                        });
+                        if is_dbx {
+                            this.cloud_remote_path
+                                .update(cx, |s, cx| s.set_value(path_or_id.clone(), window, cx));
+                        } else {
+                            this.cloud_remote_path
+                                .update(cx, |s, cx| s.set_value(name.clone(), window, cx));
+                            this.cloud_file_id
+                                .update(cx, |s, cx| s.set_value(path_or_id.clone(), window, cx));
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(fg)
+                            .child(SharedString::from(f.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(SharedString::from(f.path_or_id.clone())),
+                    )
+            })
+            .collect();
 
         div()
+            .id("unlock-root-scroll")
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme.sidebar)
-            .text_color(theme.foreground)
+            .overflow_y_scroll()
+            .bg(sidebar_bg)
+            .text_color(fg)
             .child(
                 div()
                     .flex()
@@ -360,13 +825,13 @@ impl Render for UnlockView {
                         div()
                             .flex()
                             .flex_col()
-                            .w(px(460.0))
+                            .w(px(500.0))
                             .p_6()
                             .gap_4()
                             .rounded_xl()
-                            .bg(theme.background)
+                            .bg(bg)
                             .border_1()
-                            .border_color(theme.border)
+                            .border_color(border)
                             .shadow_md()
                             // Header
                             .child(
@@ -391,26 +856,26 @@ impl Render for UnlockView {
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child("Fast, open-source KDBX password manager"),
+                                            .text_color(muted_fg)
+                                            .child("Fast, open-source KDBX password manager with built-in sync"),
                                     ),
                             )
-                            // Mode tabs
+                            // 3-Mode tabs
                             .child(
                                 div()
                                     .flex()
                                     .gap_1()
                                     .p_1()
                                     .rounded_lg()
-                                    .bg(theme.secondary)
+                                    .bg(secondary)
                                     .child(
                                         div().flex_1().child(
                                             Button::new("mode-open")
                                                 .w_full()
                                                 .small()
-                                                .when(is_open, |b| b.primary())
-                                                .when(!is_open, |b| b.ghost())
-                                                .label("Open Vault")
+                                                .when(mode == UnlockMode::Open, |b| b.primary())
+                                                .when(mode != UnlockMode::Open, |b| b.ghost())
+                                                .label("Open Local")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.mode = UnlockMode::Open;
                                                     this.error_message = None;
@@ -426,19 +891,35 @@ impl Render for UnlockView {
                                             Button::new("mode-create")
                                                 .w_full()
                                                 .small()
-                                                .when(!is_open, |b| b.primary())
-                                                .when(is_open, |b| b.ghost())
-                                                .label("Create New Vault")
+                                                .when(mode == UnlockMode::Create, |b| b.primary())
+                                                .when(mode != UnlockMode::Create, |b| b.ghost())
+                                                .label("Create New")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.mode = UnlockMode::Create;
                                                     this.error_message = None;
                                                     cx.notify();
                                                 })),
                                         ),
+                                    )
+                                    .child(
+                                        div().flex_1().child(
+                                            Button::new("mode-cloud")
+                                                .w_full()
+                                                .small()
+                                                .icon(IconName::Cloud)
+                                                .when(mode == UnlockMode::Cloud, |b| b.primary())
+                                                .when(mode != UnlockMode::Cloud, |b| b.ghost())
+                                                .label("From Cloud")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.mode = UnlockMode::Cloud;
+                                                    this.error_message = None;
+                                                    cx.notify();
+                                                })),
+                                        ),
                                     ),
                             )
-                            // Open Vault form
-                            .when(is_open, |el| {
+                            // Open Local Vault form
+                            .when(mode == UnlockMode::Open, |el| {
                                 el.child(
                                     div()
                                         .flex()
@@ -453,7 +934,7 @@ impl Render for UnlockView {
                                                     div()
                                                         .text_xs()
                                                         .font_medium()
-                                                        .text_color(theme.muted_foreground)
+                                                        .text_color(muted_fg)
                                                         .child("Vault File (.kdbx)"),
                                                 )
                                                 .child(
@@ -532,7 +1013,7 @@ impl Render for UnlockView {
                                                     div()
                                                         .text_xs()
                                                         .font_medium()
-                                                        .text_color(theme.muted_foreground)
+                                                        .text_color(muted_fg)
                                                         .child("Master Password"),
                                                 )
                                                 .child(
@@ -549,7 +1030,7 @@ impl Render for UnlockView {
                                                     div()
                                                         .text_xs()
                                                         .font_medium()
-                                                        .text_color(theme.muted_foreground)
+                                                        .text_color(muted_fg)
                                                         .child("Keyfile (Optional)"),
                                                 )
                                                 .child(
@@ -588,7 +1069,7 @@ impl Render for UnlockView {
                                 )
                             })
                             // Create New Vault form
-                            .when(!is_open, |el| {
+                            .when(mode == UnlockMode::Create, |el| {
                                 el.child(
                                     div()
                                         .flex()
@@ -603,7 +1084,7 @@ impl Render for UnlockView {
                                                     div()
                                                         .text_xs()
                                                         .font_medium()
-                                                        .text_color(theme.muted_foreground)
+                                                        .text_color(muted_fg)
                                                         .child("Vault Name"),
                                                 )
                                                 .child(Input::new(&self.create_name_input)),
@@ -617,7 +1098,7 @@ impl Render for UnlockView {
                                                     div()
                                                         .text_xs()
                                                         .font_medium()
-                                                        .text_color(theme.muted_foreground)
+                                                        .text_color(muted_fg)
                                                         .child("Save Location (.kdbx)"),
                                                 )
                                                 .child(
@@ -657,7 +1138,7 @@ impl Render for UnlockView {
                                                             div()
                                                                 .text_xs()
                                                                 .font_medium()
-                                                                .text_color(theme.muted_foreground)
+                                                                .text_color(muted_fg)
                                                                 .child("Master Password"),
                                                         )
                                                         .child(strength_badge(create_pw_strength)),
@@ -676,7 +1157,7 @@ impl Render for UnlockView {
                                                     div()
                                                         .text_xs()
                                                         .font_medium()
-                                                        .text_color(theme.muted_foreground)
+                                                        .text_color(muted_fg)
                                                         .child("Confirm Master Password"),
                                                 )
                                                 .child(
@@ -696,6 +1177,202 @@ impl Render for UnlockView {
                                         ),
                                 )
                             })
+                            // Open from Cloud form (Dropbox / Google Drive / WebDAV)
+                            .when(mode == UnlockMode::Cloud, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_1p5()
+                                                .child(
+                                                    Button::new("cloud-prov-dbx")
+                                                        .xsmall()
+                                                        .when(cloud_kind == SyncBackendKind::Dropbox, |b| b.primary())
+                                                        .when(cloud_kind != SyncBackendKind::Dropbox, |b| b.outline())
+                                                        .label("Dropbox")
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.switch_cloud_provider(SyncBackendKind::Dropbox, window, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("cloud-prov-gd")
+                                                        .xsmall()
+                                                        .when(cloud_kind == SyncBackendKind::GoogleDrive, |b| b.primary())
+                                                        .when(cloud_kind != SyncBackendKind::GoogleDrive, |b| b.outline())
+                                                        .label("Google Drive")
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.switch_cloud_provider(SyncBackendKind::GoogleDrive, window, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("cloud-prov-wd")
+                                                        .xsmall()
+                                                        .when(cloud_kind == SyncBackendKind::WebDav, |b| b.primary())
+                                                        .when(cloud_kind != SyncBackendKind::WebDav, |b| b.outline())
+                                                        .label("WebDAV")
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.switch_cloud_provider(SyncBackendKind::WebDav, window, cx);
+                                                        })),
+                                                ),
+                                        )
+                                        // Dropbox / Google OAuth sign-in
+                                        .when(
+                                            cloud_kind == SyncBackendKind::Dropbox
+                                                || cloud_kind == SyncBackendKind::GoogleDrive,
+                                            |col| {
+                                                let is_dbx = cloud_kind == SyncBackendKind::Dropbox;
+                                                col.when(cloud_connected, |c| {
+                                                    c.child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1p5()
+                                                            .px_3()
+                                                            .py_1p5()
+                                                            .rounded_md()
+                                                            .bg(hsla(0.41, 0.65, 0.45, 0.14))
+                                                            .text_xs()
+                                                            .font_medium()
+                                                            .text_color(hsla(0.41, 0.72, 0.44, 1.0))
+                                                            .child(Icon::new(IconName::Check).size_3p5())
+                                                            .child(SharedString::from(format!(
+                                                                "Connected: {}",
+                                                                self.cloud_account
+                                                            ))),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .child(Input::new(&self.cloud_app_key)),
+                                                        )
+                                                        .child(
+                                                            Button::new("cloud-oauth-signin")
+                                                                .outline()
+                                                                .small()
+                                                                .icon(IconName::ExternalLink)
+                                                                .label(if self.cloud_busy {
+                                                                    "Waiting..."
+                                                                } else if is_dbx {
+                                                                    "Sign in Dropbox"
+                                                                } else {
+                                                                    "Sign in Google"
+                                                                })
+                                                                .on_click(cx.listener(
+                                                                    |this, _, window, cx| {
+                                                                        this.start_cloud_oauth(
+                                                                            window, cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                        ),
+                                                )
+                                                .when(is_dbx, |c| {
+                                                    c.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(muted_fg)
+                                                            .child(SharedString::from(format!(
+                                                                "Redirect URI: {DROPBOX_REDIRECT_URI}"
+                                                            ))),
+                                                    )
+                                                })
+                                                .when(!is_dbx, |c| {
+                                                    c.child(
+                                                        Input::new(&self.cloud_client_secret)
+                                                            .mask_toggle(),
+                                                    )
+                                                })
+                                                .when(!cloud_file_rows.is_empty(), |c| {
+                                                    c.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_0p5()
+                                                            .p_2()
+                                                            .rounded_md()
+                                                            .bg(secondary)
+                                                            .border_1()
+                                                            .border_color(border)
+                                                            .child(
+                                                                div()
+                                                                    .px_2()
+                                                                    .pb_1()
+                                                                    .text_xs()
+                                                                    .font_medium()
+                                                                    .text_color(muted_fg)
+                                                                    .child("Select a .kdbx vault"),
+                                                            )
+                                                            .children(cloud_file_rows),
+                                                    )
+                                                })
+                                                .child(Input::new(&self.cloud_remote_path))
+                                            },
+                                        )
+                                        // WebDAV fields
+                                        .when(cloud_kind == SyncBackendKind::WebDav, |col| {
+                                            col.child(Input::new(&self.cloud_webdav_url))
+                                                .child(Input::new(&self.cloud_webdav_user))
+                                                .child(
+                                                    Input::new(&self.cloud_webdav_pass)
+                                                        .mask_toggle(),
+                                                )
+                                        })
+                                        // Local cache & Master password
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_medium()
+                                                        .text_color(muted_fg)
+                                                        .child("Local Cache Path (.kdbx)"),
+                                                )
+                                                .child(Input::new(&self.cloud_local_cache)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_medium()
+                                                        .text_color(muted_fg)
+                                                        .child("Master Password"),
+                                                )
+                                                .child(
+                                                    Input::new(&self.cloud_password).mask_toggle(),
+                                                ),
+                                        )
+                                        .child(
+                                            Button::new("cloud-download-unlock")
+                                                .w_full()
+                                                .primary()
+                                                .icon(IconName::Cloud)
+                                                .label(if self.cloud_busy {
+                                                    "Downloading & Unlocking..."
+                                                } else {
+                                                    "Download, Unlock & Enable Sync"
+                                                })
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.submit_cloud_open(window, cx);
+                                                })),
+                                        ),
+                                )
+                            })
                             // Error banner
                             .when_some(self.error_message.clone(), |el, err| {
                                 el.child(
@@ -707,7 +1384,7 @@ impl Render for UnlockView {
                                         .border_1()
                                         .border_color(hsla(0.0, 0.72, 0.50, 0.40))
                                         .text_xs()
-                                        .text_color(hsla(0.0, 0.75, 0.45, 1.0))
+                                        .text_color(hsla(0.0, 0.80, 0.56, 1.0))
                                         .child(SharedString::from(err)),
                                 )
                             }),
