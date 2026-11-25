@@ -1867,204 +1867,12 @@ impl VaultWorkspace {
             .selected_id
             .and_then(|id| self.unlocked.vault.get_entry(id).ok());
 
-        let (header_icon, header_group) = detail
-            .as_ref()
-            .map(|e| {
-                if e.in_trash {
-                    (IconName::Trash, "Trash".to_string())
-                } else if e.in_archive {
-                    (IconName::Archive, "Archive".to_string())
-                } else if e.group_name.is_empty() {
-                    (IconName::Folder, self.unlocked.vault.name().to_string())
-                } else {
-                    (IconName::Folder, e.group_name.clone())
-                }
-            })
-            .unwrap_or_else(|| (IconName::Folder, String::new()));
-
-        // Aligned 40px Subheader (matches Middle pane subheader height & hairline border).
-        // Contains ONLY item-level actions, all with one cohesive ghost style!
-        let sub_bar = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .h(px(40.0))
-            .px_6()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .min_w_0()
-                    .when(!header_group.is_empty(), |el| {
-                        el.child(
-                            Icon::new(header_icon)
-                                .size_3p5()
-                                .flex_shrink_0()
-                                .text_color(theme.muted_foreground),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_medium()
-                                .text_color(theme.muted_foreground)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(SharedString::from(header_group)),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .flex_shrink_0()
-                    .when_some(detail.as_ref(), |bar, entry| {
-                        let entry_id = entry.id;
-                        bar.when(!entry.in_trash && !entry.in_archive, |el| {
-                            el.child(
-                                Button::new("detail-fav")
-                                    .ghost()
-                                    .xsmall()
-                                    .tooltip(if entry.favorite {
-                                        "Remove from Favorites"
-                                    } else {
-                                        "Add to Favorites"
-                                    })
-                                    .icon(
-                                        Icon::new(if entry.favorite {
-                                            IconName::StarFill
-                                        } else {
-                                            IconName::Star
-                                        })
-                                        .when(entry.favorite, |i| {
-                                            i.text_color(hsla(0.11, 0.90, 0.50, 1.0))
-                                        }),
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Ok(fav) =
-                                            this.unlocked.vault.toggle_favorite(entry_id)
-                                        {
-                                            let msg = if fav {
-                                                "Added to Favorites"
-                                            } else {
-                                                "Removed from Favorites"
-                                            };
-                                            this.persist_vault(Some(msg.into()), cx);
-                                        }
-                                    })),
-                            )
-                            .child(
-                                Button::new("detail-edit")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Pencil)
-                                    .label("Edit")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.show_item_menu = false;
-                                        this.open_edit_selected(window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("detail-more")
-                                    .when(self.show_item_menu, |b| b.secondary())
-                                    .when(!self.show_item_menu, |b| b.ghost())
-                                    .xsmall()
-                                    .tooltip("More actions")
-                                    .icon(IconName::Ellipsis)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.note_activity();
-                                        this.show_menu = false;
-                                        this.show_item_menu = !this.show_item_menu;
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .when(entry.in_archive, |el| {
-                            el.child(
-                                Button::new("detail-unarchive")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::RotateCcw)
-                                    .label("Unarchive")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.unlocked.vault.unarchive_entry(entry_id).is_ok() {
-                                            this.persist_vault(
-                                                Some("Restored from Archive".into()),
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                            )
-                            .child(
-                                Button::new("detail-more-arch")
-                                    .when(self.show_item_menu, |b| b.secondary())
-                                    .when(!self.show_item_menu, |b| b.ghost())
-                                    .xsmall()
-                                    .tooltip("More actions")
-                                    .icon(IconName::Ellipsis)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.note_activity();
-                                        this.show_menu = false;
-                                        this.show_item_menu = !this.show_item_menu;
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .when(entry.in_trash, |el| {
-                            el.child(
-                                Button::new("detail-restore")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::RotateCcw)
-                                    .label("Restore")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this
-                                            .unlocked
-                                            .vault
-                                            .restore_from_trash(entry_id)
-                                            .is_ok()
-                                        {
-                                            this.persist_vault(Some("Restored item".into()), cx);
-                                        }
-                                    })),
-                            )
-                            .child(
-                                Button::new("detail-delete-forever")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Trash)
-                                    .label("Delete")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this
-                                            .unlocked
-                                            .vault
-                                            .delete_permanently(entry_id)
-                                            .is_ok()
-                                        {
-                                            this.persist_vault(
-                                                Some("Permanently deleted".into()),
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                            )
-                        })
-                    }),
-            );
-
         let root = div()
             .flex()
             .flex_col()
             .size_full()
             .min_w_0()
-            .bg(theme.background)
-            .child(sub_bar);
+            .bg(theme.background);
 
         let Some(entry) = detail else {
             return root.child(
@@ -2239,25 +2047,219 @@ impl VaultWorkspace {
                         .max_w(px(760.0))
                         .mx_auto()
                         .gap_5()
-                        // Entry Title Hero (clean, no redundant username repetition)
+                        // Entry Title Hero + Right-aligned Enpass-style icon-only actions (Edit / Star / More)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_3p5()
+                                .justify_between()
+                                .gap_4()
                                 .min_w_0()
-                                .child(avatar_badge(&entry.title, 48.0))
                                 .child(
                                     div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_3p5()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_2xl()
-                                        .font_semibold()
-                                        .text_color(theme.foreground)
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(SharedString::from(entry.title.clone())),
+                                        .child(avatar_badge(&entry.title, 48.0))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_2xl()
+                                                .font_semibold()
+                                                .text_color(theme.foreground)
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .child(SharedString::from(entry.title.clone())),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .flex_shrink_0()
+                                        .when(!entry.in_trash && !entry.in_archive, |el| {
+                                            el.child(
+                                                Button::new("detail-edit")
+                                                    .ghost()
+                                                    .w(px(36.0))
+                                                    .h(px(36.0))
+                                                    .tooltip("Edit")
+                                                    .icon(Icon::new(IconName::Pencil).size(px(19.0)))
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.show_item_menu = false;
+                                                            this.open_edit_selected(window, cx);
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                Button::new("detail-fav")
+                                                    .ghost()
+                                                    .w(px(36.0))
+                                                    .h(px(36.0))
+                                                    .tooltip(if entry.favorite {
+                                                        "Remove from Favorites"
+                                                    } else {
+                                                        "Add to Favorites"
+                                                    })
+                                                    .icon(
+                                                        Icon::new(if entry.favorite {
+                                                            IconName::StarFill
+                                                        } else {
+                                                            IconName::Star
+                                                        })
+                                                        .size(px(19.0))
+                                                        .when(entry.favorite, |i| {
+                                                            i.text_color(hsla(
+                                                                0.11, 0.90, 0.50, 1.0,
+                                                            ))
+                                                        }),
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            if let Ok(fav) = this
+                                                                .unlocked
+                                                                .vault
+                                                                .toggle_favorite(entry_id)
+                                                            {
+                                                                let msg = if fav {
+                                                                    "Added to Favorites"
+                                                                } else {
+                                                                    "Removed from Favorites"
+                                                                };
+                                                                this.persist_vault(
+                                                                    Some(msg.into()),
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                Button::new("detail-more")
+                                                    .when(self.show_item_menu, |b| b.secondary())
+                                                    .when(!self.show_item_menu, |b| b.ghost())
+                                                    .w(px(36.0))
+                                                    .h(px(36.0))
+                                                    .tooltip("More actions")
+                                                    .icon(
+                                                        Icon::new(IconName::Ellipsis).size(px(19.0)),
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.note_activity();
+                                                        this.show_menu = false;
+                                                        this.show_item_menu = !this.show_item_menu;
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                        })
+                                        .when(entry.in_archive, |el| {
+                                            el.child(
+                                                Button::new("detail-unarchive")
+                                                    .ghost()
+                                                    .w(px(36.0))
+                                                    .h(px(36.0))
+                                                    .tooltip("Unarchive")
+                                                    .icon(
+                                                        Icon::new(IconName::RotateCcw)
+                                                            .size(px(19.0)),
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            if this
+                                                                .unlocked
+                                                                .vault
+                                                                .unarchive_entry(entry_id)
+                                                                .is_ok()
+                                                            {
+                                                                this.persist_vault(
+                                                                    Some(
+                                                                        "Restored from Archive"
+                                                                            .into(),
+                                                                    ),
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                Button::new("detail-more-arch")
+                                                    .when(self.show_item_menu, |b| b.secondary())
+                                                    .when(!self.show_item_menu, |b| b.ghost())
+                                                    .w(px(36.0))
+                                                    .h(px(36.0))
+                                                    .tooltip("More actions")
+                                                    .icon(
+                                                        Icon::new(IconName::Ellipsis).size(px(19.0)),
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.note_activity();
+                                                        this.show_menu = false;
+                                                        this.show_item_menu = !this.show_item_menu;
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                        })
+                                        .when(entry.in_trash, |el| {
+                                            el.child(
+                                                Button::new("detail-restore")
+                                                    .ghost()
+                                                    .w(px(36.0))
+                                                    .h(px(36.0))
+                                                    .tooltip("Restore")
+                                                    .icon(
+                                                        Icon::new(IconName::RotateCcw)
+                                                            .size(px(19.0)),
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            if this
+                                                                .unlocked
+                                                                .vault
+                                                                .restore_from_trash(entry_id)
+                                                                .is_ok()
+                                                            {
+                                                                this.persist_vault(
+                                                                    Some("Restored item".into()),
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                Button::new("detail-delete-forever")
+                                                    .ghost()
+                                                    .w(px(36.0))
+                                                    .h(px(36.0))
+                                                    .tooltip("Delete permanently")
+                                                    .icon(Icon::new(IconName::Trash).size(px(19.0)))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            if this
+                                                                .unlocked
+                                                                .vault
+                                                                .delete_permanently(entry_id)
+                                                                .is_ok()
+                                                            {
+                                                                this.persist_vault(
+                                                                    Some(
+                                                                        "Permanently deleted"
+                                                                            .into(),
+                                                                    ),
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    )),
+                                            )
+                                        }),
                                 ),
                         )
                         // Standard Credentials Card (only populated rows!)
@@ -3145,8 +3147,8 @@ impl VaultWorkspace {
             .child(
                 div()
                     .absolute()
-                    .top(px(90.0 + slide_y))
-                    .right(px(20.0))
+                    .top(px(122.0 + slide_y))
+                    .right(px(32.0))
                     .w(px(216.0))
                     .p_1p5()
                     .rounded_xl()
