@@ -2,7 +2,33 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::{Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div, hsla, px};
 use keepassz_core::PasswordStrength;
 
-/// Tasteful, legible color for password strength pills (balanced for light & dark themes).
+/// Subtle, low-noise password strength indicator for detail views (tiny colored dot + muted label).
+/// Keeps primary values prominent and avoids loud badges overlapping row controls.
+pub fn strength_indicator(strength: PasswordStrength, muted_fg: Hsla) -> impl IntoElement {
+    let dot = match strength {
+        PasswordStrength::Empty => hsla(0.0, 0.0, 0.55, 0.7),
+        PasswordStrength::Weak => hsla(0.0, 0.78, 0.55, 1.0),
+        PasswordStrength::Fair => hsla(0.08, 0.85, 0.52, 1.0),
+        PasswordStrength::Good => hsla(0.14, 0.80, 0.48, 1.0),
+        PasswordStrength::Strong => hsla(0.39, 0.65, 0.46, 1.0),
+        PasswordStrength::Fantastic => hsla(0.42, 0.72, 0.46, 1.0),
+    };
+
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .flex_shrink_0()
+        .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(dot))
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted_fg)
+                .child(SharedString::from(strength.label())),
+        )
+}
+
+/// Tasteful, legible color for password strength pills (used in editor & generator).
 pub fn strength_badge(strength: PasswordStrength) -> impl IntoElement {
     let (bg, fg) = match strength {
         PasswordStrength::Empty => (hsla(0.0, 0.0, 0.5, 0.16), hsla(0.0, 0.0, 0.55, 1.0)),

@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Easing, Presence, StyledExt as _, Transition};
 use gpui_kit::component::{
@@ -29,7 +30,7 @@ use uuid::Uuid;
 
 use crate::generator::{GeneratorDrawer, GeneratorEvent};
 use crate::settings_view::SettingsSection;
-use crate::ui_helpers::{avatar_badge, avatar_badge_selected, strength_badge};
+use crate::ui_helpers::{avatar_badge, avatar_badge_selected, strength_badge, strength_indicator};
 use crate::unlock::UnlockedVault;
 
 fn ease_out_cubic(t: f32) -> f32 {
@@ -107,8 +108,10 @@ pub struct VaultWorkspace {
     cached_sidebar: SidebarSnapshot,
     cached_items: Vec<EntrySummary>,
 
-    // 1Password-style vertical three-dot menu popover
+    // 1Password-style vertical three-dot app menu & item more-actions menu
     show_menu: bool,
+    show_item_menu: bool,
+    timestamps_expanded: bool,
 
     editor: Option<EditorForm>,
     adding_group: bool,
@@ -251,6 +254,8 @@ impl VaultWorkspace {
             cached_sidebar,
             cached_items,
             show_menu: false,
+            show_item_menu: false,
+            timestamps_expanded: false,
             editor: None,
             adding_group: false,
             new_group_input,
@@ -363,6 +368,7 @@ impl VaultWorkspace {
         self.filter = filter;
         self.editor = None;
         self.show_menu = false;
+        self.show_item_menu = false;
         self.refresh_items_cache();
         let placeholder = format!("Search in {}...", self.scope_label());
         self.search_input
@@ -392,11 +398,18 @@ impl VaultWorkspace {
             self.selected_id = self.cached_items.first().map(|e| e.id);
             self.reveal_password = false;
             self.revealed_custom_fields.clear();
+            self.timestamps_expanded = false;
+            self.show_item_menu = false;
         }
     }
 
     fn select_delta(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.editor.is_some() || self.show_generator || self.adding_group || self.show_menu {
+        if self.editor.is_some()
+            || self.show_generator
+            || self.adding_group
+            || self.show_menu
+            || self.show_item_menu
+        {
             return;
         }
         if self.cached_items.is_empty() {
@@ -416,6 +429,7 @@ impl VaultWorkspace {
             self.selected_id = Some(entry.id);
             self.reveal_password = false;
             self.revealed_custom_fields.clear();
+            self.timestamps_expanded = false;
             self.list_scroll_handle
                 .scroll_to_item(next_idx, ScrollStrategy::Nearest);
             cx.notify();
@@ -1412,8 +1426,10 @@ impl VaultWorkspace {
                                                         this.selected_id = Some(id);
                                                         this.reveal_password = false;
                                                         this.revealed_custom_fields.clear();
+                                                        this.timestamps_expanded = false;
                                                         this.editor = None;
                                                         this.show_menu = false;
+                                                        this.show_item_menu = false;
                                                         this.generator.update(cx, |g, cx| {
                                                             g.set_can_apply(false, cx)
                                                         });
@@ -1893,6 +1909,11 @@ impl VaultWorkspace {
                                 Button::new("detail-fav")
                                     .ghost()
                                     .xsmall()
+                                    .tooltip(if entry.favorite {
+                                        "Remove from Favorites"
+                                    } else {
+                                        "Add to Favorites"
+                                    })
                                     .icon(
                                         Icon::new(if entry.favorite {
                                             IconName::StarFill
@@ -1923,18 +1944,22 @@ impl VaultWorkspace {
                                     .icon(IconName::Pencil)
                                     .label("Edit")
                                     .on_click(cx.listener(|this, _, window, cx| {
+                                        this.show_item_menu = false;
                                         this.open_edit_selected(window, cx);
                                     })),
                             )
                             .child(
-                                Button::new("detail-trash")
-                                    .ghost()
+                                Button::new("detail-more")
+                                    .when(self.show_item_menu, |b| b.secondary())
+                                    .when(!self.show_item_menu, |b| b.ghost())
                                     .xsmall()
-                                    .icon(IconName::Trash)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.unlocked.vault.move_to_trash(entry_id).is_ok() {
-                                            this.persist_vault(Some("Moved to Trash".into()), cx);
-                                        }
+                                    .tooltip("More actions")
+                                    .icon(IconName::Ellipsis)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.note_activity();
+                                        this.show_menu = false;
+                                        this.show_item_menu = !this.show_item_menu;
+                                        cx.notify();
                                     })),
                             )
                         })
@@ -2086,7 +2111,8 @@ impl VaultWorkspace {
                             )
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_base()
+                                    .font_medium()
                                     .text_color(theme.foreground)
                                     .child(SharedString::from(display_val)),
                             ),
@@ -2096,19 +2122,21 @@ impl VaultWorkspace {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap_0p5()
                                 .flex_shrink_0()
+                                .opacity(0.72)
+                                .hover(|s| s.opacity(1.0))
                                 .when(cf_prot, |btns| {
                                     btns.child(
                                         Button::new(SharedString::from(format!("cf-rev-{idx}")))
                                             .ghost()
                                             .xsmall()
+                                            .tooltip(if revealed { "Hide" } else { "Show" })
                                             .icon(if revealed {
                                                 IconName::EyeOff
                                             } else {
                                                 IconName::Eye
                                             })
-                                            .label(if revealed { "Hide" } else { "Reveal" })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.note_activity();
                                                 if !this
@@ -2126,8 +2154,8 @@ impl VaultWorkspace {
                                     Button::new(SharedString::from(format!("cf-copy-{idx}")))
                                         .ghost()
                                         .xsmall()
+                                        .tooltip("Copy")
                                         .icon(IconName::Copy)
-                                        .label("Copy")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.copy_secret(
                                                 &copy_label,
@@ -2160,7 +2188,7 @@ impl VaultWorkspace {
                         .max_w(px(760.0))
                         .mx_auto()
                         .gap_5()
-                        // Entry Title Hero
+                        // Entry Title Hero (clean, no redundant username repetition)
                         .child(
                             div()
                                 .flex()
@@ -2170,33 +2198,15 @@ impl VaultWorkspace {
                                 .child(avatar_badge(&entry.title, 48.0))
                                 .child(
                                     div()
-                                        .flex()
-                                        .flex_col()
-                                        .min_w_0()
                                         .flex_1()
-                                        .child(
-                                            div()
-                                                .text_2xl()
-                                                .font_semibold()
-                                                .text_color(theme.foreground)
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .child(SharedString::from(entry.title.clone())),
-                                        )
-                                        .when(has_user, |el| {
-                                            el.child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme.muted_foreground)
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .text_ellipsis()
-                                                    .child(SharedString::from(
-                                                        entry.username.clone(),
-                                                    )),
-                                            )
-                                        }),
+                                        .min_w_0()
+                                        .text_2xl()
+                                        .font_semibold()
+                                        .text_color(theme.foreground)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(SharedString::from(entry.title.clone())),
                                 ),
                         )
                         // Standard Credentials Card (only populated rows!)
@@ -2240,7 +2250,8 @@ impl VaultWorkspace {
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_sm()
+                                                                .text_base()
+                                                                .font_medium()
                                                                 .text_color(theme.foreground)
                                                                 .overflow_hidden()
                                                                 .whitespace_nowrap()
@@ -2251,21 +2262,29 @@ impl VaultWorkspace {
                                                         ),
                                                 )
                                                 .child(
-                                                    Button::new("copy-username")
-                                                        .ghost()
-                                                        .xsmall()
-                                                        .icon(IconName::Copy)
-                                                        .label("Copy")
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.copy_secret(
-                                                                    "username",
-                                                                    user.clone(),
-                                                                    false,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        )),
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .flex_shrink_0()
+                                                        .opacity(0.72)
+                                                        .hover(|s| s.opacity(1.0))
+                                                        .child(
+                                                            Button::new("copy-username")
+                                                                .ghost()
+                                                                .xsmall()
+                                                                .tooltip("Copy")
+                                                                .icon(IconName::Copy)
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        this.copy_secret(
+                                                                            "username",
+                                                                            user.clone(),
+                                                                            false,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                        ),
                                                 ),
                                         )
                                     })
@@ -2296,6 +2315,7 @@ impl VaultWorkspace {
                                                                 .flex()
                                                                 .items_center()
                                                                 .gap_2()
+                                                                .min_w_0()
                                                                 .child(
                                                                     div()
                                                                         .text_xs()
@@ -2304,11 +2324,15 @@ impl VaultWorkspace {
                                                                         )
                                                                         .child("Password"),
                                                                 )
-                                                                .child(strength_badge(pw_strength)),
+                                                                .child(strength_indicator(
+                                                                    pw_strength,
+                                                                    theme.muted_foreground,
+                                                                )),
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_sm()
+                                                                .text_base()
+                                                                .font_medium()
                                                                 .text_color(theme.foreground)
                                                                 .overflow_hidden()
                                                                 .whitespace_nowrap()
@@ -2322,21 +2346,23 @@ impl VaultWorkspace {
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap_1()
+                                                        .gap_0p5()
                                                         .flex_shrink_0()
+                                                        .opacity(0.72)
+                                                        .hover(|s| s.opacity(1.0))
                                                         .child(
                                                             Button::new("toggle-pw-reveal")
                                                                 .ghost()
                                                                 .xsmall()
+                                                                .tooltip(if self.reveal_password {
+                                                                    "Hide"
+                                                                } else {
+                                                                    "Show"
+                                                                })
                                                                 .icon(if self.reveal_password {
                                                                     IconName::EyeOff
                                                                 } else {
                                                                     IconName::Eye
-                                                                })
-                                                                .label(if self.reveal_password {
-                                                                    "Hide"
-                                                                } else {
-                                                                    "Reveal"
                                                                 })
                                                                 .on_click(cx.listener(
                                                                     |this, _, _, cx| {
@@ -2351,8 +2377,8 @@ impl VaultWorkspace {
                                                             Button::new("copy-password")
                                                                 .ghost()
                                                                 .xsmall()
+                                                                .tooltip("Copy")
                                                                 .icon(IconName::Copy)
-                                                                .label("Copy")
                                                                 .on_click(cx.listener(
                                                                     move |this, _, _, cx| {
                                                                         this.copy_secret(
@@ -2438,7 +2464,7 @@ impl VaultWorkspace {
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_xl()
+                                                                .text_2xl()
                                                                 .font_semibold()
                                                                 .text_color(theme.foreground)
                                                                 .child(SharedString::from(
@@ -2461,21 +2487,29 @@ impl VaultWorkspace {
                                                         ),
                                                 )
                                                 .child(
-                                                    Button::new("copy-totp")
-                                                        .ghost()
-                                                        .xsmall()
-                                                        .icon(IconName::Copy)
-                                                        .label("Copy")
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.copy_secret(
-                                                                    "TOTP code",
-                                                                    code.clone(),
-                                                                    true,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        )),
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .flex_shrink_0()
+                                                        .opacity(0.72)
+                                                        .hover(|s| s.opacity(1.0))
+                                                        .child(
+                                                            Button::new("copy-totp")
+                                                                .ghost()
+                                                                .xsmall()
+                                                                .tooltip("Copy")
+                                                                .icon(IconName::Copy)
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        this.copy_secret(
+                                                                            "TOTP code",
+                                                                            code.clone(),
+                                                                            true,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                        ),
                                                 ),
                                         )
                                     })
@@ -2510,7 +2544,8 @@ impl VaultWorkspace {
                                                                 .items_center()
                                                                 .gap_1p5()
                                                                 .min_w_0()
-                                                                .text_sm()
+                                                                .text_base()
+                                                                .font_medium()
                                                                 .text_color(theme.link)
                                                                 .child(
                                                                     Icon::new(IconName::Globe)
@@ -2534,12 +2569,15 @@ impl VaultWorkspace {
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap_1()
+                                                        .gap_0p5()
                                                         .flex_shrink_0()
+                                                        .opacity(0.72)
+                                                        .hover(|s| s.opacity(1.0))
                                                         .child(
                                                             Button::new("open-url")
                                                                 .ghost()
                                                                 .xsmall()
+                                                                .tooltip("Open website")
                                                                 .icon(IconName::ExternalLink)
                                                                 .on_click(cx.listener(
                                                                     move |this, _, _, cx| {
@@ -2565,8 +2603,8 @@ impl VaultWorkspace {
                                                             Button::new("copy-url")
                                                                 .ghost()
                                                                 .xsmall()
+                                                                .tooltip("Copy")
                                                                 .icon(IconName::Copy)
-                                                                .label("Copy")
                                                                 .on_click(cx.listener(
                                                                     move |this, _, _, cx| {
                                                                         this.copy_secret(
@@ -2648,28 +2686,105 @@ impl VaultWorkspace {
                                     ),
                             )
                         })
-                        // Timestamps footer
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_0p5()
-                                .pt_1()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .when_some(entry.last_modified, |el, ts| {
-                                    el.child(SharedString::from(format!(
-                                        "Last modified: {}",
-                                        ts.format("%Y-%m-%d %H:%M UTC")
-                                    )))
-                                })
-                                .when_some(entry.created, |el, ts| {
-                                    el.child(SharedString::from(format!(
-                                        "Created: {}",
-                                        ts.format("%Y-%m-%d %H:%M UTC")
-                                    )))
-                                }),
-                        )
+                        // Collapsible & column-aligned timestamps footer (1Password + Enpass best of both)
+                        .when(entry.last_modified.is_some() || entry.created.is_some(), |el| {
+                            let expanded = self.timestamps_expanded;
+                            let muted = theme.muted_foreground;
+                            let hover_bg = theme.list_hover;
+                            let summary_text = entry
+                                .last_modified
+                                .or(entry.created)
+                                .map(|ts| format!("Last edited {}", format_local_ts(ts)))
+                                .unwrap_or_else(|| "Timestamps".into());
+                            el.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1p5()
+                                    .pt_1()
+                                    .child(
+                                        div()
+                                            .id("toggle-timestamps")
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .px_1p5()
+                                            .py_1()
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .hover(move |s| s.bg(hover_bg))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.note_activity();
+                                                this.timestamps_expanded =
+                                                    !this.timestamps_expanded;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                Icon::new(if expanded {
+                                                    IconName::ChevronDown
+                                                } else {
+                                                    IconName::ChevronRight
+                                                })
+                                                .size_3(),
+                                            )
+                                            .child(SharedString::from(summary_text)),
+                                    )
+                                    .when(expanded, |col| {
+                                        col.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1()
+                                                .pl_5()
+                                                .text_xs()
+                                                .when_some(entry.last_modified, |rows, ts| {
+                                                    rows.child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .child(
+                                                                div()
+                                                                    .w(px(76.0))
+                                                                    .flex_shrink_0()
+                                                                    .text_color(muted)
+                                                                    .child("Modified"),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_color(muted)
+                                                                    .child(SharedString::from(
+                                                                        format_local_ts(ts),
+                                                                    )),
+                                                            ),
+                                                    )
+                                                })
+                                                .when_some(entry.created, |rows, ts| {
+                                                    rows.child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .child(
+                                                                div()
+                                                                    .w(px(76.0))
+                                                                    .flex_shrink_0()
+                                                                    .text_color(muted)
+                                                                    .child("Created"),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_color(muted)
+                                                                    .child(SharedString::from(
+                                                                        format_local_ts(ts),
+                                                                    )),
+                                                            ),
+                                                    )
+                                                }),
+                                        )
+                                    }),
+                            )
+                        })
                         // Subtle smooth transition whenever the selected item changes
                         .with_animation(
                             SharedString::from(format!("detail-enter-{entry_id}")),
@@ -2858,6 +2973,162 @@ impl VaultWorkspace {
                     .child(m_lock),
             )
     }
+
+    /// Item-level `⋯` More Actions popover (keeps destructive Move to Trash safely away from Edit).
+    fn render_item_menu(&self, progress: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let popover = theme.popover;
+        let hover = theme.list_hover;
+        let danger_fg = hsla(0.0, 0.78, 0.56, 1.0);
+
+        let Some(entry) = self
+            .selected_id
+            .and_then(|id| self.unlocked.vault.get_entry(id).ok())
+        else {
+            return div().into_any_element();
+        };
+
+        let entry_id = entry.id;
+        let user = entry.username.clone();
+        let pw = entry.password.expose_secret().to_string();
+        let is_fav = entry.favorite;
+        let slide_y = -6.0 * (1.0 - progress);
+
+        let m_edit = self.menu_item(
+            "imenu-edit",
+            IconName::Pencil,
+            "Edit Item",
+            None,
+            |this, window, cx| {
+                this.show_item_menu = false;
+                this.open_edit_selected(window, cx);
+            },
+            cx,
+        );
+        let m_fav = self.menu_item(
+            "imenu-fav",
+            if is_fav {
+                IconName::StarFill
+            } else {
+                IconName::Star
+            },
+            if is_fav {
+                "Remove from Favorites"
+            } else {
+                "Add to Favorites"
+            },
+            None,
+            move |this, _, cx| {
+                this.show_item_menu = false;
+                if let Ok(fav) = this.unlocked.vault.toggle_favorite(entry_id) {
+                    let msg = if fav {
+                        "Added to Favorites"
+                    } else {
+                        "Removed from Favorites"
+                    };
+                    this.persist_vault(Some(msg.into()), cx);
+                }
+            },
+            cx,
+        );
+
+        let m_copy_user = (!user.is_empty()).then(|| {
+            let u = user.clone();
+            self.menu_item(
+                "imenu-copy-user",
+                IconName::Copy,
+                "Copy Username",
+                None,
+                move |this, _, cx| {
+                    this.show_item_menu = false;
+                    this.copy_secret("username", u.clone(), false, cx);
+                },
+                cx,
+            )
+        });
+        let m_copy_pw = (!pw.is_empty()).then(|| {
+            let p = pw.clone();
+            self.menu_item(
+                "imenu-copy-pw",
+                IconName::KeyRound,
+                "Copy Password",
+                None,
+                move |this, _, cx| {
+                    this.show_item_menu = false;
+                    this.copy_secret("password", p.clone(), true, cx);
+                },
+                cx,
+            )
+        });
+
+        div()
+            .id("item-menu-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.show_item_menu = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(90.0 + slide_y))
+                    .right(px(20.0))
+                    .w(px(216.0))
+                    .p_1p5()
+                    .rounded_xl()
+                    .bg(popover)
+                    .border_1()
+                    .border_color(border)
+                    .shadow_xl()
+                    .opacity(progress)
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(m_edit)
+                    .child(m_fav)
+                    .when_some(m_copy_user, |el, item| el.child(item))
+                    .when_some(m_copy_pw, |el, item| el.child(item))
+                    .child(div().h(px(1.0)).my_1().bg(border))
+                    .child(
+                        div()
+                            .id("imenu-trash")
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_sm()
+                            .text_color(danger_fg)
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.show_item_menu = false;
+                                if this.unlocked.vault.move_to_trash(entry_id).is_ok() {
+                                    this.persist_vault(Some("Moved to Trash".into()), cx);
+                                }
+                            }))
+                            .child(Icon::new(IconName::Trash).size_4().text_color(danger_fg))
+                            .child("Move to Trash"),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+fn format_local_ts(ts: NaiveDateTime) -> String {
+    DateTime::<Utc>::from_naive_utc_and_offset(ts, Utc)
+        .with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
 }
 
 fn field_block(
@@ -2885,8 +3156,11 @@ impl Render for VaultWorkspace {
         let bg = cx.theme().background;
         let fg = cx.theme().foreground;
 
-        // Smooth enter/exit Presence animations for Menu, Generator Modal, and Toast
+        // Smooth enter/exit Presence animations for Menus, Generator Modal, and Toast
         let menu_presence = Presence::new("app-menu-presence", self.show_menu)
+            .transition(Transition::new(Duration::from_millis(140)).easing(Easing::EaseOut))
+            .sample(window, cx);
+        let item_menu_presence = Presence::new("item-menu-presence", self.show_item_menu)
             .transition(Transition::new(Duration::from_millis(140)).easing(Easing::EaseOut))
             .sample(window, cx);
         let gen_presence = Presence::new("gen-modal-presence", self.show_generator)
@@ -2936,7 +3210,10 @@ impl Render for VaultWorkspace {
                 this.select_delta(1, cx);
             }))
             .on_action(cx.listener(|this, _: &CancelEdit, _, cx| {
-                if this.show_menu {
+                if this.show_item_menu {
+                    this.show_item_menu = false;
+                    cx.notify();
+                } else if this.show_menu {
                     this.show_menu = false;
                     cx.notify();
                 } else if this.show_generator {
@@ -2996,9 +3273,13 @@ impl Render for VaultWorkspace {
                             ),
                     ),
             )
-            // Animated vertical three-dot popover menu
+            // Animated vertical three-dot app popover menu
             .when(menu_presence.should_render(), |el| {
                 el.child(self.render_app_menu(menu_presence.progress, cx))
+            })
+            // Animated item-level `⋯` more actions menu
+            .when(item_menu_presence.should_render(), |el| {
+                el.child(self.render_item_menu(item_menu_presence.progress, cx))
             })
             // Animated centered Password Generator modal overlay
             .when(gen_presence.should_render(), |el| {
