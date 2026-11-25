@@ -26,6 +26,7 @@ use crate::workspace::{
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
+        Archive,
         ArrowDownAZ,
         ArrowDownZA,
         ArrowUpDown,

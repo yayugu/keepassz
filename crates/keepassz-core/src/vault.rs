@@ -5,13 +5,17 @@ use std::path::Path;
 
 use chrono::{NaiveDateTime, Utc};
 use keepass::DatabaseKey;
-use keepass::db::{Database, GroupId, GroupRef, Value, fields};
+use keepass::db::{CustomDataItem, CustomDataValue, Database, GroupId, GroupRef, Value, fields};
 use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
 
 use crate::error::{Result, VaultError};
 
 pub const FAVORITE_TAG: &str = "Favorite";
+pub const ARCHIVE_GROUP_NAME: &str = "Archive";
+const ARCHIVE_ROLE_KEY: &str = "keepassz.role";
+const ARCHIVE_ROLE_VALUE: &str = "archive";
+const ARCHIVED_FROM_KEY: &str = "keepassz.archived_from";
 
 /// Sidebar navigation filter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +24,7 @@ pub enum SidebarFilter {
     Favorites,
     Group(Uuid),
     Tag(String),
+    Archive,
     Trash,
 }
 
@@ -50,6 +55,7 @@ pub struct TagSummary {
 pub struct SidebarSnapshot {
     pub active_count: usize,
     pub favorites_count: usize,
+    pub archive_count: usize,
     pub trash_count: usize,
     pub groups: Vec<GroupSummary>,
     pub tags: Vec<TagSummary>,
@@ -76,6 +82,7 @@ pub struct EntrySummary {
     pub group_name: String,
     pub tags: Vec<String>,
     pub favorite: bool,
+    pub in_archive: bool,
     pub in_trash: bool,
     pub has_totp: bool,
     pub last_modified: Option<NaiveDateTime>,
@@ -119,6 +126,7 @@ pub struct EntryDetail {
     pub custom_fields: Vec<CustomField>,
     pub tags: Vec<String>,
     pub favorite: bool,
+    pub in_archive: bool,
     pub in_trash: bool,
     pub group_id: Uuid,
     pub group_name: String,
@@ -235,6 +243,48 @@ impl Vault {
         self.db.recycle_bin().map(|g| g.id())
     }
 
+    /// Locate the KDBX4-interoperable Archive group (prefers explicit `keepassz.role=archive`,
+    /// falling back to a top-level `"Archive"` group with `EnableSearching=false`).
+    fn archive_group_id(&self) -> Option<GroupId> {
+        let bin_id = self.recycle_bin_id();
+        let mut fallback: Option<GroupId> = None;
+        for sub in self.db.root().groups() {
+            if Some(sub.id()) == bin_id {
+                continue;
+            }
+            if custom_data_str(&sub.custom_data, ARCHIVE_ROLE_KEY) == Some(ARCHIVE_ROLE_VALUE) {
+                return Some(sub.id());
+            }
+            if fallback.is_none()
+                && sub.name.eq_ignore_ascii_case(ARCHIVE_GROUP_NAME)
+                && sub.enable_searching == Some(false)
+            {
+                fallback = Some(sub.id());
+            }
+        }
+        fallback
+    }
+
+    fn ensure_archive_group(&mut self) -> GroupId {
+        if let Some(id) = self.archive_group_id() {
+            return id;
+        }
+        let now = Utc::now().naive_utc();
+        let mut root = self.db.root_mut();
+        let mut grp = root.add_group();
+        grp.name = ARCHIVE_GROUP_NAME.to_string();
+        grp.enable_searching = Some(false);
+        grp.enable_autotype = Some(false);
+        grp.custom_data.insert(
+            ARCHIVE_ROLE_KEY.to_string(),
+            CustomDataItem {
+                value: Some(CustomDataValue::String(ARCHIVE_ROLE_VALUE.to_string())),
+                last_modification_time: Some(now),
+            },
+        );
+        grp.id()
+    }
+
     fn ensure_recycle_bin(&mut self) -> GroupId {
         if let Some(id) = self.recycle_bin_id() {
             return id;
@@ -322,6 +372,78 @@ impl Vault {
         Ok(!is_fav)
     }
 
+    /// Move an entry into the KDBX4-interoperable Archive group (`EnableSearching=false`,
+    /// `EnableAutoType=false`), remembering its original group so `unarchive_entry` restores it.
+    pub fn archive_entry(&mut self, id: Uuid) -> Result<()> {
+        if self.is_entry_in_archive(id) {
+            return Ok(());
+        }
+        let orig_parent_uuid = {
+            let entry = self
+                .db
+                .entry(id.into())
+                .ok_or(VaultError::EntryNotFound(id))?;
+            let pid = entry.parent().id();
+            if Some(pid) == self.recycle_bin_id() || Some(pid) == self.archive_group_id() {
+                None
+            } else {
+                Some(pid.uuid())
+            }
+        };
+        let archive_id = self.ensure_archive_group();
+        let now = Utc::now().naive_utc();
+        let mut entry = self
+            .db
+            .entry_mut(id.into())
+            .ok_or(VaultError::EntryNotFound(id))?;
+        if let Some(orig) = orig_parent_uuid {
+            entry.custom_data.insert(
+                ARCHIVED_FROM_KEY.to_string(),
+                CustomDataItem {
+                    value: Some(CustomDataValue::String(orig.to_string())),
+                    last_modification_time: Some(now),
+                },
+            );
+        }
+        entry.times.last_modification = Some(now);
+        entry
+            .move_to(archive_id)
+            .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Restore an archived entry back to its original group (or root if that group no longer exists).
+    pub fn unarchive_entry(&mut self, id: Uuid) -> Result<()> {
+        let bin_id = self.recycle_bin_id();
+        let archive_id = self.archive_group_id();
+        let restored_target = {
+            let entry = self
+                .db
+                .entry(id.into())
+                .ok_or(VaultError::EntryNotFound(id))?;
+            custom_data_str(&entry.custom_data, ARCHIVED_FROM_KEY)
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .map(GroupId::from_uuid)
+                .filter(|gid| {
+                    Some(*gid) != bin_id
+                        && Some(*gid) != archive_id
+                        && self.db.group(*gid).is_some()
+                })
+        };
+        let target_id = restored_target.unwrap_or_else(|| self.db.root().id());
+        let now = Utc::now().naive_utc();
+        let mut entry = self
+            .db
+            .entry_mut(id.into())
+            .ok_or(VaultError::EntryNotFound(id))?;
+        entry.custom_data.remove(ARCHIVED_FROM_KEY);
+        entry.times.last_modification = Some(now);
+        entry
+            .move_to(target_id)
+            .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
+        Ok(())
+    }
+
     /// Move an entry to the Recycle Bin (or delete permanently if already in Trash).
     pub fn move_to_trash(&mut self, id: Uuid) -> Result<()> {
         if self.is_entry_in_trash(id) {
@@ -380,8 +502,8 @@ impl Vault {
         }
     }
 
-    fn is_entry_in_trash(&self, id: Uuid) -> bool {
-        let Some(bin_id) = self.recycle_bin_id() else {
+    fn is_entry_in_group_subtree(&self, id: Uuid, target_group: Option<GroupId>) -> bool {
+        let Some(target) = target_group else {
             return false;
         };
         let Some(entry) = self.db.entry(id.into()) else {
@@ -389,7 +511,7 @@ impl Vault {
         };
         let mut current = Some(entry.parent().id());
         while let Some(gid) = current {
-            if gid == bin_id {
+            if gid == target {
                 return true;
             }
             current = self.db.group(gid).and_then(|g| g.parent().map(|p| p.id()));
@@ -397,18 +519,27 @@ impl Vault {
         false
     }
 
-    /// List all non-trash subgroups under root with recursive entry counts.
+    fn is_entry_in_trash(&self, id: Uuid) -> bool {
+        self.is_entry_in_group_subtree(id, self.recycle_bin_id())
+    }
+
+    fn is_entry_in_archive(&self, id: Uuid) -> bool {
+        self.is_entry_in_group_subtree(id, self.archive_group_id())
+    }
+
+    /// List all non-trash, non-archive subgroups under root with recursive entry counts.
     pub fn groups(&self) -> Vec<GroupSummary> {
         let bin_id = self.recycle_bin_id();
+        let archive_id = self.archive_group_id();
         let mut out = Vec::new();
         for sub in self.db.root().groups() {
-            if Some(sub.id()) == bin_id {
+            if Some(sub.id()) == bin_id || Some(sub.id()) == archive_id {
                 continue;
             }
             out.push(GroupSummary {
                 id: sub.id().uuid(),
                 name: sub.name.clone(),
-                count: count_entries_recursive(sub, bin_id),
+                count: count_entries_recursive(sub, bin_id, archive_id),
             });
         }
         out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -441,6 +572,11 @@ impl Vault {
             .len()
     }
 
+    pub fn archive_count(&self) -> usize {
+        self.list_entries(&SidebarFilter::Archive, "", SortOrder::TitleAsc)
+            .len()
+    }
+
     pub fn trash_count(&self) -> usize {
         self.list_entries(&SidebarFilter::Trash, "", SortOrder::TitleAsc)
             .len()
@@ -449,6 +585,7 @@ impl Vault {
     /// Compute all sidebar counts, groups, and tags in one pass for smooth UI rendering.
     pub fn sidebar_snapshot(&self) -> SidebarSnapshot {
         let bin_id = self.recycle_bin_id();
+        let archive_id = self.archive_group_id();
         let mut active_count = 0usize;
         let mut favorites_count = 0usize;
         let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -456,11 +593,12 @@ impl Vault {
         fn walk_active(
             group: GroupRef<'_>,
             bin_id: Option<GroupId>,
+            archive_id: Option<GroupId>,
             active_count: &mut usize,
             favorites_count: &mut usize,
             tag_counts: &mut BTreeMap<String, usize>,
         ) {
-            if Some(group.id()) == bin_id {
+            if Some(group.id()) == bin_id || Some(group.id()) == archive_id {
                 return;
             }
             for entry in group.entries() {
@@ -475,22 +613,34 @@ impl Vault {
                 }
             }
             for sub in group.groups() {
-                walk_active(sub, bin_id, active_count, favorites_count, tag_counts);
+                walk_active(
+                    sub,
+                    bin_id,
+                    archive_id,
+                    active_count,
+                    favorites_count,
+                    tag_counts,
+                );
             }
         }
 
         walk_active(
             self.db.root(),
             bin_id,
+            archive_id,
             &mut active_count,
             &mut favorites_count,
             &mut tag_counts,
         );
 
+        let archive_count = archive_id
+            .and_then(|aid| self.db.group(aid))
+            .map(|grp| count_entries_recursive(grp, bin_id, None))
+            .unwrap_or(0);
         let trash_count = self
             .db
             .recycle_bin()
-            .map(|bin| count_entries_recursive(bin, None))
+            .map(|bin| count_entries_recursive(bin, None, None))
             .unwrap_or(0);
         let groups = self.groups();
         let tags = tag_counts
@@ -501,6 +651,7 @@ impl Vault {
         SidebarSnapshot {
             active_count,
             favorites_count,
+            archive_count,
             trash_count,
             groups,
             tags,
@@ -516,21 +667,37 @@ impl Vault {
     ) -> Vec<EntrySummary> {
         let q = query.trim().to_lowercase();
         let bin_id = self.recycle_bin_id();
+        let archive_id = self.archive_group_id();
         let mut out = Vec::new();
 
         match filter {
             SidebarFilter::Trash => {
                 if let Some(bin) = self.db.recycle_bin() {
-                    collect_entries(bin, true, None, &q, &mut out);
+                    collect_entries(bin, false, true, None, None, &q, &mut out);
+                }
+            }
+            SidebarFilter::Archive => {
+                if let Some(aid) = archive_id
+                    && let Some(grp) = self.db.group(aid)
+                {
+                    collect_entries(grp, true, false, bin_id, None, &q, &mut out);
                 }
             }
             SidebarFilter::Group(gid) => {
                 if let Some(group) = self.db.group(GroupId::from_uuid(*gid)) {
-                    collect_entries(group, false, bin_id, &q, &mut out);
+                    collect_entries(group, false, false, bin_id, archive_id, &q, &mut out);
                 }
             }
             SidebarFilter::All | SidebarFilter::Favorites | SidebarFilter::Tag(_) => {
-                collect_entries(self.db.root(), false, bin_id, &q, &mut out);
+                collect_entries(
+                    self.db.root(),
+                    false,
+                    false,
+                    bin_id,
+                    archive_id,
+                    &q,
+                    &mut out,
+                );
                 if matches!(filter, SidebarFilter::Favorites) {
                     out.retain(|e| e.favorite);
                 } else if let SidebarFilter::Tag(tag) = filter {
@@ -618,6 +785,7 @@ impl Vault {
             custom_fields,
             tags,
             favorite: has_favorite_tag(&entry.tags),
+            in_archive: self.is_entry_in_archive(id),
             in_trash: self.is_entry_in_trash(id),
             group_id: parent.id().uuid(),
             group_name: parent.name.clone(),
@@ -776,13 +944,27 @@ fn build_database_key(password: &SecretString, keyfile: Option<&Path>) -> Result
     Ok(key)
 }
 
-fn count_entries_recursive(group: GroupRef<'_>, skip_group: Option<GroupId>) -> usize {
-    if Some(group.id()) == skip_group {
+fn custom_data_str<'a>(
+    map: &'a std::collections::HashMap<String, CustomDataItem>,
+    key: &str,
+) -> Option<&'a str> {
+    match map.get(key).and_then(|item| item.value.as_ref()) {
+        Some(CustomDataValue::String(s)) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+fn count_entries_recursive(
+    group: GroupRef<'_>,
+    skip_group_a: Option<GroupId>,
+    skip_group_b: Option<GroupId>,
+) -> usize {
+    if Some(group.id()) == skip_group_a || Some(group.id()) == skip_group_b {
         return 0;
     }
     let mut total = group.entries().count();
     for sub in group.groups() {
-        total += count_entries_recursive(sub, skip_group);
+        total += count_entries_recursive(sub, skip_group_a, skip_group_b);
     }
     total
 }
@@ -796,14 +978,17 @@ fn collect_entry_ids(group: GroupRef<'_>, out: &mut Vec<Uuid>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_entries(
     group: GroupRef<'_>,
+    in_archive: bool,
     in_trash: bool,
-    skip_group: Option<GroupId>,
+    skip_group_a: Option<GroupId>,
+    skip_group_b: Option<GroupId>,
     query_lower: &str,
     out: &mut Vec<EntrySummary>,
 ) {
-    if Some(group.id()) == skip_group {
+    if Some(group.id()) == skip_group_a || Some(group.id()) == skip_group_b {
         return;
     }
     let group_id = group.id().uuid();
@@ -877,6 +1062,7 @@ fn collect_entries(
                 group_name: group_name.clone(),
                 tags,
                 favorite,
+                in_archive,
                 in_trash,
                 has_totp: entry.get(fields::OTP).is_some(),
                 last_modified: entry.times.last_modification,
@@ -885,7 +1071,15 @@ fn collect_entries(
     }
 
     for sub in group.groups() {
-        collect_entries(sub, in_trash, skip_group, query_lower, out);
+        collect_entries(
+            sub,
+            in_archive,
+            in_trash,
+            skip_group_a,
+            skip_group_b,
+            query_lower,
+            out,
+        );
     }
 }
 
@@ -988,6 +1182,35 @@ mod tests {
         assert_eq!(reopened_detail.custom_fields.len(), 2);
         assert_eq!(reopened_detail.custom_fields[1].value, "742");
         assert!(reopened_detail.custom_fields[1].protected);
+
+        // Archive & Unarchive (KDBX4 EnableSearching=false + original group restore)
+        reopened.archive_entry(id).unwrap();
+        assert_eq!(reopened.active_count(), 0);
+        assert_eq!(reopened.archive_count(), 1);
+        assert!(reopened.search_entries("GitHub").is_empty());
+        assert_eq!(
+            reopened
+                .list_entries(&SidebarFilter::Archive, "GitHub", SortOrder::TitleAsc)
+                .len(),
+            1
+        );
+        assert!(reopened.get_entry(id).unwrap().in_archive);
+        // Persist & verify Archive group preserves KDBX4 flags across save/reopen
+        reopened.save_file(&path, &master, None).unwrap();
+        let mut reopened = Vault::open_file(&path, &master, None).unwrap();
+        assert_eq!(reopened.archive_count(), 1);
+        assert_eq!(reopened.active_count(), 0);
+        let archive_gid = reopened.archive_group_id().expect("Archive group exists");
+        let archive_grp = reopened.db.group(archive_gid).unwrap();
+        assert_eq!(archive_grp.enable_searching, Some(false));
+        assert_eq!(archive_grp.enable_autotype, Some(false));
+
+        reopened.unarchive_entry(id).unwrap();
+        assert_eq!(reopened.archive_count(), 0);
+        assert_eq!(reopened.active_count(), 1);
+        let restored = reopened.get_entry(id).unwrap();
+        assert!(!restored.in_archive);
+        assert_eq!(restored.group_name, "Work");
 
         // Move to Trash & Restore
         reopened.move_to_trash(id).unwrap();

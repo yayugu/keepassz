@@ -107,6 +107,7 @@ pub struct VaultWorkspace {
     // Cached snapshots so render() stays O(visible rows) even on 500+ entry vaults
     cached_sidebar: SidebarSnapshot,
     cached_items: Vec<EntrySummary>,
+    search_placeholder: String,
 
     // 1Password-style vertical three-dot app menu & item more-actions menu
     show_menu: bool,
@@ -253,6 +254,7 @@ impl VaultWorkspace {
             revealed_custom_fields: HashSet::new(),
             cached_sidebar,
             cached_items,
+            search_placeholder: "Search in All Items...".to_string(),
             show_menu: false,
             show_item_menu: false,
             timestamps_expanded: false,
@@ -351,6 +353,7 @@ impl VaultWorkspace {
         match &self.filter {
             SidebarFilter::All => "All Items".to_string(),
             SidebarFilter::Favorites => "Favorites".to_string(),
+            SidebarFilter::Archive => "Archive".to_string(),
             SidebarFilter::Trash => "Trash".to_string(),
             SidebarFilter::Group(gid) => self
                 .cached_sidebar
@@ -378,8 +381,10 @@ impl VaultWorkspace {
 
     fn refresh_all_caches(&mut self) {
         self.cached_sidebar = self.unlocked.vault.sidebar_snapshot();
-        // If user was viewing Trash and emptied/restored the last item, return to All Items cleanly.
-        if self.filter == SidebarFilter::Trash && self.cached_sidebar.trash_count == 0 {
+        // If user was viewing Archive or Trash and emptied/restored the last item, return to All Items cleanly.
+        if (self.filter == SidebarFilter::Trash && self.cached_sidebar.trash_count == 0)
+            || (self.filter == SidebarFilter::Archive && self.cached_sidebar.archive_count == 0)
+        {
             self.filter = SidebarFilter::All;
         }
         self.refresh_items_cache();
@@ -903,7 +908,9 @@ impl VaultWorkspace {
         let (sync_subtitle, sync_is_err) = self.sync_status_label();
 
         let snap = &self.cached_sidebar;
+        let show_archive = snap.archive_count > 0 || self.filter == SidebarFilter::Archive;
         let show_trash = snap.trash_count > 0 || self.filter == SidebarFilter::Trash;
+        let show_bottom_special = show_archive || show_trash;
 
         let all_row = self.sidebar_row(
             "nav-all",
@@ -957,6 +964,15 @@ impl VaultWorkspace {
                 )
             })
             .collect();
+        let archive_row = self.sidebar_row(
+            "nav-archive",
+            IconName::Archive,
+            "Archive",
+            snap.archive_count,
+            self.filter == SidebarFilter::Archive,
+            SidebarFilter::Archive,
+            cx,
+        );
         let trash_row = self.sidebar_row(
             "nav-trash",
             IconName::Trash,
@@ -1131,14 +1147,18 @@ impl VaultWorkspace {
                                 .children(tag_rows),
                         )
                     })
-                    // Trash: only visible when non-empty (or currently open)
-                    .when(show_trash, |el| {
+                    // Archive & Trash: only visible when non-empty (or currently open)
+                    .when(show_bottom_special, |el| {
                         el.child(
                             div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
                                 .pt_2()
                                 .border_t_1()
                                 .border_color(sidebar_border)
-                                .child(trash_row),
+                                .when(show_archive, |c| c.child(archive_row))
+                                .when(show_trash, |c| c.child(trash_row)),
                         )
                     }),
             )
@@ -1847,18 +1867,20 @@ impl VaultWorkspace {
             .selected_id
             .and_then(|id| self.unlocked.vault.get_entry(id).ok());
 
-        let header_group = detail
+        let (header_icon, header_group) = detail
             .as_ref()
             .map(|e| {
                 if e.in_trash {
-                    "Trash".to_string()
+                    (IconName::Trash, "Trash".to_string())
+                } else if e.in_archive {
+                    (IconName::Archive, "Archive".to_string())
                 } else if e.group_name.is_empty() {
-                    self.unlocked.vault.name().to_string()
+                    (IconName::Folder, self.unlocked.vault.name().to_string())
                 } else {
-                    e.group_name.clone()
+                    (IconName::Folder, e.group_name.clone())
                 }
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| (IconName::Folder, String::new()));
 
         // Aligned 40px Subheader (matches Middle pane subheader height & hairline border).
         // Contains ONLY item-level actions, all with one cohesive ghost style!
@@ -1879,7 +1901,7 @@ impl VaultWorkspace {
                     .min_w_0()
                     .when(!header_group.is_empty(), |el| {
                         el.child(
-                            Icon::new(IconName::Folder)
+                            Icon::new(header_icon)
                                 .size_3p5()
                                 .flex_shrink_0()
                                 .text_color(theme.muted_foreground),
@@ -1904,7 +1926,7 @@ impl VaultWorkspace {
                     .flex_shrink_0()
                     .when_some(detail.as_ref(), |bar, entry| {
                         let entry_id = entry.id;
-                        bar.when(!entry.in_trash, |el| {
+                        bar.when(!entry.in_trash && !entry.in_archive, |el| {
                             el.child(
                                 Button::new("detail-fav")
                                     .ghost()
@@ -1950,6 +1972,37 @@ impl VaultWorkspace {
                             )
                             .child(
                                 Button::new("detail-more")
+                                    .when(self.show_item_menu, |b| b.secondary())
+                                    .when(!self.show_item_menu, |b| b.ghost())
+                                    .xsmall()
+                                    .tooltip("More actions")
+                                    .icon(IconName::Ellipsis)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.note_activity();
+                                        this.show_menu = false;
+                                        this.show_item_menu = !this.show_item_menu;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(entry.in_archive, |el| {
+                            el.child(
+                                Button::new("detail-unarchive")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::RotateCcw)
+                                    .label("Unarchive")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.unlocked.vault.unarchive_entry(entry_id).is_ok() {
+                                            this.persist_vault(
+                                                Some("Restored from Archive".into()),
+                                                cx,
+                                            );
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new("detail-more-arch")
                                     .when(self.show_item_menu, |b| b.secondary())
                                     .when(!self.show_item_menu, |b| b.ghost())
                                     .xsmall()
@@ -2993,6 +3046,7 @@ impl VaultWorkspace {
         let user = entry.username.clone();
         let pw = entry.password.expose_secret().to_string();
         let is_fav = entry.favorite;
+        let is_archived = entry.in_archive;
         let slide_y = -6.0 * (1.0 - progress);
 
         let m_edit = self.menu_item(
@@ -3006,28 +3060,51 @@ impl VaultWorkspace {
             },
             cx,
         );
-        let m_fav = self.menu_item(
-            "imenu-fav",
-            if is_fav {
-                IconName::StarFill
+        let m_fav = (!is_archived).then(|| {
+            self.menu_item(
+                "imenu-fav",
+                if is_fav {
+                    IconName::StarFill
+                } else {
+                    IconName::Star
+                },
+                if is_fav {
+                    "Remove from Favorites"
+                } else {
+                    "Add to Favorites"
+                },
+                None,
+                move |this, _, cx| {
+                    this.show_item_menu = false;
+                    if let Ok(fav) = this.unlocked.vault.toggle_favorite(entry_id) {
+                        let msg = if fav {
+                            "Added to Favorites"
+                        } else {
+                            "Removed from Favorites"
+                        };
+                        this.persist_vault(Some(msg.into()), cx);
+                    }
+                },
+                cx,
+            )
+        });
+        let m_archive = self.menu_item(
+            "imenu-archive",
+            if is_archived {
+                IconName::RotateCcw
             } else {
-                IconName::Star
+                IconName::Archive
             },
-            if is_fav {
-                "Remove from Favorites"
-            } else {
-                "Add to Favorites"
-            },
+            if is_archived { "Unarchive" } else { "Archive" },
             None,
             move |this, _, cx| {
                 this.show_item_menu = false;
-                if let Ok(fav) = this.unlocked.vault.toggle_favorite(entry_id) {
-                    let msg = if fav {
-                        "Added to Favorites"
-                    } else {
-                        "Removed from Favorites"
-                    };
-                    this.persist_vault(Some(msg.into()), cx);
+                if is_archived {
+                    if this.unlocked.vault.unarchive_entry(entry_id).is_ok() {
+                        this.persist_vault(Some("Restored from Archive".into()), cx);
+                    }
+                } else if this.unlocked.vault.archive_entry(entry_id).is_ok() {
+                    this.persist_vault(Some("Moved to Archive".into()), cx);
                 }
             },
             cx,
@@ -3093,10 +3170,11 @@ impl VaultWorkspace {
                         cx.stop_propagation();
                     })
                     .child(m_edit)
-                    .child(m_fav)
+                    .when_some(m_fav, |el, item| el.child(item))
                     .when_some(m_copy_user, |el, item| el.child(item))
                     .when_some(m_copy_pw, |el, item| el.child(item))
                     .child(div().h(px(1.0)).my_1().bg(border))
+                    .child(m_archive)
                     .child(
                         div()
                             .id("imenu-trash")
@@ -3153,6 +3231,13 @@ fn field_block(
 
 impl Render for VaultWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let desired_placeholder = format!("Search in {}...", self.scope_label());
+        if self.search_placeholder != desired_placeholder {
+            self.search_placeholder = desired_placeholder.clone();
+            self.search_input
+                .update(cx, |s, cx| s.set_placeholder(desired_placeholder, window, cx));
+        }
+
         let bg = cx.theme().background;
         let fg = cx.theme().foreground;
 
@@ -3232,6 +3317,11 @@ impl Render for VaultWorkspace {
             .size_full()
             .bg(bg)
             .text_color(fg)
+            .with_animation(
+                "workspace-unlock-enter",
+                Animation::new(Duration::from_millis(180)).with_easing(ease_out_cubic),
+                |el, delta| el.opacity(delta),
+            )
             // Outer resizable split: Full-height Left Sidebar | Right Content Area (Unified Top Bar + Resizable List/Detail)
             .child(
                 h_resizable("workspace-outer")

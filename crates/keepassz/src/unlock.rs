@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use gpui_kit::assets::IconName;
@@ -11,9 +11,10 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AppContext as _, Context, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, hsla,
+    Animation, AnimationExt as _, AppContext as _, Context, Entity, EventEmitter, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, PathPromptOptions,
+    Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, canvas, div, hsla, linear_color_stop, linear_gradient, point,
     prelude::FluentBuilder as _, px, relative,
 };
 use keepassz_core::{
@@ -78,6 +79,8 @@ pub struct UnlockView {
 
     // Background unlock / create state (prevents Argon2 from freezing the UI thread)
     unlocking: bool,
+    unlock_started_at: Option<Instant>,
+    unlock_success_at: Option<Instant>,
     unlock_status: String,
     error_shake_gen: u64,
 
@@ -261,6 +264,8 @@ impl UnlockView {
             create_password_input,
             create_confirm_input,
             unlocking: false,
+            unlock_started_at: None,
+            unlock_success_at: None,
             unlock_status: String::new(),
             error_shake_gen: 0,
             cloud_kind: SyncBackendKind::Dropbox,
@@ -688,7 +693,7 @@ impl UnlockView {
     }
 
     fn submit_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unlocking || self.cloud_busy {
+        if self.unlocking || self.unlock_success_at.is_some() || self.cloud_busy {
             return;
         }
         let path_str = self.open_path_input.read(cx).value().trim().to_string();
@@ -715,11 +720,13 @@ impl UnlockView {
         let password = SecretString::from(pw_raw);
 
         self.unlocking = true;
-        self.unlock_status = "Unlocking vault...".into();
+        self.unlock_started_at = Some(Instant::now());
+        self.unlock_success_at = None;
+        self.unlock_status = "Unlocking...".into();
         self.error_message = None;
         cx.notify();
 
-        // Run Argon2 KDF + XML decryption off the main UI thread so animations stay smooth.
+        // Run Argon2 KDF + XML decryption off the main UI thread so vector animations stay silky.
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -735,16 +742,30 @@ impl UnlockView {
                 })
                 .await;
 
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.unlocking = false;
-                this.unlock_status.clear();
-                match res {
-                    Ok(unlocked) => {
+            match res {
+                Ok(unlocked) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.unlocking = false;
+                        this.unlock_success_at = Some(Instant::now());
+                        this.unlock_status = "Unlocked".into();
                         this.error_message = None;
                         this.pending_unlocked = Some(unlocked);
+                        cx.notify();
+                    });
+                    // Let the crisp 90-degree keyhole turn + emerald ring completion play out.
+                    cx.background_executor()
+                        .timer(Duration::from_millis(260))
+                        .await;
+                    let _ = this.update_in(cx, |_, _, cx| {
                         cx.emit(UnlockEvent::Unlocked);
-                    }
-                    Err(err) => {
+                    });
+                }
+                Err(err) => {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.unlocking = false;
+                        this.unlock_started_at = None;
+                        this.unlock_success_at = None;
+                        this.unlock_status.clear();
                         this.error_shake_gen += 1;
                         let msg = err.to_string();
                         if msg.to_lowercase().contains("invalid")
@@ -760,9 +781,9 @@ impl UnlockView {
                             s.focus(window, cx);
                         });
                         cx.notify();
-                    }
+                    });
                 }
-            });
+            }
         })
         .detach();
     }
@@ -853,124 +874,317 @@ impl UnlockView {
         .detach();
     }
 
-    /// Dimensional animated lock emblem (inspired by 1Password's iconic circular lock badge).
+    /// High-DPI vector vault-keyhole emblem painted directly on a GPUI canvas.
+    ///
+    /// Keeps a single consistent lock/keyhole metaphor across every state:
+    /// - Idle: crisp Enpass-inspired luminous blue-indigo gradient ring + bold keyhole badge.
+    /// - Unlocking: smooth 60/120fps rotating gradient sweep arc + subtle ambient pulse.
+    /// - Success: ring completes into emerald with an expanding halo while the keyhole
+    ///   cylinder smoothly turns 90 degrees open.
     fn render_lock_emblem(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
-        let border = cx.theme().border;
-        let primary = cx.theme().primary;
-        let primary_fg = cx.theme().primary_foreground;
+        let is_dark = cx.theme().is_dark();
         let unlocking = self.unlocking;
+        let started_at = self.unlock_started_at;
+        let success_at = self.unlock_success_at;
 
         div()
-            .relative()
             .flex()
             .items_center()
             .justify_center()
-            .w(px(120.0))
-            .h(px(120.0))
+            .w(px(144.0))
+            .h(px(144.0))
             .flex_shrink_0()
-            // Soft ambient halo
             .child(
-                div()
-                    .absolute()
-                    .w(px(120.0))
-                    .h(px(120.0))
-                    .rounded_full()
-                    .bg(hsla(0.60, 0.85, 0.56, if unlocking { 0.16 } else { 0.08 })),
-            )
-            // Expanding concentric pulse ring 1 while decrypting
-            .when(unlocking, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .w(px(88.0))
-                        .h(px(88.0))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(hsla(0.60, 0.88, 0.62, 0.75))
-                        .with_animation(
-                            "unlock-pulse-ring-1",
-                            Animation::new(Duration::from_millis(1400))
-                                .repeat()
-                                .with_easing(ease_out_cubic),
-                            |ring, delta| {
-                                let sz = 84.0 + 48.0 * delta;
-                                ring.w(px(sz)).h(px(sz)).opacity((1.0 - delta).max(0.0))
-                            },
-                        ),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .w(px(88.0))
-                        .h(px(88.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(hsla(0.60, 0.85, 0.60, 0.55))
-                        .with_animation(
-                            "unlock-pulse-ring-2",
-                            Animation::new(Duration::from_millis(1400))
-                                .repeat()
-                                .with_easing(|t| ease_out_cubic((t + 0.5) % 1.0)),
-                            |ring, delta| {
-                                let sz = 84.0 + 48.0 * delta;
-                                ring.w(px(sz)).h(px(sz)).opacity((1.0 - delta).max(0.0))
-                            },
-                        ),
-                )
-            })
-            // Outer architectural bezel
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(88.0))
-                    .h(px(88.0))
-                    .rounded_full()
-                    .bg(bg)
-                    .border_2()
-                    .border_color(border)
-                    .shadow_lg()
-                    // Middle luminous blue ring
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(72.0))
-                            .h(px(72.0))
-                            .rounded_full()
-                            .bg(hsla(0.60, 0.84, 0.55, 0.18))
-                            // Core blue badge
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .w(px(54.0))
-                                    .h(px(54.0))
-                                    .rounded_full()
-                                    .bg(primary)
-                                    .text_color(primary_fg)
-                                    .shadow_md()
-                                    .child(
-                                        Icon::new(if unlocking {
-                                            IconName::KeyRound
-                                        } else {
-                                            IconName::Shield
-                                        })
-                                        .size_6(),
+                canvas(
+                    |bounds, _, _| bounds,
+                    move |bounds, _, window, _| {
+                        let cx_f = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+                        let cy_f =
+                            f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+
+                        let elapsed = started_at
+                            .map(|t| t.elapsed().as_secs_f32())
+                            .unwrap_or(0.0);
+                        let success_t = success_at
+                            .map(|t| (t.elapsed().as_secs_f32() / 0.24).clamp(0.0, 1.0))
+                            .unwrap_or(0.0);
+                        let success_p = ease_out_cubic(success_t);
+                        let is_success = success_at.is_some();
+
+                        if unlocking || (is_success && success_t < 1.0) {
+                            window.request_animation_frame();
+                        }
+
+                        let lerp_hsla = |a: Hsla, b: Hsla, t: f32| -> Hsla {
+                            hsla(
+                                a.h + (b.h - a.h) * t,
+                                a.s + (b.s - a.s) * t,
+                                a.l + (b.l - a.l) * t,
+                                a.a + (b.a - a.a) * t,
+                            )
+                        };
+
+                        let fill_circle = |cx: f32, cy: f32, r: f32, segs: usize| {
+                            let mut pb = PathBuilder::fill();
+                            for i in 0..segs {
+                                let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                                let p = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
+                                if i == 0 {
+                                    pb.move_to(p);
+                                } else {
+                                    pb.line_to(p);
+                                }
+                            }
+                            pb.close();
+                            pb.build().ok()
+                        };
+
+                        let stroke_arc = |cx: f32,
+                                          cy: f32,
+                                          r: f32,
+                                          a0: f32,
+                                          a1: f32,
+                                          width: f32,
+                                          steps: usize| {
+                            let mut pb = PathBuilder::stroke(px(width));
+                            for i in 0..=steps {
+                                let t = i as f32 / steps as f32;
+                                let a = a0 + (a1 - a0) * t;
+                                let p = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
+                                if i == 0 {
+                                    pb.move_to(p);
+                                } else {
+                                    pb.line_to(p);
+                                }
+                            }
+                            pb.build().ok()
+                        };
+
+                        let blue_deep = hsla(0.615, 0.88, 0.54, 1.0);
+                        let blue_sky = hsla(0.585, 0.92, 0.58, 1.0);
+                        let indigo = hsla(0.675, 0.82, 0.60, 1.0);
+                        let emerald = hsla(0.44, 0.78, 0.44, 1.0);
+
+                        // 1. Ambient glow while decrypting or expanding completion halo on unlock
+                        if unlocking {
+                            let pulse = 0.5 + 0.5 * (elapsed * 4.5).sin();
+                            let glow_r = 56.0 + 4.5 * pulse;
+                            if let Some(p) = fill_circle(cx_f, cy_f, glow_r, 48) {
+                                window.paint_path(
+                                    p,
+                                    hsla(
+                                        0.61,
+                                        0.88,
+                                        if is_dark { 0.60 } else { 0.55 },
+                                        0.06 + 0.05 * pulse,
                                     ),
-                            ),
-                    ),
+                                );
+                            }
+                        } else if is_success {
+                            let halo_r = 50.0 + 18.0 * success_p;
+                            let halo_alpha = (1.0 - success_p) * 0.55;
+                            if halo_alpha > 0.01
+                                && let Some(p) =
+                                    stroke_arc(cx_f, cy_f, halo_r, 0.0, std::f32::consts::TAU, 2.5, 48)
+                            {
+                                window.paint_path(p, hsla(0.44, 0.80, 0.48, halo_alpha));
+                            }
+                        }
+
+                        // 2. Clean inner disc (breaks the architectural horizon line cleanly)
+                        let ring_r = 50.0;
+                        if let Some(p) = fill_circle(cx_f, cy_f, ring_r, 64) {
+                            window.paint_path(p, bg);
+                        }
+
+                        // 3. Outer luminous ring (5.5px seamless GPU linear-gradient stroke)
+                        let ring_stroke = 5.5;
+                        let closed_ring = |cx: f32, cy: f32, r: f32, width: f32, steps: usize| {
+                            let mut pb = PathBuilder::stroke(px(width));
+                            for i in 0..=steps {
+                                let a = (i as f32 / steps as f32) * std::f32::consts::TAU;
+                                let p = point(px(cx + r * a.cos()), px(cy + r * a.sin()));
+                                if i == 0 {
+                                    pb.move_to(p);
+                                } else {
+                                    pb.line_to(p);
+                                }
+                            }
+                            pb.close();
+                            pb.build().ok()
+                        };
+
+                        if unlocking {
+                            // Subtle full circular track
+                            let track_color = if is_dark {
+                                hsla(0.61, 0.22, 0.36, 0.34)
+                            } else {
+                                hsla(0.61, 0.25, 0.74, 0.36)
+                            };
+                            if let Some(p) = closed_ring(cx_f, cy_f, ring_r, ring_stroke, 96) {
+                                window.paint_path(p, track_color);
+                            }
+
+                            // Seamless rotating gradient comet arc (~235 deg)
+                            let head = elapsed * std::f32::consts::TAU * 1.25
+                                - std::f32::consts::FRAC_PI_2;
+                            let sweep = 4.10_f32;
+                            if let Some(p) =
+                                stroke_arc(cx_f, cy_f, ring_r, head - sweep, head, ring_stroke, 64)
+                            {
+                                let grad_angle = (head.to_degrees() + 90.0).rem_euclid(360.0);
+                                let tail_c = hsla(blue_sky.h, blue_sky.s, blue_sky.l, 0.08);
+                                window.paint_path(
+                                    p,
+                                    linear_gradient(
+                                        grad_angle,
+                                        linear_color_stop(tail_c, 0.0),
+                                        linear_color_stop(indigo, 1.0),
+                                    ),
+                                );
+                            }
+                            // Crisp rounded cap at the comet leading edge
+                            let cap_x = cx_f + ring_r * head.cos();
+                            let cap_y = cy_f + ring_r * head.sin();
+                            if let Some(cap) = fill_circle(cap_x, cap_y, ring_stroke * 0.5, 16) {
+                                window.paint_path(cap, indigo);
+                            }
+                        } else if let Some(p) = closed_ring(cx_f, cy_f, ring_r, ring_stroke, 96) {
+                            // Seamless 2-stop gradient ring (indigo top -> sky-blue bottom -> emerald on unlock)
+                            let top_c = if is_success {
+                                lerp_hsla(indigo, hsla(0.45, 0.78, 0.48, 1.0), success_p)
+                            } else {
+                                indigo
+                            };
+                            let bot_c = if is_success {
+                                lerp_hsla(blue_sky, emerald, success_p)
+                            } else {
+                                blue_sky
+                            };
+                            window.paint_path(
+                                p,
+                                linear_gradient(
+                                    180.0,
+                                    linear_color_stop(top_c, 0.0),
+                                    linear_color_stop(bot_c, 1.0),
+                                ),
+                            );
+                        }
+
+                        // 4. Bold center vault-lock badge (rounded tapered shield/cylinder body)
+                        let badge_top = if is_success {
+                            lerp_hsla(hsla(0.64, 0.86, 0.56, 1.0), hsla(0.45, 0.78, 0.46, 1.0), success_p)
+                        } else {
+                            hsla(0.64, 0.86, 0.56, 1.0)
+                        };
+                        let badge_bot = if is_success {
+                            lerp_hsla(blue_deep, hsla(0.43, 0.80, 0.38, 1.0), success_p)
+                        } else {
+                            blue_deep
+                        };
+                        let mut badge = PathBuilder::fill();
+                        badge.move_to(point(px(cx_f - 14.5), px(cy_f - 20.0)));
+                        badge.line_to(point(px(cx_f + 14.5), px(cy_f - 20.0)));
+                        badge.cubic_bezier_to(
+                            point(px(cx_f + 22.8), px(cy_f - 11.5)),
+                            point(px(cx_f + 20.5), px(cy_f - 20.0)),
+                            point(px(cx_f + 23.6), px(cy_f - 16.5)),
+                        );
+                        badge.line_to(point(px(cx_f + 19.2), px(cy_f + 11.5)));
+                        badge.cubic_bezier_to(
+                            point(px(cx_f + 10.5), px(cy_f + 21.0)),
+                            point(px(cx_f + 18.2), px(cy_f + 18.0)),
+                            point(px(cx_f + 15.6), px(cy_f + 21.0)),
+                        );
+                        badge.line_to(point(px(cx_f - 10.5), px(cy_f + 21.0)));
+                        badge.cubic_bezier_to(
+                            point(px(cx_f - 19.2), px(cy_f + 11.5)),
+                            point(px(cx_f - 15.6), px(cy_f + 21.0)),
+                            point(px(cx_f - 18.2), px(cy_f + 18.0)),
+                        );
+                        badge.line_to(point(px(cx_f - 22.8), px(cy_f - 11.5)));
+                        badge.cubic_bezier_to(
+                            point(px(cx_f - 14.5), px(cy_f - 20.0)),
+                            point(px(cx_f - 23.6), px(cy_f - 16.5)),
+                            point(px(cx_f - 20.5), px(cy_f - 20.0)),
+                        );
+                        badge.close();
+                        if let Ok(p) = badge.build() {
+                            window.paint_path(
+                                p,
+                                linear_gradient(
+                                    180.0,
+                                    linear_color_stop(badge_top, 0.0),
+                                    linear_color_stop(badge_bot, 1.0),
+                                ),
+                            );
+                        }
+
+                        // 5. Crisp center keyhole cutout — rotates smoothly 90 deg on unlock!
+                        let pivot_x = cx_f;
+                        let pivot_y = cy_f - 0.5;
+                        let turn_angle = if is_success {
+                            std::f32::consts::FRAC_PI_2 * success_p
+                        } else {
+                            0.0
+                        };
+                        let cos_a = turn_angle.cos();
+                        let sin_a = turn_angle.sin();
+                        let rot = |dx: f32, dy: f32| -> Point<Pixels> {
+                            point(
+                                px(pivot_x + dx * cos_a - dy * sin_a),
+                                px(pivot_y + dx * sin_a + dy * cos_a),
+                            )
+                        };
+
+                        // Keyhole head circle centered at local (0, -4.5), r = 6.5
+                        let mut kh_head = PathBuilder::fill();
+                        let kh_segs = 28usize;
+                        for i in 0..kh_segs {
+                            let a = (i as f32 / kh_segs as f32) * std::f32::consts::TAU;
+                            let p = rot(6.5 * a.cos(), -4.5 + 6.5 * a.sin());
+                            if i == 0 {
+                                kh_head.move_to(p);
+                            } else {
+                                kh_head.line_to(p);
+                            }
+                        }
+                        kh_head.close();
+                        if let Ok(p) = kh_head.build() {
+                            window.paint_path(p, bg);
+                        }
+
+                        // Keyhole lower stem (clean rounded slot extending down from circle)
+                        let mut kh_stem = PathBuilder::fill();
+                        kh_stem.move_to(rot(-3.1, -1.5));
+                        kh_stem.line_to(rot(3.1, -1.5));
+                        kh_stem.line_to(rot(4.3, 10.6));
+                        kh_stem.cubic_bezier_to(
+                            rot(2.0, 12.8),
+                            rot(4.3, 12.0),
+                            rot(3.4, 12.8),
+                        );
+                        kh_stem.line_to(rot(-2.0, 12.8));
+                        kh_stem.cubic_bezier_to(
+                            rot(-4.3, 10.6),
+                            rot(-3.4, 12.8),
+                            rot(-4.3, 12.0),
+                        );
+                        kh_stem.close();
+                        if let Ok(p) = kh_stem.build() {
+                            window.paint_path(p, bg);
+                        }
+                    },
+                )
+                .size_full(),
             )
     }
 
-    /// Focused, serene password-first Lock / Unlock screen (1Password-inspired).
+    /// Focused, serene password-first Lock / Unlock screen (Enpass + 1Password fusion).
     fn render_quick_unlock(
         &self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sidebar_bg = cx.theme().sidebar;
@@ -978,9 +1192,7 @@ impl UnlockView {
         let border = cx.theme().border;
         let fg = cx.theme().foreground;
         let muted_fg = cx.theme().muted_foreground;
-        let primary = cx.theme().primary;
         let is_dark = cx.theme().is_dark();
-        let narrow = window.viewport_size().width < px(700.0);
 
         let current_path_str = self.open_path_input.read(cx).value().trim().to_string();
         let current_path = PathBuf::from(&current_path_str);
@@ -998,8 +1210,7 @@ impl UnlockView {
         let subtitle = match (&self.sync_label_hint, file_name.is_empty()) {
             (Some(sync), false) => format!("{sync} • {file_name}"),
             (Some(sync), true) => sync.clone(),
-            (None, false) => file_name,
-            (None, true) => String::new(),
+            (None, _) => "Enter Master Password to unlock".into(),
         };
 
         let other_recents: Vec<PathBuf> = self
@@ -1010,6 +1221,7 @@ impl UnlockView {
             .collect();
 
         let shake_gen = self.error_shake_gen;
+        let is_success = self.unlock_success_at.is_some();
 
         div()
             .relative()
@@ -1018,24 +1230,30 @@ impl UnlockView {
             .size_full()
             .bg(bg)
             .text_color(fg)
-            // Subtle architectural left backdrop panel (1Password lock-screen aesthetic)
-            .when(!narrow, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left_0()
-                        .w(relative(0.28))
-                        .bg(sidebar_bg)
-                        .border_r_1()
-                        .border_color(border),
-                )
-            })
-            // Top bar: discreet Switch Vault + Theme toggle
+            // Architectural horizontal 2-tone split backdrop (horizon cuts right behind emblem)
             .child(
                 div()
-                    .relative()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .h(relative(0.42))
+                            .bg(sidebar_bg)
+                            .border_b_1()
+                            .border_color(border),
+                    )
+                    .child(div().w_full().flex_1().bg(bg)),
+            )
+            // Floating discreet top bar: KeePassZ on left, Other Vault & theme toggle on right
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1060,7 +1278,7 @@ impl UnlockView {
                                     .icon(IconName::FolderOpen)
                                     .label("Other Vault...")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.unlocking {
+                                        if this.unlocking || this.unlock_success_at.is_some() {
                                             return;
                                         }
                                         this.screen = UnlockScreen::Setup(SetupTab::Open);
@@ -1079,157 +1297,115 @@ impl UnlockView {
                             ),
                     ),
             )
-            // Main centered hero composition
+            // Centered hero anchored cleanly across the 42% horizon line
             .child(
                 div()
                     .relative()
                     .flex()
-                    .flex_1()
+                    .flex_col()
                     .items_center()
-                    .justify_center()
-                    .p_6()
+                    .size_full()
+                    .px_6()
+                    // Spacer down to the exact 42% horizon line
+                    .child(div().w_full().h(relative(0.42)).flex_shrink_0())
+                    // Hero stack: emblem straddles the horizon (-72px = half of 144px canvas)
                     .child(
                         div()
+                            .relative()
                             .flex()
-                            .when(narrow, |el| el.flex_col().items_center().gap_6())
-                            .when(!narrow, |el| el.flex_row().items_center().gap_8())
+                            .flex_col()
+                            .items_center()
                             .w_full()
-                            .max_w(px(560.0))
-                            // Left: Dimensional Animated Emblem
+                            .max_w(px(380.0))
+                            .mt(px(-72.0))
+                            // Large crisp vector keyhole emblem
                             .child(self.render_lock_emblem(cx))
-                            // Right: Focused Vault Identity + Password Input
+                            // Vault identity
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .flex_1()
+                                    .items_center()
                                     .w_full()
-                                    .min_w_0()
-                                    .gap_3p5()
-                                    // Vault name & location
+                                    .mt_3()
+                                    .gap_0p5()
                                     .child(
                                         div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_0p5()
-                                            .when(narrow, |el| el.items_center())
-                                            .child(
-                                                div()
-                                                    .text_2xl()
-                                                    .font_semibold()
-                                                    .text_color(fg)
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .text_ellipsis()
-                                                    .child(SharedString::from(vault_title)),
-                                            )
-                                            .when(!subtitle.is_empty(), |el| {
-                                                el.child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(muted_fg)
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap()
-                                                        .text_ellipsis()
-                                                        .child(SharedString::from(subtitle)),
-                                                )
-                                            }),
+                                            .text_xl()
+                                            .font_semibold()
+                                            .text_color(fg)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(SharedString::from(vault_title)),
                                     )
-                                    // Focused Password Input + Unlock Arrow Button (with shake on error)
-                                    .child({
-                                        let row = div()
-                                            .relative()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div().flex_1().min_w_0().child(
-                                                    Input::new(&self.open_password_input)
-                                                        .large()
-                                                        .mask_toggle(),
-                                                ),
-                                            )
-                                            .child(
-                                                Button::new("unlock-submit")
-                                                    .primary()
-                                                    .large()
-                                                    .icon(if self.unlocking {
-                                                        IconName::LoaderCircle
-                                                    } else {
-                                                        IconName::ArrowRight
-                                                    })
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.submit_open(window, cx);
-                                                    })),
-                                            );
-                                        if shake_gen > 0 {
-                                            row.with_animation(
-                                                SharedString::from(format!(
-                                                    "pw-shake-{shake_gen}"
-                                                )),
-                                                Animation::new(Duration::from_millis(320)),
-                                                |row, delta| {
-                                                    let decay = 1.0 - delta;
-                                                    let offset =
-                                                        (delta * std::f32::consts::TAU * 3.0).sin()
-                                                            * 8.0
-                                                            * decay;
-                                                    row.left(px(offset))
-                                                },
-                                            )
-                                            .into_any_element()
-                                        } else {
-                                            row.into_any_element()
-                                        }
-                                    })
-                                    // Animated progress bar & status while decrypting
-                                    .when(self.unlocking, |el| {
-                                        el.child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1p5()
-                                                .child(
-                                                    div()
-                                                        .relative()
-                                                        .w_full()
-                                                        .h(px(3.0))
-                                                        .rounded_full()
-                                                        .bg(border)
-                                                        .overflow_hidden()
-                                                        .child(
-                                                            div()
-                                                                .absolute()
-                                                                .top_0()
-                                                                .bottom_0()
-                                                                .w(relative(0.38))
-                                                                .rounded_full()
-                                                                .bg(primary)
-                                                                .with_animation(
-                                                                    "unlock-shimmer-bar",
-                                                                    Animation::new(
-                                                                        Duration::from_millis(1050),
-                                                                    )
-                                                                    .repeat(),
-                                                                    |bar, delta| {
-                                                                        bar.left(relative(
-                                                                            -0.38 + 1.38 * delta,
-                                                                        ))
-                                                                    },
-                                                                ),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(muted_fg)
-                                                        .child(SharedString::from(
-                                                            self.unlock_status.clone(),
-                                                        )),
-                                                ),
-                                        )
-                                    })
-                                    // Inline error message
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted_fg)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(SharedString::from(subtitle)),
+                                    ),
+                            )
+                            // Focused Master Password Input + Unlock Arrow Button (with shake on error)
+                            .child({
+                                let row = div()
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .w_full()
+                                    .mt_5()
+                                    .gap_2()
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Input::new(&self.open_password_input)
+                                                .large()
+                                                .mask_toggle(),
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new("unlock-submit")
+                                            .primary()
+                                            .large()
+                                            .icon(if is_success {
+                                                IconName::Check
+                                            } else if self.unlocking {
+                                                IconName::LoaderCircle
+                                            } else {
+                                                IconName::ArrowRight
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.submit_open(window, cx);
+                                            })),
+                                    );
+                                if shake_gen > 0 {
+                                    row.with_animation(
+                                        SharedString::from(format!("pw-shake-{shake_gen}")),
+                                        Animation::new(Duration::from_millis(320)),
+                                        |row, delta| {
+                                            let decay = 1.0 - delta;
+                                            let offset =
+                                                (delta * std::f32::consts::TAU * 3.0).sin()
+                                                    * 8.0
+                                                    * decay;
+                                            row.left(px(offset))
+                                        },
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    row.into_any_element()
+                                }
+                            })
+                            // Fixed-height status / error line (prevents layout jitter)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .min_h(px(22.0))
+                                    .mt_2p5()
                                     .when_some(self.error_message.clone(), |el, err| {
                                         el.child(
                                             div()
@@ -1239,84 +1415,102 @@ impl UnlockView {
                                                 .child(SharedString::from(err)),
                                         )
                                     })
-                                    // Optional keyfile disclosure
-                                    .when(self.show_quick_keyfile, |el| {
-                                        el.child(
-                                            div()
-                                                .flex()
-                                                .gap_2()
-                                                .child(
-                                                    div().flex_1().min_w_0().child(
-                                                        Input::new(&self.open_keyfile_input)
-                                                            .small(),
-                                                    ),
-                                                )
-                                                .child(
-                                                    Button::new("quick-browse-kf")
-                                                        .outline()
-                                                        .small()
-                                                        .label("Browse")
-                                                        .on_click(cx.listener(
-                                                            |this, _, window, cx| {
-                                                                this.browse_keyfile(window, cx);
-                                                            },
-                                                        )),
-                                                ),
-                                        )
-                                    })
-                                    // Discreet bottom utility row (keyfile toggle + quick recent switcher)
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                Button::new("quick-toggle-kf")
-                                                    .ghost()
-                                                    .xsmall()
-                                                    .icon(IconName::KeyRound)
-                                                    .label(if self.show_quick_keyfile {
-                                                        "Hide keyfile"
+                                    .when(
+                                        self.error_message.is_none()
+                                            && (self.unlocking || is_success),
+                                        |el| {
+                                            el.child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_medium()
+                                                    .text_color(if is_success {
+                                                        hsla(0.44, 0.78, 0.42, 1.0)
                                                     } else {
-                                                        "Use keyfile"
+                                                        muted_fg
                                                     })
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.show_quick_keyfile =
-                                                            !this.show_quick_keyfile;
-                                                        cx.notify();
-                                                    })),
+                                                    .child(SharedString::from(
+                                                        self.unlock_status.clone(),
+                                                    )),
                                             )
-                                            .children(other_recents.into_iter().enumerate().map(
-                                                |(idx, path)| {
-                                                    let label = path
-                                                        .file_stem()
-                                                        .and_then(|n| n.to_str())
-                                                        .unwrap_or("Vault")
-                                                        .to_string();
-                                                    Button::new(SharedString::from(format!(
-                                                        "quick-recent-{idx}"
-                                                    )))
-                                                    .ghost()
-                                                    .xsmall()
-                                                    .icon(IconName::FolderOpen)
-                                                    .label(label)
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.select_recent_vault(
-                                                                &path, window, cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                },
-                                            )),
+                                        },
                                     ),
+                            )
+                            // Optional keyfile disclosure
+                            .when(self.show_quick_keyfile, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .w_full()
+                                        .mt_1p5()
+                                        .gap_2()
+                                        .child(
+                                            div().flex_1().min_w_0().child(
+                                                Input::new(&self.open_keyfile_input).small(),
+                                            ),
+                                        )
+                                        .child(
+                                            Button::new("quick-browse-kf")
+                                                .outline()
+                                                .small()
+                                                .label("Browse")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.browse_keyfile(window, cx);
+                                                })),
+                                        ),
+                                )
+                            })
+                            // Discreet bottom utility row (keyfile toggle + quick recent switcher)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_center()
+                                    .mt_2()
+                                    .gap_1p5()
+                                    .child(
+                                        Button::new("quick-toggle-kf")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::KeyRound)
+                                            .label(if self.show_quick_keyfile {
+                                                "Hide keyfile"
+                                            } else {
+                                                "Use keyfile"
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.show_quick_keyfile =
+                                                    !this.show_quick_keyfile;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .children(other_recents.into_iter().enumerate().map(
+                                        |(idx, path)| {
+                                            let label = path
+                                                .file_stem()
+                                                .and_then(|n| n.to_str())
+                                                .unwrap_or("Vault")
+                                                .to_string();
+                                            Button::new(SharedString::from(format!(
+                                                "quick-recent-{idx}"
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::FolderOpen)
+                                            .label(label)
+                                            .on_click(cx.listener(
+                                                move |this, _, window, cx| {
+                                                    this.select_recent_vault(&path, window, cx);
+                                                },
+                                            ))
+                                        },
+                                    )),
                             )
                             .with_animation(
                                 "quick-unlock-enter",
                                 Animation::new(Duration::from_millis(220))
                                     .with_easing(ease_out_cubic),
-                                |el, delta| el.opacity(delta).top(px(10.0 * (1.0 - delta))),
+                                |el, delta| el.opacity(delta).top(px(8.0 * (1.0 - delta))),
                             ),
                     ),
             )
