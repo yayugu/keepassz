@@ -2984,6 +2984,7 @@ impl VaultWorkspace {
             .id("app-menu-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -3004,6 +3005,7 @@ impl VaultWorkspace {
                     .border_color(border)
                     .shadow_xl()
                     .opacity(progress)
+                    .occlude()
                     .flex()
                     .flex_col()
                     .gap_0p5()
@@ -3137,6 +3139,7 @@ impl VaultWorkspace {
             .id("item-menu-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -3157,6 +3160,7 @@ impl VaultWorkspace {
                     .border_color(border)
                     .shadow_xl()
                     .opacity(progress)
+                    .occlude()
                     .flex()
                     .flex_col()
                     .gap_0p5()
@@ -3368,6 +3372,7 @@ impl Render for VaultWorkspace {
                         .id("generator-backdrop")
                         .absolute()
                         .inset_0()
+                        .occlude()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -3387,6 +3392,10 @@ impl Render for VaultWorkspace {
                                 .opacity(p)
                                 .w_full()
                                 .max_w(px(420.0))
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
                                 .child(self.generator.clone()),
                         ),
                 )
