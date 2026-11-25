@@ -13,3 +13,5 @@ gpui-kit.workspace = true
 secrecy.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+async-channel.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,981 @@
+//! Local IPC server speaking the KeePassXC-Browser protocol with `keepassz-proxy`.
+//!
+//! Transport: a Unix domain socket carrying the same 4-byte little-endian length-prefixed
+//! JSON frames Chrome/Firefox native messaging uses, so the proxy is a dumb byte pump.
+//! Each connection is one browser extension instance with its own ephemeral NaCl session.
+//! Vault access and user prompts are delegated to a [`BrowserHost`] (the GUI).
+
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+use super::crypto::{KeyPair, SessionBox, increment_nonce};
+use super::protocol::{
+    ACTION_PROXY_HELLO, COMPAT_VERSION, ErrorCode, contains_placeholder, error_reply,
+    success_payload,
+};
+
+/// Socket file name (deliberately different from KeePassXC's so both apps can coexist).
+pub const SOCKET_NAME: &str = "org.keepassz.KeePassZ.BrowserServer";
+const APP_DIR: &str = "org.keepassz.KeePassZ";
+/// Frames above this size are rejected (Chrome caps host→browser messages at 1 MiB).
+pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
+
+/// Where the desktop app listens and `keepassz-proxy` connects.
+/// `$KEEPASSZ_BROWSER_SOCKET` overrides; otherwise `$XDG_RUNTIME_DIR/app/<id>/<name>` (Linux)
+/// or `$TMPDIR/keepassz-$USER/<name>`.
+pub fn socket_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("KEEPASSZ_BROWSER_SOCKET").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    if cfg!(not(target_os = "macos"))
+        && let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|p| !p.is_empty())
+    {
+        return PathBuf::from(rt)
+            .join("app")
+            .join(APP_DIR)
+            .join(SOCKET_NAME);
+    }
+    let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
+    std::env::temp_dir()
+        .join(format!("keepassz-{user}"))
+        .join(SOCKET_NAME)
+}
+
+pub fn read_frame(r: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
+    let mut len = [0u8; 4];
+    match r.read_exact(&mut len) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = u32::from_le_bytes(len) as usize;
+    if len > MAX_FRAME_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame too large",
+        ));
+    }
+    let mut body = vec![0u8; len];
+    r.read_exact(&mut body)?;
+    Ok(Some(body))
+}
+
+pub fn write_frame(w: &mut impl Write, body: &[u8]) -> io::Result<()> {
+    if body.len() > MAX_FRAME_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame too large",
+        ));
+    }
+    let mut buf = Vec::with_capacity(body.len() + 4);
+    buf.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    buf.extend_from_slice(body);
+    w.write_all(&buf)?;
+    w.flush()
+}
+
+/// Who is on the other end of a connection (reported by `keepassz-proxy`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClientInfo {
+    /// Human-readable browser name, e.g. `Chromium`, `Firefox` (empty if unknown).
+    pub browser: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CallContext {
+    pub trigger_unlock: bool,
+    pub client: ClientInfo,
+    /// Stable per-connection id (lets the host coalesce duplicate prompts).
+    pub connection_id: u64,
+}
+
+/// Validated, decrypted requests the host must answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostRequest {
+    /// Also used as the "is a database unlocked?" probe before every encrypted action.
+    DatabaseHash,
+    /// Ask the user to approve a new extension association (stores `id_key`).
+    Associate {
+        id_key: String,
+    },
+    TestAssociate {
+        id: String,
+        key: String,
+    },
+    GetLogins {
+        url: String,
+        submit_url: String,
+        http_auth: bool,
+        keys: Vec<(String, String)>,
+    },
+    SetLogin {
+        url: String,
+        submit_url: String,
+        login: String,
+        password: String,
+        uuid: Option<Uuid>,
+        group: String,
+        group_uuid: Option<Uuid>,
+    },
+    GeneratePassword,
+    GetTotp {
+        uuid: Uuid,
+    },
+    LockDatabase,
+    GetGroups,
+    CreateGroup {
+        path: String,
+    },
+    DeleteEntry {
+        uuid: Uuid,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostReply {
+    Hash(String),
+    Associated {
+        id: String,
+    },
+    Ok,
+    /// Prepared entry objects, best match first.
+    Logins(Vec<Value>),
+    Saved(bool),
+    Password(String),
+    Totp(String),
+    Groups(Value),
+    Group {
+        name: String,
+        uuid: Uuid,
+    },
+    Deleted(bool),
+}
+
+pub type HostResult = Result<HostReply, ErrorCode>;
+
+/// Implemented by the desktop app. Calls arrive on connection worker threads and may block
+/// (e.g. while the user answers a prompt).
+pub trait BrowserHost: Send + Sync + 'static {
+    fn call(&self, request: HostRequest, ctx: &CallContext) -> HostResult;
+}
+
+#[derive(Default)]
+struct SessionState {
+    keys: Option<KeyPair>,
+    sbox: Option<SessionBox>,
+    client_public_key: String,
+    associated: bool,
+}
+
+/// Protocol state of one extension connection (transport independent, unit-testable).
+pub struct Session {
+    id: u64,
+    state: Mutex<SessionState>,
+    client: Mutex<ClientInfo>,
+}
+
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn str_field<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn uuid_field(v: &Value, key: &str) -> Result<Option<Uuid>, ErrorCode> {
+    let s = str_field(v, key).trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    Uuid::parse_str(s)
+        .map(Some)
+        .map_err(|_| ErrorCode::NoValidUuidProvided)
+}
+
+fn params(pairs: Vec<(&str, Value)>) -> Map<String, Value> {
+    pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+}
+
+impl Session {
+    pub fn new() -> Self {
+        Self {
+            id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+            state: Mutex::new(SessionState::default()),
+            client: Mutex::new(ClientInfo::default()),
+        }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn client(&self) -> ClientInfo {
+        self.client.lock().unwrap().clone()
+    }
+
+    /// Messages that must be processed in order on the reader thread (key exchange, hello).
+    pub fn is_inline(msg: &Value) -> bool {
+        matches!(
+            str_field(msg, "action"),
+            "change-public-keys" | ACTION_PROXY_HELLO
+        )
+    }
+
+    /// Handle one incoming message; `None` means "no reply".
+    pub fn handle(&self, msg: &Value, host: &dyn BrowserHost) -> Option<Value> {
+        let Some(obj) = msg.as_object() else {
+            return Some(error_reply("", ErrorCode::EmptyMessageReceived));
+        };
+        if obj.is_empty() {
+            return Some(error_reply("", ErrorCode::EmptyMessageReceived));
+        }
+        let action = str_field(msg, "action").to_string();
+        if action.is_empty() {
+            return Some(error_reply("", ErrorCode::IncorrectAction));
+        }
+        match action.as_str() {
+            ACTION_PROXY_HELLO => {
+                let browser = str_field(msg, "browser").trim().to_string();
+                self.client.lock().unwrap().browser = browser;
+                None
+            }
+            "change-public-keys" => Some(self.change_public_keys(msg)),
+            _ => Some(self.handle_encrypted(&action, msg, host)),
+        }
+    }
+
+    fn change_public_keys(&self, msg: &Value) -> Value {
+        let action = "change-public-keys";
+        let nonce = str_field(msg, "nonce");
+        let client_pk = str_field(msg, "publicKey");
+        if nonce.is_empty() || client_pk.is_empty() {
+            return error_reply(action, ErrorCode::ClientPublicKeyNotReceived);
+        }
+        let Some(inc) = increment_nonce(nonce) else {
+            return error_reply(action, ErrorCode::ClientPublicKeyNotReceived);
+        };
+        let keys = KeyPair::generate();
+        let Some(sbox) = keys.session_with(client_pk) else {
+            return error_reply(action, ErrorCode::ClientPublicKeyNotReceived);
+        };
+        let public = keys.public_b64();
+        *self.state.lock().unwrap() = SessionState {
+            keys: Some(keys),
+            sbox: Some(sbox),
+            client_public_key: client_pk.to_string(),
+            associated: false,
+        };
+        json!({
+            "action": action,
+            "version": COMPAT_VERSION,
+            "success": "true",
+            "nonce": inc,
+            "publicKey": public,
+        })
+    }
+
+    fn handle_encrypted(&self, action: &str, msg: &Value, host: &dyn BrowserHost) -> Value {
+        let (sbox, client_pk) = {
+            let st = self.state.lock().unwrap();
+            match (&st.sbox, st.keys.is_some()) {
+                (Some(b), true) => (b.clone(), st.client_public_key.clone()),
+                _ => return error_reply(action, ErrorCode::ClientPublicKeyNotReceived),
+            }
+        };
+        let ctx = CallContext {
+            trigger_unlock: str_field(msg, "triggerUnlock") == "true",
+            client: self.client(),
+            connection_id: self.id,
+        };
+
+        // Every action below needs an unlocked database (KeePassXC `isDatabaseOpened`).
+        let hash = match host.call(HostRequest::DatabaseHash, &ctx) {
+            Ok(HostReply::Hash(h)) if !h.is_empty() => h,
+            Ok(_) => return error_reply(action, ErrorCode::DatabaseHashNotReceived),
+            Err(code) => return error_reply(action, code),
+        };
+
+        let nonce = str_field(msg, "nonce");
+        let Some(plain) = sbox.decrypt(str_field(msg, "message"), nonce) else {
+            return error_reply(action, ErrorCode::CannotDecryptMessage);
+        };
+        let inner: Value = match serde_json::from_slice(&plain) {
+            Ok(v @ Value::Object(_)) => v,
+            _ => return error_reply(action, ErrorCode::CannotDecryptMessage),
+        };
+        let Some(inc) = increment_nonce(nonce) else {
+            return error_reply(action, ErrorCode::CannotDecryptMessage);
+        };
+
+        match self.dispatch(action, &inner, &hash, &client_pk, host, &ctx) {
+            Ok(p) => build_response(action, &inc, p, &sbox),
+            Err(code) => error_reply(action, code),
+        }
+    }
+
+    fn require_associated(&self) -> Result<(), ErrorCode> {
+        if self.state.lock().unwrap().associated {
+            Ok(())
+        } else {
+            Err(ErrorCode::AssociationFailed)
+        }
+    }
+
+    fn set_associated(&self) {
+        self.state.lock().unwrap().associated = true;
+    }
+
+    fn dispatch(
+        &self,
+        action: &str,
+        inner: &Value,
+        hash: &str,
+        client_pk: &str,
+        host: &dyn BrowserHost,
+        ctx: &CallContext,
+    ) -> Result<Map<String, Value>, ErrorCode> {
+        let call = |req: HostRequest| host.call(req, ctx);
+        let unexpected = |_| ErrorCode::UnknownError;
+        match action {
+            "get-databasehash" => {
+                if str_field(inner, "action") != action {
+                    return Err(ErrorCode::CannotDecryptMessage);
+                }
+                Ok(params(vec![("hash", json!(hash))]))
+            }
+            "associate" => {
+                let key = str_field(inner, "key");
+                if key.is_empty() || key != client_pk {
+                    return Err(ErrorCode::AssociationFailed);
+                }
+                let id_key = match str_field(inner, "idKey") {
+                    "" => key.to_string(),
+                    k => k.to_string(),
+                };
+                match call(HostRequest::Associate { id_key })? {
+                    HostReply::Associated { id } => {
+                        self.set_associated();
+                        Ok(params(vec![("hash", json!(hash)), ("id", json!(id))]))
+                    }
+                    other => Err(unexpected(other)),
+                }
+            }
+            "test-associate" => {
+                let id = str_field(inner, "id");
+                let key = str_field(inner, "key");
+                if id.is_empty() || key.is_empty() {
+                    return Err(ErrorCode::DatabaseNotOpened);
+                }
+                match call(HostRequest::TestAssociate {
+                    id: id.to_string(),
+                    key: key.to_string(),
+                }) {
+                    Ok(_) => {
+                        self.set_associated();
+                        Ok(params(vec![("hash", json!(hash)), ("id", json!(id))]))
+                    }
+                    Err(ErrorCode::DatabaseNotOpened) => Err(ErrorCode::DatabaseNotOpened),
+                    Err(_) => Err(ErrorCode::AssociationFailed),
+                }
+            }
+            "get-logins" => {
+                self.require_associated()?;
+                let url = str_field(inner, "url");
+                if url.is_empty() {
+                    return Err(ErrorCode::NoUrlProvided);
+                }
+                let keys = inner
+                    .get("keys")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|k| {
+                                (
+                                    str_field(k, "id").to_string(),
+                                    str_field(k, "key").to_string(),
+                                )
+                            })
+                            .filter(|(id, key)| !id.is_empty() && !key.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                match call(HostRequest::GetLogins {
+                    url: url.to_string(),
+                    submit_url: str_field(inner, "submitUrl").to_string(),
+                    http_auth: str_field(inner, "httpAuth") == "true",
+                    keys,
+                })? {
+                    HostReply::Logins(entries) => Ok(params(vec![
+                        ("count", json!(entries.len())),
+                        ("entries", Value::Array(entries)),
+                        ("hash", json!(hash)),
+                        ("id", json!(str_field(inner, "id"))),
+                    ])),
+                    other => Err(unexpected(other)),
+                }
+            }
+            "generate-password" => match call(HostRequest::GeneratePassword)? {
+                HostReply::Password(pw) => Ok(params(vec![("password", json!(pw))])),
+                other => Err(unexpected(other)),
+            },
+            "set-login" => {
+                self.require_associated()?;
+                let url = str_field(inner, "url");
+                if url.is_empty() {
+                    return Err(ErrorCode::NoUrlProvided);
+                }
+                let login = str_field(inner, "login");
+                let password = str_field(inner, "password");
+                if contains_placeholder(login) || contains_placeholder(password) {
+                    return Err(ErrorCode::CannotUseReferences);
+                }
+                let uuid = uuid_field(inner, "uuid")?;
+                let group_uuid = uuid_field(inner, "groupUuid").unwrap_or(None);
+                match call(HostRequest::SetLogin {
+                    url: url.to_string(),
+                    submit_url: str_field(inner, "submitUrl").to_string(),
+                    login: login.to_string(),
+                    password: password.to_string(),
+                    uuid,
+                    group: str_field(inner, "group").to_string(),
+                    group_uuid,
+                })? {
+                    HostReply::Saved(ok) => Ok(params(vec![
+                        ("count", Value::Null),
+                        ("entries", Value::Null),
+                        ("error", json!(if ok { "success" } else { "error" })),
+                        ("hash", json!(hash)),
+                    ])),
+                    other => Err(unexpected(other)),
+                }
+            }
+            "lock-database" => {
+                call(HostRequest::LockDatabase)?;
+                Ok(Map::new())
+            }
+            "get-database-groups" => {
+                self.require_associated()?;
+                match call(HostRequest::GetGroups)? {
+                    HostReply::Groups(g) => Ok(params(vec![("groups", g)])),
+                    other => Err(unexpected(other)),
+                }
+            }
+            "create-new-group" => {
+                self.require_associated()?;
+                let path = str_field(inner, "groupName").trim();
+                if path.is_empty() {
+                    return Err(ErrorCode::CannotCreateNewGroup);
+                }
+                match call(HostRequest::CreateGroup {
+                    path: path.to_string(),
+                }) {
+                    Ok(HostReply::Group { name, uuid }) => Ok(params(vec![
+                        ("name", json!(name)),
+                        ("uuid", json!(uuid.simple().to_string())),
+                    ])),
+                    _ => Err(ErrorCode::CannotCreateNewGroup),
+                }
+            }
+            "get-totp" => {
+                self.require_associated()?;
+                let uuid = uuid_field(inner, "uuid")?.ok_or(ErrorCode::NoValidUuidProvided)?;
+                match call(HostRequest::GetTotp { uuid })? {
+                    HostReply::Totp(code) => Ok(params(vec![("totp", json!(code))])),
+                    other => Err(unexpected(other)),
+                }
+            }
+            "delete-entry" => {
+                self.require_associated()?;
+                let uuid = uuid_field(inner, "uuid")?.ok_or(ErrorCode::NoValidUuidProvided)?;
+                match call(HostRequest::DeleteEntry { uuid })? {
+                    HostReply::Deleted(ok) => Ok(params(vec![(
+                        "success",
+                        json!(if ok { "true" } else { "false" }),
+                    )])),
+                    other => Err(unexpected(other)),
+                }
+            }
+            "get-database-entries" => Err(ErrorCode::AccessToAllEntriesDenied),
+            "passkeys-get" | "passkeys-register" => Err(ErrorCode::PasskeysRequestCanceled),
+            "request-autotype" => Err(ErrorCode::ActionCancelledOrDenied),
+            _ => Err(ErrorCode::IncorrectAction),
+        }
+    }
+}
+
+fn build_response(action: &str, nonce: &str, p: Map<String, Value>, sbox: &SessionBox) -> Value {
+    let payload = success_payload(nonce, p);
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return error_reply(action, ErrorCode::CannotEncryptMessage);
+    };
+    match sbox.encrypt(&bytes, nonce) {
+        Some(message) => json!({ "action": action, "message": message, "nonce": nonce }),
+        None => error_reply(action, ErrorCode::CannotEncryptMessage),
+    }
+}
+
+#[cfg(unix)]
+mod unix_server {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    struct Connection {
+        session: Session,
+        writer: Mutex<UnixStream>,
+        alive: AtomicBool,
+    }
+
+    impl Connection {
+        fn send(&self, v: &Value) -> bool {
+            let Ok(body) = serde_json::to_vec(v) else {
+                return false;
+            };
+            let mut w = self.writer.lock().unwrap();
+            if write_frame(&mut *w, &body).is_err() {
+                self.alive.store(false, Ordering::Relaxed);
+                return false;
+            }
+            true
+        }
+    }
+
+    /// Running listener. Dropping it (or calling [`BrowserServer::stop`]) closes the socket and
+    /// every browser connection.
+    pub struct BrowserServer {
+        path: PathBuf,
+        stopped: Arc<AtomicBool>,
+        connections: Arc<Mutex<Vec<Arc<Connection>>>>,
+    }
+
+    impl BrowserServer {
+        /// Bind `path` and start serving. Fails with `AddrInUse` if another live KeePassZ
+        /// instance already owns the socket.
+        pub fn start(path: impl AsRef<Path>, host: Arc<dyn BrowserHost>) -> io::Result<Self> {
+            let path = path.as_ref().to_path_buf();
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+                if dir
+                    .file_name()
+                    .is_some_and(|n| n == APP_DIR || n.to_string_lossy().starts_with("keepassz-"))
+                {
+                    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+                }
+            }
+            if path.exists() {
+                if UnixStream::connect(&path).is_ok() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        "another KeePassZ instance is serving browser integration",
+                    ));
+                }
+                std::fs::remove_file(&path)?;
+            }
+            let listener = UnixListener::bind(&path)?;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+
+            let stopped = Arc::new(AtomicBool::new(false));
+            let connections: Arc<Mutex<Vec<Arc<Connection>>>> = Arc::default();
+            {
+                let stopped = stopped.clone();
+                let connections = connections.clone();
+                thread::Builder::new()
+                    .name("kpz-browser-accept".into())
+                    .spawn(move || {
+                        for stream in listener.incoming() {
+                            if stopped.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let Ok(stream) = stream else {
+                                continue;
+                            };
+                            let Ok(writer) = stream.try_clone() else {
+                                continue;
+                            };
+                            let conn = Arc::new(Connection {
+                                session: Session::new(),
+                                writer: Mutex::new(writer),
+                                alive: AtomicBool::new(true),
+                            });
+                            connections.lock().unwrap().push(conn.clone());
+                            let host = host.clone();
+                            let connections = connections.clone();
+                            let _ = thread::Builder::new()
+                                .name("kpz-browser-conn".into())
+                                .spawn(move || {
+                                    serve_connection(stream, conn.clone(), host);
+                                    conn.alive.store(false, Ordering::Relaxed);
+                                    connections
+                                        .lock()
+                                        .unwrap()
+                                        .retain(|c| !Arc::ptr_eq(c, &conn));
+                                });
+                        }
+                    })?;
+            }
+            Ok(Self {
+                path,
+                stopped,
+                connections,
+            })
+        }
+
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+
+        pub fn connection_count(&self) -> usize {
+            self.connections
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c.alive.load(Ordering::Relaxed))
+                .count()
+        }
+
+        /// Send an unsolicited plain message (e.g. `database-locked`) to every connection.
+        pub fn broadcast(&self, msg: &Value) {
+            let conns: Vec<Arc<Connection>> = self.connections.lock().unwrap().clone();
+            for c in conns {
+                c.send(msg);
+            }
+        }
+
+        pub fn stop(&self) {
+            if self.stopped.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            // Wake the blocking accept() so the thread observes `stopped`.
+            let _ = UnixStream::connect(&self.path);
+            let _ = std::fs::remove_file(&self.path);
+            for c in self.connections.lock().unwrap().drain(..) {
+                if let Ok(w) = c.writer.lock() {
+                    let _ = w.shutdown(std::net::Shutdown::Both);
+                }
+            }
+        }
+    }
+
+    impl Drop for BrowserServer {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    fn serve_connection(mut stream: UnixStream, conn: Arc<Connection>, host: Arc<dyn BrowserHost>) {
+        while let Ok(Some(body)) = read_frame(&mut stream) {
+            let msg: Value = match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(_) => {
+                    conn.send(&error_reply("", ErrorCode::EmptyMessageReceived));
+                    continue;
+                }
+            };
+            if Session::is_inline(&msg) {
+                if let Some(reply) = conn.session.handle(&msg, host.as_ref()) {
+                    conn.send(&reply);
+                }
+                continue;
+            }
+            // Other actions may block on user prompts: answer them concurrently so the
+            // extension's status polling keeps working meanwhile.
+            let conn = conn.clone();
+            let host = host.clone();
+            let _ = thread::Builder::new()
+                .name("kpz-browser-req".into())
+                .spawn(move || {
+                    if let Some(reply) = conn.session.handle(&msg, host.as_ref())
+                        && conn.alive.load(Ordering::Relaxed)
+                    {
+                        conn.send(&reply);
+                    }
+                });
+        }
+    }
+}
+
+#[cfg(unix)]
+pub use unix_server::BrowserServer;
+
+#[cfg(test)]
+mod tests {
+    use super::super::crypto::{KeyPair, random_nonce};
+    use super::*;
+
+    /// Minimal stand-in for the KeePassXC-Browser extension's crypto side.
+    struct FakeExtension {
+        keys: KeyPair,
+        sbox: Option<SessionBox>,
+        client_id: String,
+    }
+
+    impl FakeExtension {
+        fn new() -> Self {
+            Self {
+                keys: KeyPair::generate(),
+                sbox: None,
+                client_id: random_nonce(),
+            }
+        }
+
+        fn handshake(&mut self, s: &Session, host: &dyn BrowserHost) {
+            let nonce = random_nonce();
+            let reply = s
+                .handle(
+                    &json!({"action":"change-public-keys","publicKey":self.keys.public_b64(),
+                            "nonce":nonce,"clientID":self.client_id}),
+                    host,
+                )
+                .unwrap();
+            assert_eq!(reply["success"], "true");
+            assert_eq!(reply["nonce"], increment_nonce(&nonce).unwrap());
+            self.sbox = self.keys.session_with(reply["publicKey"].as_str().unwrap());
+        }
+
+        fn request(&self, s: &Session, host: &dyn BrowserHost, inner: Value) -> Value {
+            let action = inner["action"].as_str().unwrap().to_string();
+            let nonce = random_nonce();
+            let sbox = self.sbox.as_ref().unwrap();
+            let message = sbox
+                .encrypt(serde_json::to_vec(&inner).unwrap().as_slice(), &nonce)
+                .unwrap();
+            let reply = s
+                .handle(
+                    &json!({"action":action,"message":message,"nonce":nonce,"clientID":self.client_id}),
+                    host,
+                )
+                .unwrap();
+            if reply.get("errorCode").is_some() {
+                return reply;
+            }
+            let inc = increment_nonce(&nonce).unwrap();
+            assert_eq!(reply["nonce"], inc);
+            let plain = sbox
+                .decrypt(reply["message"].as_str().unwrap(), &inc)
+                .unwrap();
+            let parsed: Value = serde_json::from_slice(&plain).unwrap();
+            assert_eq!(parsed["nonce"], inc);
+            assert_eq!(parsed["success"], "true");
+            parsed
+        }
+    }
+
+    struct MockHost {
+        unlocked: bool,
+        stored: Mutex<Vec<(String, String)>>,
+        calls: Mutex<Vec<HostRequest>>,
+    }
+
+    impl BrowserHost for MockHost {
+        fn call(&self, request: HostRequest, _ctx: &CallContext) -> HostResult {
+            if !matches!(request, HostRequest::DatabaseHash) {
+                self.calls.lock().unwrap().push(request.clone());
+            }
+            if !self.unlocked {
+                return Err(ErrorCode::DatabaseNotOpened);
+            }
+            match request {
+                HostRequest::DatabaseHash => Ok(HostReply::Hash("abc123".into())),
+                HostRequest::Associate { id_key } => {
+                    self.stored.lock().unwrap().push(("ext".into(), id_key));
+                    Ok(HostReply::Associated { id: "ext".into() })
+                }
+                HostRequest::TestAssociate { id, key } => {
+                    if self.stored.lock().unwrap().contains(&(id, key)) {
+                        Ok(HostReply::Ok)
+                    } else {
+                        Err(ErrorCode::AssociationFailed)
+                    }
+                }
+                HostRequest::GetLogins { .. } => Ok(HostReply::Logins(vec![
+                    json!({"login":"alice","password":"pw","name":"GitHub","uuid":"00"}),
+                ])),
+                HostRequest::GeneratePassword => Ok(HostReply::Password("gen-pw".into())),
+                _ => Ok(HostReply::Ok),
+            }
+        }
+    }
+
+    fn host(unlocked: bool) -> MockHost {
+        MockHost {
+            unlocked,
+            stored: Mutex::default(),
+            calls: Mutex::default(),
+        }
+    }
+
+    #[test]
+    fn full_protocol_flow() {
+        let h = host(true);
+        let s = Session::new();
+        let mut ext = FakeExtension::new();
+
+        // Encrypted action before key exchange
+        let early = s
+            .handle(
+                &json!({"action":"get-databasehash","message":"x","nonce":"y"}),
+                &h,
+            )
+            .unwrap();
+        assert_eq!(early["errorCode"], "3");
+
+        ext.handshake(&s, &h);
+        let r = ext.request(&s, &h, json!({"action":"get-databasehash"}));
+        assert_eq!(r["hash"], "abc123");
+        assert_eq!(r["version"], COMPAT_VERSION);
+
+        // get-logins before association is refused
+        let r = ext.request(
+            &s,
+            &h,
+            json!({"action":"get-logins","url":"https://x.test/"}),
+        );
+        assert_eq!(r["errorCode"], "8");
+
+        // associate must carry the session public key
+        let r = ext.request(
+            &s,
+            &h,
+            json!({"action":"associate","key":"wrong","idKey":"ID"}),
+        );
+        assert_eq!(r["errorCode"], "8");
+        let r = ext.request(
+            &s,
+            &h,
+            json!({"action":"associate","key":ext.keys.public_b64(),"idKey":"IDKEY"}),
+        );
+        assert_eq!(r["id"], "ext");
+        assert_eq!(r["hash"], "abc123");
+
+        let r = ext.request(
+            &s,
+            &h,
+            json!({"action":"test-associate","id":"ext","key":"IDKEY"}),
+        );
+        assert_eq!(r["id"], "ext");
+        let r = ext.request(
+            &s,
+            &h,
+            json!({"action":"test-associate","id":"ext","key":"BAD"}),
+        );
+        assert_eq!(r["errorCode"], "8");
+
+        let r = ext.request(
+            &s,
+            &h,
+            json!({"action":"get-logins","url":"https://x.test/","id":"ext",
+                   "keys":[{"id":"ext","key":"IDKEY"}]}),
+        );
+        assert_eq!(r["count"], 1);
+        assert_eq!(r["entries"][0]["login"], "alice");
+        assert_eq!(r["id"], "ext");
+
+        let r = ext.request(&s, &h, json!({"action":"generate-password"}));
+        assert_eq!(r["password"], "gen-pw");
+
+        let r = ext.request(
+            &s,
+            &h,
+            json!({"action":"set-login","url":"https://x.test/",
+                                            "login":"{REF:U@I:1}","password":"p"}),
+        );
+        assert_eq!(r["errorCode"], "34");
+        let r = ext.request(
+            &s,
+            &h,
+            json!({"action":"set-login","url":"https://x.test/",
+                                            "login":"a","password":"p","uuid":"nope"}),
+        );
+        assert_eq!(r["errorCode"], "18");
+
+        let r = ext.request(&s, &h, json!({"action":"passkeys-get"}));
+        assert_eq!(r["errorCode"], "22");
+        let r = ext.request(&s, &h, json!({"action":"bogus"}));
+        assert_eq!(r["errorCode"], "12");
+
+        let calls = h.calls.lock().unwrap();
+        assert!(
+            calls
+                .iter()
+                .any(|c| matches!(c, HostRequest::GetLogins { keys, .. }
+            if keys == &vec![("ext".to_string(), "IDKEY".to_string())]))
+        );
+    }
+
+    #[test]
+    fn locked_database_and_bad_ciphertext() {
+        let h = host(false);
+        let s = Session::new();
+        let mut ext = FakeExtension::new();
+        ext.handshake(&s, &h);
+        let r = ext.request(&s, &h, json!({"action":"get-databasehash"}));
+        assert_eq!(r["errorCode"], "1");
+        assert_eq!(r["action"], "get-databasehash");
+
+        let h = host(true);
+        let r = s
+            .handle(
+                &json!({"action":"get-databasehash","message":"AAAA","nonce":random_nonce()}),
+                &h,
+            )
+            .unwrap();
+        assert_eq!(r["errorCode"], "4");
+    }
+
+    #[test]
+    fn hello_sets_client_name() {
+        let s = Session::new();
+        assert!(
+            s.handle(
+                &json!({"action":ACTION_PROXY_HELLO,"browser":"Chromium"}),
+                &host(true)
+            )
+            .is_none()
+        );
+        assert_eq!(s.client().browser, "Chromium");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_roundtrip_and_broadcast() {
+        use std::os::unix::net::UnixStream;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kpz.sock");
+        let server = BrowserServer::start(&path, Arc::new(host(true))).unwrap();
+        // A second instance must not steal the socket
+        assert!(BrowserServer::start(&path, Arc::new(host(true))).is_err());
+
+        let mut c = UnixStream::connect(&path).unwrap();
+        let ext = KeyPair::generate();
+        let nonce = random_nonce();
+        let req = json!({"action":"change-public-keys","publicKey":ext.public_b64(),"nonce":nonce,"clientID":"c"});
+        write_frame(&mut c, &serde_json::to_vec(&req).unwrap()).unwrap();
+        let reply: Value = serde_json::from_slice(&read_frame(&mut c).unwrap().unwrap()).unwrap();
+        assert_eq!(reply["action"], "change-public-keys");
+
+        // Wait until the connection is registered, then broadcast
+        for _ in 0..50 {
+            if server.connection_count() == 1 {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        server.broadcast(&json!({"action":"database-locked"}));
+        let b: Value = serde_json::from_slice(&read_frame(&mut c).unwrap().unwrap()).unwrap();
+        assert_eq!(b["action"], "database-locked");
+
+        server.stop();
+        assert!(!path.exists());
+        assert!(read_frame(&mut c).unwrap().is_none());
+    }
+}

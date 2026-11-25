@@ -9,6 +9,7 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     input::{Input, InputState},
     scroll::ScrollableElement as _,
+    switch::Switch,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
@@ -16,7 +17,10 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, hsla,
     prelude::FluentBuilder as _, px,
 };
+use crate::browser::BrowserServerStatus;
 use crate::workspace::CloseSettings;
+use keepassz_core::browser::install::{self, default_proxy_path};
+use keepassz_core::browser::{BrowserAssociation, ManifestStatus, SupportedBrowser};
 use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, RemoteVaultFile,
     SyncBackendConfig, SyncBackendKind, SyncProfile, SyncState, default_dropbox_app_key,
@@ -27,6 +31,7 @@ use keepassz_core::{
 pub enum SettingsSection {
     General,
     Sync,
+    Browser,
     Security,
     About,
 }
@@ -48,6 +53,9 @@ pub enum SettingsEvent {
         google_client_id: String,
         google_client_secret: String,
     },
+    SetBrowserIntegration(bool),
+    SetBrowserAlwaysAllow(bool),
+    RemoveBrowserAssociation(String),
 }
 
 /// Dedicated full-window Settings screen (modeled after 1Password / Enpass settings).
@@ -96,6 +104,15 @@ pub struct SettingsView {
     gd_refresh: Entity<InputState>,
     gd_client_id: Entity<InputState>,
     gd_client_secret: Entity<InputState>,
+
+    // Browser integration
+    browser_enabled: bool,
+    browser_always_allow: bool,
+    browser_status: BrowserServerStatus,
+    browser_rows: Vec<(SupportedBrowser, ManifestStatus)>,
+    browser_associations: Vec<BrowserAssociation>,
+    browser_error: Option<String>,
+    proxy_path: Option<PathBuf>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -366,7 +383,410 @@ impl SettingsView {
                     .placeholder("Optional Google OAuth Client Secret")
                     .default_value(gd_csec)
             }),
+            browser_enabled: app_config.browser_integration,
+            browser_always_allow: app_config.browser_always_allow_access,
+            browser_status: BrowserServerStatus::Disabled,
+            browser_rows: browser_manifest_rows(),
+            browser_associations: Vec::new(),
+            browser_error: None,
+            proxy_path: default_proxy_path(),
         }
+    }
+
+    pub fn set_browser_status(&mut self, status: BrowserServerStatus, cx: &mut Context<Self>) {
+        self.browser_status = status;
+        cx.notify();
+    }
+
+    pub fn set_browser_associations(
+        &mut self,
+        associations: Vec<BrowserAssociation>,
+        cx: &mut Context<Self>,
+    ) {
+        self.browser_associations = associations;
+        cx.notify();
+    }
+
+    fn set_up_browser(&mut self, browser: SupportedBrowser) -> bool {
+        let Some(proxy) = self.proxy_path.clone() else {
+            self.browser_error =
+                Some("keepassz-proxy was not found next to the KeePassZ executable.".into());
+            return false;
+        };
+        match install::install(browser, &proxy) {
+            Ok(_) => true,
+            Err(e) => {
+                self.browser_error = Some(format!("Could not set up {}: {e}", browser.label()));
+                false
+            }
+        }
+    }
+
+    fn toggle_browser_integration(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.browser_enabled = enabled;
+        self.browser_error = None;
+        if enabled {
+            // Register the native messaging host for every detected browser that has none yet;
+            // browsers currently wired to KeePassXC are only switched on explicit request.
+            for (browser, status) in browser_manifest_rows() {
+                if status == ManifestStatus::NotInstalled && browser.is_detected() {
+                    self.set_up_browser(browser);
+                }
+            }
+        } else {
+            for (browser, status) in browser_manifest_rows() {
+                if matches!(status, ManifestStatus::KeePassZ { .. })
+                    && let Err(e) = install::uninstall(browser)
+                {
+                    self.browser_error = Some(format!("Could not remove {}: {e}", browser.label()));
+                }
+            }
+        }
+        self.browser_rows = browser_manifest_rows();
+        cx.emit(SettingsEvent::SetBrowserIntegration(enabled));
+        cx.notify();
+    }
+
+    fn render_browser_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let muted_fg = theme.muted_foreground;
+        let fg = theme.foreground;
+        let ok = hsla(0.40, 0.62, 0.45, 1.0);
+        let warn = hsla(0.09, 0.85, 0.52, 1.0);
+        let err = hsla(0.0, 0.80, 0.58, 1.0);
+
+        let card = || {
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_4()
+                .rounded_xl()
+                .bg(secondary)
+                .border_1()
+                .border_color(border)
+        };
+
+        let (status_text, is_error) = self.browser_status.describe();
+        let status_color = match (&self.browser_status, is_error) {
+            (_, true) => err,
+            (BrowserServerStatus::Listening(_), _) => ok,
+            _ => muted_fg,
+        };
+
+        let enabled = self.browser_enabled;
+        let integration = card()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(div().text_sm().font_medium().child("Browser integration"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child("Fill and save logins through the KeePassXC-Browser extension."),
+                            ),
+                    )
+                    .child(
+                        Switch::new("browser-enable")
+                            .checked(enabled)
+                            .on_click(cx.listener(|this, v: &bool, _, cx| {
+                                this.toggle_browser_integration(*v, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(status_color)
+                    .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(status_color))
+                    .child(SharedString::from(status_text)),
+            )
+            .when(enabled, |c| {
+                c.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .pt_1()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child("1. Install “KeePassXC-Browser” from your browser’s extension store.")
+                        .child("2. Open the extension and click Connect.")
+                        .child("3. Approve the connection here in KeePassZ."),
+                )
+            });
+
+        let rows: Vec<_> = self
+            .browser_rows
+            .iter()
+            .filter(|(b, st)| b.is_detected() || *st != ManifestStatus::NotInstalled)
+            .map(|(browser, status)| {
+                let browser = *browser;
+                let (sub, sub_color, button) = match status {
+                    ManifestStatus::KeePassZ { .. } => (
+                        "Ready".to_string(),
+                        ok,
+                        Button::new(SharedString::from(format!("browser-rm-{}", browser.key())))
+                            .small()
+                            .outline()
+                            .label("Remove")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.browser_error = None;
+                                if let Err(e) = install::uninstall(browser) {
+                                    this.browser_error =
+                                        Some(format!("Could not remove {}: {e}", browser.label()));
+                                }
+                                this.browser_rows = browser_manifest_rows();
+                                cx.notify();
+                            })),
+                    ),
+                    ManifestStatus::Other { path } => (
+                        if path.contains("keepassxc") {
+                            "Currently connected to KeePassXC".to_string()
+                        } else {
+                            "Currently used by another app".to_string()
+                        },
+                        warn,
+                        Button::new(SharedString::from(format!("browser-use-{}", browser.key())))
+                            .small()
+                            .primary()
+                            .label("Use KeePassZ")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.browser_error = None;
+                                this.set_up_browser(browser);
+                                this.browser_rows = browser_manifest_rows();
+                                cx.notify();
+                            })),
+                    ),
+                    ManifestStatus::NotInstalled => (
+                        "Not set up".to_string(),
+                        muted_fg,
+                        Button::new(SharedString::from(format!("browser-add-{}", browser.key())))
+                            .small()
+                            .primary()
+                            .label("Set Up")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.browser_error = None;
+                                this.set_up_browser(browser);
+                                this.browser_rows = browser_manifest_rows();
+                                cx.notify();
+                            })),
+                    ),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(28.0))
+                                    .h(px(28.0))
+                                    .rounded_md()
+                                    .bg(hsla(0.58, 0.70, 0.55, 0.14))
+                                    .text_color(hsla(0.58, 0.75, 0.58, 1.0))
+                                    .child(Icon::new(IconName::Globe).size_4()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(fg)
+                                            .child(SharedString::from(browser.label())),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(sub_color)
+                                            .child(SharedString::from(sub)),
+                                    ),
+                            ),
+                    )
+                    .child(button)
+            })
+            .collect();
+        let no_browsers = rows.is_empty();
+        let browsers = card()
+            .child(div().text_sm().font_medium().child("Browsers"))
+            .when(no_browsers, |c| {
+                c.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child("No supported browsers found. Chrome, Chromium, Brave, Vivaldi, Edge, Firefox and LibreWolf are supported."),
+                )
+            })
+            .children(rows)
+            .when(self.proxy_path.is_none(), |c| {
+                c.child(
+                    div()
+                        .text_xs()
+                        .text_color(warn)
+                        .child("keepassz-proxy was not found next to the KeePassZ executable; browsers cannot reach KeePassZ."),
+                )
+            })
+            .when_some(self.browser_error.clone(), |c, e| {
+                c.child(div().text_xs().text_color(err).child(SharedString::from(e)))
+            });
+
+        let assoc_rows: Vec<_> = self
+            .browser_associations
+            .iter()
+            .enumerate()
+            .map(|(idx, a)| {
+                let id = a.id.clone();
+                let created = a
+                    .created
+                    .clone()
+                    .map(|c| format!("Connected {c}"))
+                    .unwrap_or_else(|| "Connected".to_string());
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(28.0))
+                                    .h(px(28.0))
+                                    .rounded_md()
+                                    .bg(hsla(0.42, 0.62, 0.45, 0.14))
+                                    .text_color(hsla(0.42, 0.66, 0.48, 1.0))
+                                    .child(Icon::new(IconName::Plug).size_4()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(fg)
+                                            .truncate()
+                                            .child(SharedString::from(a.id.clone())),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted_fg)
+                                            .child(SharedString::from(created)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("browser-assoc-rm-{idx}")))
+                            .small()
+                            .ghost()
+                            .icon(IconName::Unlink)
+                            .label("Disconnect")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(SettingsEvent::RemoveBrowserAssociation(id.clone()));
+                            })),
+                    )
+            })
+            .collect();
+        let no_assoc = assoc_rows.is_empty();
+        let connections = card()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(div().text_sm().font_medium().child("Connected browsers"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("Stored in this vault, so they also work with KeePassXC on the same file."),
+                    ),
+            )
+            .when(no_assoc, |c| {
+                c.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child("No browsers are connected to this vault yet."),
+                )
+            })
+            .children(assoc_rows);
+
+        let privacy = card()
+            .child(div().text_sm().font_medium().child("Site access"))
+            .child(
+                Checkbox::new("browser-always-allow")
+                    .label("Let websites use matching logins without asking first")
+                    .checked(self.browser_always_allow)
+                    .on_change(cx.listener(|this, v: &bool, _, cx| {
+                        this.browser_always_allow = *v;
+                        cx.emit(SettingsEvent::SetBrowserAlwaysAllow(*v));
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child("When off (recommended), KeePassZ asks the first time a website requests a login and remembers your answer per site."),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_lg().font_semibold().child("Browser"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("Autofill in Chrome, Firefox and other browsers using the KeePassXC-Browser extension."),
+                    ),
+            )
+            .child(integration)
+            .when(enabled, |c| c.child(browsers))
+            .child(connections)
+            .when(enabled, |c| c.child(privacy))
     }
 
     pub fn set_sync_status(
@@ -785,6 +1205,13 @@ impl SettingsView {
     }
 }
 
+fn browser_manifest_rows() -> Vec<(SupportedBrowser, ManifestStatus)> {
+    SupportedBrowser::ALL
+        .iter()
+        .map(|b| (*b, install::manifest_status(*b)))
+        .collect()
+}
+
 fn field_group(label: &str, input: impl IntoElement, muted_fg: Hsla) -> impl IntoElement {
     div()
         .flex()
@@ -830,6 +1257,17 @@ impl Render for SettingsView {
             hsla(0.58, 0.82, 0.60, 1.0),
             cx,
         );
+        let nav_browser = self.nav_item(
+            "set-nav-browser",
+            SettingsSection::Browser,
+            "Browser",
+            IconName::Puzzle,
+            hsla(0.75, 0.60, 0.58, 0.18),
+            hsla(0.75, 0.66, 0.66, 1.0),
+            cx,
+        );
+        let browser_section = (self.section == SettingsSection::Browser)
+            .then(|| self.render_browser_section(cx).into_any_element());
         let nav_security = self.nav_item(
             "set-nav-security",
             SettingsSection::Security,
@@ -1079,6 +1517,7 @@ impl Render for SettingsView {
                             .bg(sidebar_bg)
                             .child(nav_general)
                             .child(nav_sync)
+                            .child(nav_browser)
                             .child(nav_security)
                             .child(nav_about),
                     )
@@ -1755,6 +2194,7 @@ impl Render for SettingsView {
                                         )
                                     })
                                     // ABOUT SECTION
+                                    .children(browser_section)
                                     .when(self.section == SettingsSection::About, |col| {
                                         col.child(
                                             div()

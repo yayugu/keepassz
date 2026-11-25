@@ -27,6 +27,12 @@ pub struct AppConfig {
     pub oauth_google_client_id: String,
     #[serde(default)]
     pub oauth_google_client_secret: String,
+    /// Serve KeePassXC-Browser requests (via `keepassz-proxy`) while the app runs.
+    #[serde(default)]
+    pub browser_integration: bool,
+    /// Skip the per-site confirmation for matching logins without a remembered decision.
+    #[serde(default)]
+    pub browser_always_allow_access: bool,
 }
 
 fn default_clipboard_clear_secs() -> u64 {
@@ -49,6 +55,8 @@ impl Default for AppConfig {
             oauth_dropbox_app_key: String::new(),
             oauth_google_client_id: String::new(),
             oauth_google_client_secret: String::new(),
+            browser_integration: false,
+            browser_always_allow_access: false,
         }
     }
 }

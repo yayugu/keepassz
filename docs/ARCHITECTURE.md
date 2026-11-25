@@ -12,13 +12,14 @@ This document describes the architecture, design guidelines, KDBX4 interoperabil
 - **Focused Lock / Unlock Experience**:
   - Once a vault is configured, launch directly into a serene password-first `QuickUnlock` screen (two-tone horizontal horizon + high-DPI GPUI vector keyhole emblem).
   - Non-blocking background KDF decryption with rotating gradient sweep ring, followed by a twin vault-door split reveal directly over the live workspace.
-- **Dedicated Settings View**: Full-page categorized settings (General, Security, Sync, About) rather than cramped drawers.
+- **Dedicated Settings View**: Full-page categorized settings (Appearance, Sync, Browser, Security, About) rather than cramped drawers.
+- **Browser prompts**: Connect / site-access / update-login / create-group / delete confirmations from KeePassXC-Browser render as one modal above every screen (workspace or Settings), queue one at a time, coalesce identical site requests, and answer with `Enter` / `Escape`.
 - **Keyboard-first ergonomics**: Instant search (`Ctrl+F` / `Ctrl+K`), new item (`Ctrl+N`), password generator modal (`Ctrl+G`), settings (`Ctrl+,`), lock (`Ctrl+L`), save (`Ctrl+S`), sync (`Ctrl+Shift+S`), list navigation (`Up`/`Down`), dismiss (`Escape`).
 - Avoid exposing raw KDBX internals (XML paths, cryptic technical dialogs) while preserving full KDBX4 fidelity underneath.
 
 ## Module & Crate Structure
 
-KeePassZ uses a **2-crate Cargo workspace** separating UI-independent domain logic from the GPUI desktop app:
+KeePassZ uses a **3-crate Cargo workspace** separating UI-independent domain logic from the GPUI desktop app and the browser native messaging host:
 
 ```text
 keepassz/
@@ -29,19 +30,25 @@ keepassz/
     │   ├── src/config.rs       # App preferences, recent vaults, per-vault sync profiles
     │   ├── src/sync/           # SyncEngine (entry-level KDBX merge, rotating backups)
     │   │                       # + Dropbox, Google Drive, WebDAV, SFTP, Local Folder backends
-    │   └── examples/gen_fixture.rs  # Synthetic KDBX4 fixture generator (50–500+ entries)
+    │   ├── src/browser/        # KeePassXC-Browser protocol: NaCl crypto, IPC server & session,
+    │   │                       # KeePassXC-compatible URL matching, manifest installer, Vault ops
+    │   ├── examples/gen_fixture.rs   # Synthetic KDBX4 fixture generator (50–500+ entries)
+    │   └── examples/browser_host.rs  # Headless browser host (protocol testing without the GUI)
+    ├── keepassz-proxy/         # Dependency-free native messaging host (stdio ⇄ Unix socket)
     └── keepassz/               # Desktop GUI application built with gpui-kit
         ├── src/main.rs         # Window setup, keybindings, ExtraIcons, twin vault-door reveal
         ├── src/theme.rs        # Charcoal Dark & crisp Light themes (ThemeTokens synced)
         ├── src/unlock.rs       # QuickUnlock, vector keyhole emblem, Create/Open/Cloud setup
         ├── src/workspace.rs    # Resizable 3-pane workspace, Detail/Editor, Menus, Toasts
-        ├── src/settings_view.rs# Dedicated Settings screen (General, Security, Sync, About)
+        ├── src/settings_view.rs# Dedicated Settings screen (Appearance, Sync, Browser, Security, About)
+        ├── src/browser.rs      # IPC ⇄ GPUI bridge, browser prompt modal
+        ├── src/workspace/browser_ops.rs # Vault-side handling of browser requests
         ├── src/generator.rs    # Interactive Password Generator modal
         └── src/ui_helpers.rs   # Avatars, strength indicator, shared UI helpers
 ```
 
 - Keeping `keepassz-core` free of `gpui-kit` keeps core unit & sync integration tests fast without linking GPU/windowing dependencies.
-- When implementing KeePassXC-Browser integration, add a lightweight third binary crate (`keepassz-proxy`) for the browser native messaging host without linking GPUI.
+- `keepassz-proxy` links nothing but `std`: browsers spawn it for every extension connection, so it must start instantly and never pull in GPUI or the KDBX/crypto stack.
 
 ## KDBX4 Interoperability Conventions
 
@@ -49,6 +56,9 @@ KeePassZ vaults are standard KDBX4 files compatible with **KeePassXC**, **KeePas
 
 - **Archive**: Implemented as a standard top-level KDBX4 group named `Archive` with `<EnableSearching>false</EnableSearching>`, `<EnableAutoType>false</EnableAutoType>`, and `custom_data["keepassz.role"] = "archive"`. Archived entries record their original group UUID in `entry.custom_data["keepassz.archived_from"]` so `Unarchive` restores them cleanly, while other KeePass clients automatically exclude them from search and auto-type.
 - **Recycle Bin (Trash)**: Uses standard KDBX4 `recycle_bin_uuid` / `recycle_bin_enabled`.
+- **Format version**: `keepass-rs` only writes KDBX 4.1, so KDBX 4.0 files (KeePassXC's default) are upgraded to 4.1 in memory on open; KeePassXC, KeePassium, and KeePassDX all read 4.1. Saves keep the existing file permissions (new vaults are `0600`).
+- **CustomData values**: `keepass-rs` parses any base64-looking value (browser keys, `"true"`) as binary; always read custom data through `custom_data_str`, which restores the original text.
+- **Browser integration data** (identical to KeePassXC, so one vault works with either app): associations in `Meta/CustomData["KPXC_BROWSER_<name>"]` (+ `_CREATED_<name>`), per-entry site decisions in `Entry/CustomData["KeePassXC-Browser Settings"] = {"Allow":[...],"Deny":[...],"Realm":""}`, extra URLs in `KP2A_URL*` fields, and `Browser*` entry/group options (`BrowserHideEntry`, `BrowserSkipAutoSubmit`, `BrowserOnlyHttpAuth`, `BrowserNotHttpAuth`, `BrowserOmitWww`, `BrowserRestrictKey`).
 - **Custom Fields**: Preserves arbitrary KDBX4 `<String>` custom fields (both plain and `Protected="True"`), round-tripping seamlessly with other clients.
 - **TOTP**: Supports standard `otp` (`otpauth://totp/...`) and legacy `TOTP Seed` fields, percent-encoding special characters like `#` in issuer/account labels.
 
@@ -68,11 +78,21 @@ Built-in synchronization is a core differentiator of KeePassZ. Because mobile co
 
 ## Browser Integration (KeePassXC-Browser Compatibility)
 
-Rather than building a custom browser extension, KeePassZ targets the **KeePassXC-Browser** protocol:
+Rather than building a custom browser extension, KeePassZ speaks the **KeePassXC-Browser** protocol:
 
-- Lightweight native messaging proxy binary (`keepassz-proxy`) + local IPC socket (Unix domain socket on Linux/macOS, named pipe on Windows) talking to the running KeePassZ desktop app.
-- NaCl (`crypto_box` / `x25519-xsalsa20-poly1305`) encrypted session handshake and per-vault key association persisted in KDBX custom data.
-- Target operations: `get-databasehash`, `associate`, `test-associate`, `get-logins`, `set-login`, `generate-password`, `get-totp`, `lock-database`.
+```text
+KeePassXC-Browser ⇄ native messaging (stdio) ⇄ keepassz-proxy ⇄ Unix socket ⇄ BrowserServer ⇄ GPUI ⇄ Vault
+```
+
+- **Host manifest**: the extension always connects to `org.keepassxc.keepassxc_browser`. Settings → Browser writes that manifest (pointing at `keepassz-proxy` next to the app binary) for detected browsers (Chromium, Chrome, Brave, Vivaldi, Edge, Firefox, LibreWolf). A manifest owned by KeePassXC is only replaced on explicit request and is kept as `*.keepassz-backup`, restored when KeePassZ is disabled.
+- **Proxy**: `keepassz-proxy` relays length-prefixed frames unchanged, sends a `keepassz-proxy-hello` frame naming the parent browser (used to prefill the connection name), and exits when the app is not running so the extension shows "not connected".
+- **IPC**: `$XDG_RUNTIME_DIR/app/org.keepassz.KeePassZ/org.keepassz.KeePassZ.BrowserServer` (`0600` socket in a `0700` dir; `$TMPDIR/keepassz-$USER/` elsewhere; `$KEEPASSZ_BROWSER_SOCKET` overrides). A second KeePassZ instance never steals a live socket. The name differs from KeePassXC's, so both apps can be installed.
+- **Session crypto**: per-connection X25519 + XSalsa20-Poly1305 (`crypto_box`, TweetNaCl-compatible), replies use the request nonce incremented by one; errors are plain `{action, errorCode, error}` like KeePassXC. We report version `2.7.10` so the extension enables the TOTP and password generator paths.
+- **Threading**: each connection has a reader thread; key exchange runs inline, every other request on its own worker so status polling keeps working while a prompt is open. Workers block on the GPUI thread (`async-channel` + reply channel); locking the vault drops pending prompts, which answers them as cancelled. Lock/unlock are broadcast as `database-locked` / `database-unlocked`.
+- **Database hash**: hex SHA-256 of the root group UUID (32 lowercase hex chars), byte-identical to KeePassXC.
+- **Supported actions**: `change-public-keys`, `get-databasehash`, `associate` (prompt), `test-associate`, `get-logins` (per-site access prompt unless remembered; HTTP Basic auth always asks), `set-login` (new logins are added silently and their site is remembered as allowed; updates ask first and keep history), `generate-password` (answered immediately with the default generator), `get-totp`, `lock-database`, `get-database-groups`, `create-new-group` (prompt), `delete-entry` (prompt, moves to Trash). `get-database-entries` is denied; passkeys and global auto-type are declined.
+- **Matching**: ports KeePassXC `handleURL` / `sortPriority`: scheme and port must match, host or subdomain within the same registrable domain (Public Suffix List), wildcard / quoted `KP2A_URL*` entries, best match first. Archive and Trash are never offered.
+- **Testing**: `cargo run -p keepassz-core --example browser_host -- <vault> <password> --socket <path>` serves a vault headlessly; core unit tests cover crypto known-answer vectors, the full session flow with a fake extension, and the socket server.
 
 ## Security, Memory & Performance Hygiene
 
@@ -95,7 +115,7 @@ Rather than building a custom browser extension, KeePassZ targets the **KeePassX
 - **Remaining**: OS Keyring credential storage, production Dropbox/Google/OneDrive OAuth app keys, and SFTP UI polish.
 
 ### Phase 4 — Browser Integration, Power Features & Packaging (Current / Next)
-- **KeePassXC-Browser protocol** (`keepassz-proxy` native messaging host + IPC server + browser association UI).
+- **KeePassXC-Browser protocol** (done on Linux/macOS: `keepassz-proxy`, IPC server, prompts, Settings → Browser). Remaining: Windows named pipe + registry manifests, Flatpak/Snap manifest paths, passkeys.
 - **Password Health / Audit views** (weak, reused, expired passwords, missing 2FA).
 - **Rich KDBX4 features**: File attachments, entry history viewer & diff/restore, custom icons / opt-in favicons, CSV / 1PUX / Bitwarden import, group management (rename/delete/drag-move).
 - **Headless UI tests & Packaging**: `gpui-kit` `test-support` automated UI tests, system sleep/screen-lock auto-lock hooks, and cross-platform packaging (Arch/AUR, Flatpak/AppImage, macOS `.app`/`.dmg`, Windows installer).
