@@ -1,0 +1,37 @@
+# KeePassZ
+
+A fast, modern, open-source, and free password manager built in Rust.
+
+KeePassZ aims to deliver a password manager that anyone can use effortlessly — combining the openness and interoperability of the KeePass (KDBX) ecosystem with a clean, modern desktop experience and built-in multi-device synchronization.
+
+## Goals & Principles
+
+- **Good Enough UI**: A clean, modern, and intuitive desktop interface with no unnecessary quirks. Designed so people coming from mainstream password managers like 1Password or Enpass feel right at home immediately.
+- **Built-in Sync**: Native synchronization out of the box (something KeePassXC intentionally leaves to external tools). Supports popular cloud storage providers (Dropbox, Google Drive, etc.) and open protocols (WebDAV, SFTP, etc.) so keeping your vault in sync across PCs and smartphones is effortless.
+- **Low Memory & Fast**: Implemented natively in Rust with GPU-accelerated rendering, keeping memory consumption minimal and startup/interaction snappy even on older hardware.
+- **100% Open Source & Free**: MIT-licensed, zero paywalls, zero vendor lock-in, built on the standard KDBX format.
+
+## Initial Scope & Ecosystem
+
+KeePassZ starts by focusing deeply on a great **desktop application** (Linux, macOS, Windows), while cooperating cleanly with the best existing tools in the KeePass ecosystem:
+
+- **Browser Extension**: Use the [KeePassXC-Browser](https://github.com/keepassxreboot/keepassxc-browser) extension. KeePassZ is designed to speak the KeePassXC-Browser native messaging protocol so browser autofill works seamlessly without maintaining yet another extension.
+- **Smartphones**: Use [KeePassium](https://keepassium.com/) (iOS) or [KeePassDX](https://www.keepassdx.com/) (Android). Both support cloud synchronization and standard KDBX databases; KeePassZ is designed to sync and merge cleanly alongside them.
+
+## Tech Stack
+
+- **Language**: [Rust](https://www.rust-lang.org/)
+- **KeePass / KDBX Engine**: [`keepass`](https://github.com/sseemayer/keepass-rs) (`keepass-rs`)
+- **UI Framework**: [`gpui-kit`](https://github.com/longbridge/gpui-kit) ([GPUI Kit](https://gpui-kit.com) — built on Zed's GPU-accelerated GPUI with styled desktop components, AccessKit accessibility, and headless UI integration tests)
+
+## Architecture & Development Policy
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design direction, KDBX compatibility & sync strategy, UI layout guidelines, security practices, and milestone roadmap.
+
+## Status
+
+KeePassZ is in early pre-alpha setup. Core design, tooling, and documentation are being prepared before initial implementation.
+
+## License
+
+MIT License — Copyright (c) 2026 [yayugu](https://github.com/yayugu). See [LICENSE](LICENSE) for details.

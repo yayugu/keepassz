@@ -1,0 +1,24 @@
+# Rust / Cargo
+/target
+**/*.rs.bk
+*.pdb
+
+# Local AI agent notes & dev-only automation helpers
+AGENTS.md
+.dev/
+
+# Test vaults & local secrets
+*.kdbx
+*.kdbx.tmp
+*.keyx
+.env
+.env.*
+
+# Editor & OS files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
