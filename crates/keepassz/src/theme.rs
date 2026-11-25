@@ -143,6 +143,8 @@ pub fn apply_keepassz_theme(dark: bool, window: Option<&mut Window>, cx: &mut Ap
         colors.caret = primary;
         colors.link = primary;
         colors.link_hover = primary_hover;
+        colors.scrollbar_thumb = hsla(0.0, 0.0, 0.35, 0.28);
+        colors.scrollbar_thumb_hover = hsla(0.0, 0.0, 0.25, 0.48);
     }
 
     // Re-derive ThemeTokens from updated ThemeColor so gpui-component widgets

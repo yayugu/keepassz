@@ -29,3 +29,36 @@ ureq = { version = "3", features = ["json"] }
 ssh2 = "0.9"
 url = "2"
 tempfile = "3"
+
+# Optimize KDBX cryptography, Argon2/AES KDF, decompression, and XML parsing even in `dev` builds
+# so `cargo run` unlocks large vaults at native release speed (~35-50ms instead of seconds).
+[profile.dev.package.keepass]
+opt-level = 3
+[profile.dev.package.rust-argon2]
+opt-level = 3
+[profile.dev.package.blake2b_simd]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.cipher]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.twofish]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.quick-xml]
+opt-level = 3

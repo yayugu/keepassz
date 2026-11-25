@@ -3,18 +3,20 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{Easing, Presence, StyledExt as _, Transition};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    resizable::{ResizableState, h_resizable, resizable_panel},
+    scroll::ScrollableElement as _,
 };
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollStrategy,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    UniformListScrollHandle, Window, actions, div, hsla, prelude::FluentBuilder as _, px, relative,
-    uniform_list,
+    Animation, AnimationExt as _, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
+    actions, div, hsla, prelude::FluentBuilder as _, px, relative, uniform_list,
 };
 use keepassz_core::{
     AppConfig, EntryDetail, EntryDraft, EntrySummary, SidebarFilter, SidebarSnapshot, SortOrder,
@@ -27,6 +29,10 @@ use crate::generator::{GeneratorDrawer, GeneratorEvent};
 use crate::settings_view::SettingsSection;
 use crate::ui_helpers::{avatar_badge, strength_badge};
 use crate::unlock::UnlockedVault;
+
+fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
 
 actions!(
     keepassz,
@@ -75,6 +81,7 @@ pub struct VaultWorkspace {
     last_activity: Instant,
 
     focus_handle: FocusHandle,
+    resizable_state: Entity<ResizableState>,
     list_scroll_handle: UniformListScrollHandle,
     filter: SidebarFilter,
     sort: SortOrder,
@@ -87,8 +94,8 @@ pub struct VaultWorkspace {
     cached_sidebar: SidebarSnapshot,
     cached_items: Vec<EntrySummary>,
 
-    // Responsive sidebar override (None = auto based on window width)
-    sidebar_override: Option<bool>,
+    // 1Password-style vertical three-dot menu popover
+    show_menu: bool,
 
     editor: Option<EditorForm>,
     adding_group: bool,
@@ -104,6 +111,7 @@ pub struct VaultWorkspace {
     syncing: bool,
     sync_error: Option<String>,
     status_toast: Option<String>,
+    last_toast_text: String,
     toast_generation: u64,
     clipboard_generation: u64,
     _subscriptions: Vec<Subscription>,
@@ -135,8 +143,10 @@ impl VaultWorkspace {
             .list_entries(&SidebarFilter::All, "", SortOrder::TitleAsc);
         let initial_selected = cached_items.first().map(|e| e.id);
 
+        let resizable_state = cx.new(|_| ResizableState::default());
+
         let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search vault... (Ctrl+K)"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search in All Items..."));
         let sub_search = cx.subscribe_in(&search_input, window, |this, state, ev, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.note_activity();
@@ -214,6 +224,7 @@ impl VaultWorkspace {
             compact_density,
             last_activity: Instant::now(),
             focus_handle,
+            resizable_state,
             list_scroll_handle: UniformListScrollHandle::new(),
             filter: SidebarFilter::All,
             sort: SortOrder::TitleAsc,
@@ -223,7 +234,7 @@ impl VaultWorkspace {
             reveal_password: false,
             cached_sidebar,
             cached_items,
-            sidebar_override: None,
+            show_menu: false,
             editor: None,
             adding_group: false,
             new_group_input,
@@ -235,6 +246,7 @@ impl VaultWorkspace {
             syncing: false,
             sync_error: None,
             status_toast: None,
+            last_toast_text: String::new(),
             toast_generation: 0,
             clipboard_generation: 0,
             _subscriptions: vec![sub_search, sub_group, sub_gen],
@@ -314,6 +326,34 @@ impl VaultWorkspace {
         cx.notify();
     }
 
+    fn scope_label(&self) -> String {
+        match &self.filter {
+            SidebarFilter::All => "All Items".to_string(),
+            SidebarFilter::Favorites => "Favorites".to_string(),
+            SidebarFilter::Trash => "Trash".to_string(),
+            SidebarFilter::Group(gid) => self
+                .cached_sidebar
+                .groups
+                .iter()
+                .find(|g| g.id == *gid)
+                .map(|g| g.name.clone())
+                .unwrap_or_else(|| "Group".to_string()),
+            SidebarFilter::Tag(tag) => format!("#{tag}"),
+        }
+    }
+
+    fn set_filter(&mut self, filter: SidebarFilter, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.filter = filter;
+        self.editor = None;
+        self.show_menu = false;
+        self.refresh_items_cache();
+        let placeholder = format!("Search in {}...", self.scope_label());
+        self.search_input
+            .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
+        cx.notify();
+    }
+
     fn refresh_all_caches(&mut self) {
         self.cached_sidebar = self.unlocked.vault.sidebar_snapshot();
         self.refresh_items_cache();
@@ -335,7 +375,7 @@ impl VaultWorkspace {
     }
 
     fn select_delta(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.editor.is_some() || self.show_generator || self.adding_group {
+        if self.editor.is_some() || self.show_generator || self.adding_group || self.show_menu {
             return;
         }
         if self.cached_items.is_empty() {
@@ -362,6 +402,7 @@ impl VaultWorkspace {
 
     pub fn trigger_sync(&mut self, cx: &mut Context<Self>) {
         self.note_activity();
+        self.show_menu = false;
         if self.syncing {
             return;
         }
@@ -486,9 +527,11 @@ impl VaultWorkspace {
     }
 
     fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        let text = msg.into();
         self.toast_generation += 1;
         let generation = self.toast_generation;
-        self.status_toast = Some(msg.into());
+        self.last_toast_text = text.clone();
+        self.status_toast = Some(text);
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -542,6 +585,7 @@ impl VaultWorkspace {
 
     fn open_new_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
+        self.show_menu = false;
         let default_group = match &self.filter {
             SidebarFilter::Group(gid) => Some(*gid),
             _ => None,
@@ -559,6 +603,7 @@ impl VaultWorkspace {
 
     fn open_edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
+        self.show_menu = false;
         let Some(id) = self.selected_id else { return };
         let Ok(detail) = self.unlocked.vault.get_entry(id) else {
             return;
@@ -655,7 +700,7 @@ impl VaultWorkspace {
         cx.notify();
     }
 
-    fn save_editor(&mut self, cx: &mut Context<Self>) {
+    fn save_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
         let Some(form) = &self.editor else { return };
         let title = form.title.read(cx).value().trim().to_string();
@@ -698,7 +743,7 @@ impl VaultWorkspace {
                 self.generator
                     .update(cx, |g, cx| g.set_can_apply(false, cx));
                 if matches!(self.filter, SidebarFilter::Trash) {
-                    self.filter = SidebarFilter::All;
+                    self.set_filter(SidebarFilter::All, window, cx);
                 }
                 let toast = if editing_id.is_some() {
                     "Saved changes to vault".to_string()
@@ -718,8 +763,8 @@ impl VaultWorkspace {
         let name = self.new_group_input.read(cx).value().trim().to_string();
         if !name.is_empty() {
             let gid = self.unlocked.vault.add_group(name);
-            self.filter = SidebarFilter::Group(gid);
             self.persist_vault(Some("Group created".into()), cx);
+            self.set_filter(SidebarFilter::Group(gid), window, cx);
         }
         self.adding_group = false;
         self.new_group_input
@@ -738,224 +783,29 @@ impl VaultWorkspace {
         cx.notify();
     }
 
-    fn render_toolbar(
-        &self,
-        narrow: bool,
-        very_narrow: bool,
-        sidebar_visible: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme();
-        let is_dark = theme.is_dark();
-        let vault_name = self.unlocked.vault.name().to_string();
-        let sync_subtitle = if self.saving {
-            "Saving...".to_string()
+    fn sync_status_label(&self) -> (String, bool) {
+        if self.saving {
+            ("Saving...".to_string(), false)
         } else if self.syncing {
-            "Syncing...".to_string()
+            ("Syncing...".to_string(), false)
         } else if self.sync_error.is_some() {
-            "Sync error".to_string()
+            ("Sync error".to_string(), true)
         } else if let Some(prof) = &self.sync_profile {
-            format!("{} • Synced", prof.backend.kind().label())
+            (format!("{} • Synced", prof.backend.kind().label()), false)
         } else {
-            "Local only".to_string()
-        };
-        let sync_configured = self.sync_profile.is_some();
-
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .h(px(52.0))
-            .px_3()
-            .gap_2p5()
-            .bg(theme.sidebar)
-            .border_b_1()
-            .border_color(theme.sidebar_border)
-            .min_w_0()
-            // Left: sidebar toggle + brand & vault name
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .when(!narrow, |el| el.w(px(208.0)))
-                    .child(
-                        Button::new("toolbar-toggle-sidebar")
-                            .ghost()
-                            .small()
-                            .icon(if sidebar_visible {
-                                IconName::PanelLeftClose
-                            } else {
-                                IconName::PanelLeftOpen
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.note_activity();
-                                this.sidebar_override = Some(!sidebar_visible);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(28.0))
-                            .h(px(28.0))
-                            .rounded_md()
-                            .flex_shrink_0()
-                            .bg(hsla(0.60, 0.80, 0.56, 0.16))
-                            .text_color(hsla(0.60, 0.85, 0.62, 1.0))
-                            .child(Icon::new(IconName::Shield).size_4()),
-                    )
-                    .when(!very_narrow, |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .max_w(px(140.0))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_semibold()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(SharedString::from(vault_name)),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_color(if self.sync_error.is_some() {
-                                            hsla(0.0, 0.80, 0.58, 1.0)
-                                        } else {
-                                            theme.muted_foreground
-                                        })
-                                        .child(SharedString::from(sync_subtitle)),
-                                ),
-                        )
-                    }),
-            )
-            // Center: global search
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(120.0))
-                    .max_w(px(460.0))
-                    .child(
-                        Input::new(&self.search_input)
-                            .cleanable(true)
-                            .prefix(Icon::new(IconName::Search).size_4()),
-                    ),
-            )
-            // Right: primary & utility actions (compact on narrower viewports so nothing clips)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .flex_shrink_0()
-                    .child({
-                        let b = Button::new("toolbar-new-item")
-                            .primary()
-                            .small()
-                            .icon(IconName::Plus);
-                        if narrow {
-                            b
-                        } else {
-                            b.label("New Item")
-                        }
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_new_editor(window, cx);
-                        }))
-                    })
-                    .child({
-                        let icon = if self.syncing {
-                            IconName::LoaderCircle
-                        } else if self.sync_error.is_some() {
-                            IconName::CloudOff
-                        } else if sync_configured {
-                            IconName::CloudCheck
-                        } else {
-                            IconName::Cloud
-                        };
-                        let b = Button::new("toolbar-sync").outline().small().icon(icon);
-                        if narrow {
-                            b
-                        } else {
-                            b.label(if self.syncing { "Syncing..." } else { "Sync" })
-                        }
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.trigger_sync(cx);
-                        }))
-                    })
-                    .child({
-                        let b = Button::new("toolbar-generator")
-                            .when(self.show_generator, |b| b.secondary())
-                            .when(!self.show_generator, |b| b.outline())
-                            .small()
-                            .icon(IconName::Sparkles);
-                        if narrow {
-                            b
-                        } else {
-                            b.label("Generator")
-                        }
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.note_activity();
-                            this.show_generator = !this.show_generator;
-                            cx.notify();
-                        }))
-                    })
-                    .child(
-                        Button::new("toolbar-settings")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Settings)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.note_activity();
-                                cx.emit(WorkspaceEvent::OpenSettings(SettingsSection::General));
-                            })),
-                    )
-                    .child(
-                        Button::new("toolbar-theme")
-                            .ghost()
-                            .small()
-                            .icon(if is_dark { IconName::Sun } else { IconName::Moon })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.note_activity();
-                                cx.emit(WorkspaceEvent::ToggleTheme);
-                            })),
-                    )
-                    .child({
-                        let b = Button::new("toolbar-lock")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Lock);
-                        if narrow {
-                            b
-                        } else {
-                            b.label("Lock")
-                        }
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(WorkspaceEvent::Lock);
-                        }))
-                    }),
-            )
+            ("Local vault".to_string(), false)
+        }
     }
 
-    fn render_sidebar(
-        &self,
-        width: gpui_kit::Pixels,
-        is_overlay: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    /// Full-height Left Pane (always visible, resizable).
+    /// Header contains Vault identity + 1Password-style vertical three-dot menu (`⋮`).
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let sidebar_bg = cx.theme().sidebar;
         let sidebar_border = cx.theme().sidebar_border;
         let muted_fg = cx.theme().muted_foreground;
+        let fg = cx.theme().foreground;
+        let vault_name = self.unlocked.vault.name().to_string();
+        let (sync_subtitle, sync_is_err) = self.sync_status_label();
 
         let snap = &self.cached_sidebar;
         let all_row = self.sidebar_row(
@@ -965,7 +815,6 @@ impl VaultWorkspace {
             snap.active_count,
             self.filter == SidebarFilter::All,
             SidebarFilter::All,
-            is_overlay,
             cx,
         );
         let fav_row = self.sidebar_row(
@@ -975,7 +824,6 @@ impl VaultWorkspace {
             snap.favorites_count,
             self.filter == SidebarFilter::Favorites,
             SidebarFilter::Favorites,
-            is_overlay,
             cx,
         );
         let group_rows: Vec<_> = snap
@@ -991,7 +839,6 @@ impl VaultWorkspace {
                     g.count,
                     active,
                     target,
-                    is_overlay,
                     cx,
                 )
             })
@@ -1009,7 +856,6 @@ impl VaultWorkspace {
                     t.count,
                     active,
                     target,
-                    is_overlay,
                     cx,
                 )
             })
@@ -1021,7 +867,6 @@ impl VaultWorkspace {
             snap.trash_count,
             self.filter == SidebarFilter::Trash,
             SidebarFilter::Trash,
-            is_overlay,
             cx,
         );
         let has_tags = !tag_rows.is_empty();
@@ -1029,20 +874,85 @@ impl VaultWorkspace {
         div()
             .flex()
             .flex_col()
-            .justify_between()
-            .w(width)
-            .flex_shrink_0()
-            .h_full()
+            .size_full()
+            .min_w_0()
             .bg(sidebar_bg)
-            .border_r_1()
-            .border_color(sidebar_border)
-            .when(is_overlay, |el| el.shadow_xl())
-            .p_3()
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                if is_overlay {
-                    cx.stop_propagation();
-                }
-            })
+            // Sidebar top header: Vault identity + vertical three-dot menu (`⋮`)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .h(px(52.0))
+                    .px_3()
+                    .border_b_1()
+                    .border_color(sidebar_border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(28.0))
+                                    .h(px(28.0))
+                                    .rounded_md()
+                                    .flex_shrink_0()
+                                    .bg(hsla(0.60, 0.80, 0.56, 0.16))
+                                    .text_color(hsla(0.60, 0.85, 0.62, 1.0))
+                                    .child(Icon::new(IconName::Shield).size_4()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(fg)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(SharedString::from(vault_name)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_color(if sync_is_err {
+                                                hsla(0.0, 0.80, 0.58, 1.0)
+                                            } else {
+                                                muted_fg
+                                            })
+                                            .child(SharedString::from(sync_subtitle)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        Button::new("sidebar-menu-btn")
+                            .when(self.show_menu, |b| b.secondary())
+                            .when(!self.show_menu, |b| b.ghost())
+                            .small()
+                            .icon(IconName::EllipsisVertical)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.note_activity();
+                                this.show_menu = !this.show_menu;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            // Scrollable navigation body with scrollbar
             .child(
                 div()
                     .id("sidebar-scroll")
@@ -1050,7 +960,8 @@ impl VaultWorkspace {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
+                    .p_3()
                     .gap_4()
                     // Primary smart filters
                     .child(
@@ -1127,6 +1038,7 @@ impl VaultWorkspace {
             // Bottom Trash section
             .child(
                 div()
+                    .p_3()
                     .pt_2()
                     .border_t_1()
                     .border_color(sidebar_border)
@@ -1143,7 +1055,6 @@ impl VaultWorkspace {
         count: usize,
         active: bool,
         target: SidebarFilter,
-        close_overlay_on_pick: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
@@ -1164,15 +1075,8 @@ impl VaultWorkspace {
             .text_sm()
             .when(active, |el| el.bg(sidebar_accent).font_medium())
             .when(!active, |el| el.hover(move |s| s.bg(list_hover)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.note_activity();
-                this.filter = target.clone();
-                this.editor = None;
-                if close_overlay_on_pick {
-                    this.sidebar_override = Some(false);
-                }
-                this.refresh_items_cache();
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.set_filter(target.clone(), window, cx);
             }))
             .child(
                 div()
@@ -1208,13 +1112,12 @@ impl VaultWorkspace {
             })
     }
 
-    fn render_item_list(
-        &self,
-        width: gpui_kit::Pixels,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    /// Middle Pane: Scoped Search bar (physically above the filtered list so scope is obvious)
+    /// + item count & sort controls + virtualized list with visible scrollbar on scroll.
+    fn render_item_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let item_count = self.cached_items.len();
+        let scope = self.scope_label();
         let sort_icon = match self.sort {
             SortOrder::TitleAsc => IconName::ArrowDownAZ,
             SortOrder::TitleDesc => IconName::ArrowDownZA,
@@ -1230,38 +1133,68 @@ impl VaultWorkspace {
         div()
             .flex()
             .flex_col()
-            .w(width)
-            .flex_shrink_0()
-            .h_full()
-            .border_r_1()
-            .border_color(theme.border)
+            .size_full()
+            .min_w_0()
             .bg(theme.background)
-            // List header
+            // Scoped Search Header (aligned with sidebar & right pane top headers)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(52.0))
+                    .px_3()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.search_input)
+                                .cleanable(true)
+                                .prefix(Icon::new(IconName::Search).size_4()),
+                        ),
+                    ),
+            )
+            // Subheader: Scope + Item Count + Sort / Empty Trash
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .px_3()
-                    .py_2()
+                    .py_1p5()
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
                         div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(format!(
-                                "{} {}",
-                                item_count,
-                                if item_count == 1 { "item" } else { "items" }
-                            ))),
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(SharedString::from(scope)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .flex_shrink_0()
+                                    .text_color(theme.muted_foreground)
+                                    .child(SharedString::from(format!("({item_count})"))),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_1()
+                            .flex_shrink_0()
                             .when(is_trash && item_count > 0, |el| {
                                 el.child(
                                     Button::new("empty-trash-btn")
@@ -1286,7 +1219,7 @@ impl VaultWorkspace {
                             ),
                     ),
             )
-            // Virtualized item rows (smooth at 500+ / 5,000+ entries) or empty state
+            // Virtualized item rows + vertical scrollbar on scroll
             .when(item_count == 0, |el| {
                 el.child(
                     div()
@@ -1303,7 +1236,7 @@ impl VaultWorkspace {
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
                                 .child(if !self.query.is_empty() {
-                                    "No matching items"
+                                    "No matching items in this view"
                                 } else if is_trash {
                                     "Trash is empty"
                                 } else {
@@ -1326,136 +1259,163 @@ impl VaultWorkspace {
             })
             .when(item_count > 0, |el| {
                 el.child(
-                    uniform_list(
-                        "entry-uniform-list",
-                        item_count,
-                        cx.processor(|this, range: Range<usize>, _window, cx| {
-                            let theme = cx.theme();
-                            let fg = theme.foreground;
-                            let muted_fg = theme.muted_foreground;
-                            let list_active = theme.list_active;
-                            let list_hover = theme.list_hover;
-                            let compact = this.compact_density;
-                            let row_h = if compact { px(48.0) } else { px(60.0) };
-                            let avatar_sz = if compact { 28.0 } else { 34.0 };
-                            let selected_id = this.selected_id;
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            uniform_list(
+                                "entry-uniform-list",
+                                item_count,
+                                cx.processor(|this, range: Range<usize>, _window, cx| {
+                                    let theme = cx.theme();
+                                    let fg = theme.foreground;
+                                    let muted_fg = theme.muted_foreground;
+                                    let primary = theme.primary;
+                                    let primary_fg = theme.primary_foreground;
+                                    let selected_sub_fg = hsla(0.0, 0.0, 1.0, 0.80);
+                                    let list_hover = theme.list_hover;
+                                    let compact = this.compact_density;
+                                    let row_h = if compact { px(48.0) } else { px(60.0) };
+                                    let avatar_sz = if compact { 28.0 } else { 34.0 };
+                                    let selected_id = this.selected_id;
 
-                            range
-                                .filter_map(|ix| this.cached_items.get(ix))
-                                .map(|item| {
-                                    let is_selected = Some(item.id) == selected_id;
-                                    let id = item.id;
-                                    let subtitle = if !item.username.is_empty() {
-                                        item.username.clone()
-                                    } else {
-                                        item.url.clone()
-                                    };
+                                    range
+                                        .filter_map(|ix| this.cached_items.get(ix))
+                                        .map(|item| {
+                                            let is_selected = Some(item.id) == selected_id;
+                                            let id = item.id;
+                                            let subtitle = if !item.username.is_empty() {
+                                                item.username.clone()
+                                            } else {
+                                                item.url.clone()
+                                            };
+                                            let title_fg = if is_selected { primary_fg } else { fg };
+                                            let sub_fg =
+                                                if is_selected { selected_sub_fg } else { muted_fg };
 
-                                    div().h(row_h).px_2().pb_1().child(
-                                        div()
-                                            .id(SharedString::from(format!("row-{id}")))
-                                            .flex()
-                                            .items_center()
-                                            .size_full()
-                                            .gap_2p5()
-                                            .px_2p5()
-                                            .rounded_md()
-                                            .cursor_pointer()
-                                            .when(is_selected, |el| el.bg(list_active))
-                                            .when(!is_selected, |el| {
-                                                el.hover(move |s| s.bg(list_hover))
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.note_activity();
-                                                this.selected_id = Some(id);
-                                                this.reveal_password = false;
-                                                this.editor = None;
-                                                this.generator
-                                                    .update(cx, |g, cx| g.set_can_apply(false, cx));
-                                                cx.notify();
-                                            }))
-                                            .child(avatar_badge(&item.title, avatar_sz))
-                                            .child(
+                                            div().h(row_h).px_2().pb_1().child(
                                                 div()
+                                                    .id(SharedString::from(format!("row-{id}")))
                                                     .flex()
-                                                    .flex_col()
-                                                    .justify_center()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .overflow_hidden()
+                                                    .items_center()
+                                                    .size_full()
+                                                    .gap_2p5()
+                                                    .px_2p5()
+                                                    .rounded_lg()
+                                                    .cursor_pointer()
+                                                    .when(is_selected, |el| el.bg(primary))
+                                                    .when(!is_selected, |el| {
+                                                        el.hover(move |s| s.bg(list_hover))
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.note_activity();
+                                                        this.selected_id = Some(id);
+                                                        this.reveal_password = false;
+                                                        this.editor = None;
+                                                        this.show_menu = false;
+                                                        this.generator.update(cx, |g, cx| {
+                                                            g.set_can_apply(false, cx)
+                                                        });
+                                                        cx.notify();
+                                                    }))
+                                                    .child(avatar_badge(&item.title, avatar_sz))
                                                     .child(
                                                         div()
                                                             .flex()
-                                                            .items_center()
-                                                            .justify_between()
-                                                            .gap_1()
+                                                            .flex_col()
+                                                            .justify_center()
+                                                            .flex_1()
                                                             .min_w_0()
-                                                            .child(
-                                                                div()
-                                                                    .flex_1()
-                                                                    .min_w_0()
-                                                                    .text_sm()
-                                                                    .font_medium()
-                                                                    .text_color(fg)
-                                                                    .overflow_hidden()
-                                                                    .whitespace_nowrap()
-                                                                    .text_ellipsis()
-                                                                    .child(SharedString::from(
-                                                                        item.title.clone(),
-                                                                    )),
-                                                            )
+                                                            .overflow_hidden()
                                                             .child(
                                                                 div()
                                                                     .flex()
                                                                     .items_center()
+                                                                    .justify_between()
                                                                     .gap_1()
-                                                                    .flex_shrink_0()
-                                                                    .when(item.has_totp, |b| {
-                                                                        b.child(
-                                                                            Icon::new(
-                                                                                IconName::Clock,
+                                                                    .min_w_0()
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_1()
+                                                                            .min_w_0()
+                                                                            .text_sm()
+                                                                            .font_medium()
+                                                                            .text_color(title_fg)
+                                                                            .overflow_hidden()
+                                                                            .whitespace_nowrap()
+                                                                            .text_ellipsis()
+                                                                            .child(
+                                                                                SharedString::from(
+                                                                                    item.title
+                                                                                        .clone(),
+                                                                                ),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_1()
+                                                                            .flex_shrink_0()
+                                                                            .when(
+                                                                                item.has_totp,
+                                                                                |b| {
+                                                                                    b.child(
+                                                                                        Icon::new(
+                                                                                            IconName::Clock,
+                                                                                        )
+                                                                                        .size_3()
+                                                                                        .text_color(
+                                                                                            sub_fg,
+                                                                                        ),
+                                                                                    )
+                                                                                },
                                                                             )
-                                                                            .size_3()
-                                                                            .text_color(muted_fg),
-                                                                        )
-                                                                    })
-                                                                    .when(item.favorite, |b| {
-                                                                        b.child(
-                                                                            Icon::new(
-                                                                                IconName::StarFill,
-                                                                            )
-                                                                            .size_3()
-                                                                            .text_color(hsla(
-                                                                                0.12, 0.90, 0.52,
-                                                                                1.0,
-                                                                            )),
-                                                                        )
-                                                                    }),
-                                                            ),
-                                                    )
-                                                    .when(!subtitle.is_empty(), |sub| {
-                                                        sub.child(
-                                                            div()
-                                                                .text_xs()
-                                                                .text_color(muted_fg)
-                                                                .overflow_hidden()
-                                                                .whitespace_nowrap()
-                                                                .text_ellipsis()
-                                                                .child(SharedString::from(
-                                                                    subtitle,
-                                                                )),
-                                                        )
-                                                    }),
-                                            ),
-                                    )
-                                })
-                                .collect()
-                        }),
-                    )
-                    .track_scroll(&self.list_scroll_handle)
-                    .flex_1()
-                    .h_full()
-                    .py_1p5(),
+                                                                            .when(
+                                                                                item.favorite,
+                                                                                |b| {
+                                                                                    b.child(
+                                                                                        Icon::new(
+                                                                                            IconName::StarFill,
+                                                                                        )
+                                                                                        .size_3()
+                                                                                        .text_color(
+                                                                                            if is_selected {
+                                                                                                hsla(0.13, 0.96, 0.72, 1.0)
+                                                                                            } else {
+                                                                                                hsla(0.12, 0.90, 0.52, 1.0)
+                                                                                            },
+                                                                                        ),
+                                                                                    )
+                                                                                },
+                                                                            ),
+                                                                    ),
+                                                            )
+                                                            .when(!subtitle.is_empty(), |sub| {
+                                                                sub.child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .text_color(sub_fg)
+                                                                        .overflow_hidden()
+                                                                        .whitespace_nowrap()
+                                                                        .text_ellipsis()
+                                                                        .child(SharedString::from(
+                                                                            subtitle,
+                                                                        )),
+                                                                )
+                                                            }),
+                                                    ),
+                                            )
+                                        })
+                                        .collect()
+                                }),
+                            )
+                            .track_scroll(&self.list_scroll_handle)
+                            .size_full()
+                            .py_1p5(),
+                        )
+                        .vertical_scrollbar(&self.list_scroll_handle),
                 )
             })
     }
@@ -1509,30 +1469,25 @@ impl VaultWorkspace {
         };
 
         div()
-            .id("editor-scroll")
             .flex()
             .flex_col()
-            .flex_1()
+            .size_full()
             .min_w_0()
-            .h_full()
-            .overflow_y_scroll()
             .bg(theme.background)
-            .p_6()
-            .gap_4()
-            // Editor header
+            // Aligned 52px header
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .pb_3()
+                    .h(px(52.0))
+                    .px_6()
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
                         div()
-                            .text_xl()
+                            .text_base()
                             .font_semibold()
                             .child(if is_editing { "Edit Item" } else { "New Item" }),
                     )
@@ -1556,94 +1511,113 @@ impl VaultWorkspace {
                                     .small()
                                     .icon(IconName::Check)
                                     .label("Save")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_editor(cx);
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_editor(window, cx);
                                     })),
                             ),
                     ),
             )
-            // Fields
+            // Scrollable form body
             .child(
                 div()
+                    .id("editor-scroll")
                     .flex()
                     .flex_col()
-                    .w_full()
-                    .max_w(px(640.0))
-                    .gap_3()
-                    .child(field_block("Title", Input::new(&form.title), cx))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .p_6()
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Group"),
-                            )
-                            .child(div().flex().flex_wrap().gap_1p5().children(group_buttons)),
-                    )
-                    .child(field_block("Username / Email", Input::new(&form.username), cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
+                            .w_full()
+                            .max_w(px(720.0))
+                            .mx_auto()
+                            .gap_3p5()
+                            .child(field_block("Title", Input::new(&form.title), cx))
                             .child(
                                 div()
                                     .flex()
-                                    .items_center()
-                                    .justify_between()
+                                    .flex_col()
+                                    .gap_1()
                                     .child(
                                         div()
                                             .text_xs()
                                             .font_medium()
                                             .text_color(theme.muted_foreground)
-                                            .child("Password"),
+                                            .child("Group"),
                                     )
-                                    .child(strength_badge(pw_strength)),
+                                    .child(
+                                        div().flex().flex_wrap().gap_1p5().children(group_buttons),
+                                    ),
                             )
+                            .child(field_block("Username / Email", Input::new(&form.username), cx))
                             .child(
                                 div()
                                     .flex()
-                                    .gap_2()
+                                    .flex_col()
+                                    .gap_1()
                                     .child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(Input::new(&form.password).mask_toggle()),
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_medium()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child("Password"),
+                                            )
+                                            .child(strength_badge(pw_strength)),
                                     )
                                     .child(
-                                        Button::new("editor-open-gen")
-                                            .outline()
-                                            .icon(IconName::Sparkles)
-                                            .label("Generate")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.note_activity();
-                                                this.show_generator = true;
-                                                this.generator.update(cx, |g, cx| {
-                                                    g.set_can_apply(true, cx);
-                                                    g.regenerate(cx);
-                                                });
-                                                cx.notify();
-                                            })),
+                                        div()
+                                            .flex()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(Input::new(&form.password).mask_toggle()),
+                                            )
+                                            .child(
+                                                Button::new("editor-open-gen")
+                                                    .outline()
+                                                    .icon(IconName::Sparkles)
+                                                    .label("Generate")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.note_activity();
+                                                        this.show_generator = true;
+                                                        this.generator.update(cx, |g, cx| {
+                                                            g.set_can_apply(true, cx);
+                                                            g.regenerate(cx);
+                                                        });
+                                                        cx.notify();
+                                                    })),
+                                            ),
                                     ),
+                            )
+                            .child(field_block(
+                                "One-Time Password (Base32 Secret or otpauth:// URI)",
+                                Input::new(&form.totp),
+                                cx,
+                            ))
+                            .child(field_block("Website URL", Input::new(&form.url), cx))
+                            .child(field_block(
+                                "Tags (comma-separated)",
+                                Input::new(&form.tags),
+                                cx,
+                            ))
+                            .child(field_block("Notes", Textarea::new(&form.notes), cx))
+                            .with_animation(
+                                "editor-form-enter",
+                                Animation::new(Duration::from_millis(150))
+                                    .with_easing(ease_out_cubic),
+                                |el, delta| el.opacity(delta).top(px(8.0 * (1.0 - delta))),
                             ),
-                    )
-                    .child(field_block(
-                        "One-Time Password (Base32 Secret or otpauth:// URI)",
-                        Input::new(&form.totp),
-                        cx,
-                    ))
-                    .child(field_block("Website URL", Input::new(&form.url), cx))
-                    .child(field_block(
-                        "Tags (comma-separated)",
-                        Input::new(&form.tags),
-                        cx,
-                    ))
-                    .child(field_block("Notes", Textarea::new(&form.notes), cx)),
+                    ),
             )
     }
 
@@ -1653,40 +1627,189 @@ impl VaultWorkspace {
             .selected_id
             .and_then(|id| self.unlocked.vault.get_entry(id).ok());
 
-        let container = div()
-            .id("detail-scroll")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_y_scroll()
-            .bg(theme.background)
-            .p_6()
-            .gap_5();
+        let header_group = detail
+            .as_ref()
+            .map(|e| {
+                if e.in_trash {
+                    "Trash".to_string()
+                } else if e.group_name.is_empty() {
+                    self.unlocked.vault.name().to_string()
+                } else {
+                    e.group_name.clone()
+                }
+            })
+            .unwrap_or_default();
 
-        let Some(entry) = detail else {
-            return container
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            Icon::new(IconName::KeyRound)
-                                .size_8()
+        // Top 52px bar aligned with Left & Middle pane headers
+        let top_bar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .h(px(52.0))
+            .px_6()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .when(!header_group.is_empty(), |el| {
+                        el.child(
+                            Icon::new(IconName::Folder)
+                                .size_4()
+                                .flex_shrink_0()
                                 .text_color(theme.muted_foreground),
                         )
                         .child(
                             div()
                                 .text_sm()
+                                .font_medium()
                                 .text_color(theme.muted_foreground)
-                                .child("Select an item or press Ctrl+N to create one"),
-                        ),
-                );
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(SharedString::from(header_group)),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .flex_shrink_0()
+                    .when_some(detail.as_ref(), |bar, entry| {
+                        let entry_id = entry.id;
+                        bar.when(!entry.in_trash, |el| {
+                            el.child(
+                                Button::new("detail-fav")
+                                    .ghost()
+                                    .small()
+                                    .icon(if entry.favorite {
+                                        IconName::StarFill
+                                    } else {
+                                        IconName::Star
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Ok(fav) =
+                                            this.unlocked.vault.toggle_favorite(entry_id)
+                                        {
+                                            let msg = if fav {
+                                                "Added to Favorites"
+                                            } else {
+                                                "Removed from Favorites"
+                                            };
+                                            this.persist_vault(Some(msg.into()), cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new("detail-edit")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Pencil)
+                                    .label("Edit")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_edit_selected(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("detail-trash")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Trash)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.unlocked.vault.move_to_trash(entry_id).is_ok() {
+                                            this.persist_vault(Some("Moved to Trash".into()), cx);
+                                        }
+                                    })),
+                            )
+                        })
+                        .when(entry.in_trash, |el| {
+                            el.child(
+                                Button::new("detail-restore")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::RotateCcw)
+                                    .label("Restore")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this
+                                            .unlocked
+                                            .vault
+                                            .restore_from_trash(entry_id)
+                                            .is_ok()
+                                        {
+                                            this.persist_vault(Some("Restored item".into()), cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new("detail-delete-forever")
+                                    .danger()
+                                    .small()
+                                    .icon(IconName::Trash)
+                                    .label("Delete")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this
+                                            .unlocked
+                                            .vault
+                                            .delete_permanently(entry_id)
+                                            .is_ok()
+                                        {
+                                            this.persist_vault(
+                                                Some("Permanently deleted".into()),
+                                                cx,
+                                            );
+                                        }
+                                    })),
+                            )
+                        })
+                        .child(div().w(px(1.0)).h(px(18.0)).mx_1().bg(theme.border))
+                    })
+                    .child(
+                        Button::new("toolbar-new-item")
+                            .primary()
+                            .small()
+                            .icon(IconName::Plus)
+                            .label("New Item")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_new_editor(window, cx);
+                            })),
+                    ),
+            );
+
+        let root = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w_0()
+            .bg(theme.background)
+            .child(top_bar);
+
+        let Some(entry) = detail else {
+            return root.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .child(
+                        Icon::new(IconName::KeyRound)
+                            .size_8()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("Select an item or press Ctrl+N to create one"),
+                    ),
+            );
         };
 
         let entry_id = entry.id;
@@ -1700,579 +1823,707 @@ impl VaultWorkspace {
             "••••••••••••".to_string()
         };
 
-        container
-            // Header (wraps gracefully on narrower windows)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .pb_4()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .min_w_0()
-                            .flex_1()
-                            .child(avatar_badge(&entry.title, 44.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(
-                                        div()
-                                            .text_xl()
-                                            .font_semibold()
-                                            .text_color(theme.foreground)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .child(SharedString::from(entry.title.clone())),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .child(SharedString::from(if entry.in_trash {
-                                                "Trash".to_string()
-                                            } else if entry.group_name.is_empty() {
-                                                self.unlocked.vault.name().to_string()
-                                            } else {
-                                                entry.group_name.clone()
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .flex_shrink_0()
-                            .when(!entry.in_trash, |el| {
-                                el.child(
-                                    Button::new("detail-fav")
-                                        .ghost()
-                                        .small()
-                                        .icon(if entry.favorite {
-                                            IconName::StarFill
-                                        } else {
-                                            IconName::Star
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Ok(fav) =
-                                                this.unlocked.vault.toggle_favorite(entry_id)
-                                            {
-                                                let msg = if fav {
-                                                    "Added to Favorites"
-                                                } else {
-                                                    "Removed from Favorites"
-                                                };
-                                                this.persist_vault(Some(msg.into()), cx);
-                                            }
-                                        })),
-                                )
-                                .child(
-                                    Button::new("detail-edit")
-                                        .outline()
-                                        .small()
-                                        .icon(IconName::Pencil)
-                                        .label("Edit")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_edit_selected(window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("detail-trash")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Trash)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if this.unlocked.vault.move_to_trash(entry_id).is_ok() {
-                                                this.persist_vault(
-                                                    Some("Moved to Trash".into()),
-                                                    cx,
-                                                );
-                                            }
-                                        })),
-                                )
-                            })
-                            .when(entry.in_trash, |el| {
-                                el.child(
-                                    Button::new("detail-restore")
-                                        .outline()
-                                        .small()
-                                        .icon(IconName::RotateCcw)
-                                        .label("Restore")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if this
-                                                .unlocked
-                                                .vault
-                                                .restore_from_trash(entry_id)
-                                                .is_ok()
-                                            {
-                                                this.persist_vault(
-                                                    Some("Restored item".into()),
-                                                    cx,
-                                                );
-                                            }
-                                        })),
-                                )
-                                .child(
-                                    Button::new("detail-delete-forever")
-                                        .danger()
-                                        .small()
-                                        .icon(IconName::Trash)
-                                        .label("Delete")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if this
-                                                .unlocked
-                                                .vault
-                                                .delete_permanently(entry_id)
-                                                .is_ok()
-                                            {
-                                                this.persist_vault(
-                                                    Some("Permanently deleted".into()),
-                                                    cx,
-                                                );
-                                            }
-                                        })),
-                                )
-                            }),
-                    ),
-            )
-            // Credentials Card
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .max_w(px(680.0))
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.secondary)
-                    // Username
-                    .child({
-                        let user = entry.username.clone();
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .px_4()
-                            .py_3()
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child("Username"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(theme.foreground)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .child(SharedString::from(if user.is_empty() {
-                                                "—".to_string()
-                                            } else {
-                                                user.clone()
-                                            })),
-                                    ),
-                            )
-                            .when(!user.is_empty(), |row| {
-                                row.child(
-                                    Button::new("copy-username")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Copy)
-                                        .label("Copy")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.copy_secret("username", user.clone(), false, cx);
-                                        })),
-                                )
-                            })
-                    })
-                    // Password
-                    .child({
-                        let pw = pw_plain.clone();
-                        let has_below = entry.totp.is_some() || !entry.url.is_empty();
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .px_4()
-                            .py_3()
-                            .when(has_below, |r| r.border_b_1().border_color(theme.border))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child("Password"),
-                                            )
-                                            .when(!pw.is_empty(), |el| {
-                                                el.child(strength_badge(pw_strength))
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(theme.foreground)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .child(SharedString::from(if pw_display.is_empty() {
-                                                "—".to_string()
-                                            } else {
-                                                pw_display
-                                            })),
-                                    ),
-                            )
-                            .when(!pw.is_empty(), |row| {
-                                row.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .flex_shrink_0()
-                                        .child(
-                                            Button::new("toggle-pw-reveal")
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(if self.reveal_password {
-                                                    IconName::EyeOff
-                                                } else {
-                                                    IconName::Eye
-                                                })
-                                                .label(if self.reveal_password {
-                                                    "Hide"
-                                                } else {
-                                                    "Reveal"
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.note_activity();
-                                                    this.reveal_password = !this.reveal_password;
-                                                    cx.notify();
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("copy-password")
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(IconName::Copy)
-                                                .label("Copy")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.copy_secret(
-                                                        "password",
-                                                        pw.clone(),
-                                                        true,
-                                                        cx,
-                                                    );
-                                                })),
-                                        ),
-                                )
-                            })
-                    })
-                    // TOTP with live countdown progress bar
-                    .when_some(entry.totp.clone(), |card, totp| {
-                        let code = totp.code.clone();
-                        let has_url = !entry.url.is_empty();
-                        let frac = if totp.period_secs > 0 {
-                            (totp.remaining_secs as f32 / totp.period_secs as f32).clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        let urgent = totp.remaining_secs <= 5;
-                        let accent = if urgent {
-                            hsla(0.04, 0.85, 0.56, 1.0)
-                        } else {
-                            hsla(0.60, 0.82, 0.58, 1.0)
-                        };
-                        let accent_bg = if urgent {
-                            hsla(0.04, 0.80, 0.54, 0.16)
-                        } else {
-                            hsla(0.60, 0.78, 0.54, 0.16)
-                        };
-
-                        card.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_3()
-                                .px_4()
-                                .py_3()
-                                .when(has_url, |r| r.border_b_1().border_color(theme.border))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(theme.muted_foreground)
-                                                        .child("One-Time Password"),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .px_1p5()
-                                                        .py_0p5()
-                                                        .rounded_full()
-                                                        .bg(accent_bg)
-                                                        .text_xs()
-                                                        .font_medium()
-                                                        .text_color(accent)
-                                                        .child(SharedString::from(format!(
-                                                            "{}s",
-                                                            totp.remaining_secs
-                                                        ))),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xl()
-                                                .font_semibold()
-                                                .text_color(theme.foreground)
-                                                .child(SharedString::from(totp.formatted)),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(140.0))
-                                                .h(px(3.0))
-                                                .rounded_full()
-                                                .bg(theme.border)
-                                                .overflow_hidden()
-                                                .child(
-                                                    div()
-                                                        .h_full()
-                                                        .w(relative(frac))
-                                                        .bg(accent),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    Button::new("copy-totp")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Copy)
-                                        .label("Copy")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.copy_secret("TOTP code", code.clone(), true, cx);
-                                        })),
-                                ),
-                        )
-                    })
-                    // Website (with Open in Browser + Copy)
-                    .when(!entry.url.is_empty(), |card| {
-                        let url_copy = entry.url.clone();
-                        let url_open = entry.url.clone();
-                        card.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_3()
-                                .px_4()
-                                .py_3()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_0p5()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child("Website"),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .min_w_0()
-                                                .text_sm()
-                                                .text_color(theme.link)
-                                                .child(
-                                                    Icon::new(IconName::Globe)
-                                                        .size_3p5()
-                                                        .flex_shrink_0(),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap()
-                                                        .text_ellipsis()
-                                                        .child(SharedString::from(
-                                                            entry.url.clone(),
-                                                        )),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .flex_shrink_0()
-                                        .child(
-                                            Button::new("open-url")
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(IconName::ExternalLink)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.note_activity();
-                                                    let target = if url_open.starts_with("http://")
-                                                        || url_open.starts_with("https://")
-                                                    {
-                                                        url_open.clone()
-                                                    } else {
-                                                        format!("https://{url_open}")
-                                                    };
-                                                    cx.open_url(&target);
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("copy-url")
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(IconName::Copy)
-                                                .label("Copy")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.copy_secret(
-                                                        "website URL",
-                                                        url_copy.clone(),
-                                                        false,
-                                                        cx,
-                                                    );
-                                                })),
-                                        ),
-                                ),
-                        )
-                    }),
-            )
-            // Tags
-            .when(!entry.tags.is_empty(), |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1p5()
-                        .w_full()
-                        .max_w(px(680.0))
-                        .children(entry.tags.iter().map(|tag| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .px_2p5()
-                                .py_1()
-                                .rounded_full()
-                                .bg(theme.secondary)
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_xs()
-                                .text_color(theme.foreground)
-                                .child(Icon::new(IconName::Tag).size_3())
-                                .child(SharedString::from(tag.clone()))
-                        })),
-                )
-            })
-            // Notes
-            .when(!entry.notes.is_empty(), |el| {
-                el.child(
+        root.child(
+            div()
+                .id("detail-scroll")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .px_8()
+                .py_6()
+                .child(
                     div()
                         .flex()
                         .flex_col()
                         .w_full()
-                        .max_w(px(680.0))
-                        .gap_1p5()
-                        .p_4()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.secondary)
+                        .max_w(px(760.0))
+                        .mx_auto()
+                        .gap_5()
+                        // Entry Title Hero
                         .child(
                             div()
+                                .flex()
+                                .items_center()
+                                .gap_3p5()
+                                .min_w_0()
+                                .child(avatar_badge(&entry.title, 48.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(
+                                            div()
+                                                .text_2xl()
+                                                .font_semibold()
+                                                .text_color(theme.foreground)
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .child(SharedString::from(entry.title.clone())),
+                                        )
+                                        .when(!entry.username.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .child(SharedString::from(
+                                                        entry.username.clone(),
+                                                    )),
+                                            )
+                                        }),
+                                ),
+                        )
+                        // Credentials Card
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .w_full()
+                                .rounded_xl()
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.secondary)
+                                // Username
+                                .child({
+                                    let user = entry.username.clone();
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_3()
+                                        .px_4()
+                                        .py_3p5()
+                                        .border_b_1()
+                                        .border_color(theme.border)
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_0p5()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme.muted_foreground)
+                                                        .child("Username"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(theme.foreground)
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .text_ellipsis()
+                                                        .child(SharedString::from(
+                                                            if user.is_empty() {
+                                                                "—".to_string()
+                                                            } else {
+                                                                user.clone()
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                        .when(!user.is_empty(), |row| {
+                                            row.child(
+                                                Button::new("copy-username")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .icon(IconName::Copy)
+                                                    .label("Copy")
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.copy_secret(
+                                                                "username",
+                                                                user.clone(),
+                                                                false,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            )
+                                        })
+                                })
+                                // Password
+                                .child({
+                                    let pw = pw_plain.clone();
+                                    let has_below = entry.totp.is_some() || !entry.url.is_empty();
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_3()
+                                        .px_4()
+                                        .py_3p5()
+                                        .when(has_below, |r| {
+                                            r.border_b_1().border_color(theme.border)
+                                        })
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(theme.muted_foreground)
+                                                                .child("Password"),
+                                                        )
+                                                        .when(!pw.is_empty(), |el| {
+                                                            el.child(strength_badge(pw_strength))
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(theme.foreground)
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .text_ellipsis()
+                                                        .child(SharedString::from(
+                                                            if pw_display.is_empty() {
+                                                                "—".to_string()
+                                                            } else {
+                                                                pw_display
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                        .when(!pw.is_empty(), |row| {
+                                            row.child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .flex_shrink_0()
+                                                    .child(
+                                                        Button::new("toggle-pw-reveal")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .icon(if self.reveal_password {
+                                                                IconName::EyeOff
+                                                            } else {
+                                                                IconName::Eye
+                                                            })
+                                                            .label(if self.reveal_password {
+                                                                "Hide"
+                                                            } else {
+                                                                "Reveal"
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.note_activity();
+                                                                    this.reveal_password =
+                                                                        !this.reveal_password;
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        Button::new("copy-password")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .icon(IconName::Copy)
+                                                            .label("Copy")
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.copy_secret(
+                                                                        "password",
+                                                                        pw.clone(),
+                                                                        true,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                    ),
+                                            )
+                                        })
+                                })
+                                // TOTP with live countdown progress bar
+                                .when_some(entry.totp.clone(), |card, totp| {
+                                    let code = totp.code.clone();
+                                    let has_url = !entry.url.is_empty();
+                                    let frac = if totp.period_secs > 0 {
+                                        (totp.remaining_secs as f32 / totp.period_secs as f32)
+                                            .clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    let urgent = totp.remaining_secs <= 5;
+                                    let accent = if urgent {
+                                        hsla(0.04, 0.85, 0.56, 1.0)
+                                    } else {
+                                        hsla(0.60, 0.82, 0.58, 1.0)
+                                    };
+                                    let accent_bg = if urgent {
+                                        hsla(0.04, 0.80, 0.54, 0.16)
+                                    } else {
+                                        hsla(0.60, 0.78, 0.54, 0.16)
+                                    };
+
+                                    card.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_3()
+                                            .px_4()
+                                            .py_3p5()
+                                            .when(has_url, |r| {
+                                                r.border_b_1().border_color(theme.border)
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_1()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(
+                                                                        theme.muted_foreground,
+                                                                    )
+                                                                    .child("One-Time Password"),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .px_1p5()
+                                                                    .py_0p5()
+                                                                    .rounded_full()
+                                                                    .bg(accent_bg)
+                                                                    .text_xs()
+                                                                    .font_medium()
+                                                                    .text_color(accent)
+                                                                    .child(SharedString::from(
+                                                                        format!(
+                                                                            "{}s",
+                                                                            totp.remaining_secs
+                                                                        ),
+                                                                    )),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xl()
+                                                            .font_semibold()
+                                                            .text_color(theme.foreground)
+                                                            .child(SharedString::from(
+                                                                totp.formatted,
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .w(px(140.0))
+                                                            .h(px(3.0))
+                                                            .rounded_full()
+                                                            .bg(theme.border)
+                                                            .overflow_hidden()
+                                                            .child(
+                                                                div()
+                                                                    .h_full()
+                                                                    .w(relative(frac))
+                                                                    .bg(accent),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                Button::new("copy-totp")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .icon(IconName::Copy)
+                                                    .label("Copy")
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.copy_secret(
+                                                                "TOTP code",
+                                                                code.clone(),
+                                                                true,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                })
+                                // Website
+                                .when(!entry.url.is_empty(), |card| {
+                                    let url_copy = entry.url.clone();
+                                    let url_open = entry.url.clone();
+                                    card.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_3()
+                                            .px_4()
+                                            .py_3p5()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_0p5()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(theme.muted_foreground)
+                                                            .child("Website"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1p5()
+                                                            .min_w_0()
+                                                            .text_sm()
+                                                            .text_color(theme.link)
+                                                            .child(
+                                                                Icon::new(IconName::Globe)
+                                                                    .size_3p5()
+                                                                    .flex_shrink_0(),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .overflow_hidden()
+                                                                    .whitespace_nowrap()
+                                                                    .text_ellipsis()
+                                                                    .child(SharedString::from(
+                                                                        entry.url.clone(),
+                                                                    )),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .flex_shrink_0()
+                                                    .child(
+                                                        Button::new("open-url")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .icon(IconName::ExternalLink)
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.note_activity();
+                                                                    let target = if url_open
+                                                                        .starts_with("http://")
+                                                                        || url_open
+                                                                            .starts_with("https://")
+                                                                    {
+                                                                        url_open.clone()
+                                                                    } else {
+                                                                        format!("https://{url_open}")
+                                                                    };
+                                                                    cx.open_url(&target);
+                                                                },
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        Button::new("copy-url")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .icon(IconName::Copy)
+                                                            .label("Copy")
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.copy_secret(
+                                                                        "website URL",
+                                                                        url_copy.clone(),
+                                                                        false,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                    ),
+                                            ),
+                                    )
+                                }),
+                        )
+                        // Tags
+                        .when(!entry.tags.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_1p5()
+                                    .children(entry.tags.iter().map(|tag| {
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .px_2p5()
+                                            .py_1()
+                                            .rounded_full()
+                                            .bg(theme.secondary)
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .text_xs()
+                                            .text_color(theme.foreground)
+                                            .child(Icon::new(IconName::Tag).size_3())
+                                            .child(SharedString::from(tag.clone()))
+                                    })),
+                            )
+                        })
+                        // Notes
+                        .when(!entry.notes.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1p5()
+                                    .p_4()
+                                    .rounded_xl()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .bg(theme.secondary)
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Notes"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(theme.foreground)
+                                            .child(SharedString::from(entry.notes.clone())),
+                                    ),
+                            )
+                        })
+                        // Timestamps footer
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .pt_1()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("Notes"),
+                                .when_some(entry.last_modified, |el, ts| {
+                                    el.child(SharedString::from(format!(
+                                        "Last modified: {}",
+                                        ts.format("%Y-%m-%d %H:%M UTC")
+                                    )))
+                                })
+                                .when_some(entry.created, |el, ts| {
+                                    el.child(SharedString::from(format!(
+                                        "Created: {}",
+                                        ts.format("%Y-%m-%d %H:%M UTC")
+                                    )))
+                                }),
                         )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.foreground)
-                                .child(SharedString::from(entry.notes.clone())),
+                        // Subtle smooth transition whenever the selected item changes
+                        .with_animation(
+                            SharedString::from(format!("detail-enter-{entry_id}")),
+                            Animation::new(Duration::from_millis(140)).with_easing(ease_out_cubic),
+                            |el, delta| el.opacity(delta).top(px(6.0 * (1.0 - delta))),
                         ),
-                )
-            })
-            // Timestamps footer
+                ),
+        )
+    }
+
+    fn menu_item<F>(
+        &self,
+        id: &str,
+        icon: IconName,
+        label: &str,
+        shortcut: Option<&str>,
+        on_click: F,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<F>
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let hover = cx.theme().list_hover;
+
+        div()
+            .id(SharedString::from(id.to_string()))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .px_2p5()
+            .py_1p5()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.show_menu = false;
+                on_click(this, window, cx);
+            }))
             .child(
                 div()
                     .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .text_sm()
+                    .text_color(fg)
+                    .child(Icon::new(icon).size_4().text_color(muted))
+                    .child(SharedString::from(label.to_string())),
+            )
+            .when_some(shortcut, |el, sc| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(SharedString::from(sc.to_string())),
+                )
+            })
+    }
+
+    fn render_app_menu(&self, progress: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let is_dark = theme.is_dark();
+        let border = theme.border;
+        let popover = theme.popover;
+        let sync_label = if self.syncing {
+            "Syncing..."
+        } else if self.sync_profile.is_some() {
+            "Sync Now"
+        } else {
+            "Set Up Sync..."
+        };
+        let sync_icon = if self.syncing {
+            IconName::LoaderCircle
+        } else if self.sync_error.is_some() {
+            IconName::CloudOff
+        } else if self.sync_profile.is_some() {
+            IconName::CloudCheck
+        } else {
+            IconName::Cloud
+        };
+
+        let m_new = self.menu_item(
+            "menu-new-item",
+            IconName::Plus,
+            "New Item",
+            Some("Ctrl+N"),
+            |this, window, cx| this.open_new_editor(window, cx),
+            cx,
+        );
+        let m_gen = self.menu_item(
+            "menu-generator",
+            IconName::Sparkles,
+            "Password Generator",
+            Some("Ctrl+G"),
+            |this, _, cx| {
+                this.note_activity();
+                this.show_generator = true;
+                cx.notify();
+            },
+            cx,
+        );
+        let m_sync = self.menu_item(
+            "menu-sync",
+            sync_icon,
+            sync_label,
+            Some("Ctrl+Shift+S"),
+            |this, _, cx| this.trigger_sync(cx),
+            cx,
+        );
+        let m_settings = self.menu_item(
+            "menu-settings",
+            IconName::Settings,
+            "Settings...",
+            Some("Ctrl+,"),
+            |this, _, cx| {
+                this.note_activity();
+                cx.emit(WorkspaceEvent::OpenSettings(SettingsSection::General));
+            },
+            cx,
+        );
+        let m_theme = self.menu_item(
+            "menu-theme",
+            if is_dark { IconName::Sun } else { IconName::Moon },
+            if is_dark {
+                "Switch to Light Mode"
+            } else {
+                "Switch to Dark Mode"
+            },
+            None,
+            |this, _, cx| {
+                this.note_activity();
+                cx.emit(WorkspaceEvent::ToggleTheme);
+            },
+            cx,
+        );
+        let m_lock = self.menu_item(
+            "menu-lock",
+            IconName::Lock,
+            "Lock Vault",
+            Some("Ctrl+L"),
+            |_, _, cx| cx.emit(WorkspaceEvent::Lock),
+            cx,
+        );
+
+        let slide_y = -8.0 * (1.0 - progress);
+
+        div()
+            .id("app-menu-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.show_menu = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(48.0 + slide_y))
+                    .left(px(12.0))
+                    .w(px(248.0))
+                    .p_1p5()
+                    .rounded_xl()
+                    .bg(popover)
+                    .border_1()
+                    .border_color(border)
+                    .shadow_xl()
+                    .opacity(progress)
+                    .flex()
                     .flex_col()
                     .gap_0p5()
-                    .pt_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .when_some(entry.last_modified, |el, ts| {
-                        el.child(SharedString::from(format!(
-                            "Last modified: {}",
-                            ts.format("%Y-%m-%d %H:%M UTC")
-                        )))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
                     })
-                    .when_some(entry.created, |el, ts| {
-                        el.child(SharedString::from(format!(
-                            "Created: {}",
-                            ts.format("%Y-%m-%d %H:%M UTC")
-                        )))
-                    }),
+                    .child(m_new)
+                    .child(m_gen)
+                    .child(m_sync)
+                    .child(div().h(px(1.0)).my_1().bg(border))
+                    .child(m_settings)
+                    .child(m_theme)
+                    .child(div().h(px(1.0)).my_1().bg(border))
+                    .child(m_lock),
             )
     }
 }
@@ -2301,29 +2552,24 @@ impl Render for VaultWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
         let fg = cx.theme().foreground;
-        let vw = window.viewport_size().width;
-        let very_narrow = vw < px(700.0);
-        let narrow = vw < px(920.0);
-        let medium = vw < px(1140.0);
 
-        let sidebar_visible = self.sidebar_override.unwrap_or(!narrow);
-        let sidebar_is_overlay = sidebar_visible && narrow;
-        let sidebar_width = if medium { px(198.0) } else { px(220.0) };
-        let list_width = if very_narrow {
-            px(216.0)
-        } else if narrow {
-            px(244.0)
-        } else if medium {
-            px(264.0)
-        } else {
-            px(292.0)
-        };
+        // Smooth enter/exit Presence animations for Menu, Generator Modal, and Toast
+        let menu_presence = Presence::new("app-menu-presence", self.show_menu)
+            .transition(Transition::new(Duration::from_millis(140)).easing(Easing::EaseOut))
+            .sample(window, cx);
+        let gen_presence = Presence::new("gen-modal-presence", self.show_generator)
+            .transition(Transition::new(Duration::from_millis(160)).easing(Easing::EaseOut))
+            .sample(window, cx);
+        let toast_presence = Presence::new("toast-presence", self.status_toast.is_some())
+            .transition(Transition::new(Duration::from_millis(180)).easing(Easing::EaseOut))
+            .sample(window, cx);
 
         div()
             .key_context("KeePassZWorkspace")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.note_activity();
+                this.show_menu = false;
                 this.search_input.update(cx, |s, cx| s.focus(window, cx));
             }))
             .on_action(cx.listener(|this, _: &NewItem, window, cx| {
@@ -2331,19 +2577,21 @@ impl Render for VaultWorkspace {
             }))
             .on_action(cx.listener(|this, _: &ToggleGenerator, _, cx| {
                 this.note_activity();
+                this.show_menu = false;
                 this.show_generator = !this.show_generator;
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.note_activity();
+                this.show_menu = false;
                 cx.emit(WorkspaceEvent::OpenSettings(SettingsSection::General));
             }))
             .on_action(cx.listener(|_, _: &LockVault, _, cx| {
                 cx.emit(WorkspaceEvent::Lock);
             }))
-            .on_action(cx.listener(|this, _: &SaveItem, _, cx| {
+            .on_action(cx.listener(|this, _: &SaveItem, window, cx| {
                 if this.editor.is_some() {
-                    this.save_editor(cx);
+                    this.save_editor(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SyncNow, _, cx| {
@@ -2356,16 +2604,16 @@ impl Render for VaultWorkspace {
                 this.select_delta(1, cx);
             }))
             .on_action(cx.listener(|this, _: &CancelEdit, _, cx| {
-                if this.show_generator {
+                if this.show_menu {
+                    this.show_menu = false;
+                    cx.notify();
+                } else if this.show_generator {
                     this.show_generator = false;
                     cx.notify();
                 } else if this.editor.is_some() {
                     this.cancel_editor(cx);
                 } else if this.adding_group {
                     this.adding_group = false;
-                    cx.notify();
-                } else if this.sidebar_override == Some(true) {
-                    this.sidebar_override = Some(false);
                     cx.notify();
                 }
             }))
@@ -2375,42 +2623,36 @@ impl Render for VaultWorkspace {
             .size_full()
             .bg(bg)
             .text_color(fg)
-            .child(self.render_toolbar(narrow, very_narrow, sidebar_visible, cx))
+            // Always-visible 3-pane resizable layout
             .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .when(sidebar_visible && !sidebar_is_overlay, |el| {
-                        el.child(self.render_sidebar(sidebar_width, false, cx))
-                    })
-                    .child(self.render_item_list(list_width, cx))
-                    .child(self.render_right_pane(cx))
-                    // Narrow-viewport overlay sidebar drawer
-                    .when(sidebar_is_overlay, |el| {
-                        el.child(
-                            div()
-                                .id("sidebar-backdrop")
-                                .absolute()
-                                .inset_0()
-                                .flex()
-                                .bg(hsla(0.0, 0.0, 0.0, 0.35))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.sidebar_override = Some(false);
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(self.render_sidebar(px(236.0), true, cx)),
-                        )
-                    }),
+                h_resizable("workspace-panes")
+                    .with_state(&self.resizable_state)
+                    .child(
+                        resizable_panel()
+                            .size(px(230.0))
+                            .size_range(px(180.0)..px(340.0))
+                            .fixed()
+                            .child(self.render_sidebar(cx)),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size(px(360.0))
+                            .size_range(px(250.0)..px(560.0))
+                            .child(self.render_item_list(cx)),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size_range(px(340.0)..Pixels::MAX)
+                            .child(self.render_right_pane(cx)),
+                    ),
             )
-            // Centered Password Generator modal overlay
-            .when(self.show_generator, |el| {
+            // Animated vertical three-dot popover menu
+            .when(menu_presence.should_render(), |el| {
+                el.child(self.render_app_menu(menu_presence.progress, cx))
+            })
+            // Animated centered Password Generator modal overlay
+            .when(gen_presence.should_render(), |el| {
+                let p = gen_presence.progress;
                 el.child(
                     div()
                         .id("generator-backdrop")
@@ -2420,7 +2662,7 @@ impl Render for VaultWorkspace {
                         .items_center()
                         .justify_center()
                         .p_4()
-                        .bg(hsla(0.0, 0.0, 0.0, 0.48))
+                        .bg(hsla(0.0, 0.0, 0.0, 0.48 * p))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -2428,26 +2670,43 @@ impl Render for VaultWorkspace {
                                 cx.notify();
                             }),
                         )
-                        .child(self.generator.clone()),
+                        .child(
+                            div()
+                                .relative()
+                                .top(px(14.0 * (1.0 - p)))
+                                .opacity(p)
+                                .w_full()
+                                .max_w(px(420.0))
+                                .child(self.generator.clone()),
+                        ),
                 )
             })
-            // Subtle bottom-right status toast
-            .when_some(self.status_toast.clone(), |el, msg| {
-                el.child(
-                    div()
-                        .absolute()
-                        .bottom_4()
-                        .right_4()
-                        .px_3p5()
-                        .py_2()
-                        .rounded_lg()
-                        .bg(fg)
-                        .text_color(bg)
-                        .text_xs()
-                        .font_medium()
-                        .shadow_md()
-                        .child(SharedString::from(msg)),
-                )
-            })
+            // Animated bottom-right status toast
+            .when(
+                toast_presence.should_render() && !self.last_toast_text.is_empty(),
+                |el| {
+                    let p = toast_presence.progress;
+                    let text = self
+                        .status_toast
+                        .clone()
+                        .unwrap_or_else(|| self.last_toast_text.clone());
+                    el.child(
+                        div()
+                            .absolute()
+                            .bottom(px(16.0 - 10.0 * (1.0 - p)))
+                            .right_4()
+                            .opacity(p)
+                            .px_3p5()
+                            .py_2()
+                            .rounded_lg()
+                            .bg(fg)
+                            .text_color(bg)
+                            .text_xs()
+                            .font_medium()
+                            .shadow_md()
+                            .child(SharedString::from(text)),
+                    )
+                },
+            )
     }
 }

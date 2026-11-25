@@ -7,6 +7,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
+    scroll::ScrollableElement as _,
 };
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
@@ -884,7 +885,7 @@ impl Render for UnlockView {
             .flex()
             .flex_col()
             .size_full()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .bg(sidebar_bg)
             .text_color(fg)
             .child(
@@ -943,14 +944,7 @@ impl Render for UnlockView {
                                             .text_color(hsla(0.60, 0.85, 0.62, 1.0))
                                             .child(Icon::new(IconName::Shield).size_6()),
                                     )
-                                    .child(div().text_xl().font_semibold().child("KeePassZ"))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_center()
-                                            .text_color(muted_fg)
-                                            .child("Fast, open-source KDBX password manager with built-in sync"),
-                                    ),
+                                    .child(div().text_xl().font_semibold().child("KeePassZ")),
                             )
                             // 3-Mode tabs
                             .child(

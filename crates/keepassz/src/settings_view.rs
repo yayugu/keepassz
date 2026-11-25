@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
@@ -7,12 +8,13 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     input::{Input, InputState},
+    scroll::ScrollableElement as _,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, hsla, prelude::FluentBuilder as _,
-    px,
+    Animation, AnimationExt as _, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, hsla,
+    prelude::FluentBuilder as _, px,
 };
 use crate::workspace::CloseSettings;
 use keepassz_core::{
@@ -1089,7 +1091,7 @@ impl Render for SettingsView {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .overflow_y_scroll()
+                            .overflow_y_scrollbar()
                             .p_6()
                             .child(
                                 div()
@@ -1757,7 +1759,7 @@ impl Render for SettingsView {
                                         col.child(
                                             div()
                                                 .flex()
-                                                .flex_col()
+                                                .items_center()
                                                 .gap_3()
                                                 .p_5()
                                                 .rounded_xl()
@@ -1768,48 +1770,36 @@ impl Render for SettingsView {
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap_3()
+                                                        .justify_center()
+                                                        .w(px(44.0))
+                                                        .h(px(44.0))
+                                                        .rounded_xl()
+                                                        .bg(hsla(0.58, 0.78, 0.54, 0.16))
+                                                        .text_color(hsla(0.58, 0.85, 0.62, 1.0))
+                                                        .child(Icon::new(IconName::Shield).size_6()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .child(div().text_lg().font_semibold().child("KeePassZ"))
                                                         .child(
                                                             div()
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .w(px(44.0))
-                                                                .h(px(44.0))
-                                                                .rounded_xl()
-                                                                .bg(hsla(0.58, 0.78, 0.54, 0.16))
-                                                                .text_color(hsla(0.58, 0.85, 0.62, 1.0))
-                                                                .child(Icon::new(IconName::Shield).size_6()),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .flex_col()
-                                                                .child(div().text_lg().font_semibold().child("KeePassZ"))
-                                                                .child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .text_color(muted_fg)
-                                                                        .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
-                                                                ),
+                                                                .text_xs()
+                                                                .text_color(muted_fg)
+                                                                .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
                                                         ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_sm()
-                                                        .text_color(muted_fg)
-                                                        .child("Fast, low-memory, MIT-licensed open-source KDBX4 password manager with built-in conflict-safe sync."),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(muted_fg)
-                                                        .child("Designed to work smoothly with KeePassXC-Browser, KeePassium (iOS), and KeePassDX (Android)."),
                                                 ),
                                         )
                                     }),
                             ),
                     ),
+            )
+            .with_animation(
+                "settings-screen-enter",
+                Animation::new(Duration::from_millis(160))
+                    .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                |el, delta| el.opacity(delta).top(px(8.0 * (1.0 - delta))),
             )
     }
 }

@@ -618,17 +618,35 @@ pub fn normalize_totp_uri(input: &str, title: &str, username: &str) -> String {
         .filter(|c| !c.is_whitespace() && *c != '-')
         .map(|c| c.to_ascii_uppercase())
         .collect();
-    let issuer = if title.trim().is_empty() {
+    let issuer = pct_encode(if title.trim().is_empty() {
         "KeePassZ"
     } else {
         title.trim()
-    };
-    let account = if username.trim().is_empty() {
+    });
+    let account = pct_encode(if username.trim().is_empty() {
         "account"
     } else {
         username.trim()
-    };
-    format!("otpauth://totp/{issuer}:{account}?secret={clean_secret}&period=30&digits=6&issuer={issuer}")
+    });
+    format!(
+        "otpauth://totp/{issuer}:{account}?secret={clean_secret}&period=30&digits=6&issuer={issuer}"
+    )
+}
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
 }
 
 fn format_otp_code(code: &str) -> String {
