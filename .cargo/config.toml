@@ -1,0 +1,3 @@
+# Enable ARMv8 hardware AES acceleration for keepass-rs on aarch64.
+[target.'cfg(target_arch = "aarch64")']
+rustflags = ["--cfg", "aes_armv8"]

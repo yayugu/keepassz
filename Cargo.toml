@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/keepassz-core",
+    "crates/keepassz",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["yayugu"]
+repository = "https://github.com/yayugu/keepassz"
+
+[workspace.dependencies]
+keepass = { version = "0.17", features = ["save_kdbx4", "totp"] }
+gpui-kit = "0.11"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+secrecy = "0.10"
+tempfile = "3"
