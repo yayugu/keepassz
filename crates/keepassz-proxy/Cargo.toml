@@ -1,0 +1,12 @@
+[package]
+name = "keepassz-proxy"
+description = "Native messaging host bridging KeePassXC-Browser to the KeePassZ desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+# Intentionally dependency-free: browsers spawn this for every extension connection, so it
+# must start instantly and never link GPUI or the KDBX/crypto stack.
+[dependencies]

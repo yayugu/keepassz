@@ -5,6 +5,7 @@ use std::path::Path;
 
 use chrono::{NaiveDateTime, Utc};
 use keepass::DatabaseKey;
+use keepass::config::DatabaseVersion;
 use keepass::db::{CustomDataItem, CustomDataValue, Database, GroupId, GroupRef, Value, fields};
 use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
@@ -137,7 +138,7 @@ pub struct EntryDetail {
 /// In-memory unlocked KeePassZ vault backed by `keepass-rs`.
 #[derive(Clone)]
 pub struct Vault {
-    db: Database,
+    pub(crate) db: Database,
 }
 
 impl Vault {
@@ -158,7 +159,7 @@ impl Vault {
         let mut file = File::open(path)?;
         let key = build_database_key(password, keyfile)?;
         let db = Database::open(&mut file, key)?;
-        Ok(Self { db })
+        Ok(Self::from_opened(db))
     }
 
     /// Open a `.kdbx` database directly from encrypted bytes in memory.
@@ -170,7 +171,16 @@ impl Vault {
         let mut cursor = Cursor::new(bytes);
         let key = build_database_key(password, keyfile)?;
         let db = Database::open(&mut cursor, key)?;
-        Ok(Self { db })
+        Ok(Self::from_opened(db))
+    }
+
+    /// `keepass-rs` only writes KDBX 4.1, so KDBX 4.0 files (KeePassXC's default output) are
+    /// upgraded in memory on open; 4.1 is read by KeePassXC, KeePassium, and KeePassDX alike.
+    fn from_opened(mut db: Database) -> Self {
+        if matches!(db.config.version, DatabaseVersion::KDB4(minor) if minor < 1) {
+            db.config.version = DatabaseVersion::KDB4(1);
+        }
+        Self { db }
     }
 
     /// Encrypt and serialize this vault into KDBX4 bytes in memory.
@@ -215,15 +225,32 @@ impl Vault {
         let tmp_path = parent.join(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
 
         let key = build_database_key(password, keyfile)?;
-        {
+        let written = (|| -> Result<()> {
             let mut tmp_file = File::create(&tmp_path)?;
+            // Keep the vault's existing permissions (owner-only for new vaults) instead of the
+            // umask default the fresh temp file gets.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = fs::metadata(path)
+                    .map(|m| m.permissions().mode() & 0o7777)
+                    .unwrap_or(0o600);
+                tmp_file.set_permissions(fs::Permissions::from_mode(mode))?;
+            }
+            #[cfg(not(unix))]
+            if let Ok(meta) = fs::metadata(path) {
+                tmp_file.set_permissions(meta.permissions())?;
+            }
             self.db.save(&mut tmp_file, key)?;
             tmp_file.flush()?;
             tmp_file.sync_all()?;
+            fs::rename(&tmp_path, path)?;
+            Ok(())
+        })();
+        if written.is_err() {
+            let _ = fs::remove_file(&tmp_path);
         }
-
-        fs::rename(&tmp_path, path)?;
-        Ok(())
+        written
     }
 
     pub fn name(&self) -> &str {
@@ -239,20 +266,20 @@ impl Vault {
         self.db.root().id().uuid()
     }
 
-    fn recycle_bin_id(&self) -> Option<GroupId> {
+    pub(crate) fn recycle_bin_id(&self) -> Option<GroupId> {
         self.db.recycle_bin().map(|g| g.id())
     }
 
     /// Locate the KDBX4-interoperable Archive group (prefers explicit `keepassz.role=archive`,
     /// falling back to a top-level `"Archive"` group with `EnableSearching=false`).
-    fn archive_group_id(&self) -> Option<GroupId> {
+    pub(crate) fn archive_group_id(&self) -> Option<GroupId> {
         let bin_id = self.recycle_bin_id();
         let mut fallback: Option<GroupId> = None;
         for sub in self.db.root().groups() {
             if Some(sub.id()) == bin_id {
                 continue;
             }
-            if custom_data_str(&sub.custom_data, ARCHIVE_ROLE_KEY) == Some(ARCHIVE_ROLE_VALUE) {
+            if custom_data_str(&sub.custom_data, ARCHIVE_ROLE_KEY).as_deref() == Some(ARCHIVE_ROLE_VALUE) {
                 return Some(sub.id());
             }
             if fallback.is_none()
@@ -422,7 +449,7 @@ impl Vault {
                 .entry(id.into())
                 .ok_or(VaultError::EntryNotFound(id))?;
             custom_data_str(&entry.custom_data, ARCHIVED_FROM_KEY)
-                .and_then(|s| Uuid::parse_str(s).ok())
+                .and_then(|s| Uuid::parse_str(&s).ok())
                 .map(GroupId::from_uuid)
                 .filter(|gid| {
                     Some(*gid) != bin_id
@@ -944,13 +971,23 @@ fn build_database_key(password: &SecretString, keyfile: Option<&Path>) -> Result
     Ok(key)
 }
 
-fn custom_data_str<'a>(
-    map: &'a std::collections::HashMap<String, CustomDataItem>,
+/// Text value of a custom data item. `keepass-rs` parses any value that happens to be valid
+/// base64 (e.g. KeePassXC browser keys, `"true"`) as `Binary`; re-encoding restores the exact
+/// original text because the decoder only accepts canonical base64.
+pub(crate) fn custom_data_str(
+    map: &std::collections::HashMap<String, CustomDataItem>,
     key: &str,
-) -> Option<&'a str> {
-    match map.get(key).and_then(|item| item.value.as_ref()) {
-        Some(CustomDataValue::String(s)) => Some(s.as_str()),
-        _ => None,
+) -> Option<String> {
+    custom_data_item_text(map.get(key)?)
+}
+
+pub(crate) fn custom_data_item_text(item: &CustomDataItem) -> Option<String> {
+    match item.value.as_ref()? {
+        CustomDataValue::String(s) => Some(s.clone()),
+        CustomDataValue::Binary(b) => {
+            use base64::Engine as _;
+            Some(base64::engine::general_purpose::STANDARD.encode(b))
+        }
     }
 }
 
@@ -1085,6 +1122,21 @@ fn collect_entries(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn save_file_keeps_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.kdbx");
+        let pw = SecretString::from("pw".to_string());
+        let v = super::Vault::new("x");
+        v.save_file(&path, &pw, None).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        v.save_file(&path, &pw, None).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+    }
+
     use super::*;
     use std::process::Command;
 

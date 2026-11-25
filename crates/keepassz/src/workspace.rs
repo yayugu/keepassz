@@ -33,6 +33,8 @@ use crate::settings_view::SettingsSection;
 use crate::ui_helpers::{avatar_badge, avatar_badge_selected, strength_badge, strength_indicator};
 use crate::unlock::UnlockedVault;
 
+mod browser_ops;
+
 fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
@@ -60,6 +62,7 @@ pub enum WorkspaceEvent {
     OpenSettings(SettingsSection),
     SyncProfileChanged,
     SyncStatusChanged,
+    BrowserAssociationsChanged,
 }
 
 struct CustomFieldRow {
@@ -90,6 +93,7 @@ pub struct VaultWorkspace {
     clipboard_clear_secs: u64,
     auto_lock_minutes: u64,
     compact_density: bool,
+    browser_always_allow: bool,
     last_activity: Instant,
 
     focus_handle: FocusHandle,
@@ -240,6 +244,7 @@ impl VaultWorkspace {
             clipboard_clear_secs,
             auto_lock_minutes,
             compact_density,
+            browser_always_allow: app_config.browser_always_allow_access,
             last_activity: Instant::now(),
             focus_handle,
             outer_resizable,
