@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -14,12 +15,14 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 use keepassz_core::{
-    EntryDetail, EntryDraft, EntrySummary, SidebarFilter, SortOrder, estimate_strength,
+    EntryDetail, EntryDraft, EntrySummary, SidebarFilter, SortOrder, SyncProfile, build_backend,
+    estimate_strength, sync_vault,
 };
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
 
 use crate::generator::{GeneratorDrawer, GeneratorEvent};
+use crate::sync_drawer::{SyncDrawer, SyncDrawerEvent};
 use crate::ui_helpers::{avatar_badge, strength_badge};
 use crate::unlock::UnlockedVault;
 
@@ -31,6 +34,7 @@ actions!(
         ToggleGenerator,
         LockVault,
         SaveItem,
+        SyncNow,
         CancelEdit
     ]
 );
@@ -38,6 +42,7 @@ actions!(
 pub enum WorkspaceEvent {
     Lock,
     ToggleTheme,
+    SyncProfileChanged,
 }
 
 struct EditorForm {
@@ -69,6 +74,11 @@ pub struct VaultWorkspace {
     new_group_input: Entity<InputState>,
     generator: Entity<GeneratorDrawer>,
     show_generator: bool,
+    sync_profile: Option<SyncProfile>,
+    sync_drawer: Entity<SyncDrawer>,
+    show_sync_drawer: bool,
+    syncing: bool,
+    sync_error: Option<String>,
     status_toast: Option<String>,
     toast_generation: u64,
     clipboard_generation: u64,
@@ -87,6 +97,7 @@ impl VaultWorkspace {
     pub fn new(
         unlocked: UnlockedVault,
         clipboard_clear_secs: u64,
+        sync_profile: Option<SyncProfile>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -95,6 +106,13 @@ impl VaultWorkspace {
             .list_entries(&SidebarFilter::All, "", SortOrder::TitleAsc)
             .first()
             .map(|e| e.id);
+
+        let default_file_name = unlocked
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Personal.kdbx")
+            .to_string();
 
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search vault..."));
         let sub_search = cx.subscribe_in(&search_input, window, |this, state, ev, _, cx| {
@@ -132,6 +150,40 @@ impl VaultWorkspace {
             }
         });
 
+        let sync_drawer =
+            cx.new(|cx| SyncDrawer::new(sync_profile.as_ref(), &default_file_name, window, cx));
+        let sub_sync = cx.subscribe_in(&sync_drawer, window, |this, drawer, ev, _, cx| match ev {
+            SyncDrawerEvent::Close => {
+                this.show_sync_drawer = false;
+                cx.notify();
+            }
+            SyncDrawerEvent::Save { sync_now } => {
+                if let Some(profile) = drawer.update(cx, |d, _| d.take_profile()) {
+                    this.sync_profile = Some(profile.clone());
+                    this.sync_error = None;
+                    this.sync_drawer.update(cx, |d, cx| {
+                        d.set_status(true, false, Some(profile.state.clone()), None, cx);
+                    });
+                    cx.emit(WorkspaceEvent::SyncProfileChanged);
+                    if *sync_now {
+                        this.trigger_sync(cx);
+                    } else {
+                        this.show_toast("Saved sync settings", cx);
+                    }
+                    cx.notify();
+                }
+            }
+            SyncDrawerEvent::Disconnect => {
+                this.sync_profile = None;
+                this.sync_error = None;
+                this.sync_drawer
+                    .update(cx, |d, cx| d.set_status(false, false, None, None, cx));
+                cx.emit(WorkspaceEvent::SyncProfileChanged);
+                this.show_toast("Sync disconnected", cx);
+                cx.notify();
+            }
+        });
+
         // 1-second timer to keep live TOTP countdown codes ticking.
         cx.spawn(async move |this, cx| {
             loop {
@@ -158,7 +210,8 @@ impl VaultWorkspace {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
 
-        Self {
+        let should_auto_sync = sync_profile.as_ref().is_some_and(|p| p.auto_sync);
+        let mut this = Self {
             unlocked,
             clipboard_clear_secs,
             focus_handle,
@@ -173,11 +226,98 @@ impl VaultWorkspace {
             new_group_input,
             generator,
             show_generator: false,
+            sync_profile,
+            sync_drawer,
+            show_sync_drawer: false,
+            syncing: false,
+            sync_error: None,
             status_toast: None,
             toast_generation: 0,
             clipboard_generation: 0,
-            _subscriptions: vec![sub_search, sub_group, sub_gen],
+            _subscriptions: vec![sub_search, sub_group, sub_gen, sub_sync],
+        };
+        if should_auto_sync {
+            this.trigger_sync(cx);
         }
+        this
+    }
+
+    pub fn sync_profile_snapshot(&self) -> (PathBuf, Option<SyncProfile>) {
+        (self.unlocked.path.clone(), self.sync_profile.clone())
+    }
+
+    pub fn trigger_sync(&mut self, cx: &mut Context<Self>) {
+        if self.syncing {
+            return;
+        }
+        let Some(profile) = self.sync_profile.clone() else {
+            self.show_sync_drawer = true;
+            self.show_generator = false;
+            cx.notify();
+            return;
+        };
+
+        self.syncing = true;
+        self.sync_error = None;
+        self.sync_drawer.update(cx, |d, cx| {
+            d.set_status(true, true, Some(profile.state.clone()), None, cx);
+        });
+        cx.notify();
+
+        let local_path = self.unlocked.path.clone();
+        let password = SecretString::from(self.unlocked.master_password.expose_secret().to_string());
+        let keyfile = self.unlocked.keyfile.clone();
+        let backend_cfg = profile.backend.clone();
+        let prev_state = profile.state.clone();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let backend = build_backend(&backend_cfg)?;
+                    sync_vault(
+                        &local_path,
+                        &password,
+                        keyfile.as_deref(),
+                        backend.as_ref(),
+                        &prev_state,
+                    )
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.syncing = false;
+                match result {
+                    Ok(res) => {
+                        let summary = res.outcome.summary();
+                        if let Some(updated_vault) = res.updated_vault {
+                            this.unlocked.vault = updated_vault;
+                            this.sync_selection();
+                        }
+                        if let Some(prof) = &mut this.sync_profile {
+                            prof.state = res.state.clone();
+                        }
+                        this.sync_error = None;
+                        this.sync_drawer.update(cx, |d, cx| {
+                            d.set_status(true, false, Some(res.state), None, cx);
+                        });
+                        cx.emit(WorkspaceEvent::SyncProfileChanged);
+                        this.show_toast(format!("Sync: {summary}"), cx);
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        this.sync_error = Some(msg.clone());
+                        let state = this.sync_profile.as_ref().map(|p| p.state.clone());
+                        this.sync_drawer.update(cx, |d, cx| {
+                            d.set_status(true, false, state, Some(msg.clone()), cx);
+                        });
+                        this.show_toast(format!("Sync error: {msg}"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn persist_vault(&mut self, cx: &mut Context<Self>) -> bool {
@@ -186,7 +326,12 @@ impl VaultWorkspace {
             &self.unlocked.master_password,
             self.unlocked.keyfile.as_deref(),
         ) {
-            Ok(()) => true,
+            Ok(()) => {
+                if self.sync_profile.as_ref().is_some_and(|p| p.auto_sync) {
+                    self.trigger_sync(cx);
+                }
+                true
+            }
             Err(err) => {
                 self.show_toast(format!("Save failed: {err}"), cx);
                 false
@@ -460,6 +605,16 @@ impl VaultWorkspace {
         let theme = cx.theme();
         let is_dark = theme.is_dark();
         let vault_name = self.unlocked.vault.name().to_string();
+        let sync_subtitle = if self.syncing {
+            "Syncing...".to_string()
+        } else if self.sync_error.is_some() {
+            "Sync error".to_string()
+        } else if let Some(prof) = &self.sync_profile {
+            format!("{} • Synced", prof.backend.kind().label())
+        } else {
+            "Local only".to_string()
+        };
+        let sync_configured = self.sync_profile.is_some();
 
         div()
             .flex()
@@ -503,8 +658,12 @@ impl VaultWorkspace {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child("KeePassZ"),
+                                    .text_color(if self.sync_error.is_some() {
+                                        hsla(0.0, 0.80, 0.55, 1.0)
+                                    } else {
+                                        theme.muted_foreground
+                                    })
+                                    .child(SharedString::from(sync_subtitle)),
                             ),
                     ),
             )
@@ -536,6 +695,46 @@ impl VaultWorkspace {
                             })),
                     )
                     .child(
+                        Button::new("toolbar-sync")
+                            .when(self.show_sync_drawer, |b| b.secondary())
+                            .when(!self.show_sync_drawer, |b| b.outline())
+                            .small()
+                            .icon(if self.sync_error.is_some() {
+                                IconName::CloudOff
+                            } else if sync_configured {
+                                IconName::CloudCheck
+                            } else {
+                                IconName::Cloud
+                            })
+                            .label(if self.syncing { "Syncing..." } else { "Sync" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.sync_profile.is_some() {
+                                    this.trigger_sync(cx);
+                                } else {
+                                    this.show_sync_drawer = !this.show_sync_drawer;
+                                    if this.show_sync_drawer {
+                                        this.show_generator = false;
+                                    }
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .when(sync_configured, |el| {
+                        el.child(
+                            Button::new("toolbar-sync-settings")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Settings)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_sync_drawer = !this.show_sync_drawer;
+                                    if this.show_sync_drawer {
+                                        this.show_generator = false;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
                         Button::new("toolbar-generator")
                             .when(self.show_generator, |b| b.secondary())
                             .when(!self.show_generator, |b| b.outline())
@@ -544,6 +743,9 @@ impl VaultWorkspace {
                             .label("Generator")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_generator = !this.show_generator;
+                                if this.show_generator {
+                                    this.show_sync_drawer = false;
+                                }
                                 cx.notify();
                             })),
                     )
@@ -1695,8 +1897,14 @@ impl Render for VaultWorkspace {
                     this.save_editor(cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &SyncNow, _, cx| {
+                this.trigger_sync(cx);
+            }))
             .on_action(cx.listener(|this, _: &CancelEdit, _, cx| {
-                if this.show_generator {
+                if this.show_sync_drawer {
+                    this.show_sync_drawer = false;
+                    cx.notify();
+                } else if this.show_generator {
                     this.show_generator = false;
                     cx.notify();
                 } else if this.editor.is_some() {
@@ -1722,7 +1930,8 @@ impl Render for VaultWorkspace {
                     .child(self.render_sidebar(cx))
                     .child(self.render_item_list(&items, cx))
                     .child(self.render_right_pane(cx))
-                    .when(self.show_generator, |el| el.child(self.generator.clone())),
+                    .when(self.show_generator, |el| el.child(self.generator.clone()))
+                    .when(self.show_sync_drawer, |el| el.child(self.sync_drawer.clone())),
             )
             // Subtle bottom-right status toast
             .when_some(self.status_toast.clone(), |el, msg| {

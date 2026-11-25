@@ -1,4 +1,5 @@
 mod generator;
+mod sync_drawer;
 mod ui_helpers;
 mod unlock;
 mod workspace;
@@ -16,8 +17,8 @@ use keepassz_core::AppConfig;
 
 use crate::unlock::{UnlockEvent, UnlockView, UnlockedVault};
 use crate::workspace::{
-    CancelEdit, FocusSearch, LockVault, NewItem, SaveItem, ToggleGenerator, VaultWorkspace,
-    WorkspaceEvent,
+    CancelEdit, FocusSearch, LockVault, NewItem, SaveItem, SyncNow, ToggleGenerator,
+    VaultWorkspace, WorkspaceEvent,
 };
 
 gpui_kit::assets::icon_assets!(
@@ -27,6 +28,9 @@ gpui_kit::assets::icon_assets!(
         ArrowDownZA,
         ArrowUpDown,
         Clock,
+        Cloud,
+        CloudCheck,
+        CloudOff,
         KeyRound,
         Lock,
         Pencil,
@@ -35,6 +39,7 @@ gpui_kit::assets::icon_assets!(
         Sparkles,
         Tag,
         Trash,
+        Unlink,
         X,
     ]
 );
@@ -72,6 +77,7 @@ fn main() {
                 KeyBinding::new("ctrl-g", ToggleGenerator, Some("KeePassZWorkspace")),
                 KeyBinding::new("ctrl-l", LockVault, Some("KeePassZWorkspace")),
                 KeyBinding::new("ctrl-s", SaveItem, Some("KeePassZWorkspace")),
+                KeyBinding::new("ctrl-shift-s", SyncNow, Some("KeePassZWorkspace")),
                 KeyBinding::new("escape", CancelEdit, Some("KeePassZWorkspace")),
             ]);
 
@@ -179,13 +185,22 @@ impl KeePassZRoot {
         let _ = self.config.save();
 
         let clear_secs = self.config.clipboard_clear_secs;
-        let ws = cx.new(|cx| VaultWorkspace::new(unlocked, clear_secs, window, cx));
-        let sub = cx.subscribe_in(&ws, window, |this, _, ev, window, cx| match ev {
+        let sync_profile = self.config.get_sync_profile(&unlocked.path).cloned();
+        let ws = cx.new(|cx| VaultWorkspace::new(unlocked, clear_secs, sync_profile, window, cx));
+        let sub = cx.subscribe_in(&ws, window, |this, ws, ev, window, cx| match ev {
             WorkspaceEvent::Lock => {
                 this.lock_vault(window, cx);
             }
             WorkspaceEvent::ToggleTheme => {
                 this.toggle_theme(window, cx);
+            }
+            WorkspaceEvent::SyncProfileChanged => {
+                let (path, profile) = ws.read(cx).sync_profile_snapshot();
+                match profile {
+                    Some(p) => this.config.set_sync_profile(&path, p),
+                    None => this.config.remove_sync_profile(&path),
+                }
+                let _ = this.config.save();
             }
         });
         self.screen = Screen::Unlocked(ws);

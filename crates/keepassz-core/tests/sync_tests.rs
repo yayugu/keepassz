@@ -1,0 +1,508 @@
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use keepassz_core::{
+    DropboxBackend, EntryDraft, GoogleDriveBackend, LocalFolderBackend, SyncOutcome, SyncState,
+    Vault, WebDavBackend, sync_vault,
+};
+use secrecy::SecretString;
+
+fn master_pw() -> SecretString {
+    SecretString::from("sync-test-master-password".to_string())
+}
+
+#[test]
+fn two_device_local_folder_sync_with_conflict_merge_and_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote_path = dir.path().join("cloud").join("Vault.kdbx");
+    let dev_a_path = dir.path().join("dev_a").join("Vault.kdbx");
+    let dev_b_path = dir.path().join("dev_b").join("Vault.kdbx");
+    let pw = master_pw();
+
+    // Device A creates vault with one entry and syncs (Uploaded).
+    let mut vault_a = Vault::new("Shared");
+    vault_a
+        .add_entry(EntryDraft {
+            title: "Initial".into(),
+            username: "alice".into(),
+            password: "pw1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    vault_a.save_file(&dev_a_path, &pw, None).unwrap();
+
+    let backend_a = LocalFolderBackend::new(remote_path.clone());
+    let res_a1 = sync_vault(&dev_a_path, &pw, None, &backend_a, &SyncState::default()).unwrap();
+    assert_eq!(res_a1.outcome, SyncOutcome::Uploaded);
+    let state_a = res_a1.state;
+
+    // Immediate re-sync -> UpToDate.
+    let res_a2 = sync_vault(&dev_a_path, &pw, None, &backend_a, &state_a).unwrap();
+    assert_eq!(res_a2.outcome, SyncOutcome::UpToDate);
+
+    // Device B starts from an identical copy of the initial vault and syncs -> UpToDate.
+    std::fs::create_dir_all(dev_b_path.parent().unwrap()).unwrap();
+    std::fs::copy(&remote_path, &dev_b_path).unwrap();
+    let backend_b = LocalFolderBackend::new(remote_path.clone());
+    let res_b1 = sync_vault(&dev_b_path, &pw, None, &backend_b, &SyncState::default()).unwrap();
+    assert_eq!(res_b1.outcome, SyncOutcome::UpToDate);
+    let state_b = res_b1.state;
+
+    // Concurrent offline edits on BOTH Device A and Device B!
+    vault_a
+        .add_entry(EntryDraft {
+            title: "From Desktop A".into(),
+            username: "desk".into(),
+            password: "pwA".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    vault_a.save_file(&dev_a_path, &pw, None).unwrap();
+
+    let mut vault_b = Vault::open_file(&dev_b_path, &pw, None).unwrap();
+    vault_b
+        .add_entry(EntryDraft {
+            title: "From Phone B".into(),
+            username: "phone".into(),
+            password: "pwB".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    vault_b.save_file(&dev_b_path, &pw, None).unwrap();
+
+    // Device A pushes first.
+    let res_a3 = sync_vault(&dev_a_path, &pw, None, &backend_a, &state_a).unwrap();
+    assert_eq!(res_a3.outcome, SyncOutcome::Pushed);
+    let state_a = res_a3.state;
+
+    // Device B syncs -> detects BOTH local & remote changed -> backs up & merges!
+    let res_b2 = sync_vault(&dev_b_path, &pw, None, &backend_b, &state_b).unwrap();
+    assert!(matches!(res_b2.outcome, SyncOutcome::Merged { .. }));
+    assert!(
+        res_b2.backup_path.as_ref().is_some_and(|p| p.exists()),
+        "expected rotating backup before merge"
+    );
+    let merged_b = res_b2.updated_vault.expect("merged vault returned");
+    let titles_b: Vec<String> = merged_b
+        .search_entries("")
+        .into_iter()
+        .map(|e| e.title)
+        .collect();
+    assert_eq!(titles_b, vec!["From Desktop A", "From Phone B", "Initial"]);
+
+    // Device A syncs again -> pulls merged vault cleanly!
+    let res_a4 = sync_vault(&dev_a_path, &pw, None, &backend_a, &state_a).unwrap();
+    assert_eq!(res_a4.outcome, SyncOutcome::Pulled);
+    let pulled_a = res_a4.updated_vault.expect("pulled vault returned");
+    let titles_a: Vec<String> = pulled_a
+        .search_entries("")
+        .into_iter()
+        .map(|e| e.title)
+        .collect();
+    assert_eq!(titles_a, vec!["From Desktop A", "From Phone B", "Initial"]);
+}
+
+/// Minimal embedded HTTP server helper for testing WebDAV, Dropbox, and Google Drive backends.
+struct HttpReq {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn spawn_test_server<F>(handler: F) -> String
+where
+    F: Fn(HttpReq) -> (u16, Vec<(String, String)>, Vec<u8>) + Send + Sync + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handler = Arc::new(handler);
+
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let handler = Arc::clone(&handler);
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut parts = req_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("/").to_string();
+
+                let mut headers = HashMap::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = trimmed.split_once(':') {
+                        headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                    }
+                }
+
+                let content_len: usize = headers
+                    .get("content-length")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+
+                let (status, resp_headers, resp_body) = handler(HttpReq {
+                    method,
+                    path,
+                    headers,
+                    body,
+                });
+
+                let reason = match status {
+                    200 => "OK",
+                    201 => "Created",
+                    401 => "Unauthorized",
+                    404 => "Not Found",
+                    409 => "Conflict",
+                    412 => "Precondition Failed",
+                    _ => "Status",
+                };
+                let mut stream = reader.into_inner();
+                let has_cl = resp_headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("content-length"));
+                let mut head = format!("HTTP/1.1 {status} {reason}\r\nConnection: close\r\n");
+                if !has_cl {
+                    head.push_str(&format!("Content-Length: {}\r\n", resp_body.len()));
+                }
+                for (k, v) in resp_headers {
+                    head.push_str(&format!("{k}: {v}\r\n"));
+                }
+                head.push_str("\r\n");
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&resp_body);
+                let _ = stream.flush();
+            });
+        }
+    });
+
+    format!("http://{addr}")
+}
+
+#[test]
+fn webdav_backend_sync_and_412_conflict_merge() {
+    #[derive(Default)]
+    struct DavStore {
+        data: Option<Vec<u8>>,
+        version: u64,
+    }
+    let store = Arc::new(Mutex::new(DavStore::default()));
+    let store_srv = Arc::clone(&store);
+
+    let base = spawn_test_server(move |req| {
+        // Verify Basic auth header is sent
+        if req.headers.get("authorization").map(String::as_str)
+            != Some("Basic dXNlcjpzZWNyZXQ=")
+        {
+            return (401, vec![], b"unauthorized".to_vec());
+        }
+        let mut st = store_srv.lock().unwrap();
+        match req.method.as_str() {
+            "HEAD" => match &st.data {
+                None => (404, vec![], vec![]),
+                Some(d) => (
+                    200,
+                    vec![
+                        ("ETag".into(), format!("\"v{}\"", st.version)),
+                        ("Content-Length".into(), d.len().to_string()),
+                    ],
+                    vec![],
+                ),
+            },
+            "GET" => match &st.data {
+                None => (404, vec![], vec![]),
+                Some(d) => (
+                    200,
+                    vec![("ETag".into(), format!("\"v{}\"", st.version))],
+                    d.clone(),
+                ),
+            },
+            "PUT" => {
+                if let Some(if_match) = req.headers.get("if-match") {
+                    let current = format!("\"v{}\"", st.version);
+                    if if_match != &current {
+                        return (412, vec![], b"precondition failed".to_vec());
+                    }
+                }
+                st.version += 1;
+                st.data = Some(req.body);
+                (
+                    201,
+                    vec![("ETag".into(), format!("\"v{}\"", st.version))],
+                    vec![],
+                )
+            }
+            _ => (404, vec![], vec![]),
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let local_path = dir.path().join("webdav.kdbx");
+    let pw = master_pw();
+
+    let mut vault = Vault::new("WebDAV Vault");
+    vault
+        .add_entry(EntryDraft {
+            title: "Alpha".into(),
+            username: "u1".into(),
+            password: "p1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.save_file(&local_path, &pw, None).unwrap();
+
+    let backend = WebDavBackend::new(&format!("{base}/vault.kdbx"), "user", "secret").unwrap();
+    let r1 = sync_vault(&local_path, &pw, None, &backend, &SyncState::default()).unwrap();
+    assert_eq!(r1.outcome, SyncOutcome::Uploaded);
+    assert_eq!(r1.state.last_remote_rev.as_deref(), Some("\"v1\""));
+
+    // Simulate another device modifying the remote vault directly.
+    let mut remote_v = Vault::open_file(&local_path, &pw, None).unwrap();
+    remote_v
+        .add_entry(EntryDraft {
+            title: "Remote Entry".into(),
+            username: "mob".into(),
+            password: "mpw".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    {
+        let mut st = store.lock().unwrap();
+        st.version += 1;
+        st.data = Some(remote_v.save_bytes(&pw, None).unwrap());
+    }
+
+    // Also modify local vault offline -> sync triggers merge!
+    vault
+        .add_entry(EntryDraft {
+            title: "Local Entry".into(),
+            username: "desk".into(),
+            password: "dpw".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.save_file(&local_path, &pw, None).unwrap();
+
+    let r2 = sync_vault(&local_path, &pw, None, &backend, &r1.state).unwrap();
+    assert!(matches!(r2.outcome, SyncOutcome::Merged { .. }));
+    let merged = r2.updated_vault.unwrap();
+    let titles: Vec<String> = merged
+        .search_entries("")
+        .into_iter()
+        .map(|e| e.title)
+        .collect();
+    assert_eq!(titles, vec!["Alpha", "Local Entry", "Remote Entry"]);
+}
+
+#[test]
+fn dropbox_backend_sync_lifecycle() {
+    #[derive(Default)]
+    struct DbxStore {
+        data: Option<Vec<u8>>,
+        rev: u64,
+    }
+    let store = Arc::new(Mutex::new(DbxStore::default()));
+    let store_srv = Arc::clone(&store);
+
+    let base = spawn_test_server(move |req| {
+        if req.headers.get("authorization").map(String::as_str) != Some("Bearer dbx_tok") {
+            return (401, vec![], b"unauthorized".to_vec());
+        }
+        let mut st = store_srv.lock().unwrap();
+        match req.path.as_str() {
+            "/2/files/get_metadata" => match &st.data {
+                None => (
+                    409,
+                    vec![],
+                    br#"{"error_summary": "path/not_found/."}"#.to_vec(),
+                ),
+                Some(d) => {
+                    let json = serde_json::json!({
+                        "rev": format!("rev{}", st.rev),
+                        "size": d.len(),
+                        "server_modified": "2026-11-25T00:00:00Z"
+                    });
+                    (200, vec![], json.to_string().into_bytes())
+                }
+            },
+            "/2/files/upload" => {
+                st.rev += 1;
+                let len = req.body.len();
+                st.data = Some(req.body);
+                let json = serde_json::json!({
+                    "rev": format!("rev{}", st.rev),
+                    "size": len,
+                    "server_modified": "2026-11-25T00:00:00Z"
+                });
+                (200, vec![], json.to_string().into_bytes())
+            }
+            "/2/files/download" => match &st.data {
+                None => (409, vec![], b"not_found".to_vec()),
+                Some(d) => (200, vec![], d.clone()),
+            },
+            _ => (404, vec![], vec![]),
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let local_path = dir.path().join("dbx.kdbx");
+    let pw = master_pw();
+    let vault = Vault::new("Dropbox Vault");
+    vault.save_file(&local_path, &pw, None).unwrap();
+
+    let backend = DropboxBackend::with_endpoints(
+        "/Apps/KeePassZ/dbx.kdbx",
+        "dbx_tok",
+        "",
+        "",
+        &base,
+        &base,
+    )
+    .unwrap();
+
+    let r1 = sync_vault(&local_path, &pw, None, &backend, &SyncState::default()).unwrap();
+    assert_eq!(r1.outcome, SyncOutcome::Uploaded);
+    assert_eq!(r1.state.last_remote_rev.as_deref(), Some("rev1"));
+
+    let r2 = sync_vault(&local_path, &pw, None, &backend, &r1.state).unwrap();
+    assert_eq!(r2.outcome, SyncOutcome::UpToDate);
+}
+
+#[test]
+fn google_drive_backend_sync_lifecycle() {
+    #[derive(Default)]
+    struct GdStore {
+        data: Option<Vec<u8>>,
+        ver: u64,
+    }
+    let store = Arc::new(Mutex::new(GdStore::default()));
+    let store_srv = Arc::clone(&store);
+
+    let base = spawn_test_server(move |req| {
+        if req.headers.get("authorization").map(String::as_str) != Some("Bearer gd_tok") {
+            return (401, vec![], b"unauthorized".to_vec());
+        }
+        let mut st = store_srv.lock().unwrap();
+        if req.method == "GET" && req.path.starts_with("/drive/v3/files?") {
+            let files = match &st.data {
+                None => serde_json::json!([]),
+                Some(d) => serde_json::json!([{
+                    "id": "file123",
+                    "md5Checksum": format!("md5_{}", st.ver),
+                    "size": d.len().to_string(),
+                }]),
+            };
+            return (
+                200,
+                vec![],
+                serde_json::json!({ "files": files }).to_string().into_bytes(),
+            );
+        }
+        if req.method == "GET" && req.path.starts_with("/drive/v3/files/file123") {
+            if req.path.contains("alt=media") {
+                return match &st.data {
+                    None => (404, vec![], vec![]),
+                    Some(d) => (200, vec![], d.clone()),
+                };
+            }
+            return match &st.data {
+                None => (404, vec![], vec![]),
+                Some(d) => (
+                    200,
+                    vec![],
+                    serde_json::json!({
+                        "id": "file123",
+                        "md5Checksum": format!("md5_{}", st.ver),
+                        "size": d.len().to_string(),
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+            };
+        }
+        if req.method == "POST" && req.path.starts_with("/upload/drive/v3/files") {
+            st.ver += 1;
+            // Extract binary part from multipart body (simple split for mock)
+            st.data = Some(req.body);
+            return (
+                200,
+                vec![],
+                serde_json::json!({
+                    "id": "file123",
+                    "md5Checksum": format!("md5_{}", st.ver),
+                })
+                .to_string()
+                .into_bytes(),
+            );
+        }
+        if req.method == "PATCH" && req.path.starts_with("/upload/drive/v3/files/file123") {
+            st.ver += 1;
+            st.data = Some(req.body);
+            return (
+                200,
+                vec![],
+                serde_json::json!({
+                    "id": "file123",
+                    "md5Checksum": format!("md5_{}", st.ver),
+                })
+                .to_string()
+                .into_bytes(),
+            );
+        }
+        (404, vec![], vec![])
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let local_path = dir.path().join("gd.kdbx");
+    let pw = master_pw();
+    let mut vault = Vault::new("Drive Vault");
+    vault.save_file(&local_path, &pw, None).unwrap();
+
+    let backend = GoogleDriveBackend::with_endpoints(
+        "gd.kdbx",
+        "",
+        "gd_tok",
+        "",
+        "",
+        "",
+        &base,
+        &format!("{base}/token"),
+    )
+    .unwrap();
+
+    let r1 = sync_vault(&local_path, &pw, None, &backend, &SyncState::default()).unwrap();
+    assert_eq!(r1.outcome, SyncOutcome::Uploaded);
+    assert_eq!(r1.state.last_remote_rev.as_deref(), Some("md5_1"));
+
+    // Modify locally & push -> PATCH update
+    vault
+        .add_entry(EntryDraft {
+            title: "Drive Item".into(),
+            username: "u".into(),
+            password: "p".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.save_file(&local_path, &pw, None).unwrap();
+
+    let r2 = sync_vault(&local_path, &pw, None, &backend, &r1.state).unwrap();
+    assert_eq!(r2.outcome, SyncOutcome::Pushed);
+    assert_eq!(r2.state.last_remote_rev.as_deref(), Some("md5_2"));
+}

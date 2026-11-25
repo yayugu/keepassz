@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Cursor, Write};
 use std::path::Path;
 
 use chrono::{NaiveDateTime, Utc};
@@ -128,6 +128,40 @@ impl Vault {
         let key = build_database_key(password, keyfile)?;
         let db = Database::open(&mut file, key)?;
         Ok(Self { db })
+    }
+
+    /// Open a `.kdbx` database directly from encrypted bytes in memory.
+    pub fn open_bytes(
+        bytes: &[u8],
+        password: &SecretString,
+        keyfile: Option<&Path>,
+    ) -> Result<Self> {
+        let mut cursor = Cursor::new(bytes);
+        let key = build_database_key(password, keyfile)?;
+        let db = Database::open(&mut cursor, key)?;
+        Ok(Self { db })
+    }
+
+    /// Encrypt and serialize this vault into KDBX4 bytes in memory.
+    pub fn save_bytes(
+        &self,
+        password: &SecretString,
+        keyfile: Option<&Path>,
+    ) -> Result<Vec<u8>> {
+        let key = build_database_key(password, keyfile)?;
+        let mut buf = Vec::new();
+        self.db.save(&mut buf, key)?;
+        Ok(buf)
+    }
+
+    /// Perform an entry-level KDBX merge from another decrypted vault into `self`.
+    /// Returns the number of merged events applied.
+    pub fn merge_from(&mut self, other: &Vault) -> Result<usize> {
+        let log = self
+            .db
+            .merge(&other.db)
+            .map_err(|e| VaultError::Merge(e.to_string()))?;
+        Ok(log.events.len())
     }
 
     /// Atomically save the vault to disk (write temp file in same directory -> sync -> rename).

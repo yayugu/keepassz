@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, VaultError};
+use crate::sync::SyncProfile;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -13,6 +15,8 @@ pub struct AppConfig {
     pub dark_mode: bool,
     #[serde(default = "default_clipboard_clear_secs")]
     pub clipboard_clear_secs: u64,
+    #[serde(default)]
+    pub sync_profiles: BTreeMap<String, SyncProfile>,
 }
 
 fn default_clipboard_clear_secs() -> u64 {
@@ -25,6 +29,7 @@ impl Default for AppConfig {
             recent_vaults: Vec::new(),
             dark_mode: false,
             clipboard_clear_secs: default_clipboard_clear_secs(),
+            sync_profiles: BTreeMap::new(),
         }
     }
 }
@@ -68,6 +73,11 @@ impl AppConfig {
         let body =
             serde_json::to_string_pretty(self).map_err(|e| VaultError::Config(e.to_string()))?;
         fs::write(path, body)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        }
         Ok(())
     }
 
@@ -75,5 +85,30 @@ impl AppConfig {
         self.recent_vaults.retain(|p| p != &vault_path);
         self.recent_vaults.insert(0, vault_path);
         self.recent_vaults.truncate(10);
+    }
+
+    pub fn vault_key(vault_path: &Path) -> String {
+        fs::canonicalize(vault_path)
+            .unwrap_or_else(|_| vault_path.to_path_buf())
+            .display()
+            .to_string()
+    }
+
+    pub fn get_sync_profile(&self, vault_path: &Path) -> Option<&SyncProfile> {
+        let key = Self::vault_key(vault_path);
+        self.sync_profiles
+            .get(&key)
+            .or_else(|| self.sync_profiles.get(&vault_path.display().to_string()))
+    }
+
+    pub fn set_sync_profile(&mut self, vault_path: &Path, profile: SyncProfile) {
+        let key = Self::vault_key(vault_path);
+        self.sync_profiles.insert(key, profile);
+    }
+
+    pub fn remove_sync_profile(&mut self, vault_path: &Path) {
+        let key = Self::vault_key(vault_path);
+        self.sync_profiles.remove(&key);
+        self.sync_profiles.remove(&vault_path.display().to_string());
     }
 }

@@ -20,6 +20,9 @@ pub enum VaultError {
     #[error("failed to move entry: {0}")]
     MoveEntry(String),
 
+    #[error("failed to merge databases: {0}")]
+    Merge(String),
+
     #[error("config error: {0}")]
     Config(String),
 }
