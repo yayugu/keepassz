@@ -114,12 +114,11 @@ KeePassXC-Browser ⇄ native messaging (stdio) ⇄ keepassz-proxy ⇄ Unix socke
 - Create, open, QuickUnlock (password + keyfile + twin vault-door reveal), lock, and atomic KDBX4 save.
 - Resizable 3-pane UI, scoped search, virtualized list (`uniform_list`), Custom Fields, KDBX4-compatible Archive & conditional Trash, live TOTP, Password Generator modal, dedicated Settings view, Dark/Light themes, clipboard auto-clear, and idle auto-lock.
 
-### Phase 3 — Built-in Cloud & Protocol Sync (Core Complete / Production OAuth Pending)
+### Phase 3 — Built-in Cloud & Protocol Sync (Core Complete)
 - Entry-level KDBX merge engine, rotating backups, and Local Folder / WebDAV / SFTP / Dropbox (PKCE) / Google Drive (PKCE) backends with Open-from-Cloud & auto-sync.
 - **Remaining**: OS Keyring credential storage, production Dropbox/Google/OneDrive OAuth app keys, and SFTP UI polish.
 
 ### Phase 4 — Browser Integration, Power Features & Packaging (Current / Next)
 - **KeePassXC-Browser protocol** (done on Linux/macOS: `keepassz-proxy`, IPC server, Settings → Browser, passkeys). Remaining: Windows named pipe + registry manifests, Flatpak/Snap manifest paths, native (non-browser) passkey UI, UV-required re-authentication, passkey account chooser.
-- **Password Health / Audit views** (weak, reused, expired passwords, missing 2FA).
 - **Rich KDBX4 features**: File attachments, entry history viewer & diff/restore, custom icons / opt-in favicons, CSV / 1PUX / Bitwarden import, group management (rename/delete/drag-move).
 - **Headless UI tests & Packaging**: `gpui-kit` `test-support` automated UI tests, system sleep/screen-lock auto-lock hooks, and cross-platform packaging (Arch/AUR, Flatpak/AppImage, macOS `.app`/`.dmg`, Windows installer).
