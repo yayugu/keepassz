@@ -29,6 +29,7 @@ use secrecy::SecretString;
 
 use crate::os_auth;
 use crate::ui_helpers::strength_badge;
+use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 
 fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
@@ -1079,56 +1080,6 @@ impl UnlockView {
                     )
                     .child(div().w_full().flex_1().bg(bg)),
             )
-            // Floating discreet top bar: KeePassZ on left, Other Vault & theme toggle on right
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(52.0))
-                    .px_4()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(muted_fg)
-                            .child("KeePassZ"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                Button::new("quick-switch-vault")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::FolderOpen)
-                                    .label("Other Vault...")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.unlocking || this.unlock_success_at.is_some() {
-                                            return;
-                                        }
-                                        this.screen = UnlockScreen::Setup(SetupTab::Open);
-                                        this.error_message = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("unlock-theme-toggle")
-                                    .ghost()
-                                    .small()
-                                    .icon(if is_dark { IconName::Sun } else { IconName::Moon })
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(UnlockEvent::ToggleTheme);
-                                    })),
-                            ),
-                    ),
-            )
             // Centered hero anchored cleanly across the 42% horizon line
             .child(
                 div()
@@ -1370,6 +1321,80 @@ impl UnlockView {
                             ),
                     ),
             )
+            // Floating integrated top bar: brand drag region on left, actions + window controls reserve on right
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .items_center()
+                    .h(px(TOP_BAR_HEIGHT))
+                    .pl_4()
+                    .when(!window_chrome::INTEGRATED_CHROME, |el| el.pr_4())
+                    .child(window_chrome::with_window_drag(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_1()
+                            .h_full()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded_md()
+                                    .flex_shrink_0()
+                                    .bg(hsla(0.60, 0.80, 0.56, 0.16))
+                                    .text_color(hsla(0.60, 0.85, 0.62, 1.0))
+                                    .child(Icon::new(IconName::Shield).size_3p5()),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(muted_fg)
+                                    .child("KeePassZ"),
+                            ),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_shrink_0()
+                            .gap_1p5()
+                            .child(
+                                Button::new("quick-switch-vault")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::FolderOpen)
+                                    .label("Other Vault...")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.unlocking || this.unlock_success_at.is_some() {
+                                            return;
+                                        }
+                                        this.screen = UnlockScreen::Setup(SetupTab::Open);
+                                        this.error_message = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("unlock-theme-toggle")
+                                    .ghost()
+                                    .small()
+                                    .icon(if is_dark { IconName::Sun } else { IconName::Moon })
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(UnlockEvent::ToggleTheme);
+                                    })),
+                            ),
+                    )
+                    .child(window_chrome::trailing_controls_reserve()),
+            )
     }
 
     /// Setup / Vault Switcher screen (Open Local / Create New / From Cloud).
@@ -1456,55 +1481,100 @@ impl UnlockView {
             .collect();
 
         div()
-            .id("unlock-setup-scroll")
             .flex()
             .flex_col()
             .size_full()
-            .overflow_y_scrollbar()
             .bg(sidebar_bg)
             .text_color(fg)
+            // Pinned integrated top bar
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .h(px(52.0))
-                    .px_4()
-                    .child(div().when(has_existing_path, |el| {
+                    .h(px(TOP_BAR_HEIGHT))
+                    .flex_shrink_0()
+                    .pl_4()
+                    .when(!window_chrome::INTEGRATED_CHROME, |el| el.pr_4())
+                    .when(has_existing_path, |el| {
                         el.child(
-                            Button::new("setup-back-quick")
+                            div().flex_shrink_0().child(
+                                Button::new("setup-back-quick")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::ArrowLeft)
+                                    .label("Back to Unlock")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.screen = UnlockScreen::QuickUnlock;
+                                        this.error_message = None;
+                                        this.open_password_input
+                                            .update(cx, |s, cx| s.focus(window, cx));
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    })
+                    .when(!has_existing_path, |el| {
+                        el.child(window_chrome::with_window_drag(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .h_full()
+                                .flex_shrink_0()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .w(px(22.0))
+                                        .h(px(22.0))
+                                        .rounded_md()
+                                        .bg(hsla(0.60, 0.80, 0.56, 0.16))
+                                        .text_color(hsla(0.60, 0.85, 0.62, 1.0))
+                                        .child(Icon::new(IconName::Shield).size_3p5()),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(muted_fg)
+                                        .child("KeePassZ"),
+                                ),
+                        ))
+                    })
+                    .child(window_chrome::with_window_drag(
+                        div().flex_1().min_w(px(16.0)).h_full(),
+                    ))
+                    .child(
+                        div().flex_shrink_0().child(
+                            Button::new("unlock-theme-toggle")
                                 .ghost()
                                 .small()
-                                .icon(IconName::ArrowLeft)
-                                .label("Back to Unlock")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.screen = UnlockScreen::QuickUnlock;
-                                    this.error_message = None;
-                                    this.open_password_input
-                                        .update(cx, |s, cx| s.focus(window, cx));
-                                    cx.notify();
+                                .icon(if is_dark { IconName::Sun } else { IconName::Moon })
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(UnlockEvent::ToggleTheme);
                                 })),
-                        )
-                    }))
-                    .child(
-                        Button::new("unlock-theme-toggle")
-                            .ghost()
-                            .small()
-                            .icon(if is_dark { IconName::Sun } else { IconName::Moon })
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(UnlockEvent::ToggleTheme);
-                            })),
-                    ),
+                        ),
+                    )
+                    .child(window_chrome::trailing_controls_reserve()),
             )
             .child(
                 div()
+                    .id("unlock-setup-scroll")
                     .flex()
+                    .flex_col()
                     .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .when(compact, |el| el.p_3())
-                    .when(!compact, |el| el.p_6())
+                    .min_h_0()
+                    .overflow_y_scrollbar()
                     .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .when(compact, |el| el.p_3())
+                            .when(!compact, |el| el.p_6())
+                            .child(
                         div()
                             .flex()
                             .flex_col()
@@ -2185,6 +2255,7 @@ impl UnlockView {
                                 |el, delta| el.opacity(delta).top(px(8.0 * (1.0 - delta))),
                             ),
                     ),
+                    ),
             )
     }
 }
@@ -2476,9 +2547,9 @@ pub fn render_keyhole_emblem_canvas(
 }
 
 fn default_vault_save_path(filename: &str) -> PathBuf {
-    std::env::var("HOME")
-        .ok()
+    std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()))
         .map(|h| PathBuf::from(h).join("Documents").join(filename))
         .unwrap_or_else(|| PathBuf::from(filename))
 }

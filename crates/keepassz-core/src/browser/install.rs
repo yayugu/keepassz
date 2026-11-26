@@ -17,7 +17,10 @@ pub const PROXY_BINARY_NAME: &str = if cfg!(windows) {
 } else {
     "keepassz-proxy"
 };
+#[cfg(not(windows))]
 const BACKUP_SUFFIX: &str = ".keepassz-backup";
+#[cfg(windows)]
+const WIN_BACKUP_VALUE: &str = "keepassz-backup";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SupportedBrowser {
@@ -45,6 +48,7 @@ pub enum ManifestStatus {
 
 /// `$KEEPASSZ_BROWSER_HOME` overrides `$HOME` for manifest locations (used by tests and the
 /// dev sandbox so Firefox's `~/.mozilla` is never touched).
+#[cfg(not(windows))]
 fn home() -> Option<PathBuf> {
     std::env::var_os("KEEPASSZ_BROWSER_HOME")
         .filter(|h| !h.is_empty())
@@ -53,11 +57,32 @@ fn home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+#[cfg(not(windows))]
 fn config_home() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
         .or_else(|| home().map(|h| h.join(".config")))
+}
+
+#[cfg(windows)]
+fn win_local_app_data() -> Option<PathBuf> {
+    if let Some(h) = std::env::var_os("KEEPASSZ_BROWSER_HOME").filter(|h| !h.is_empty()) {
+        return Some(PathBuf::from(h).join("AppData").join("Local"));
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+}
+
+#[cfg(windows)]
+fn win_roaming_app_data() -> Option<PathBuf> {
+    if let Some(h) = std::env::var_os("KEEPASSZ_BROWSER_HOME").filter(|h| !h.is_empty()) {
+        return Some(PathBuf::from(h).join("AppData").join("Roaming"));
+    }
+    std::env::var_os("APPDATA")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
 }
 
 impl SupportedBrowser {
@@ -104,9 +129,10 @@ impl SupportedBrowser {
 
     /// Browser profile root; its existence is how we detect an installed browser.
     pub fn profile_root(self) -> Option<PathBuf> {
-        if cfg!(target_os = "macos") {
+        #[cfg(target_os = "macos")]
+        {
             let support = home()?.join("Library").join("Application Support");
-            return Some(match self {
+            Some(match self {
                 SupportedBrowser::Chromium => support.join("Chromium"),
                 SupportedBrowser::Chrome => support.join("Google").join("Chrome"),
                 SupportedBrowser::Brave => support.join("BraveSoftware").join("Brave-Browser"),
@@ -114,33 +140,79 @@ impl SupportedBrowser {
                 SupportedBrowser::Edge => support.join("Microsoft Edge"),
                 SupportedBrowser::Firefox => support.join("Mozilla"),
                 SupportedBrowser::LibreWolf => support.join("LibreWolf"),
-            });
+            })
         }
-        if cfg!(windows) {
-            return None; // Windows uses registry entries (not implemented yet)
+        #[cfg(windows)]
+        {
+            Some(match self {
+                SupportedBrowser::Chromium => {
+                    win_local_app_data()?.join("Chromium").join("User Data")
+                }
+                SupportedBrowser::Chrome => win_local_app_data()?
+                    .join("Google")
+                    .join("Chrome")
+                    .join("User Data"),
+                SupportedBrowser::Brave => win_local_app_data()?
+                    .join("BraveSoftware")
+                    .join("Brave-Browser")
+                    .join("User Data"),
+                SupportedBrowser::Vivaldi => {
+                    win_local_app_data()?.join("Vivaldi").join("User Data")
+                }
+                SupportedBrowser::Edge => win_local_app_data()?
+                    .join("Microsoft")
+                    .join("Edge")
+                    .join("User Data"),
+                SupportedBrowser::Firefox => win_roaming_app_data()?.join("Mozilla").join("Firefox"),
+                SupportedBrowser::LibreWolf => win_roaming_app_data()?.join("librewolf"),
+            })
         }
-        Some(match self {
-            SupportedBrowser::Chromium => config_home()?.join("chromium"),
-            SupportedBrowser::Chrome => config_home()?.join("google-chrome"),
-            SupportedBrowser::Brave => config_home()?.join("BraveSoftware").join("Brave-Browser"),
-            SupportedBrowser::Vivaldi => config_home()?.join("vivaldi"),
-            SupportedBrowser::Edge => config_home()?.join("microsoft-edge"),
-            SupportedBrowser::Firefox => home()?.join(".mozilla"),
-            SupportedBrowser::LibreWolf => home()?.join(".librewolf"),
-        })
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            Some(match self {
+                SupportedBrowser::Chromium => config_home()?.join("chromium"),
+                SupportedBrowser::Chrome => config_home()?.join("google-chrome"),
+                SupportedBrowser::Brave => {
+                    config_home()?.join("BraveSoftware").join("Brave-Browser")
+                }
+                SupportedBrowser::Vivaldi => config_home()?.join("vivaldi"),
+                SupportedBrowser::Edge => config_home()?.join("microsoft-edge"),
+                SupportedBrowser::Firefox => home()?.join(".mozilla"),
+                SupportedBrowser::LibreWolf => home()?.join(".librewolf"),
+            })
+        }
     }
 
     pub fn manifest_dir(self) -> Option<PathBuf> {
-        let root = self.profile_root()?;
-        Some(if self.is_firefox_family() {
-            if cfg!(target_os = "macos") {
-                root.join("NativeMessagingHosts")
+        #[cfg(windows)]
+        {
+            // Chrome, Brave, and Vivaldi share Chrome's HKCU NativeMessagingHosts key on Windows.
+            let slot = match self {
+                SupportedBrowser::Chrome | SupportedBrowser::Brave | SupportedBrowser::Vivaldi => {
+                    "chrome"
+                }
+                other => other.key(),
+            };
+            Some(
+                win_roaming_app_data()?
+                    .join("keepassz")
+                    .join("native-messaging")
+                    .join(slot),
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let root = self.profile_root()?;
+            Some(if self.is_firefox_family() {
+                if cfg!(target_os = "macos") {
+                    root.join("NativeMessagingHosts")
+                } else {
+                    root.join("native-messaging-hosts")
+                }
             } else {
-                root.join("native-messaging-hosts")
-            }
-        } else {
-            root.join("NativeMessagingHosts")
-        })
+                root.join("NativeMessagingHosts")
+            })
+        }
     }
 
     pub fn manifest_path(self) -> Option<PathBuf> {
@@ -184,26 +256,228 @@ fn manifest_proxy_path(path: &Path) -> Option<String> {
 }
 
 fn is_keepassz_proxy(path: &str) -> bool {
-    Path::new(path)
-        .file_name()
-        .is_some_and(|n| n.to_string_lossy().starts_with("keepassz-proxy"))
+    Path::new(path).file_name().is_some_and(|n| {
+        n.to_string_lossy()
+            .to_ascii_lowercase()
+            .starts_with("keepassz-proxy")
+    })
+}
+
+#[cfg(windows)]
+mod win_reg {
+    use super::*;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
+        REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW,
+        RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    };
+    use windows::core::PCWSTR;
+
+    struct RegKey(HKEY);
+
+    impl Drop for RegKey {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+
+    fn wide_null(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    fn err_from_win32(code: WIN32_ERROR) -> io::Error {
+        io::Error::from_raw_os_error(code.0 as i32)
+    }
+
+    pub fn subkey_for(browser: SupportedBrowser) -> String {
+        let base = match browser {
+            SupportedBrowser::Chrome | SupportedBrowser::Brave | SupportedBrowser::Vivaldi => {
+                format!(r"Software\Google\Chrome\NativeMessagingHosts\{NATIVE_HOST_NAME}")
+            }
+            SupportedBrowser::Chromium => {
+                format!(r"Software\Chromium\NativeMessagingHosts\{NATIVE_HOST_NAME}")
+            }
+            SupportedBrowser::Edge => {
+                format!(r"Software\Microsoft\Edge\NativeMessagingHosts\{NATIVE_HOST_NAME}")
+            }
+            SupportedBrowser::Firefox => {
+                format!(r"Software\Mozilla\NativeMessagingHosts\{NATIVE_HOST_NAME}")
+            }
+            SupportedBrowser::LibreWolf => {
+                format!(r"Software\LibreWolf\NativeMessagingHosts\{NATIVE_HOST_NAME}")
+            }
+        };
+        if let Ok(prefix) = std::env::var("KEEPASSZ_BROWSER_REG_PREFIX")
+            && !prefix.is_empty()
+        {
+            format!(r"{prefix}\{base}")
+        } else {
+            base
+        }
+    }
+
+    pub fn read_value(subkey: &str, name: &str) -> Option<String> {
+        let sub_w = wide_null(subkey);
+        let name_w = wide_null(name);
+        let mut hkey = HKEY::default();
+        let rc = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(sub_w.as_ptr()),
+                Some(0),
+                KEY_READ,
+                &mut hkey,
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            return None;
+        }
+        let _guard = RegKey(hkey);
+
+        let mut val_type = REG_VALUE_TYPE::default();
+        let mut bytes_len = 0u32;
+        let rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(name_w.as_ptr()),
+                None,
+                Some(&mut val_type),
+                None,
+                Some(&mut bytes_len),
+            )
+        };
+        if rc != ERROR_SUCCESS || bytes_len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; (bytes_len as usize).div_ceil(2)];
+        let rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(name_w.as_ptr()),
+                None,
+                Some(&mut val_type),
+                Some(buf.as_mut_ptr() as *mut u8),
+                Some(&mut bytes_len),
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            return None;
+        }
+        let u16_len = (bytes_len as usize) / 2;
+        buf.truncate(u16_len);
+        while buf.last() == Some(&0) {
+            buf.pop();
+        }
+        Some(String::from_utf16_lossy(&buf))
+    }
+
+    pub fn write_value(subkey: &str, name: &str, value: &str) -> io::Result<()> {
+        let sub_w = wide_null(subkey);
+        let name_w = wide_null(name);
+        let val_w = wide_null(value);
+        let mut hkey = HKEY::default();
+        let rc = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(sub_w.as_ptr()),
+                Some(0),
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                None,
+                &mut hkey,
+                None,
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            return Err(err_from_win32(rc));
+        }
+        let _guard = RegKey(hkey);
+        let bytes =
+            unsafe { std::slice::from_raw_parts(val_w.as_ptr() as *const u8, val_w.len() * 2) };
+        let rc = unsafe { RegSetValueExW(hkey, PCWSTR(name_w.as_ptr()), Some(0), REG_SZ, Some(bytes)) };
+        if rc != ERROR_SUCCESS {
+            return Err(err_from_win32(rc));
+        }
+        Ok(())
+    }
+
+    pub fn delete_value(subkey: &str, name: &str) -> io::Result<()> {
+        let sub_w = wide_null(subkey);
+        let name_w = wide_null(name);
+        let mut hkey = HKEY::default();
+        let rc = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(sub_w.as_ptr()),
+                Some(0),
+                KEY_WRITE,
+                &mut hkey,
+            )
+        };
+        if rc == ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        if rc != ERROR_SUCCESS {
+            return Err(err_from_win32(rc));
+        }
+        let _guard = RegKey(hkey);
+        let rc = unsafe { RegDeleteValueW(hkey, PCWSTR(name_w.as_ptr())) };
+        if rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND {
+            return Err(err_from_win32(rc));
+        }
+        Ok(())
+    }
+
+    pub fn delete_key(subkey: &str) -> io::Result<()> {
+        let sub_w = wide_null(subkey);
+        let rc = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(sub_w.as_ptr())) };
+        if rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND {
+            return Err(err_from_win32(rc));
+        }
+        Ok(())
+    }
 }
 
 pub fn manifest_status(browser: SupportedBrowser) -> ManifestStatus {
-    let Some(path) = browser.manifest_path() else {
-        return ManifestStatus::NotInstalled;
-    };
-    if !path.exists() {
-        return ManifestStatus::NotInstalled;
+    #[cfg(windows)]
+    {
+        let subkey = win_reg::subkey_for(browser);
+        let Some(manifest_file) = win_reg::read_value(&subkey, "") else {
+            return ManifestStatus::NotInstalled;
+        };
+        let manifest_path = PathBuf::from(&manifest_file);
+        if !manifest_path.exists() {
+            return ManifestStatus::NotInstalled;
+        }
+        let target = manifest_proxy_path(&manifest_path).unwrap_or_default();
+        if is_keepassz_proxy(&target) {
+            ManifestStatus::KeePassZ { path: target }
+        } else {
+            ManifestStatus::Other { path: target }
+        }
     }
-    let target = manifest_proxy_path(&path).unwrap_or_default();
-    if is_keepassz_proxy(&target) {
-        ManifestStatus::KeePassZ { path: target }
-    } else {
-        ManifestStatus::Other { path: target }
+    #[cfg(not(windows))]
+    {
+        let Some(path) = browser.manifest_path() else {
+            return ManifestStatus::NotInstalled;
+        };
+        if !path.exists() {
+            return ManifestStatus::NotInstalled;
+        }
+        let target = manifest_proxy_path(&path).unwrap_or_default();
+        if is_keepassz_proxy(&target) {
+            ManifestStatus::KeePassZ { path: target }
+        } else {
+            ManifestStatus::Other { path: target }
+        }
     }
 }
 
+#[cfg(not(windows))]
 fn backup_path(manifest: &Path) -> PathBuf {
     let mut s = manifest.as_os_str().to_owned();
     s.push(BACKUP_SUFFIX);
@@ -218,16 +492,34 @@ pub fn install(browser: SupportedBrowser, proxy_path: &Path) -> io::Result<PathB
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    if let ManifestStatus::Other { .. } = manifest_status(browser) {
-        let backup = backup_path(&path);
-        if !backup.exists() {
-            fs::rename(&path, &backup)?;
+    #[cfg(windows)]
+    {
+        let subkey = win_reg::subkey_for(browser);
+        if let ManifestStatus::Other { .. } = manifest_status(browser)
+            && win_reg::read_value(&subkey, WIN_BACKUP_VALUE).is_none()
+            && let Some(prev) = win_reg::read_value(&subkey, "")
+        {
+            win_reg::write_value(&subkey, WIN_BACKUP_VALUE, &prev)?;
         }
+        let body = serde_json::to_string_pretty(&manifest_json(browser, proxy_path))
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        fs::write(&path, body)?;
+        win_reg::write_value(&subkey, "", &path.display().to_string())?;
+        Ok(path)
     }
-    let body = serde_json::to_string_pretty(&manifest_json(browser, proxy_path))
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    fs::write(&path, body)?;
-    Ok(path)
+    #[cfg(not(windows))]
+    {
+        if let ManifestStatus::Other { .. } = manifest_status(browser) {
+            let backup = backup_path(&path);
+            if !backup.exists() {
+                fs::rename(&path, &backup)?;
+            }
+        }
+        let body = serde_json::to_string_pretty(&manifest_json(browser, proxy_path))
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        fs::write(&path, body)?;
+        Ok(path)
+    }
 }
 
 /// What [`ensure_manifests`] did for one browser.
@@ -261,17 +553,36 @@ pub fn ensure_manifests(proxy_path: &Path) -> Vec<(SupportedBrowser, EnsureOutco
 
 /// Remove our manifest (never touches a foreign one) and restore a backed-up manifest.
 pub fn uninstall(browser: SupportedBrowser) -> io::Result<()> {
-    let Some(path) = browser.manifest_path() else {
-        return Ok(());
-    };
-    if let ManifestStatus::KeePassZ { .. } = manifest_status(browser) {
-        fs::remove_file(&path)?;
+    #[cfg(windows)]
+    {
+        let subkey = win_reg::subkey_for(browser);
+        if let ManifestStatus::KeePassZ { .. } = manifest_status(browser) {
+            if let Some(manifest_file) = win_reg::read_value(&subkey, "") {
+                let _ = fs::remove_file(manifest_file);
+            }
+            if let Some(backup) = win_reg::read_value(&subkey, WIN_BACKUP_VALUE) {
+                win_reg::write_value(&subkey, "", &backup)?;
+                win_reg::delete_value(&subkey, WIN_BACKUP_VALUE)?;
+            } else {
+                win_reg::delete_key(&subkey)?;
+            }
+        }
+        Ok(())
     }
-    let backup = backup_path(&path);
-    if backup.exists() && !path.exists() {
-        fs::rename(&backup, &path)?;
+    #[cfg(not(windows))]
+    {
+        let Some(path) = browser.manifest_path() else {
+            return Ok(());
+        };
+        if let ManifestStatus::KeePassZ { .. } = manifest_status(browser) {
+            fs::remove_file(&path)?;
+        }
+        let backup = backup_path(&path);
+        if backup.exists() && !path.exists() {
+            fs::rename(&backup, &path)?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(all(test, unix, not(target_os = "macos")))]
@@ -354,5 +665,91 @@ mod tests {
             backup_path(p),
             PathBuf::from("/x/org.keepassxc.keepassxc_browser.json.keepassz-backup")
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod win_tests {
+    use super::*;
+    use uuid::Uuid;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
+    use windows::core::PCWSTR;
+
+    #[test]
+    fn registry_ensure_install_takeover_and_uninstall() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let reg_prefix = format!(r"Software\KeePassZ-Test-{}", Uuid::new_v4());
+
+        fs::create_dir_all(home.join(r"AppData\Roaming\Mozilla\Firefox")).unwrap();
+        fs::create_dir_all(home.join(r"AppData\Local\Google\Chrome\User Data")).unwrap();
+
+        let kpxc_manifest = dir.path().join("kpxc_chrome.json");
+        fs::write(
+            &kpxc_manifest,
+            r#"{"path":"C:\\Program Files\\KeePassXC\\keepassxc-proxy.exe"}"#,
+        )
+        .unwrap();
+
+        // SAFETY: test-only environment override; no other test in this crate reads these.
+        unsafe {
+            std::env::set_var("KEEPASSZ_BROWSER_HOME", &home);
+            std::env::set_var("KEEPASSZ_BROWSER_REG_PREFIX", &reg_prefix);
+        }
+
+        // Pre-seed KeePassXC's registry entry for Chrome.
+        let chrome_key = win_reg::subkey_for(SupportedBrowser::Chrome);
+        win_reg::write_value(&chrome_key, "", &kpxc_manifest.display().to_string()).unwrap();
+
+        let proxy_a = Path::new(r"C:\keepassz\a\keepassz-proxy.exe");
+        let done = ensure_manifests(proxy_a);
+        assert!(
+            done.iter()
+                .any(|(b, o)| *b == SupportedBrowser::Firefox
+                    && matches!(o, EnsureOutcome::Installed))
+        );
+        assert!(matches!(
+            manifest_status(SupportedBrowser::Chrome),
+            ManifestStatus::Other { .. }
+        ));
+
+        // Moving the app repoints our manifests.
+        let proxy_b = Path::new(r"C:\keepassz\b\keepassz-proxy.exe");
+        let done = ensure_manifests(proxy_b);
+        assert!(
+            done.iter()
+                .any(|(b, o)| *b == SupportedBrowser::Firefox
+                    && matches!(o, EnsureOutcome::Updated))
+        );
+
+        // Explicit takeover backs up KeePassXC's registry pointer; uninstall restores it.
+        install(SupportedBrowser::Chrome, proxy_b).unwrap();
+        assert!(matches!(
+            manifest_status(SupportedBrowser::Chrome),
+            ManifestStatus::KeePassZ { .. }
+        ));
+        uninstall(SupportedBrowser::Chrome).unwrap();
+        assert!(matches!(
+            manifest_status(SupportedBrowser::Chrome),
+            ManifestStatus::Other { .. }
+        ));
+        assert_eq!(
+            win_reg::read_value(&chrome_key, "").as_deref(),
+            Some(kpxc_manifest.to_str().unwrap())
+        );
+
+        // Clean up Firefox manifest and the entire test registry tree.
+        uninstall(SupportedBrowser::Firefox).unwrap();
+        assert_eq!(
+            manifest_status(SupportedBrowser::Firefox),
+            ManifestStatus::NotInstalled
+        );
+
+        unsafe {
+            std::env::remove_var("KEEPASSZ_BROWSER_HOME");
+            std::env::remove_var("KEEPASSZ_BROWSER_REG_PREFIX");
+            let prefix_w: Vec<u16> = reg_prefix.encode_utf16().chain(Some(0)).collect();
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(prefix_w.as_ptr()));
+        }
     }
 }

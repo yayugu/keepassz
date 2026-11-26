@@ -8,6 +8,9 @@ pub enum VaultError {
     #[error("failed to save KDBX database: {0}")]
     Save(#[from] keepass::error::DatabaseSaveError),
 
+    #[error("{0}")]
+    UnsupportedVersion(String),
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 

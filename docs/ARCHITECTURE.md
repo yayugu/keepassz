@@ -1,6 +1,6 @@
 # KeePassZ Architecture & Development Policy
 
-This document describes the architecture, design guidelines, KDBX4 interoperability conventions, and current development phase of KeePassZ.
+This document describes the architecture, design guidelines, KDBX4 interoperability conventions, and current development phase of KeePassZ. For Windows-specific development, integrated titlebar internals, and automated GUI verification workflows, see [WINDOWS.md](WINDOWS.md).
 
 ## UI Design Guidelines ("Good Enough UI")
 
@@ -43,6 +43,7 @@ keepassz/
     │                           # (examples/auth_probe.rs: manual check on a machine)
     └── keepassz/               # Desktop GUI application built with gpui-kit
         ├── src/main.rs         # Window setup, keybindings, ExtraIcons, twin vault-door reveal
+        ├── src/window_chrome.rs# Integrated Windows frameless titlebar drag regions & caption controls
         ├── src/theme.rs        # Charcoal Dark & crisp Light themes (ThemeTokens synced)
         ├── src/unlock.rs       # QuickUnlock, vector keyhole emblem, Create/Open/Cloud setup
         ├── src/workspace.rs    # Resizable 3-pane workspace, Detail/Editor, Menus, Toasts
@@ -64,7 +65,7 @@ KeePassZ vaults are standard KDBX4 files compatible with **KeePassXC**, **KeePas
 
 - **Archive**: Implemented as a standard top-level KDBX4 group named `Archive` with `<EnableSearching>false</EnableSearching>`, `<EnableAutoType>false</EnableAutoType>`, and `custom_data["keepassz.role"] = "archive"`. Archived entries record their original group UUID in `entry.custom_data["keepassz.archived_from"]` so `Unarchive` restores them cleanly, while other KeePass clients automatically exclude them from search and auto-type.
 - **Recycle Bin (Trash)**: Uses standard KDBX4 `recycle_bin_uuid` / `recycle_bin_enabled`.
-- **Format version**: `keepass-rs` only writes KDBX 4.1, so KDBX 4.0 files (KeePassXC's default) are upgraded to 4.1 in memory on open; KeePassXC, KeePassium, and KeePassDX all read 4.1. Saves keep the existing file permissions (new vaults are `0600`).
+- **Format version**: `keepass-rs` only writes KDBX 4.1. KDBX 4.0 files (KeePassXC's default) are upgraded silently in memory on open. KDBX 3.x files are also upgraded to 4.1 in memory on open, and the first save automatically backs up the original KDBX 3.x file into `.keepassz-backups/` and notifies the user. KeePass 1 (`.kdb`) and newer KDBX 4.2+ files are never silently overwritten or downgraded. Saves keep the existing file permissions (new vaults are `0600`).
 - **CustomData values**: `keepass-rs` parses any base64-looking value (browser keys, `"true"`) as binary; always read custom data through `custom_data_str`, which restores the original text.
 - **Browser integration data** (identical to KeePassXC, so one vault works with either app): associations in `Meta/CustomData["KPXC_BROWSER_<name>"]` (+ `_CREATED_<name>`), extra URLs in `KP2A_URL*` fields, and `Browser*` entry/group options (`BrowserHideEntry`, `BrowserSkipAutoSubmit`, `BrowserOnlyHttpAuth`, `BrowserNotHttpAuth`, `BrowserOmitWww`, `BrowserRestrictKey`). KeePassXC's per-entry `"KeePassXC-Browser Settings"` Allow/Deny data is preserved but ignored (KeePassZ never asks per site).
 - **Passkeys**: KeePassXC/KeePassXC-Browser string fields `KPEX_PASSKEY_USERNAME`, `KPEX_PASSKEY_CREDENTIAL_ID` (protected, base64url), `KPEX_PASSKEY_PRIVATE_KEY_PEM` (protected, PKCS#8 PEM), `KPEX_PASSKEY_RELYING_PARTY`, `KPEX_PASSKEY_USER_HANDLE` (protected), `KPEX_PASSKEY_FLAG_BE/BS`, plus the `Passkey` tag; Strongbox's `KPEX_PASSKEY_GENERATED_USER_ID` / `KPXC_PASSKEY_USERNAME` are read too. These fields are hidden from custom fields and survive entry edits. Verified both ways against KeePassXC 2.8 (each app signs with keys the other created).

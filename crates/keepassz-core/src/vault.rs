@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{Cursor, Write};
-use std::path::Path;
+use std::io::{Cursor, Read, Write};
+use std::path::{Path, PathBuf};
 
 use chrono::{NaiveDateTime, Utc};
 use keepass::DatabaseKey;
@@ -145,6 +145,16 @@ pub struct PasskeySummary {
     pub username: String,
 }
 
+/// Outcome of saving a vault to disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaveReport {
+    /// Original format label (e.g. `"KDBX 3.1"`) when this save upgraded an on-disk
+    /// KDBX 3.x vault to KDBX 4.1.
+    pub upgraded_from: Option<String>,
+    /// Automatic backup created in `.keepassz-backups/` before upgrading, if any.
+    pub backup_path: Option<PathBuf>,
+}
+
 /// In-memory unlocked KeePassZ vault backed by `keepass-rs`.
 #[derive(Clone)]
 pub struct Vault {
@@ -184,13 +194,37 @@ impl Vault {
         Ok(Self::from_opened(db))
     }
 
-    /// `keepass-rs` only writes KDBX 4.1, so KDBX 4.0 files (KeePassXC's default output) are
-    /// upgraded in memory on open; 4.1 is read by KeePassXC, KeePassium, and KeePassDX alike.
+    /// `keepass-rs` only writes KDBX 4.1:
+    /// - KDBX 4.0 (KeePassXC's default) is upgraded silently in memory on open.
+    /// - KDBX 3.x is also upgraded in memory so saves and sync merges succeed; the first
+    ///   `save_file*` call that overwrites an on-disk KDBX 3.x file backs it up first.
+    /// - KeePass 1 (`.kdb`) and newer KDBX 4.2+ files are intentionally NOT auto-converted.
     fn from_opened(mut db: Database) -> Self {
-        if matches!(db.config.version, DatabaseVersion::KDB4(minor) if minor < 1) {
+        if matches!(
+            db.config.version,
+            DatabaseVersion::KDB3(_) | DatabaseVersion::KDB4(0)
+        ) {
             db.config.version = DatabaseVersion::KDB4(1);
         }
         Self { db }
+    }
+
+    fn ensure_writable_version(&self) -> Result<()> {
+        match self.db.config.version {
+            DatabaseVersion::KDB4(1) => Ok(()),
+            DatabaseVersion::KDB(_) => Err(VaultError::UnsupportedVersion(
+                "KeePass 1 (.kdb) databases are read-only and cannot be saved as KDBX 4.1".into(),
+            )),
+            DatabaseVersion::KDB4(minor) if minor > 1 => Err(VaultError::UnsupportedVersion(
+                format!(
+                    "KDBX 4.{minor} is newer than KDBX 4.1 and cannot be saved without data loss"
+                ),
+            )),
+            ref other => Err(VaultError::UnsupportedVersion(format!(
+                "unsupported database version for saving: {}",
+                format_db_version(other)
+            ))),
+        }
     }
 
     /// Encrypt and serialize this vault into KDBX4 bytes in memory.
@@ -199,6 +233,7 @@ impl Vault {
         password: &SecretString,
         keyfile: Option<&Path>,
     ) -> Result<Vec<u8>> {
+        self.ensure_writable_version()?;
         let key = build_database_key(password, keyfile)?;
         let mut buf = Vec::new();
         self.db.save(&mut buf, key)?;
@@ -216,12 +251,26 @@ impl Vault {
     }
 
     /// Atomically save the vault to disk (write temp file in same directory -> sync -> rename).
+    /// When overwriting an on-disk KDBX 3.x file for the first time, automatically creates a
+    /// rotating backup in `.keepassz-backups/` before upgrading it to KDBX 4.1.
     pub fn save_file(
         &self,
         path: impl AsRef<Path>,
         password: &SecretString,
         keyfile: Option<&Path>,
     ) -> Result<()> {
+        self.save_file_with_report(path, password, keyfile)
+            .map(|_| ())
+    }
+
+    /// Like [`Vault::save_file`], returning details if this save upgraded an on-disk KDBX 3.x file.
+    pub fn save_file_with_report(
+        &self,
+        path: impl AsRef<Path>,
+        password: &SecretString,
+        keyfile: Option<&Path>,
+    ) -> Result<SaveReport> {
+        self.ensure_writable_version()?;
         let path = path.as_ref();
         let parent = path
             .parent()
@@ -235,7 +284,7 @@ impl Vault {
         let tmp_path = parent.join(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
 
         let key = build_database_key(password, keyfile)?;
-        let written = (|| -> Result<()> {
+        let written = (|| -> Result<SaveReport> {
             let mut tmp_file = File::create(&tmp_path)?;
             // Keep the vault's existing permissions (owner-only for new vaults) instead of the
             // umask default the fresh temp file gets.
@@ -254,8 +303,21 @@ impl Vault {
             self.db.save(&mut tmp_file, key)?;
             tmp_file.flush()?;
             tmp_file.sync_all()?;
+            drop(tmp_file);
+
+            // Back up an on-disk KDBX 3.x file once before atomically replacing it with KDBX 4.1.
+            let report = if let Some(prev) = on_disk_kdb3_version(path) {
+                let backup_path = crate::sync::engine::backup_file_io(path)?;
+                SaveReport {
+                    upgraded_from: Some(format_db_version(&prev)),
+                    backup_path,
+                }
+            } else {
+                SaveReport::default()
+            };
+
             fs::rename(&tmp_path, path)?;
-            Ok(())
+            Ok(report)
         })();
         if written.is_err() {
             let _ = fs::remove_file(&tmp_path);
@@ -977,6 +1039,25 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft) {
     entry.tags = clean_tags;
 }
 
+fn format_db_version(version: &DatabaseVersion) -> String {
+    match version {
+        DatabaseVersion::KDB(_) => "KDB (KeePass 1)".to_string(),
+        DatabaseVersion::KDB2(_) => "KDBX 2".to_string(),
+        DatabaseVersion::KDB3(minor) => format!("KDBX 3.{minor}"),
+        DatabaseVersion::KDB4(minor) => format!("KDBX 4.{minor}"),
+    }
+}
+
+fn on_disk_kdb3_version(path: &Path) -> Option<DatabaseVersion> {
+    let mut f = File::open(path).ok()?;
+    let mut header = [0u8; 12];
+    f.read_exact(&mut header).ok()?;
+    match DatabaseVersion::parse(&header).ok()? {
+        v @ DatabaseVersion::KDB3(_) => Some(v),
+        _ => None,
+    }
+}
+
 fn build_database_key(password: &SecretString, keyfile: Option<&Path>) -> Result<DatabaseKey> {
     let mut key = DatabaseKey::new().with_password(password.expose_secret());
     if let Some(kf_path) = keyfile {
@@ -1154,6 +1235,122 @@ mod tests {
 
     use super::*;
     use std::process::Command;
+
+    #[test]
+    fn from_opened_upgrades_kdbx3_and_kdbx40_only() {
+        let mut db3 = Database::new();
+        db3.config.version = DatabaseVersion::KDB3(1);
+        let v3 = Vault::from_opened(db3);
+        assert_eq!(v3.db.config.version, DatabaseVersion::KDB4(1));
+
+        let mut db40 = Database::new();
+        db40.config.version = DatabaseVersion::KDB4(0);
+        let v40 = Vault::from_opened(db40);
+        assert_eq!(v40.db.config.version, DatabaseVersion::KDB4(1));
+
+        let mut db1 = Database::new();
+        db1.config.version = DatabaseVersion::KDB(3);
+        let v1 = Vault::from_opened(db1);
+        assert_eq!(v1.db.config.version, DatabaseVersion::KDB(3));
+
+        let mut db42 = Database::new();
+        db42.config.version = DatabaseVersion::KDB4(2);
+        let v42 = Vault::from_opened(db42);
+        assert_eq!(v42.db.config.version, DatabaseVersion::KDB4(2));
+    }
+
+    #[test]
+    fn kdb1_and_newer_kdbx4_refuse_to_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let pw = SecretString::from("pw".to_string());
+
+        let mut db1 = Database::new();
+        db1.config.version = DatabaseVersion::KDB(3);
+        let v1 = Vault::from_opened(db1);
+        let err1 = v1.save_bytes(&pw, None).unwrap_err();
+        assert!(matches!(err1, VaultError::UnsupportedVersion(_)));
+        assert!(err1.to_string().contains("KeePass 1"));
+
+        let path = dir.path().join("future.kdbx");
+        let mut db42 = Database::new();
+        db42.config.version = DatabaseVersion::KDB4(2);
+        let v42 = Vault::from_opened(db42);
+        let err42 = v42.save_file(&path, &pw, None).unwrap_err();
+        assert!(matches!(err42, VaultError::UnsupportedVersion(_)));
+        assert!(err42.to_string().contains("KDBX 4.2"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn save_file_backs_up_on_disk_kdbx3_once_before_upgrading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.kdbx");
+        let pw = SecretString::from("pw".to_string());
+
+        // Write a KDBX 3.1 header (magic + latest id + minor=1 + major=3) with dummy body.
+        let original_bytes = [
+            0x03, 0xd9, 0xa2, 0x9a, // KDBX_IDENTIFIER
+            0x67, 0xfb, 0x4b, 0xb5, // KEEPASS_LATEST_ID
+            0x01, 0x00, // minor = 1
+            0x03, 0x00, // major = 3
+            0xde, 0xad, 0xbe, 0xef,
+        ];
+        fs::write(&path, original_bytes).unwrap();
+
+        let mut db = Database::new();
+        db.config.version = DatabaseVersion::KDB3(1);
+        db.meta.database_name = Some("Legacy".into());
+        let vault = Vault::from_opened(db);
+
+        // First save backs up the original KDBX 3.1 bytes and upgrades the file to KDBX 4.1.
+        let report1 = vault.save_file_with_report(&path, &pw, None).unwrap();
+        assert_eq!(report1.upgraded_from.as_deref(), Some("KDBX 3.1"));
+        let backup = report1
+            .backup_path
+            .expect("backup should be created on KDBX 3.x upgrade");
+        assert!(backup.exists());
+        assert_eq!(fs::read(&backup).unwrap(), original_bytes);
+
+        let saved_bytes = fs::read(&path).unwrap();
+        assert_eq!(
+            DatabaseVersion::parse(&saved_bytes).unwrap(),
+            DatabaseVersion::KDB4(1)
+        );
+        let reopened = Vault::open_file(&path, &pw, None).unwrap();
+        assert_eq!(reopened.name(), "Legacy");
+
+        // Second save sees KDBX 4.1 on disk: no duplicate backup or upgrade notice.
+        let report2 = vault.save_file_with_report(&path, &pw, None).unwrap();
+        assert_eq!(report2, SaveReport::default());
+        let backup_dir = dir.path().join(".keepassz-backups");
+        assert_eq!(fs::read_dir(&backup_dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn save_file_upgrades_kdbx40_silently_without_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v40.kdbx");
+        let pw = SecretString::from("pw".to_string());
+
+        // Write a KDBX 4.0 header (minor=0, major=4).
+        let header40 = [
+            0x03, 0xd9, 0xa2, 0x9a, 0x67, 0xfb, 0x4b, 0xb5, 0x00, 0x00, 0x04, 0x00,
+        ];
+        fs::write(&path, header40).unwrap();
+
+        let mut db = Database::new();
+        db.config.version = DatabaseVersion::KDB4(0);
+        let vault = Vault::from_opened(db);
+
+        let report = vault.save_file_with_report(&path, &pw, None).unwrap();
+        assert_eq!(report, SaveReport::default());
+        assert!(!dir.path().join(".keepassz-backups").exists());
+        let saved_bytes = fs::read(&path).unwrap();
+        assert_eq!(
+            DatabaseVersion::parse(&saved_bytes).unwrap(),
+            DatabaseVersion::KDB4(1)
+        );
+    }
 
     #[test]
     fn create_update_totp_trash_and_reopen_kdbx4() {

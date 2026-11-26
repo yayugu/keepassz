@@ -32,6 +32,7 @@ use crate::generator::{GeneratorDrawer, GeneratorEvent};
 use crate::settings_view::SettingsSection;
 use crate::ui_helpers::{avatar_badge, avatar_badge_selected, strength_badge, strength_indicator};
 use crate::unlock::UnlockedVault;
+use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 
 mod browser_ops;
 
@@ -539,19 +540,31 @@ impl VaultWorkspace {
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { vault_snapshot.save_file(&path, &password, keyfile.as_deref()) })
+                .spawn(async move {
+                    vault_snapshot.save_file_with_report(&path, &password, keyfile.as_deref())
+                })
                 .await;
 
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
-                if this.save_pending {
-                    this.save_pending = false;
-                    this.persist_vault(done_toast, cx);
-                    return;
-                }
                 match res {
-                    Ok(()) => {
-                        if let Some(msg) = done_toast {
+                    Ok(report) => {
+                        let toast = if let Some(from) = report.upgraded_from {
+                            Some(match done_toast {
+                                Some(msg) => {
+                                    format!("{msg} (upgraded {from} → KDBX 4.1, backup saved)")
+                                }
+                                None => format!("Upgraded {from} → KDBX 4.1 (backup saved)"),
+                            })
+                        } else {
+                            done_toast
+                        };
+                        if this.save_pending {
+                            this.save_pending = false;
+                            this.persist_vault(toast, cx);
+                            return;
+                        }
+                        if let Some(msg) = toast {
                             this.show_toast(msg, cx);
                         }
                         if this.sync_profile.as_ref().is_some_and(|p| p.auto_sync) {
@@ -559,6 +572,11 @@ impl VaultWorkspace {
                         }
                     }
                     Err(err) => {
+                        if this.save_pending {
+                            this.save_pending = false;
+                            this.persist_vault(done_toast, cx);
+                            return;
+                        }
                         this.show_toast(format!("Save failed: {err}"), cx);
                     }
                 }
@@ -1002,23 +1020,24 @@ impl VaultWorkspace {
             .size_full()
             .min_w_0()
             .bg(sidebar_bg)
-            // Sidebar top header: Vault identity + vertical three-dot menu (`⋮`)
+            // Sidebar top header: Vault identity (window drag region on Windows) + vertical three-dot menu (`⋮`)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .h(px(52.0))
+                    .h(px(TOP_BAR_HEIGHT))
                     .px_3()
                     .border_b_1()
                     .border_color(sidebar_border)
-                    .child(
+                    .child(window_chrome::with_window_drag(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
                             .flex_1()
+                            .h_full()
                             .min_w_0()
                             .child(
                                 div()
@@ -1063,18 +1082,20 @@ impl VaultWorkspace {
                                             .child(SharedString::from(sync_subtitle)),
                                     ),
                             ),
-                    )
+                    ))
                     .child(
-                        Button::new("sidebar-menu-btn")
-                            .when(self.show_menu, |b| b.secondary())
-                            .when(!self.show_menu, |b| b.ghost())
-                            .small()
-                            .icon(IconName::EllipsisVertical)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.note_activity();
-                                this.show_menu = !this.show_menu;
-                                cx.notify();
-                            })),
+                        div().flex_shrink_0().child(
+                            Button::new("sidebar-menu-btn")
+                                .when(self.show_menu, |b| b.secondary())
+                                .when(!self.show_menu, |b| b.ghost())
+                                .small()
+                                .icon(IconName::EllipsisVertical)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.note_activity();
+                                    this.show_menu = !this.show_menu;
+                                    cx.notify();
+                                })),
+                        ),
                     ),
             )
             // Scrollable navigation body with scrollbar
@@ -1243,40 +1264,48 @@ impl VaultWorkspace {
     }
 
     /// Unified Top Bar spanning Middle + Right panes (1Password architecture):
-    /// Scoped search bar on left/center, single primary `+ New Item` action on far right.
+    /// Scoped search bar on left, native window drag spacer in the middle, primary `+ New Item`
+    /// action and Windows caption controls reserve on the right.
     fn render_content_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         div()
             .flex()
             .items_center()
-            .justify_between()
-            .gap_4()
-            .h(px(52.0))
-            .px_4()
+            .h(px(TOP_BAR_HEIGHT))
+            .flex_shrink_0()
+            .pl_4()
+            .when(!window_chrome::INTEGRATED_CHROME, |el| el.pr_4())
             .bg(theme.background)
             .border_b_1()
             .border_color(theme.border)
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(180.0))
+                    .w(px(420.0))
+                    .min_w(px(160.0))
                     .max_w(px(460.0))
+                    .flex_shrink(1.0)
                     .child(
                         Input::new(&self.search_input)
                             .cleanable(true)
                             .prefix(Icon::new(IconName::Search).size_4()),
                     ),
             )
+            .child(window_chrome::with_window_drag(
+                div().flex_1().min_w(px(16.0)).h_full(),
+            ))
             .child(
-                Button::new("toolbar-new-item")
-                    .primary()
-                    .small()
-                    .icon(IconName::Plus)
-                    .label("New Item")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_new_editor(window, cx);
-                    })),
+                div().flex_shrink_0().child(
+                    Button::new("toolbar-new-item")
+                        .primary()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label("New Item")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_new_editor(window, cx);
+                        })),
+                ),
             )
+            .child(window_chrome::trailing_controls_reserve())
     }
 
     /// Middle Pane: aligned 40px subheader (scope + count + sort) + virtualized list with scrollbar.

@@ -21,6 +21,7 @@ pub use sync::{
     sync_vault,
 };
 pub use vault::{
-    CustomField, EntryDetail, EntryDraft, PasskeySummary, EntrySummary, FAVORITE_TAG, GroupSummary, SidebarFilter,
-    SidebarSnapshot, SortOrder, TagSummary, TotpSnapshot, Vault, normalize_totp_uri,
+    CustomField, EntryDetail, EntryDraft, FAVORITE_TAG, GroupSummary, PasskeySummary, SaveReport,
+    EntrySummary, SidebarFilter, SidebarSnapshot, SortOrder, TagSummary, TotpSnapshot, Vault,
+    normalize_totp_uri,
 };

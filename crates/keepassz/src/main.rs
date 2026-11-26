@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod browser;
 mod generator;
 mod os_auth;
@@ -5,6 +7,7 @@ mod settings_view;
 mod theme;
 mod ui_helpers;
 mod unlock;
+mod window_chrome;
 mod workspace;
 
 use std::borrow::Cow;
@@ -15,7 +18,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AppContext as _, AssetSource, Bounds, Context, Entity, Focusable as _, IntoElement, KeyBinding,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, TitlebarOptions, Window,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
     InteractiveElement as _, MouseButton, Task, WindowBounds, WindowOptions, div, hsla, px, size,
 };
 use keepassz_core::AppConfig;
@@ -121,10 +124,7 @@ fn main() {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("KeePassZ".into()),
-                        ..Default::default()
-                    }),
+                    titlebar: Some(window_chrome::titlebar_options()),
                     app_id: Some("keepassz".into()),
                     ..Default::default()
                 },
@@ -167,6 +167,8 @@ struct KeePassZRoot {
     auth_availability: Option<Availability>,
     /// Sealed credentials of the vault locked last, for Quick Unlock (memory only).
     quick_unlock: Option<QuickUnlockTicket>,
+    /// Window activation / bounds subscriptions for integrated window chrome state.
+    _window_subs: Vec<Subscription>,
 }
 
 impl KeePassZRoot {
@@ -181,6 +183,14 @@ impl KeePassZRoot {
             .or_else(|| config.recent_vaults.first().cloned());
         let (screen, sub) = Self::build_unlock_screen(initial_path, &config, window, cx);
         let browser_enabled = config.browser_integration;
+        let _window_subs = if window_chrome::INTEGRATED_CHROME {
+            vec![
+                cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+                cx.observe_window_bounds(window, |_, _, cx| cx.notify()),
+            ]
+        } else {
+            Vec::new()
+        };
         let mut this = Self {
             config,
             last_vault_path,
@@ -196,6 +206,7 @@ impl KeePassZRoot {
             _browser_task: None,
             auth_availability: None,
             quick_unlock: None,
+            _window_subs,
         };
         if browser_enabled {
             this.start_browser(window, cx);
@@ -796,12 +807,10 @@ impl Render for KeePassZRoot {
                     .child(active.view.clone()),
             );
         }
-        if self.settings.is_some() {
-            return root;
-        }
-
         // Twin vault-door split reveal directly over the live unlocked workspace
-        if let Some(started_at) = self.door_reveal_at {
+        if self.settings.is_none()
+            && let Some(started_at) = self.door_reveal_at
+        {
             let t = (started_at.elapsed().as_secs_f32() / 0.42).clamp(0.0, 1.0);
             if t < 1.0 {
                 window.request_animation_frame();
@@ -923,6 +932,10 @@ impl Render for KeePassZRoot {
                         ),
                 );
             }
+        }
+
+        if let Some(controls) = window_chrome::render_window_controls(window, cx) {
+            root = root.child(controls);
         }
 
         root
