@@ -11,6 +11,7 @@ use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
 
 use crate::error::{Result, VaultError};
+use crate::passkey::is_passkey_field;
 
 pub const FAVORITE_TAG: &str = "Favorite";
 pub const ARCHIVE_GROUP_NAME: &str = "Archive";
@@ -133,6 +134,15 @@ pub struct EntryDetail {
     pub group_name: String,
     pub created: Option<NaiveDateTime>,
     pub last_modified: Option<NaiveDateTime>,
+    /// Passkey stored in this entry (KeePassXC `KPEX_PASSKEY_*` fields), if any.
+    pub passkey: Option<PasskeySummary>,
+}
+
+/// Display info for an entry's passkey (the private key never leaves the vault).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasskeySummary {
+    pub rp_id: String,
+    pub username: String,
 }
 
 /// In-memory unlocked KeePassZ vault backed by `keepass-rs`.
@@ -782,7 +792,7 @@ impl Vault {
         let mut custom_fields: Vec<CustomField> = entry
             .fields
             .iter()
-            .filter(|(k, _)| !is_standard_field(k))
+            .filter(|(k, _)| !is_standard_field(k) && !is_passkey_field(k))
             .map(|(k, v)| match v {
                 Value::Unprotected(s) => CustomField {
                     name: k.clone(),
@@ -818,6 +828,10 @@ impl Vault {
             group_name: parent.name.clone(),
             created: entry.times.creation,
             last_modified: entry.times.last_modification,
+            passkey: self.entry_passkey(id).map(|pk| PasskeySummary {
+                rp_id: pk.rp_id,
+                username: pk.username,
+            }),
         })
     }
 
@@ -935,7 +949,8 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft) {
     }
 
     // Replace all non-standard custom fields cleanly (keeping KDBX history via track_changes).
-    entry.fields.retain(|k, _| is_standard_field(k));
+    // Passkey fields are not editable custom fields and must survive edits.
+    entry.fields.retain(|k, _| is_standard_field(k) || is_passkey_field(k));
     for cf in &draft.custom_fields {
         let name = cf.name.trim();
         if name.is_empty() || is_standard_field(name) {

@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 use keepassz_core::AppConfig;
 use keepassz_core::browser::protocol::{ACTION_DATABASE_LOCKED, ACTION_DATABASE_UNLOCKED, broadcast};
+use keepassz_core::browser::install;
 use keepassz_core::browser::{BrowserServer, ErrorCode};
 
 use crate::browser::{
@@ -44,6 +45,7 @@ gpui_kit::assets::icon_assets!(
         Clock,
         Cloud,
         CloudCheck,
+        FingerprintPattern,
         CloudOff,
         KeyRound,
         Lock,
@@ -194,6 +196,14 @@ impl KeePassZRoot {
         }
         match browser::start_server() {
             Ok((server, rx)) => {
+                // Keep every detected browser pointed at this build's keepassz-proxy.
+                if let Some(proxy) = install::default_proxy_path() {
+                    for (browser, outcome) in install::ensure_manifests(&proxy) {
+                        if let install::EnsureOutcome::Failed(err) = outcome {
+                            eprintln!("keepassz: could not set up {}: {err}", browser.label());
+                        }
+                    }
+                }
                 self.browser_status = BrowserServerStatus::Listening(server.path().to_path_buf());
                 self.browser_server = Some(server);
                 self._browser_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -268,21 +278,6 @@ impl KeePassZRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Pages often ask several times at once (frames, retries): answer them together.
-        if let Some(active) = &mut self.browser_prompt
-            && active.pending.kind.same_access_request(&kind)
-        {
-            active.pending.replies.push(reply);
-            return;
-        }
-        if let Some(queued) = self
-            .browser_queue
-            .iter_mut()
-            .find(|p| p.kind.same_access_request(&kind))
-        {
-            queued.replies.push(reply);
-            return;
-        }
         self.browser_queue.push_back(PendingPrompt {
             kind,
             replies: vec![reply],
@@ -497,11 +492,6 @@ impl KeePassZRoot {
                 } else {
                     this.stop_browser(cx);
                 }
-            }
-            SettingsEvent::SetBrowserAlwaysAllow(always) => {
-                this.config.browser_always_allow_access = *always;
-                let _ = this.config.save();
-                ws.update(cx, |w, _| w.set_browser_always_allow(*always));
             }
             SettingsEvent::RemoveBrowserAssociation(id) => {
                 ws.update(cx, |w, cx| w.remove_browser_association(id, cx));

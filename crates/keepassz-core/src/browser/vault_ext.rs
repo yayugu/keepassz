@@ -3,8 +3,8 @@
 //! Storage is byte-compatible with KeePassXC so one vault works with either app:
 //! - Browser associations: `Meta/CustomData["KPXC_BROWSER_<name>"] = <base64 id public key>`
 //!   (+ `"_CREATED_<name>"` timestamp).
-//! - Per-entry site permissions: `Entry/CustomData["KeePassXC-Browser Settings"] =
-//!   {"Allow":[hosts],"Deny":[hosts],"Realm":"..."}`.
+//! - No per-site confirmation: associated browsers get every matching login. KeePassXC's
+//!   per-entry `"KeePassXC-Browser Settings"` Allow/Deny custom data is preserved untouched.
 //! - Additional URLs: `KP2A_URL*` string fields; per-entry/per-group `Browser*` options.
 
 use std::collections::HashMap;
@@ -15,13 +15,13 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::matching::{handle_url, sort_priority, url_host, url_host_with_port};
+use super::matching::{handle_url, sort_priority, url_host_with_port};
 use crate::error::{Result, VaultError};
+use crate::passkey::{self, PasskeyError, PasskeyTarget};
 use crate::vault::{EntryDraft, Vault, custom_data_item_text, custom_data_str};
 
 pub const BROWSER_KEY_PREFIX: &str = "KPXC_BROWSER_";
 const BROWSER_CREATED_PREFIX: &str = "_CREATED_";
-pub const ENTRY_BROWSER_SETTINGS: &str = "KeePassXC-Browser Settings";
 const ADDITIONAL_URL_PREFIX: &str = "KP2A_URL";
 const KPH_FIELD_PREFIX: &str = "KPH: ";
 
@@ -40,13 +40,6 @@ pub struct BrowserAssociation {
     pub created: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EntryAccess {
-    Allowed,
-    Denied,
-    Unknown,
-}
-
 /// `get-logins` request parameters.
 #[derive(Debug, Clone, Default)]
 pub struct LoginQuery {
@@ -55,11 +48,9 @@ pub struct LoginQuery {
     pub http_auth: bool,
     /// `(id, idKey)` pairs of every association the extension holds.
     pub keys: Vec<(String, String)>,
-    /// Skip the per-site confirmation for entries without a remembered decision.
-    pub always_allow_access: bool,
 }
 
-/// Entry offered to the page, with enough info to render an access prompt.
+/// Entry offered to the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginCandidate {
     pub id: Uuid,
@@ -72,8 +63,7 @@ pub struct LoginCandidate {
 pub struct LoginSearch {
     /// Whether one of the extension's keys is associated with this vault.
     pub connected: bool,
-    pub allowed: Vec<LoginCandidate>,
-    pub to_confirm: Vec<LoginCandidate>,
+    pub logins: Vec<LoginCandidate>,
 }
 
 /// What a `set-login` with a UUID would do.
@@ -136,95 +126,6 @@ fn group_resolve_string(db: &Database, gid: GroupId, key: &str) -> Option<String
 
 fn custom_flag(map: &HashMap<String, CustomDataItem>, key: &str) -> Option<bool> {
     custom_data_str(map, key).map(|v| v.eq_ignore_ascii_case("true"))
-}
-
-/// Parsed `KeePassXC-Browser Settings` JSON (unknown keys are preserved on save).
-#[derive(Debug, Default)]
-struct EntryBrowserConfig {
-    raw: Map<String, Value>,
-}
-
-impl EntryBrowserConfig {
-    fn load(map: &HashMap<String, CustomDataItem>) -> Option<Self> {
-        let s = custom_data_str(map, ENTRY_BROWSER_SETTINGS)?;
-        match serde_json::from_str::<Value>(&s).ok()? {
-            Value::Object(raw) => Some(Self { raw }),
-            _ => None,
-        }
-    }
-
-    fn list(&self, key: &str) -> Vec<String> {
-        self.raw
-            .get(key)
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    fn contains(&self, key: &str, host: &str) -> bool {
-        self.list(key).iter().any(|h| h == host)
-    }
-
-    fn set_list(&mut self, key: &str, mut items: Vec<String>) {
-        items.sort();
-        items.dedup();
-        self.raw.insert(
-            key.to_string(),
-            Value::Array(items.into_iter().map(Value::String).collect()),
-        );
-    }
-
-    fn allow(&mut self, host: &str) {
-        let mut allow = self.list("Allow");
-        allow.push(host.to_string());
-        let deny: Vec<String> = self
-            .list("Deny")
-            .into_iter()
-            .filter(|h| h != host)
-            .collect();
-        self.set_list("Allow", allow);
-        self.set_list("Deny", deny);
-    }
-
-    fn deny(&mut self, host: &str) {
-        let mut deny = self.list("Deny");
-        deny.push(host.to_string());
-        let allow: Vec<String> = self
-            .list("Allow")
-            .into_iter()
-            .filter(|h| h != host)
-            .collect();
-        self.set_list("Allow", allow);
-        self.set_list("Deny", deny);
-    }
-
-    fn to_json(&self) -> String {
-        serde_json::to_string(&Value::Object(self.raw.clone())).unwrap_or_else(|_| "{}".into())
-    }
-}
-
-fn check_access(
-    map: &HashMap<String, CustomDataItem>,
-    site_host: &str,
-    form_host: &str,
-) -> EntryAccess {
-    let Some(cfg) = EntryBrowserConfig::load(map) else {
-        return EntryAccess::Unknown;
-    };
-    if cfg.contains("Allow", site_host)
-        && (form_host.is_empty() || cfg.contains("Allow", form_host))
-    {
-        return EntryAccess::Allowed;
-    }
-    if cfg.contains("Deny", site_host) || (!form_host.is_empty() && cfg.contains("Deny", form_host))
-    {
-        return EntryAccess::Denied;
-    }
-    EntryAccess::Unknown
 }
 
 fn entry_urls(entry: &keepass::db::Entry) -> (String, Vec<String>) {
@@ -342,15 +243,13 @@ impl Vault {
             .unwrap_or_else(|| base.to_string())
     }
 
-    /// Find logins for a page, split by remembered access decisions. Archive and Trash are
-    /// never offered to the browser.
+    /// Find every login matching a page for an associated browser. There is no per-site
+    /// confirmation; Archive, Trash, expired, and `BrowserHideEntry` entries are never offered.
     pub fn browser_find_logins(&self, q: &LoginQuery) -> LoginSearch {
         let connected_ids = self.browser_connected_ids(&q.keys);
         if connected_ids.is_empty() {
             return LoginSearch::default();
         }
-        let site_host = url_host(&q.site_url);
-        let form_host = url_host(&q.form_url);
         let bin_id = self.recycle_bin_id();
         let archive_id = self.archive_group_id();
 
@@ -407,29 +306,14 @@ impl Vault {
             if is_expired(&entry) {
                 continue;
             }
-            let candidate = LoginCandidate {
+            search.logins.push(LoginCandidate {
                 id: entry.id().uuid(),
                 title: entry.get(fields::TITLE).unwrap_or_default().to_string(),
                 username: entry.get(fields::USERNAME).unwrap_or_default().to_string(),
                 url: entry.get(fields::URL).unwrap_or_default().to_string(),
-            };
-            // HTTP Basic Auth always needs a confirmation
-            if q.http_auth {
-                search.to_confirm.push(candidate);
-                continue;
-            }
-            match check_access(&entry.custom_data, &site_host, &form_host) {
-                EntryAccess::Denied => {}
-                EntryAccess::Allowed => search.allowed.push(candidate),
-                EntryAccess::Unknown if q.always_allow_access => search.allowed.push(candidate),
-                EntryAccess::Unknown => search.to_confirm.push(candidate),
-            }
+            });
         }
-        let by_title = |a: &LoginCandidate, b: &LoginCandidate| {
-            a.title.to_lowercase().cmp(&b.title.to_lowercase())
-        };
-        search.allowed.sort_by(by_title);
-        search.to_confirm.sort_by(by_title);
+        search.logins.sort_by_key(|c| c.title.to_lowercase());
         search
     }
 
@@ -534,53 +418,6 @@ impl Vault {
         Some(Value::Object(obj))
     }
 
-    /// Remember (or deny) access for entries on the page host (and form host if different).
-    pub fn browser_set_access(
-        &mut self,
-        ids: &[Uuid],
-        site_url: &str,
-        form_url: &str,
-        allow: bool,
-    ) {
-        let site_host = url_host(site_url);
-        let form_host = url_host(form_url);
-        for id in ids {
-            let Some(mut entry) = self.db.entry_mut((*id).into()) else {
-                continue;
-            };
-            let mut cfg = EntryBrowserConfig::load(&entry.custom_data).unwrap_or_default();
-            for host in [&site_host, &form_host] {
-                if host.is_empty() {
-                    continue;
-                }
-                if allow {
-                    cfg.allow(host);
-                } else {
-                    cfg.deny(host);
-                }
-            }
-            entry
-                .custom_data
-                .insert(ENTRY_BROWSER_SETTINGS.to_string(), now_item(cfg.to_json()));
-        }
-    }
-
-    /// Hosts the entry has remembered decisions for: `(allowed, denied)`.
-    pub fn browser_entry_sites(&self, id: Uuid) -> (Vec<String>, Vec<String>) {
-        self.db
-            .entry(id.into())
-            .and_then(|e| EntryBrowserConfig::load(&e.custom_data))
-            .map(|cfg| (cfg.list("Allow"), cfg.list("Deny")))
-            .unwrap_or_default()
-    }
-
-    /// Clear all remembered browser decisions for an entry.
-    pub fn browser_forget_sites(&mut self, id: Uuid) {
-        if let Some(mut entry) = self.db.entry_mut(id.into()) {
-            entry.custom_data.remove(ENTRY_BROWSER_SETTINGS);
-        }
-    }
-
     /// Group to file a new browser login under: the requested one if it is a live group.
     fn browser_target_group(&self, group_uuid: Option<Uuid>) -> Option<Uuid> {
         let gid = group_uuid?;
@@ -598,12 +435,9 @@ impl Vault {
     }
 
     /// Add a login saved from the browser; title is the page host (plus explicit port).
-    /// The originating site is remembered as allowed, so the user is not asked to confirm
-    /// access for a login they just saved there.
     pub fn browser_add_login(
         &mut self,
         site_url: &str,
-        form_url: &str,
         login: &str,
         password: &str,
         group_uuid: Option<Uuid>,
@@ -613,16 +447,14 @@ impl Vault {
             title = site_url.to_string();
         }
         let group_id = self.browser_target_group(group_uuid);
-        let id = self.add_entry(EntryDraft {
+        self.add_entry(EntryDraft {
             title,
             username: login.to_string(),
             password: password.to_string(),
             url: site_url.to_string(),
             group_id,
             ..Default::default()
-        })?;
-        self.browser_set_access(&[id], site_url, form_url, true);
-        Ok(id)
+        })
     }
 
     pub fn browser_check_update(&self, id: Uuid, login: &str, password: &str) -> LoginUpdateCheck {
@@ -743,6 +575,124 @@ impl Vault {
     }
 }
 
+/// Result of a browser passkey operation.
+#[derive(Debug, Clone)]
+pub enum BrowserPasskeyOutcome {
+    Registered {
+        entry_id: Uuid,
+        rp_id: String,
+        response: Value,
+    },
+    Asserted {
+        entry_id: Uuid,
+        rp_id: String,
+        response: Value,
+    },
+    Failed(PasskeyError),
+}
+
+impl BrowserPasskeyOutcome {
+    /// The `response` object KeePassXC-Browser expects (`{"errorCode": n}` on failure).
+    pub fn response(&self) -> Value {
+        match self {
+            Self::Registered { response, .. } | Self::Asserted { response, .. } => response.clone(),
+            Self::Failed(e) => json!({ "errorCode": e.code() }),
+        }
+    }
+}
+
+fn same_credential_id(a: &str, b: &str) -> bool {
+    match (passkey::b64url_decode(a), passkey::b64url_decode(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+impl Vault {
+    /// `passkeys-register`: always allowed for an associated browser. Re-registering an account
+    /// replaces its passkey; otherwise it is attached to the matching login or a new entry
+    /// (in `group_name` when the extension specifies one).
+    pub fn browser_passkey_register(
+        &mut self,
+        public_key: &Value,
+        origin: &str,
+        related_origins: &[String],
+        group_name: &str,
+    ) -> BrowserPasskeyOutcome {
+        let req = match passkey::parse_creation_options(public_key, origin, related_origins) {
+            Ok(r) => r,
+            Err(e) => return BrowserPasskeyOutcome::Failed(e),
+        };
+        if !req.exclude_credentials.is_empty()
+            && self.find_passkeys(&req.rp_id).iter().any(|m| {
+                req.exclude_credentials
+                    .iter()
+                    .any(|id| same_credential_id(id, &m.passkey.credential_id))
+            })
+        {
+            return BrowserPasskeyOutcome::Failed(PasskeyError::CredentialExcluded);
+        }
+        let (stored, response) = match passkey::create_credential(&req) {
+            Ok(r) => r,
+            Err(e) => return BrowserPasskeyOutcome::Failed(e),
+        };
+        let target = self.passkey_target(&req);
+        let group = match (&target, group_name.trim()) {
+            (PasskeyTarget::New, name) if !name.is_empty() => {
+                self.browser_create_group_path(name).ok().map(|(_, id)| id)
+            }
+            _ => None,
+        };
+        match self.store_passkey(&target, &stored, &req.rp_name, &req.origin, group) {
+            Ok(entry_id) => BrowserPasskeyOutcome::Registered {
+                entry_id,
+                rp_id: req.rp_id,
+                response,
+            },
+            Err(_) => BrowserPasskeyOutcome::Failed(PasskeyError::UnknownError),
+        }
+    }
+
+    /// `passkeys-get`: signs with the newest passkey of the RP that the request allows.
+    /// TODO(account chooser): with several discoverable passkeys for one RP the newest one is
+    /// used; letting the user pick needs UI the extension does not offer.
+    pub fn browser_passkey_get(
+        &self,
+        public_key: &Value,
+        origin: &str,
+        related_origins: &[String],
+        keys: &[(String, String)],
+    ) -> BrowserPasskeyOutcome {
+        if self.browser_connected_ids(keys).is_empty() {
+            return BrowserPasskeyOutcome::Failed(PasskeyError::NoLoginsFound);
+        }
+        let req = match passkey::parse_request_options(public_key, origin, related_origins) {
+            Ok(r) => r,
+            Err(e) => return BrowserPasskeyOutcome::Failed(e),
+        };
+        let chosen = self.find_passkeys(&req.rp_id).into_iter().find(|m| {
+            if req.allow_credentials.is_empty() {
+                !m.passkey.user_handle.is_empty()
+            } else {
+                req.allow_credentials
+                    .iter()
+                    .any(|id| same_credential_id(id, &m.passkey.credential_id))
+            }
+        });
+        let Some(m) = chosen else {
+            return BrowserPasskeyOutcome::Failed(PasskeyError::NoLoginsFound);
+        };
+        match passkey::get_assertion(&req, &m.passkey) {
+            Ok(response) => BrowserPasskeyOutcome::Asserted {
+                entry_id: m.entry_id,
+                rp_id: req.rp_id,
+                response,
+            },
+            Err(e) => BrowserPasskeyOutcome::Failed(e),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -826,7 +776,7 @@ mod tests {
     }
 
     #[test]
-    fn find_logins_requires_association_and_splits_by_access() {
+    fn find_logins_requires_association_and_never_asks() {
         let (mut v, ids) = vault_with(&[
             ("GitHub alice", "alice", "a", "http://github.kpz.test"),
             (
@@ -845,48 +795,24 @@ mod tests {
         };
         assert!(!v.browser_find_logins(&unassociated).connected);
 
+        // KeePassXC "Deny" decisions do not hide logins from KeePassZ
+        v.db.entry_mut(ids[1].into()).unwrap().custom_data.insert(
+            "KeePassXC-Browser Settings".into(),
+            now_item(r#"{"Allow":[],"Deny":["github.kpz.test"],"Realm":""}"#.into()),
+        );
         let q = query(&mut v, "http://github.kpz.test/login.html");
         let r = v.browser_find_logins(&q);
         assert!(r.connected);
-        assert!(r.allowed.is_empty());
-        assert_eq!(r.to_confirm.len(), 2);
-
-        v.browser_set_access(&[ids[0]], &q.site_url, &q.form_url, true);
-        v.browser_set_access(&[ids[1]], &q.site_url, &q.form_url, false);
-        let r = v.browser_find_logins(&q);
         assert_eq!(
-            r.allowed.iter().map(|c| c.id).collect::<Vec<_>>(),
-            vec![ids[0]]
+            r.logins.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec![ids[0], ids[1]]
         );
-        assert!(r.to_confirm.is_empty());
 
-        // Decisions are per host
         let other = query(&mut v, "http://mail.kpz.test/");
         let r = v.browser_find_logins(&other);
-        assert_eq!(r.to_confirm.len(), 1);
-        assert_eq!(r.to_confirm[0].id, ids[2]);
-
-        let (allowed, denied) = v.browser_entry_sites(ids[1]);
-        assert!(allowed.is_empty());
-        assert_eq!(denied, vec!["github.kpz.test".to_string()]);
+        assert_eq!(r.logins.len(), 1);
+        assert_eq!(r.logins[0].id, ids[2]);
     }
-
-    #[test]
-    fn access_config_is_keepassxc_json() {
-        let (mut v, ids) = vault_with(&[("A", "a", "a", "https://example.com")]);
-        v.browser_set_access(
-            &ids,
-            "https://example.com/login",
-            "https://auth.example.com/x",
-            true,
-        );
-        let e = v.db.entry(ids[0].into()).unwrap();
-        let raw = custom_data_str(&e.custom_data, ENTRY_BROWSER_SETTINGS).unwrap();
-        let parsed: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(parsed["Allow"], json!(["auth.example.com", "example.com"]));
-        assert_eq!(parsed["Deny"], json!([]));
-    }
-
     #[test]
     fn trash_archive_and_hidden_entries_are_excluded() {
         let (mut v, ids) = vault_with(&[
@@ -904,7 +830,7 @@ mod tests {
         let q = query(&mut v, "https://example.com/");
         let r = v.browser_find_logins(&q);
         assert_eq!(
-            r.to_confirm.iter().map(|c| c.id).collect::<Vec<_>>(),
+            r.logins.iter().map(|c| c.id).collect::<Vec<_>>(),
             vec![ids[0]]
         );
     }
@@ -920,7 +846,7 @@ mod tests {
             .set_unprotected("KP2A_URL", "http://store.kpz.test");
         let q = query(&mut v, "http://store.kpz.test/checkout");
         let r = v.browser_find_logins(&q);
-        let found: Vec<Uuid> = r.to_confirm.iter().map(|c| c.id).collect();
+        let found: Vec<Uuid> = r.logins.iter().map(|c| c.id).collect();
         assert!(found.contains(&ids[0]) && found.contains(&ids[1]));
         let sorted = v.browser_sort_logins(&[ids[1], ids[0]], &q.site_url, &q.form_url);
         assert_eq!(sorted, vec![ids[0], ids[1]]);
@@ -951,12 +877,11 @@ mod tests {
         assert_eq!(v.browser_create_group_path("Web/Shopping").unwrap().1, gid);
 
         let id = v
-            .browser_add_login("http://localhost:8765/login", "", "me", "pw1", Some(gid))
+            .browser_add_login("http://localhost:8765/login", "me", "pw1", Some(gid))
             .unwrap();
         let d = v.get_entry(id).unwrap();
         assert_eq!(d.title, "localhost:8765");
         assert_eq!(d.group_id, gid);
-        assert_eq!(v.browser_entry_sites(id).0, vec!["localhost".to_string()]);
 
         assert_eq!(
             v.browser_check_update(id, "me", "pw1"),
@@ -979,6 +904,60 @@ mod tests {
         assert_eq!(
             groups["groups"][0]["children"][0]["children"][0]["name"],
             "Shopping"
+        );
+    }
+
+    #[test]
+    fn browser_passkey_flow() {
+        let mut v = Vault::new("x");
+        v.browser_store_association("chromium", "IDKEY");
+        let keys = vec![("chromium".to_string(), "IDKEY".to_string())];
+        let create = json!({
+            "challenge": passkey::b64url(b"0123456789abcdef0123"),
+            "rp": {"name": "Example", "id": "example.com"},
+            "user": {"id": passkey::b64url(b"u1"), "name": "alice", "displayName": "Alice"},
+            "pubKeyCredParams": [{"type":"public-key","alg":-7}],
+            "excludeCredentials": [],
+        });
+        let out = v.browser_passkey_register(&create, "https://example.com", &[], "Passkeys");
+        let BrowserPasskeyOutcome::Registered {
+            entry_id, response, ..
+        } = out
+        else {
+            panic!("{out:?}");
+        };
+        let d = v.get_entry(entry_id).unwrap();
+        assert_eq!(d.title, "Example");
+        assert_eq!(d.group_name, "Passkeys");
+        assert_eq!(d.passkey.as_ref().unwrap().rp_id, "example.com");
+        let cred_id = response["id"].as_str().unwrap().to_string();
+
+        // excludeCredentials blocks a duplicate registration
+        let mut again = create.clone();
+        again["excludeCredentials"] = json!([{"type":"public-key","id": cred_id}]);
+        assert_eq!(
+            v.browser_passkey_register(&again, "https://example.com", &[], "")
+                .response()["errorCode"],
+            21
+        );
+
+        let get = json!({"challenge": passkey::b64url(b"fedcba9876543210fedc"), "rpId": "example.com",
+                         "allowCredentials": []});
+        let out = v.browser_passkey_get(&get, "https://example.com", &[], &keys);
+        assert!(
+            matches!(out, BrowserPasskeyOutcome::Asserted { entry_id: e, .. } if e == entry_id)
+        );
+        // Unassociated browsers and other RPs get nothing
+        assert_eq!(
+            v.browser_passkey_get(&get, "https://example.com", &[], &[])
+                .response()["errorCode"],
+            15
+        );
+        let other = json!({"challenge": passkey::b64url(b"fedcba9876543210fedc")});
+        assert_eq!(
+            v.browser_passkey_get(&other, "https://other.example.org", &[], &keys)
+                .response()["errorCode"],
+            15
         );
     }
 }

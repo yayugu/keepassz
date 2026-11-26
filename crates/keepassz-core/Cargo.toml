@@ -24,6 +24,10 @@ ssh2.workspace = true
 url.workspace = true
 crypto_box.workspace = true
 psl.workspace = true
+p256.workspace = true
+ed25519-dalek.workspace = true
+rsa.workspace = true
+rand_core.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

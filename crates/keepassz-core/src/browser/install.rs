@@ -230,6 +230,35 @@ pub fn install(browser: SupportedBrowser, proxy_path: &Path) -> io::Result<PathB
     Ok(path)
 }
 
+/// What [`ensure_manifests`] did for one browser.
+#[derive(Debug)]
+pub enum EnsureOutcome {
+    Installed,
+    Updated,
+    Failed(io::Error),
+}
+
+/// Make every detected browser reach `proxy_path`: install missing manifests and repoint
+/// KeePassZ manifests that reference another proxy location. Manifests owned by other apps
+/// (KeePassXC) are left alone; replacing them is an explicit user action.
+pub fn ensure_manifests(proxy_path: &Path) -> Vec<(SupportedBrowser, EnsureOutcome)> {
+    let wanted = proxy_path.display().to_string();
+    let mut out = Vec::new();
+    for browser in SupportedBrowser::ALL {
+        let outcome = match manifest_status(browser) {
+            ManifestStatus::NotInstalled if browser.is_detected() => {
+                install(browser, proxy_path).map(|_| EnsureOutcome::Installed)
+            }
+            ManifestStatus::KeePassZ { path } if path != wanted => {
+                install(browser, proxy_path).map(|_| EnsureOutcome::Updated)
+            }
+            _ => continue,
+        };
+        out.push((browser, outcome.unwrap_or_else(EnsureOutcome::Failed)));
+    }
+    out
+}
+
 /// Remove our manifest (never touches a foreign one) and restore a backed-up manifest.
 pub fn uninstall(browser: SupportedBrowser) -> io::Result<()> {
     let Some(path) = browser.manifest_path() else {
@@ -264,6 +293,58 @@ mod tests {
         assert!(f.get("allowed_origins").is_none());
         assert!(is_keepassz_proxy("/usr/bin/keepassz-proxy"));
         assert!(!is_keepassz_proxy("/usr/bin/keepassxc-proxy"));
+    }
+
+    #[test]
+    fn ensure_install_takeover_and_uninstall() {
+        // Serialized with other env-mutating tests by using a unique override per test.
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let cfg = dir.path().join("cfg");
+        fs::create_dir_all(home.join(".mozilla")).unwrap();
+        fs::create_dir_all(cfg.join("chromium/NativeMessagingHosts")).unwrap();
+        let kpxc = cfg.join("chromium/NativeMessagingHosts/org.keepassxc.keepassxc_browser.json");
+        fs::write(&kpxc, r#"{"path":"/usr/bin/keepassxc-proxy"}"#).unwrap();
+        // SAFETY: test-only environment override; no other test in this crate reads these.
+        unsafe {
+            std::env::set_var("KEEPASSZ_BROWSER_HOME", &home);
+            std::env::set_var("XDG_CONFIG_HOME", &cfg);
+        }
+        let proxy = Path::new("/opt/a/keepassz-proxy");
+        let done = ensure_manifests(proxy);
+        // Firefox installed; Chromium (KeePassXC-owned) untouched
+        assert!(
+            done.iter()
+                .any(|(b, o)| *b == SupportedBrowser::Firefox
+                    && matches!(o, EnsureOutcome::Installed))
+        );
+        assert!(matches!(
+            manifest_status(SupportedBrowser::Chromium),
+            ManifestStatus::Other { .. }
+        ));
+        // Moving the app repoints our manifests
+        let done = ensure_manifests(Path::new("/opt/b/keepassz-proxy"));
+        assert!(
+            done.iter().any(
+                |(b, o)| *b == SupportedBrowser::Firefox && matches!(o, EnsureOutcome::Updated)
+            )
+        );
+        // Explicit takeover backs up KeePassXC's manifest; uninstall restores it
+        install(SupportedBrowser::Chromium, proxy).unwrap();
+        assert!(matches!(
+            manifest_status(SupportedBrowser::Chromium),
+            ManifestStatus::KeePassZ { .. }
+        ));
+        uninstall(SupportedBrowser::Chromium).unwrap();
+        assert!(
+            fs::read_to_string(&kpxc)
+                .unwrap()
+                .contains("keepassxc-proxy")
+        );
+        unsafe {
+            std::env::remove_var("KEEPASSZ_BROWSER_HOME");
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
     }
 
     #[test]

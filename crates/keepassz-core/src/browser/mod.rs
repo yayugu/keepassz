@@ -28,5 +28,6 @@ pub use server::{
     BrowserHost, CallContext, ClientInfo, HostReply, HostRequest, HostResult, socket_path,
 };
 pub use vault_ext::{
-    BrowserAssociation, EntryAccess, LoginCandidate, LoginQuery, LoginSearch, LoginUpdateCheck,
+    BrowserAssociation, BrowserPasskeyOutcome, LoginCandidate, LoginQuery, LoginSearch,
+    LoginUpdateCheck,
 };

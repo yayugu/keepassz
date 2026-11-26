@@ -54,7 +54,6 @@ pub enum SettingsEvent {
         google_client_secret: String,
     },
     SetBrowserIntegration(bool),
-    SetBrowserAlwaysAllow(bool),
     RemoveBrowserAssociation(String),
 }
 
@@ -107,7 +106,6 @@ pub struct SettingsView {
 
     // Browser integration
     browser_enabled: bool,
-    browser_always_allow: bool,
     browser_status: BrowserServerStatus,
     browser_rows: Vec<(SupportedBrowser, ManifestStatus)>,
     browser_associations: Vec<BrowserAssociation>,
@@ -384,7 +382,6 @@ impl SettingsView {
                     .default_value(gd_csec)
             }),
             browser_enabled: app_config.browser_integration,
-            browser_always_allow: app_config.browser_always_allow_access,
             browser_status: BrowserServerStatus::Disabled,
             browser_rows: browser_manifest_rows(),
             browser_associations: Vec::new(),
@@ -395,6 +392,8 @@ impl SettingsView {
 
     pub fn set_browser_status(&mut self, status: BrowserServerStatus, cx: &mut Context<Self>) {
         self.browser_status = status;
+        // Starting the server (re)installs manifests for detected browsers.
+        self.browser_rows = browser_manifest_rows();
         cx.notify();
     }
 
@@ -425,15 +424,7 @@ impl SettingsView {
     fn toggle_browser_integration(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.browser_enabled = enabled;
         self.browser_error = None;
-        if enabled {
-            // Register the native messaging host for every detected browser that has none yet;
-            // browsers currently wired to KeePassXC are only switched on explicit request.
-            for (browser, status) in browser_manifest_rows() {
-                if status == ManifestStatus::NotInstalled && browser.is_detected() {
-                    self.set_up_browser(browser);
-                }
-            }
-        } else {
+        if !enabled {
             for (browser, status) in browser_manifest_rows() {
                 if matches!(status, ManifestStatus::KeePassZ { .. })
                     && let Err(e) = install::uninstall(browser)
@@ -526,7 +517,8 @@ impl SettingsView {
                         .text_color(muted_fg)
                         .child("1. Install “KeePassXC-Browser” from your browser’s extension store.")
                         .child("2. Open the extension and click Connect.")
-                        .child("3. Approve the connection here in KeePassZ."),
+                        .child("3. Approve the connection here in KeePassZ.")
+                        .child("Passkeys: turn on “Enable Passkeys” in the extension’s settings."),
                 )
             });
 
@@ -747,25 +739,6 @@ impl SettingsView {
             })
             .children(assoc_rows);
 
-        let privacy = card()
-            .child(div().text_sm().font_medium().child("Site access"))
-            .child(
-                Checkbox::new("browser-always-allow")
-                    .label("Let websites use matching logins without asking first")
-                    .checked(self.browser_always_allow)
-                    .on_change(cx.listener(|this, v: &bool, _, cx| {
-                        this.browser_always_allow = *v;
-                        cx.emit(SettingsEvent::SetBrowserAlwaysAllow(*v));
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted_fg)
-                    .child("When off (recommended), KeePassZ asks the first time a website requests a login and remembers your answer per site."),
-            );
-
         div()
             .flex()
             .flex_col()
@@ -786,7 +759,6 @@ impl SettingsView {
             .child(integration)
             .when(enabled, |c| c.child(browsers))
             .child(connections)
-            .when(enabled, |c| c.child(privacy))
     }
 
     pub fn set_sync_status(

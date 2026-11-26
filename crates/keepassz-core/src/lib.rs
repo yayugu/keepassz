@@ -1,6 +1,7 @@
 pub mod browser;
 pub mod config;
 pub mod error;
+pub mod passkey;
 pub mod password;
 pub mod sync;
 pub mod vault;
@@ -20,6 +21,6 @@ pub use sync::{
     sync_vault,
 };
 pub use vault::{
-    CustomField, EntryDetail, EntryDraft, EntrySummary, FAVORITE_TAG, GroupSummary, SidebarFilter,
+    CustomField, EntryDetail, EntryDraft, PasskeySummary, EntrySummary, FAVORITE_TAG, GroupSummary, SidebarFilter,
     SidebarSnapshot, SortOrder, TagSummary, TotpSnapshot, Vault, normalize_totp_uri,
 };

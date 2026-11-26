@@ -93,7 +93,6 @@ pub struct VaultWorkspace {
     clipboard_clear_secs: u64,
     auto_lock_minutes: u64,
     compact_density: bool,
-    browser_always_allow: bool,
     last_activity: Instant,
 
     focus_handle: FocusHandle,
@@ -244,7 +243,6 @@ impl VaultWorkspace {
             clipboard_clear_secs,
             auto_lock_minutes,
             compact_density,
-            browser_always_allow: app_config.browser_always_allow_access,
             last_activity: Instant::now(),
             focus_handle,
             outer_resizable,
@@ -2685,6 +2683,68 @@ impl VaultWorkspace {
                                     .border_color(theme.border)
                                     .bg(theme.secondary)
                                     .children(custom_rows),
+                            )
+                        })
+                        // Passkey (KeePassXC-compatible KPEX_PASSKEY_* fields; private key stays hidden)
+                        .when_some(entry.passkey.clone(), |el, pk| {
+                            let username = if pk.username.is_empty() {
+                                "Passkey".to_string()
+                            } else {
+                                pk.username.clone()
+                            };
+                            el.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .px_4()
+                                    .py_3p5()
+                                    .rounded_xl()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .bg(theme.secondary)
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .justify_center()
+                                            .w(px(32.0))
+                                            .h(px(32.0))
+                                            .rounded_lg()
+                                            .bg(hsla(0.42, 0.62, 0.45, 0.14))
+                                            .text_color(hsla(0.42, 0.66, 0.48, 1.0))
+                                            .child(Icon::new(IconName::FingerprintPattern).size_4()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child("Passkey"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_medium()
+                                                    .text_color(theme.foreground)
+                                                    .truncate()
+                                                    .child(SharedString::from(username)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .truncate()
+                                                    .child(SharedString::from(pk.rp_id.clone())),
+                                            ),
+                                    ),
                             )
                         })
                         // Tags
