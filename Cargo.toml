@@ -4,6 +4,7 @@ members = [
     "crates/keepassz-core",
     "crates/keepassz",
     "crates/keepassz-proxy",
+    "crates/keepassz-auth",
 ]
 
 [workspace.package]

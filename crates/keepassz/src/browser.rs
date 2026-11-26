@@ -1,6 +1,6 @@
 //! Desktop side of KeePassXC-Browser integration: bridges the core IPC server (worker
-//! threads) to the GPUI thread, and renders the confirmation prompts (connect a browser,
-//! allow a site to use logins, update a login, create a group, delete an item).
+//! threads) to the GPUI thread, and renders the prompts (connect a browser, delete an item,
+//! choose a passkey account, verify the user with the master password).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,16 +14,26 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window, actions, div, hsla, prelude::FluentBuilder as _, px,
+    Animation, AnimationExt as _, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions,
+    div, hsla, prelude::FluentBuilder as _, px,
 };
 use keepassz_core::browser::{
-    BrowserHost, BrowserServer, CallContext, ErrorCode, HostRequest, HostResult, socket_path,
+    BrowserHost, BrowserServer, CallContext, ErrorCode, HostReply, HostRequest, HostResult,
+    PasskeyAccount, socket_path,
 };
+use keepassz_core::passkey::PasskeyError;
+use secrecy::SecretString;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
-actions!(keepassz_browser, [PromptConfirm, PromptCancel]);
+use crate::ui_helpers::avatar_badge;
+
+actions!(
+    keepassz_browser,
+    [PromptConfirm, PromptCancel, PromptSelectPrev, PromptSelectNext]
+);
 
 /// A request from a browser connection waiting for the GPUI thread.
 pub struct BrowserCall {
@@ -87,6 +97,54 @@ pub fn start_server() -> Result<(BrowserServer, async_channel::Receiver<BrowserC
     }
 }
 
+/// A WebAuthn operation from the extension.
+#[derive(Debug, Clone)]
+pub enum PasskeyOp {
+    Register {
+        public_key: Value,
+        origin: String,
+        related_origins: Vec<String>,
+        group_name: String,
+    },
+    Get {
+        public_key: Value,
+        origin: String,
+        related_origins: Vec<String>,
+        keys: Vec<(String, String)>,
+    },
+}
+
+/// A passkey request waiting for the user (account choice and/or user verification).
+#[derive(Debug, Clone)]
+pub struct PendingPasskey {
+    pub op: PasskeyOp,
+    pub rp_id: String,
+    /// Account picked in the chooser (`Get` only).
+    pub chosen: Option<Uuid>,
+    /// The RP requires user verification.
+    pub verification_required: bool,
+}
+
+impl PendingPasskey {
+    pub fn is_register(&self) -> bool {
+        matches!(self.op, PasskeyOp::Register { .. })
+    }
+
+    /// Reason shown by the OS authentication dialog (where the OS lets us set one).
+    pub fn reason(&self) -> String {
+        if self.is_register() {
+            format!("save a passkey for {}", self.rp_id)
+        } else {
+            format!("sign in to {} with a passkey", self.rp_id)
+        }
+    }
+}
+
+/// Browser reply for a passkey error (`{"errorCode": n}`, mapped by the extension).
+pub fn passkey_error(e: PasskeyError) -> HostResult {
+    Ok(HostReply::Passkey(json!({ "errorCode": e.code() })))
+}
+
 /// What the user is asked to decide.
 #[derive(Debug, Clone)]
 pub enum PromptKind {
@@ -99,6 +157,14 @@ pub enum PromptKind {
         id: Uuid,
         title: String,
     },
+    /// Several passkeys can sign in to the site: pick one.
+    ChoosePasskey {
+        pending: PendingPasskey,
+        accounts: Vec<PasskeyAccount>,
+    },
+    /// The site requires user verification and no OS authenticator is available: re-enter
+    /// the master password.
+    VerifyPassword { pending: PendingPasskey },
 }
 
 /// A prompt plus every browser request waiting for its answer.
@@ -120,6 +186,8 @@ pub enum PromptDecision {
     Associate { name: String },
     Confirm,
     Deny,
+    ChoosePasskey(Uuid),
+    Password(SecretString),
 }
 
 pub struct BrowserPromptView {
@@ -127,6 +195,11 @@ pub struct BrowserPromptView {
     kind: PromptKind,
     vault_name: String,
     name_input: Option<Entity<InputState>>,
+    password_input: Option<Entity<InputState>>,
+    /// Highlighted account in the passkey chooser.
+    selected: usize,
+    error: Option<String>,
+    error_gen: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -162,8 +235,23 @@ impl BrowserPromptView {
             input.update(cx, |s, cx| s.focus(window, cx));
             name_input = Some(input);
         }
+        let mut password_input = None;
+        if let PromptKind::VerifyPassword { .. } = &kind {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder("Master password")
+            });
+            subs.push(cx.subscribe_in(&input, window, |this, _, ev, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.confirm(cx);
+                }
+            }));
+            input.update(cx, |s, cx| s.focus(window, cx));
+            password_input = Some(input);
+        }
         let focus_handle = cx.focus_handle();
-        if name_input.is_none() {
+        if name_input.is_none() && password_input.is_none() {
             window.focus(&focus_handle, cx);
         }
         Self {
@@ -171,7 +259,34 @@ impl BrowserPromptView {
             kind,
             vault_name,
             name_input,
+            password_input,
+            selected: 0,
+            error: None,
+            error_gen: 0,
             _subscriptions: subs,
+        }
+    }
+
+    /// Keep the prompt open and show why the answer was rejected (wrong master password).
+    pub fn show_error(&mut self, message: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = Some(message.to_string());
+        self.error_gen += 1;
+        if let Some(input) = &self.password_input {
+            input.update(cx, |s, cx| {
+                s.set_value("", window, cx);
+                s.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let PromptKind::ChoosePasskey { accounts, .. } = &self.kind {
+            let n = accounts.len() as isize;
+            if n > 0 {
+                self.selected = (self.selected as isize + delta).rem_euclid(n) as usize;
+                cx.notify();
+            }
         }
     }
 
@@ -187,6 +302,18 @@ impl BrowserPromptView {
                     return;
                 }
                 PromptDecision::Associate { name }
+            }
+            PromptKind::ChoosePasskey { accounts, .. } => match accounts.get(self.selected) {
+                Some(a) => PromptDecision::ChoosePasskey(a.entry_id),
+                None => return,
+            },
+            PromptKind::VerifyPassword { .. } => {
+                let pw = self
+                    .password_input
+                    .as_ref()
+                    .map(|i| i.read(cx).value().to_string())
+                    .unwrap_or_default();
+                PromptDecision::Password(SecretString::from(pw))
             }
             _ => PromptDecision::Confirm,
         };
@@ -303,6 +430,138 @@ impl Render for BrowserPromptView {
                 ));
                 ("Cancel", "Move to Trash".to_string(), true)
             }
+            PromptKind::ChoosePasskey { pending, accounts } => {
+                let theme = cx.theme();
+                let row_hover = theme.list_hover;
+                let row_active = theme.list_active;
+                let row_active_border = theme.list_active_border;
+                let selected = self.selected;
+                body = body
+                    .child(Self::header(
+                        IconName::FingerprintPattern,
+                        0.42,
+                        format!("Sign in to {}", pending.rp_id),
+                        format!(
+                            "Choose a passkey from “{}”.",
+                            self.vault_name
+                        ),
+                        muted,
+                    ))
+                    .child(
+                        div()
+                            .id("passkey-accounts")
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .max_h(px(260.0))
+                            .overflow_y_scroll()
+                            .children(accounts.iter().enumerate().map(|(i, a)| {
+                                let primary = if a.username.is_empty() {
+                                    a.title.clone()
+                                } else {
+                                    a.username.clone()
+                                };
+                                let secondary = if a.username.is_empty() {
+                                    pending.rp_id.clone()
+                                } else {
+                                    a.title.clone()
+                                };
+                                let id = a.entry_id;
+                                let is_sel = i == selected;
+                                div()
+                                    .id(SharedString::from(format!("passkey-acct-{i}")))
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .cursor_pointer()
+                                    .when(is_sel, |d| d.bg(row_active).border_color(row_active_border))
+                                    .when(!is_sel, |d| {
+                                        d.border_color(hsla(0.0, 0.0, 0.0, 0.0))
+                                            .hover(move |s| s.bg(row_hover))
+                                    })
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(PromptDecision::ChoosePasskey(id));
+                                    }))
+                                    .child(avatar_badge(&a.title, 32.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_medium()
+                                                    .truncate()
+                                                    .child(SharedString::from(primary)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .truncate()
+                                                    .child(SharedString::from(secondary)),
+                                            ),
+                                    )
+                            })),
+                    );
+                ("Cancel", "Sign In".to_string(), false)
+            }
+            PromptKind::VerifyPassword { pending } => {
+                let action = if pending.is_register() {
+                    "save a passkey"
+                } else {
+                    "sign in with a passkey"
+                };
+                body = body
+                    .child(Self::header(
+                        IconName::Lock,
+                        0.58,
+                        "Verify it’s you".into(),
+                        format!(
+                            "{} requires verification to {action}. Enter the master password of “{}”.",
+                            pending.rp_id, self.vault_name
+                        ),
+                        muted,
+                    ))
+                    .when_some(self.password_input.clone(), |b, input| {
+                        let field = div()
+                            .relative()
+                            .child(Input::new(&input).mask_toggle());
+                        let field = if self.error_gen > 0 {
+                            field
+                                .with_animation(
+                                    SharedString::from(format!("verify-shake-{}", self.error_gen)),
+                                    Animation::new(std::time::Duration::from_millis(320)),
+                                    |el, delta| {
+                                        let offset = (delta * std::f32::consts::TAU * 3.0).sin()
+                                            * 8.0
+                                            * (1.0 - delta);
+                                        el.left(px(offset))
+                                    },
+                                )
+                                .into_any_element()
+                        } else {
+                            field.into_any_element()
+                        };
+                        b.child(field)
+                    })
+                    .when_some(self.error.clone(), |b, err| {
+                        b.child(
+                            div()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(hsla(0.0, 0.80, 0.56, 1.0))
+                                .child(SharedString::from(err)),
+                        )
+                    });
+                ("Cancel", "Verify".to_string(), false)
+            }
         };
 
         div()
@@ -310,6 +569,8 @@ impl Render for BrowserPromptView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &PromptConfirm, _, cx| this.confirm(cx)))
             .on_action(cx.listener(|this, _: &PromptCancel, _, cx| this.cancel(cx)))
+            .on_action(cx.listener(|this, _: &PromptSelectPrev, _, cx| this.move_selection(-1, cx)))
+            .on_action(cx.listener(|this, _: &PromptSelectNext, _, cx| this.move_selection(1, cx)))
             .flex()
             .flex_col()
             .gap_5()
@@ -365,4 +626,6 @@ impl Render for BrowserPromptView {
 pub enum BrowserStep {
     Done(HostResult),
     Prompt(PromptKind),
+    /// Verify the user (OS authentication, else the master password), then finish.
+    Verify(PendingPasskey),
 }

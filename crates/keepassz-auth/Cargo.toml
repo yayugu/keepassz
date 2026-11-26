@@ -1,0 +1,30 @@
+[package]
+name = "keepassz-auth"
+description = "OS user authentication (polkit / fprintd, Touch ID, Windows Hello) and sealed quick-unlock credentials for KeePassZ"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+# Kept separate from keepassz-core so the platform bindings (D-Bus, LocalAuthentication,
+# WinRT) can be cross-checked on their own and core tests stay fast.
+[dependencies]
+thiserror.workspace = true
+getrandom.workspace = true
+secrecy.workspace = true
+zeroize = "1"
+crypto_secretbox = "0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError"] }
+objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "block2", "LAContext", "LAError", "LABiometryType"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Security_Credentials_UI", "Foundation"] }
+windows-future = "0.3"

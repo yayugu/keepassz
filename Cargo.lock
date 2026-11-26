@@ -4056,10 +4056,29 @@ dependencies = [
  "async-channel",
  "chrono",
  "gpui-kit",
+ "keepassz-auth",
  "keepassz-core",
  "secrecy",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "keepassz-auth"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "crypto_secretbox",
+ "getrandom 0.4.3",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-local-authentication",
+ "secrecy",
+ "thiserror 2.0.21",
+ "windows 0.62.2",
+ "windows-future 0.3.2",
+ "zbus 5.19.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -5058,6 +5077,17 @@ dependencies = [
  "bitflags 2.13.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-local-authentication"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48e0b8b339e0d9d2ed4416b7f93f9d4daadff7d4dd797f89867cde11aeac607"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

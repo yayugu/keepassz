@@ -30,6 +30,11 @@ pub struct AppConfig {
     /// Serve KeePassXC-Browser requests (via `keepassz-proxy`) while the app runs. On by default.
     #[serde(default = "default_true")]
     pub browser_integration: bool,
+    /// After a master-password unlock, allow unlocking again with OS authentication
+    /// (fingerprint / Touch ID / Windows Hello) until the app quits. On by default; only
+    /// takes effect when system authentication is available.
+    #[serde(default = "default_true")]
+    pub quick_unlock: bool,
 }
 
 fn default_true() -> bool {
@@ -57,6 +62,7 @@ impl Default for AppConfig {
             oauth_google_client_id: String::new(),
             oauth_google_client_secret: String::new(),
             browser_integration: true,
+            quick_unlock: true,
         }
     }
 }

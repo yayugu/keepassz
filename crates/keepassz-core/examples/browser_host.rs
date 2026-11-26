@@ -100,8 +100,15 @@ impl BrowserHost for Headless {
                 group_name,
                 ..
             } => Ok(HostReply::Passkey(
-                v.browser_passkey_register(&public_key, &origin, &related_origins, &group_name)
-                    .response(),
+                // No UI here: treat the operator as verified (`userVerification: "required"`).
+                v.browser_passkey_register(
+                    &public_key,
+                    &origin,
+                    &related_origins,
+                    &group_name,
+                    true,
+                )
+                .response(),
             )),
             HostRequest::PasskeyGet {
                 public_key,
@@ -109,7 +116,7 @@ impl BrowserHost for Headless {
                 related_origins,
                 keys,
             } => Ok(HostReply::Passkey(
-                v.browser_passkey_get(&public_key, &origin, &related_origins, &keys)
+                v.browser_passkey_get(&public_key, &origin, &related_origins, &keys, None, true)
                     .response(),
             )),
         }

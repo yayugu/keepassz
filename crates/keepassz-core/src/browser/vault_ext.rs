@@ -608,21 +608,105 @@ fn same_credential_id(a: &str, b: &str) -> bool {
     }
 }
 
+/// A passkey the user can pick in the account chooser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasskeyAccount {
+    pub entry_id: Uuid,
+    pub title: String,
+    pub username: String,
+}
+
+/// What a passkey request needs from the user before it can be answered.
+#[derive(Debug, Clone)]
+pub struct PasskeyPlan {
+    pub rp_id: String,
+    /// The RP sent `userVerification: "required"`: verify the user (OS authentication or
+    /// master password) and pass `verified = true`.
+    pub verification_required: bool,
+    /// `passkeys-get`: usable passkeys, newest first (more than one → let the user choose).
+    pub accounts: Vec<PasskeyAccount>,
+}
+
 impl Vault {
+    /// Passkeys of the RP that an assertion request may use, newest first.
+    fn passkey_candidates(&self, req: &passkey::AssertionRequest) -> Vec<passkey::PasskeyMatch> {
+        self.find_passkeys(&req.rp_id)
+            .into_iter()
+            .filter(|m| {
+                if req.allow_credentials.is_empty() {
+                    !m.passkey.user_handle.is_empty()
+                } else {
+                    req.allow_credentials
+                        .iter()
+                        .any(|id| same_credential_id(id, &m.passkey.credential_id))
+                }
+            })
+            .collect()
+    }
+
+    /// Validate a `passkeys-register` request without changing anything.
+    pub fn browser_passkey_plan_register(
+        &self,
+        public_key: &Value,
+        origin: &str,
+        related_origins: &[String],
+    ) -> std::result::Result<PasskeyPlan, PasskeyError> {
+        let req = passkey::parse_creation_options(public_key, origin, related_origins)?;
+        Ok(PasskeyPlan {
+            rp_id: req.rp_id,
+            verification_required: req.user_verification == passkey::UserVerification::Required,
+            accounts: Vec::new(),
+        })
+    }
+
+    /// Validate a `passkeys-get` request and list the passkeys it could use.
+    pub fn browser_passkey_plan_get(
+        &self,
+        public_key: &Value,
+        origin: &str,
+        related_origins: &[String],
+        keys: &[(String, String)],
+    ) -> std::result::Result<PasskeyPlan, PasskeyError> {
+        if self.browser_connected_ids(keys).is_empty() {
+            return Err(PasskeyError::NoLoginsFound);
+        }
+        let req = passkey::parse_request_options(public_key, origin, related_origins)?;
+        let accounts: Vec<PasskeyAccount> = self
+            .passkey_candidates(&req)
+            .into_iter()
+            .map(|m| PasskeyAccount {
+                entry_id: m.entry_id,
+                title: m.title,
+                username: m.passkey.username,
+            })
+            .collect();
+        if accounts.is_empty() {
+            return Err(PasskeyError::NoLoginsFound);
+        }
+        Ok(PasskeyPlan {
+            rp_id: req.rp_id,
+            verification_required: req.user_verification == passkey::UserVerification::Required,
+            accounts,
+        })
+    }
+
     /// `passkeys-register`: always allowed for an associated browser. Re-registering an account
     /// replaces its passkey; otherwise it is attached to the matching login or a new entry
-    /// (in `group_name` when the extension specifies one).
+    /// (in `group_name` when the extension specifies one). `verified`: the app verified the
+    /// user (required when the RP demands user verification).
     pub fn browser_passkey_register(
         &mut self,
         public_key: &Value,
         origin: &str,
         related_origins: &[String],
         group_name: &str,
+        verified: bool,
     ) -> BrowserPasskeyOutcome {
-        let req = match passkey::parse_creation_options(public_key, origin, related_origins) {
+        let mut req = match passkey::parse_creation_options(public_key, origin, related_origins) {
             Ok(r) => r,
             Err(e) => return BrowserPasskeyOutcome::Failed(e),
         };
+        req.verified = verified;
         if !req.exclude_credentials.is_empty()
             && self.find_passkeys(&req.rp_id).iter().any(|m| {
                 req.exclude_credentials
@@ -653,33 +737,31 @@ impl Vault {
         }
     }
 
-    /// `passkeys-get`: signs with the newest passkey of the RP that the request allows.
-    /// TODO(account chooser): with several discoverable passkeys for one RP the newest one is
-    /// used; letting the user pick needs UI the extension does not offer.
+    /// `passkeys-get`: signs with `chosen` (from the account chooser) or, without a choice,
+    /// the newest passkey of the RP that the request allows.
     pub fn browser_passkey_get(
         &self,
         public_key: &Value,
         origin: &str,
         related_origins: &[String],
         keys: &[(String, String)],
+        chosen: Option<Uuid>,
+        verified: bool,
     ) -> BrowserPasskeyOutcome {
         if self.browser_connected_ids(keys).is_empty() {
             return BrowserPasskeyOutcome::Failed(PasskeyError::NoLoginsFound);
         }
-        let req = match passkey::parse_request_options(public_key, origin, related_origins) {
+        let mut req = match passkey::parse_request_options(public_key, origin, related_origins) {
             Ok(r) => r,
             Err(e) => return BrowserPasskeyOutcome::Failed(e),
         };
-        let chosen = self.find_passkeys(&req.rp_id).into_iter().find(|m| {
-            if req.allow_credentials.is_empty() {
-                !m.passkey.user_handle.is_empty()
-            } else {
-                req.allow_credentials
-                    .iter()
-                    .any(|id| same_credential_id(id, &m.passkey.credential_id))
-            }
-        });
-        let Some(m) = chosen else {
+        req.verified = verified;
+        let candidates = self.passkey_candidates(&req);
+        let m = match chosen {
+            Some(id) => candidates.into_iter().find(|m| m.entry_id == id),
+            None => candidates.into_iter().next(),
+        };
+        let Some(m) = m else {
             return BrowserPasskeyOutcome::Failed(PasskeyError::NoLoginsFound);
         };
         match passkey::get_assertion(&req, &m.passkey) {
@@ -919,7 +1001,8 @@ mod tests {
             "pubKeyCredParams": [{"type":"public-key","alg":-7}],
             "excludeCredentials": [],
         });
-        let out = v.browser_passkey_register(&create, "https://example.com", &[], "Passkeys");
+        let out =
+            v.browser_passkey_register(&create, "https://example.com", &[], "Passkeys", false);
         let BrowserPasskeyOutcome::Registered {
             entry_id, response, ..
         } = out
@@ -936,28 +1019,121 @@ mod tests {
         let mut again = create.clone();
         again["excludeCredentials"] = json!([{"type":"public-key","id": cred_id}]);
         assert_eq!(
-            v.browser_passkey_register(&again, "https://example.com", &[], "")
+            v.browser_passkey_register(&again, "https://example.com", &[], "", false)
                 .response()["errorCode"],
             21
         );
 
         let get = json!({"challenge": passkey::b64url(b"fedcba9876543210fedc"), "rpId": "example.com",
                          "allowCredentials": []});
-        let out = v.browser_passkey_get(&get, "https://example.com", &[], &keys);
+        let out = v.browser_passkey_get(&get, "https://example.com", &[], &keys, None, false);
         assert!(
             matches!(out, BrowserPasskeyOutcome::Asserted { entry_id: e, .. } if e == entry_id)
         );
         // Unassociated browsers and other RPs get nothing
         assert_eq!(
-            v.browser_passkey_get(&get, "https://example.com", &[], &[])
+            v.browser_passkey_get(&get, "https://example.com", &[], &[], None, false)
                 .response()["errorCode"],
             15
         );
         let other = json!({"challenge": passkey::b64url(b"fedcba9876543210fedc")});
         assert_eq!(
-            v.browser_passkey_get(&other, "https://other.example.org", &[], &keys)
+            v.browser_passkey_get(&other, "https://other.example.org", &[], &keys, None, false)
                 .response()["errorCode"],
             15
         );
+    }
+
+    #[test]
+    fn passkey_chooser_and_required_verification() {
+        let mut v = Vault::new("x");
+        v.browser_store_association("chromium", "IDKEY");
+        let keys = vec![("chromium".to_string(), "IDKEY".to_string())];
+        let create = |user: &[u8], name: &str, uv: &str| {
+            json!({
+                "challenge": passkey::b64url(b"0123456789abcdef0123"),
+                "rp": {"name": "Example", "id": "example.com"},
+                "user": {"id": passkey::b64url(user), "name": name, "displayName": name},
+                "pubKeyCredParams": [{"type":"public-key","alg":-7}],
+                "authenticatorSelection": {"userVerification": uv},
+            })
+        };
+        let origin = "https://example.com";
+
+        // UV "required": planned as such, refused unless the app verified the user.
+        let strict = create(b"u1", "alice", "required");
+        let plan = v
+            .browser_passkey_plan_register(&strict, origin, &[])
+            .unwrap();
+        assert!(plan.verification_required);
+        assert_eq!(plan.rp_id, "example.com");
+        assert_eq!(
+            v.browser_passkey_register(&strict, origin, &[], "", false)
+                .response()["errorCode"],
+            22
+        );
+        let BrowserPasskeyOutcome::Registered {
+            entry_id: alice, ..
+        } = v.browser_passkey_register(&strict, origin, &[], "", true)
+        else {
+            panic!("verified registration must succeed");
+        };
+        let BrowserPasskeyOutcome::Registered { entry_id: bob, .. } =
+            v.browser_passkey_register(&create(b"u2", "bob", "preferred"), origin, &[], "", false)
+        else {
+            panic!("preferred UV needs no extra verification");
+        };
+
+        // Two discoverable passkeys → both offered (newest first), the choice is honored.
+        let get =
+            json!({"challenge": passkey::b64url(b"fedcba9876543210fedc"), "rpId": "example.com"});
+        let plan = v
+            .browser_passkey_plan_get(&get, origin, &[], &keys)
+            .unwrap();
+        assert!(!plan.verification_required);
+        let ids: Vec<Uuid> = plan.accounts.iter().map(|a| a.entry_id).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&alice) && ids.contains(&bob));
+        for pick in [alice, bob] {
+            let out = v.browser_passkey_get(&get, origin, &[], &keys, Some(pick), false);
+            assert!(
+                matches!(out, BrowserPasskeyOutcome::Asserted { entry_id, .. } if entry_id == pick)
+            );
+        }
+        // A choice outside the candidates is rejected.
+        assert_eq!(
+            v.browser_passkey_get(&get, origin, &[], &keys, Some(Uuid::new_v4()), false)
+                .response()["errorCode"],
+            15
+        );
+        // UV required on sign-in.
+        let mut strict_get = get.clone();
+        strict_get["userVerification"] = json!("required");
+        assert!(
+            v.browser_passkey_plan_get(&strict_get, origin, &[], &keys)
+                .unwrap()
+                .verification_required
+        );
+        assert_eq!(
+            v.browser_passkey_get(&strict_get, origin, &[], &keys, Some(bob), false)
+                .response()["errorCode"],
+            22
+        );
+        assert!(matches!(
+            v.browser_passkey_get(&strict_get, origin, &[], &keys, Some(bob), true),
+            BrowserPasskeyOutcome::Asserted { .. }
+        ));
+
+        // Removing a passkey takes it out of the chooser and off the entry.
+        assert!(v.remove_passkey(bob).unwrap());
+        assert!(!v.remove_passkey(bob).unwrap());
+        let d = v.get_entry(bob).unwrap();
+        assert!(d.passkey.is_none());
+        assert!(!d.tags.iter().any(|t| t == "Passkey"));
+        let plan = v
+            .browser_passkey_plan_get(&get, origin, &[], &keys)
+            .unwrap();
+        assert_eq!(plan.accounts.len(), 1);
+        assert_eq!(plan.accounts[0].username, "alice");
     }
 }
