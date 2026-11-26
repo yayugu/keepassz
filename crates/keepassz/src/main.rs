@@ -1,5 +1,6 @@
 mod browser;
 mod generator;
+mod os_auth;
 mod settings_view;
 mod theme;
 mod ui_helpers;
@@ -20,16 +21,21 @@ use gpui_kit::{
 use keepassz_core::AppConfig;
 use keepassz_core::browser::protocol::{ACTION_DATABASE_LOCKED, ACTION_DATABASE_UNLOCKED, broadcast};
 use keepassz_core::browser::install;
-use keepassz_core::browser::{BrowserServer, ErrorCode};
+use keepassz_core::browser::{BrowserServer, ErrorCode, HostResult};
+use keepassz_core::passkey::PasskeyError;
+use keepassz_auth::{AuthError, Availability, Purpose};
 
 use crate::browser::{
-    BrowserCall, BrowserPromptView, BrowserServerStatus, BrowserStep, PendingPrompt,
-    PromptCancel, PromptConfirm, PromptDecision, PromptKind,
+    BrowserCall, BrowserPromptView, BrowserServerStatus, BrowserStep, PendingPasskey,
+    PendingPrompt, PromptCancel, PromptConfirm, PromptDecision, PromptKind, PromptSelectNext,
+    PromptSelectPrev, passkey_error,
 };
 
 use crate::settings_view::{SettingsEvent, SettingsSection, SettingsView};
 use crate::theme::apply_keepassz_theme;
-use crate::unlock::{UnlockEvent, UnlockView, UnlockedVault, render_keyhole_emblem_canvas};
+use crate::unlock::{
+    QuickUnlockTicket, UnlockEvent, UnlockView, UnlockedVault, render_keyhole_emblem_canvas,
+};
 use crate::workspace::{
     CancelEdit, CloseSettings, FocusSearch, LockVault, NewItem, OpenSettings, SaveItem, SelectNext,
     SelectPrev, SyncNow, ToggleGenerator, VaultWorkspace, WorkspaceEvent,
@@ -103,6 +109,8 @@ fn main() {
                 KeyBinding::new("escape", CloseSettings, Some("KeePassZSettings")),
                 KeyBinding::new("enter", PromptConfirm, Some("KeePassZBrowserPrompt")),
                 KeyBinding::new("escape", PromptCancel, Some("KeePassZBrowserPrompt")),
+                KeyBinding::new("up", PromptSelectPrev, Some("KeePassZBrowserPrompt")),
+                KeyBinding::new("down", PromptSelectNext, Some("KeePassZBrowserPrompt")),
             ]);
 
             let config = AppConfig::load();
@@ -154,6 +162,11 @@ struct KeePassZRoot {
     browser_prompt: Option<ActivePrompt>,
     browser_queue: VecDeque<PendingPrompt>,
     _browser_task: Option<Task<()>>,
+
+    /// OS authentication (polkit / Touch ID / Windows Hello); `None` until probed.
+    auth_availability: Option<Availability>,
+    /// Sealed credentials of the vault locked last, for Quick Unlock (memory only).
+    quick_unlock: Option<QuickUnlockTicket>,
 }
 
 impl KeePassZRoot {
@@ -181,11 +194,54 @@ impl KeePassZRoot {
             browser_prompt: None,
             browser_queue: VecDeque::new(),
             _browser_task: None,
+            auth_availability: None,
+            quick_unlock: None,
         };
         if browser_enabled {
             this.start_browser(window, cx);
         }
+        this.probe_os_auth(window, cx);
         this
+    }
+
+    // ----------------------------------------------------------------- OS authentication
+
+    /// (Re-)check whether system authentication can be used (polkit policy installed, Touch ID
+    /// enrolled, ...). Cheap; done at startup and when Settings → Security opens.
+    fn probe_os_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let availability = os_auth::availability().await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.auth_availability = Some(availability);
+                this.push_auth_state(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn os_auth_method(&self) -> Option<keepassz_auth::Method> {
+        self.auth_availability.as_ref().and_then(Availability::method)
+    }
+
+    fn push_auth_state(&mut self, cx: &mut Context<Self>) {
+        let availability = self.auth_availability.clone();
+        if let Some(settings) = &self.settings {
+            let a = availability.clone();
+            settings.update(cx, |s, cx| s.set_auth_availability(a, cx));
+        }
+        self.offer_quick_unlock(cx);
+        cx.notify();
+    }
+
+    /// Hand the Quick Unlock ticket to the lock screen when it can be used.
+    fn offer_quick_unlock(&mut self, cx: &mut Context<Self>) {
+        let offer = match (self.config.quick_unlock, self.os_auth_method()) {
+            (true, Some(method)) => self.quick_unlock.clone().map(|t| (t, method)),
+            _ => None,
+        };
+        if let Screen::Locked(view) = &self.screen {
+            view.update(cx, |v, cx| v.set_quick_unlock(offer, cx));
+        }
     }
 
     // ----------------------------------------------------------------- browser integration
@@ -263,28 +319,106 @@ impl KeePassZRoot {
             return;
         };
         let ws = ws.clone();
-        match ws.update(cx, |w, cx| w.browser_request(request, &ctx, cx)) {
+        let step = ws.update(cx, |w, cx| w.browser_request(request, &ctx, cx));
+        self.handle_step(step, vec![reply], window, cx);
+    }
+
+    /// Route the next step of a browser request: reply, queue a prompt, or verify the user.
+    fn handle_step(
+        &mut self,
+        step: BrowserStep,
+        replies: Vec<std::sync::mpsc::Sender<HostResult>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match step {
             BrowserStep::Done(result) => {
-                let _ = reply.send(result);
+                for reply in replies {
+                    let _ = reply.send(result.clone());
+                }
             }
-            BrowserStep::Prompt(kind) => self.enqueue_prompt(kind, reply, window, cx),
+            BrowserStep::Prompt(kind) => self.enqueue_prompt(kind, replies, window, cx),
+            BrowserStep::Verify(pending) => self.verify_user(pending, replies, window, cx),
         }
     }
 
     fn enqueue_prompt(
         &mut self,
         kind: PromptKind,
-        reply: std::sync::mpsc::Sender<keepassz_core::browser::HostResult>,
+        replies: Vec<std::sync::mpsc::Sender<HostResult>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.browser_queue.push_back(PendingPrompt {
-            kind,
-            replies: vec![reply],
-        });
+        self.browser_queue.push_back(PendingPrompt { kind, replies });
         if self.browser_prompt.is_none() {
             self.show_next_prompt(window, cx);
         }
+    }
+
+    /// Passkey user verification: OS authentication when available (fingerprint, Touch ID,
+    /// Windows Hello), otherwise — or if the OS authenticator turns out to be unusable — the
+    /// master password in an in-app prompt.
+    fn verify_user(
+        &mut self,
+        pending: PendingPasskey,
+        replies: Vec<std::sync::mpsc::Sender<HostResult>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Screen::Unlocked(ws) = &self.screen else {
+            for reply in replies {
+                let _ = reply.send(Err(ErrorCode::DatabaseNotOpened));
+            }
+            return;
+        };
+        let Some(method) = self.os_auth_method() else {
+            self.enqueue_prompt(PromptKind::VerifyPassword { pending }, replies, window, cx);
+            return;
+        };
+        let ws_id = ws.entity_id();
+        ws.update(cx, |w, cx| {
+            w.show_toast(format!("Verify with {} to continue", method.label()), cx);
+        });
+        let reason = pending.reason();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = os_auth::authenticate(Purpose::VerifyUser, reason).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // The vault may have been locked while the OS dialog was open.
+                let ws = match &this.screen {
+                    Screen::Unlocked(ws) if ws.entity_id() == ws_id => ws.clone(),
+                    _ => {
+                        for reply in &replies {
+                            let _ = reply.send(passkey_error(PasskeyError::RequestCanceled));
+                        }
+                        return;
+                    }
+                };
+                match result {
+                    Ok(()) => {
+                        let step = ws.update(cx, |w, cx| {
+                            BrowserStep::Done(w.browser_passkey_finish(pending, true, cx))
+                        });
+                        this.handle_step(step, replies, window, cx);
+                    }
+                    Err(AuthError::Cancelled | AuthError::Denied) => {
+                        ws.update(cx, |w, cx| w.show_toast("Passkey request cancelled", cx));
+                        for reply in &replies {
+                            let _ = reply.send(passkey_error(PasskeyError::RequestCanceled));
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("keepassz: system authentication unavailable: {err}");
+                        this.enqueue_prompt(
+                            PromptKind::VerifyPassword { pending },
+                            replies,
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn show_next_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -313,18 +447,28 @@ impl KeePassZRoot {
     }
 
     fn resolve_prompt(&mut self, decision: PromptDecision, window: &mut Window, cx: &mut Context<Self>) {
+        // A wrong master password keeps the verification prompt open.
+        if let (Some(active), PromptDecision::Password(pw), Screen::Unlocked(ws)) =
+            (&self.browser_prompt, &decision, &self.screen)
+            && !ws.read(cx).verify_master_password(pw)
+        {
+            active
+                .view
+                .update(cx, |v, cx| v.show_error("Incorrect master password.", window, cx));
+            return;
+        }
         let Some(active) = self.browser_prompt.take() else {
             return;
         };
         let PendingPrompt { kind, replies } = active.pending;
-        let result = match &self.screen {
+        let step = match &self.screen {
             Screen::Unlocked(ws) => ws.update(cx, |w, cx| w.browser_resolve(kind, decision, cx)),
-            Screen::Locked(_) => Err(ErrorCode::DatabaseNotOpened),
+            Screen::Locked(_) => BrowserStep::Done(Err(ErrorCode::DatabaseNotOpened)),
         };
-        for reply in replies {
-            let _ = reply.send(result.clone());
-        }
-        if self.browser_queue.is_empty() {
+        self.handle_step(step, replies, window, cx);
+        if self.browser_prompt.is_some() {
+            // handle_step queued and showed a follow-up prompt.
+        } else if self.browser_queue.is_empty() {
             match (&self.settings, &self.screen) {
                 (Some(settings), _) => {
                     let fh = settings.read(cx).focus_handle(cx);
@@ -358,6 +502,11 @@ impl KeePassZRoot {
             }
             UnlockEvent::ToggleTheme => {
                 this.set_dark_mode(!this.config.dark_mode, window, cx);
+            }
+            UnlockEvent::QuickUnlockInvalid => {
+                // The master password changed (or the keyfile moved): require it again.
+                this.quick_unlock = None;
+                this.offer_quick_unlock(cx);
             }
             UnlockEvent::OAuthAppUpdated {
                 dropbox_app_key,
@@ -430,8 +579,12 @@ impl KeePassZRoot {
             sv.set_sync_status(configured, syncing, state, err, cx);
             sv.set_browser_status(browser_status, cx);
             sv.set_browser_associations(associations, cx);
+            sv.set_auth_availability(self.auth_availability.clone(), cx);
             sv
         });
+        if section == SettingsSection::Security || self.os_auth_method().is_none() {
+            self.probe_os_auth(window, cx);
+        }
 
         let sub = cx.subscribe_in(&view, window, move |this, sv, ev, window, cx| match ev {
             SettingsEvent::Close => {
@@ -492,6 +645,16 @@ impl KeePassZRoot {
                 } else {
                     this.stop_browser(cx);
                 }
+            }
+            SettingsEvent::SetQuickUnlock(enabled) => {
+                this.config.quick_unlock = *enabled;
+                let _ = this.config.save();
+                if !*enabled {
+                    this.quick_unlock = None;
+                }
+            }
+            SettingsEvent::RefreshOsAuth => {
+                this.probe_os_auth(window, cx);
             }
             SettingsEvent::RemoveBrowserAssociation(id) => {
                 ws.update(cx, |w, cx| w.remove_browser_association(id, cx));
@@ -575,6 +738,12 @@ impl KeePassZRoot {
     }
 
     fn lock_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Keep the master password sealed in memory for Quick Unlock (never written to disk).
+        self.quick_unlock = match (&self.screen, self.config.quick_unlock, self.os_auth_method()) {
+            (Screen::Unlocked(ws), true, Some(_)) => ws.read(cx).quick_unlock_ticket(),
+            (Screen::Unlocked(_), _, _) => None,
+            (Screen::Locked(_), _, _) => self.quick_unlock.take(),
+        };
         self.settings = None;
         self._settings_sub = None;
         self.door_reveal_at = None;
@@ -586,6 +755,7 @@ impl KeePassZRoot {
         // Replacing `self.screen` drops the `VaultWorkspace` entity and releases the decrypted Vault.
         self.screen = screen;
         self._screen_sub = sub;
+        self.offer_quick_unlock(cx);
         self.browser_broadcast(ACTION_DATABASE_LOCKED);
         cx.notify();
     }

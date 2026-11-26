@@ -568,7 +568,16 @@ impl VaultWorkspace {
         .detach();
     }
 
-    fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+    /// Seal the credentials this vault was unlocked with, for Quick Unlock after locking.
+    pub fn quick_unlock_ticket(&self) -> Option<crate::unlock::QuickUnlockTicket> {
+        crate::unlock::QuickUnlockTicket::seal(
+            self.unlocked.path.clone(),
+            &self.unlocked.master_password,
+            self.unlocked.keyfile.clone(),
+        )
+    }
+
+    pub fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
         let text = msg.into();
         self.toast_generation += 1;
         let generation = self.toast_generation;
@@ -3108,6 +3117,7 @@ impl VaultWorkspace {
         let pw = entry.password.expose_secret().to_string();
         let is_fav = entry.favorite;
         let is_archived = entry.in_archive;
+        let has_passkey = entry.passkey.is_some();
         let slide_y = -6.0 * (1.0 - progress);
 
         let m_edit = self.menu_item(
@@ -3170,6 +3180,23 @@ impl VaultWorkspace {
             },
             cx,
         );
+
+        // The previous version (with the passkey) stays in the entry history.
+        let m_remove_passkey = has_passkey.then(|| {
+            self.menu_item(
+                "imenu-remove-passkey",
+                IconName::FingerprintPattern,
+                "Remove Passkey",
+                None,
+                move |this, _, cx| {
+                    this.show_item_menu = false;
+                    if let Ok(true) = this.unlocked.vault.remove_passkey(entry_id) {
+                        this.persist_vault(Some("Removed passkey".into()), cx);
+                    }
+                },
+                cx,
+            )
+        });
 
         let m_copy_user = (!user.is_empty()).then(|| {
             let u = user.clone();
@@ -3237,6 +3264,7 @@ impl VaultWorkspace {
                     .when_some(m_copy_user, |el, item| el.child(item))
                     .when_some(m_copy_pw, |el, item| el.child(item))
                     .child(div().h(px(1.0)).my_1().bg(border))
+                    .when_some(m_remove_passkey, |el, item| el.child(item))
                     .child(m_archive)
                     .child(
                         div()

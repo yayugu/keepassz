@@ -333,6 +333,8 @@ pub struct RegistrationRequest {
     pub exclude_credentials: Vec<String>,
     pub cred_props: bool,
     pub user_verification: UserVerification,
+    /// The app verified the user for this request (needed when UV is `Required`).
+    pub verified: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -343,6 +345,8 @@ pub struct AssertionRequest {
     /// base64url credential ids the RP accepts (empty = discoverable credentials).
     pub allow_credentials: Vec<String>,
     pub user_verification: UserVerification,
+    /// The app verified the user for this request (needed when UV is `Required`).
+    pub verified: bool,
 }
 
 fn is_localhost(host: &str) -> bool {
@@ -492,6 +496,7 @@ pub fn parse_creation_options(
             .and_then(Value::as_bool)
             .unwrap_or(false),
         user_verification: UserVerification::parse(str_of(&selection, "userVerification")),
+        verified: false,
     })
 }
 
@@ -515,6 +520,7 @@ pub fn parse_request_options(
         challenge,
         allow_credentials: credential_ids(pk.get("allowCredentials")),
         user_verification: UserVerification::parse(str_of(pk, "userVerification")),
+        verified: false,
     })
 }
 
@@ -530,7 +536,8 @@ pub fn client_data_json(get: bool, challenge: &str, origin: &str) -> String {
 }
 
 /// Authenticator data: rpIdHash ‖ flags ‖ signCount(0) [‖ attested credential data].
-/// UV is always set: the vault is unlocked, which is the user verification.
+/// UV is always set: an unlocked vault counts as verified, and when the RP *requires*
+/// verification the app performs it first (OS authentication or master password).
 pub fn authenticator_data(
     rp_id: &str,
     backup_eligible: bool,
@@ -574,9 +581,11 @@ pub struct StoredPasskey {
 }
 
 /// Create a new credential. Returns what to store and the `PublicKeyCredential` JSON.
-/// TODO(user verification): `userVerification: "required"` is satisfied by the unlocked vault
-/// for now; a dedicated in-app re-authentication step may follow.
+/// `userVerification: "required"` fails unless the caller verified the user (`req.verified`).
 pub fn create_credential(req: &RegistrationRequest) -> PasskeyResult<(StoredPasskey, Value)> {
+    if req.user_verification == UserVerification::Required && !req.verified {
+        return Err(PasskeyError::RequestCanceled);
+    }
     let key = PasskeyKey::generate(req.algorithm)?;
     let mut raw_id = [0u8; CREDENTIAL_ID_BYTES];
     getrandom::fill(&mut raw_id).map_err(|_| PasskeyError::UnknownError)?;
@@ -617,6 +626,9 @@ pub fn create_credential(req: &RegistrationRequest) -> PasskeyResult<(StoredPass
 
 /// Sign an assertion with a stored passkey. Returns the `PublicKeyCredential` JSON.
 pub fn get_assertion(req: &AssertionRequest, passkey: &StoredPasskey) -> PasskeyResult<Value> {
+    if req.user_verification == UserVerification::Required && !req.verified {
+        return Err(PasskeyError::RequestCanceled);
+    }
     let key = PasskeyKey::from_pem(&passkey.private_key_pem).ok_or(PasskeyError::UnknownError)?;
     let auth_data = authenticator_data(
         &req.rp_id,
@@ -749,6 +761,25 @@ impl Vault {
         }
         out.sort_by_key(|m| std::cmp::Reverse(m.last_modified));
         out
+    }
+
+    /// Remove the passkey from an entry (fields and `Passkey` tag). The previous version stays
+    /// in the entry history. Returns `false` when the entry has no passkey.
+    pub fn remove_passkey(&mut self, id: Uuid) -> Result<bool> {
+        if self.entry_passkey(id).is_none() {
+            return Ok(false);
+        }
+        let now = chrono::Utc::now().naive_utc();
+        let mut entry = self
+            .db
+            .entry_mut(id.into())
+            .ok_or(VaultError::EntryNotFound(id))?;
+        entry.track_changes().edit(|e| {
+            e.fields.retain(|k, _| !is_passkey_field(k));
+            e.tags.retain(|t| !t.eq_ignore_ascii_case(PASSKEY_TAG));
+            e.times.last_modification = Some(now);
+        });
+        Ok(true)
     }
 
     /// Pick where to save a new passkey: the entry already holding a passkey for the same
@@ -983,8 +1014,14 @@ mod tests {
                 "allowCredentials": [{"type":"public-key","id": stored.credential_id}],
                 "userVerification": "required",
             });
-            let areq = parse_request_options(&get, origin, &[]).unwrap();
+            let mut areq = parse_request_options(&get, origin, &[]).unwrap();
             assert_eq!(areq.user_verification, UserVerification::Required);
+            assert_eq!(
+                get_assertion(&areq, &stored).unwrap_err(),
+                PasskeyError::RequestCanceled,
+                "UV required: the app must verify the user first"
+            );
+            areq.verified = true;
             let assertion = get_assertion(&areq, &stored).unwrap();
             assert_eq!(assertion["response"]["userHandle"], stored.user_handle);
             verify(&stored, &assertion, "example.com");

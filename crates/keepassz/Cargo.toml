@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 keepassz-core = { path = "../keepassz-core" }
+keepassz-auth = { path = "../keepassz-auth" }
 gpui-kit.workspace = true
 secrecy.workspace = true
 uuid.workspace = true

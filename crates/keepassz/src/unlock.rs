@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
@@ -23,8 +24,10 @@ use keepassz_core::{
     default_dropbox_app_key, default_google_client_id, default_google_client_secret,
     estimate_strength, run_dropbox_oauth, run_google_oauth, sync::sha256_hex,
 };
+use keepassz_auth::{AuthError, Method, Purpose, SealedSecret};
 use secrecy::SecretString;
 
+use crate::os_auth;
 use crate::ui_helpers::strength_badge;
 
 fn ease_out_cubic(t: f32) -> f32 {
@@ -53,8 +56,29 @@ pub struct UnlockedVault {
     pub initial_sync_profile: Option<SyncProfile>,
 }
 
+/// Credentials of a vault unlocked earlier in this session, sealed in memory so it can be
+/// re-opened after OS authentication (Quick Unlock). Dropped when the app quits.
+#[derive(Clone)]
+pub struct QuickUnlockTicket {
+    pub path: PathBuf,
+    pub keyfile: Option<PathBuf>,
+    secret: Arc<SealedSecret>,
+}
+
+impl QuickUnlockTicket {
+    pub fn seal(path: PathBuf, password: &SecretString, keyfile: Option<PathBuf>) -> Option<Self> {
+        Some(Self {
+            path,
+            keyfile,
+            secret: Arc::new(SealedSecret::seal(password)?),
+        })
+    }
+}
+
 pub enum UnlockEvent {
     Unlocked,
+    /// Quick Unlock credentials no longer open the vault (password changed / keyfile moved).
+    QuickUnlockInvalid,
     ToggleTheme,
     OAuthAppUpdated {
         dropbox_app_key: String,
@@ -104,6 +128,8 @@ pub struct UnlockView {
 
     error_message: Option<String>,
     pending_unlocked: Option<UnlockedVault>,
+    /// Quick Unlock offered by the app (sealed credentials + how the OS will verify).
+    quick_unlock: Option<(QuickUnlockTicket, Method)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -286,12 +312,93 @@ impl UnlockView {
             cloud_password,
             error_message: None,
             pending_unlocked: None,
+            quick_unlock: None,
             _subscriptions: vec![sub_open, sub_create_pw, sub_create_confirm, sub_cloud_pw],
         }
     }
 
     pub fn take_unlocked(&mut self) -> Option<UnlockedVault> {
         self.pending_unlocked.take()
+    }
+
+    pub fn set_quick_unlock(
+        &mut self,
+        offer: Option<(QuickUnlockTicket, Method)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.quick_unlock = offer;
+        cx.notify();
+    }
+
+    /// Quick Unlock applies to the vault currently shown on the lock screen.
+    fn quick_offer(&self, cx: &Context<Self>) -> Option<(QuickUnlockTicket, Method)> {
+        let (ticket, method) = self.quick_unlock.as_ref()?;
+        let current = self.open_path_input.read(cx).value().trim().to_string();
+        (matches!(self.screen, UnlockScreen::QuickUnlock) && Path::new(&current) == ticket.path)
+            .then(|| (ticket.clone(), *method))
+    }
+
+    /// Unlock with OS authentication (fingerprint / Touch ID / Windows Hello) using the
+    /// sealed credentials from the previous unlock.
+    fn start_quick_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unlocking || self.unlock_success_at.is_some() || self.cloud_busy {
+            return;
+        }
+        let Some((ticket, method)) = self.quick_offer(cx) else {
+            return;
+        };
+        self.unlocking = true;
+        self.unlock_started_at = Some(Instant::now());
+        self.unlock_status = match method {
+            Method::Fingerprint => "Touch the fingerprint sensor…".into(),
+            m => format!("Waiting for {}…", m.label()),
+        };
+        self.error_message = None;
+        cx.notify();
+
+        let vault_name = ticket
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("your vault")
+            .to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            let result =
+                os_auth::authenticate(Purpose::Unlock, format!("unlock “{vault_name}”")).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let password = match result {
+                    Ok(()) => ticket.secret.unseal(),
+                    Err(err) => {
+                        this.unlocking = false;
+                        this.unlock_started_at = None;
+                        this.unlock_status.clear();
+                        this.error_message = match err {
+                            AuthError::Cancelled => None,
+                            AuthError::Denied => {
+                                this.error_shake_gen += 1;
+                                Some(format!("{} didn’t match. Try again or enter your master password.", method.label()))
+                            }
+                            other => Some(other.to_string()),
+                        };
+                        this.open_password_input
+                            .update(cx, |s, cx| s.focus(window, cx));
+                        cx.notify();
+                        return;
+                    }
+                };
+                let Some(password) = password else {
+                    this.unlocking = false;
+                    this.unlock_started_at = None;
+                    this.unlock_status.clear();
+                    cx.emit(UnlockEvent::QuickUnlockInvalid);
+                    cx.notify();
+                    return;
+                };
+                this.unlock_status = "Unlocking...".into();
+                this.begin_unlock(ticket.path.clone(), password, ticket.keyfile.clone(), true, window, cx);
+            });
+        })
+        .detach();
     }
 
     fn select_recent_vault(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -712,13 +819,30 @@ impl UnlockView {
             Some(PathBuf::from(keyfile_str))
         };
         if pw_raw.is_empty() && keyfile.is_none() {
+            if self.quick_offer(cx).is_some() {
+                self.start_quick_unlock(window, cx);
+                return;
+            }
             self.error_message = Some("Enter your master password.".into());
             self.error_shake_gen += 1;
             cx.notify();
             return;
         }
         let password = SecretString::from(pw_raw);
+        self.begin_unlock(path, password, keyfile, false, window, cx);
+    }
 
+    /// Decrypt the vault in the background. `via_quick`: the credentials came from Quick
+    /// Unlock, so a failure means they are stale rather than mistyped.
+    fn begin_unlock(
+        &mut self,
+        path: PathBuf,
+        password: SecretString,
+        keyfile: Option<PathBuf>,
+        via_quick: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.unlocking = true;
         self.unlock_started_at = Some(Instant::now());
         self.unlock_success_at = None;
@@ -768,7 +892,12 @@ impl UnlockView {
                         this.unlock_status.clear();
                         this.error_shake_gen += 1;
                         let msg = err.to_string();
-                        if msg.to_lowercase().contains("invalid")
+                        if via_quick {
+                            this.error_message = Some(
+                                "Your master password is needed again. Enter it to unlock.".into(),
+                            );
+                            cx.emit(UnlockEvent::QuickUnlockInvalid);
+                        } else if msg.to_lowercase().contains("invalid")
                             || msg.to_lowercase().contains("hmac")
                             || msg.to_lowercase().contains("incorrect")
                         {
@@ -1138,6 +1267,30 @@ impl UnlockView {
                                         },
                                     ),
                             )
+                            // Quick Unlock with OS authentication (after a password unlock)
+                            .when_some(self.quick_offer(cx), |el, (_, method)| {
+                                let icon = if method.is_biometric() {
+                                    IconName::FingerprintPattern
+                                } else {
+                                    IconName::KeyRound
+                                };
+                                el.child(
+                                    div().w_full().mt_1().child(
+                                        Button::new("quick-unlock-os")
+                                            .outline()
+                                            .w_full()
+                                            .icon(icon)
+                                            .label(SharedString::from(format!(
+                                                "Unlock with {}",
+                                                method.label()
+                                            )))
+                                            .disabled(self.unlocking || is_success)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.start_quick_unlock(window, cx);
+                                            })),
+                                    ),
+                                )
+                            })
                             // Optional keyfile disclosure
                             .when(self.show_quick_keyfile, |el| {
                                 el.child(

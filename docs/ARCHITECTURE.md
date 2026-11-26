@@ -11,15 +11,16 @@ This document describes the architecture, design guidelines, KDBX4 interoperabil
   - **Right Detail / Editor Pane**: Clean headerless Enpass-style layout — entry title hero with right-aligned large icon-only actions (`Edit`, `Star`, `More ⋯`, tooltips on hover), card-grouped populated fields (username, password with subtle strength indicator, live TOTP with countdown bar, website, custom fields plain & protected, notes, tags) with generous 32×32px icon-only row actions, and collapsible column-aligned local timestamps.
 - **Focused Lock / Unlock Experience**:
   - Once a vault is configured, launch directly into a serene password-first `QuickUnlock` screen (two-tone horizontal horizon + high-DPI GPUI vector keyhole emblem).
+  - After a master-password unlock, the lock screen offers `Unlock with Fingerprint` / `Touch ID` / `Windows Hello` (button, or `Enter` in the empty password field). The OS prompt is never opened automatically.
   - Non-blocking background KDF decryption with rotating gradient sweep ring, followed by a twin vault-door split reveal directly over the live workspace.
 - **Dedicated Settings View**: Full-page categorized settings (Appearance, Sync, Browser, Security, About) rather than cramped drawers.
-- **Browser prompts (rare by design)**: an associated browser is trusted, so filling, saving/updating logins (already confirmed in the extension's banner), creating groups, and passkeys never ask. Only connecting a new browser and the extension-UI-less delete request show a modal above every screen (workspace or Settings), answered with `Enter` / `Escape`.
+- **Browser prompts (rare by design)**: an associated browser is trusted, so filling, saving/updating logins (already confirmed in the extension's banner), creating groups, and passkeys never ask. Only connecting a new browser, the extension-UI-less delete request, the passkey account chooser (several passkeys for one site; `Up`/`Down`), and master-password verification (UV-required passkeys without OS authentication) show a modal above every screen (workspace or Settings), answered with `Enter` / `Escape`.
 - **Keyboard-first ergonomics**: Instant search (`Ctrl+F` / `Ctrl+K`), new item (`Ctrl+N`), password generator modal (`Ctrl+G`), settings (`Ctrl+,`), lock (`Ctrl+L`), save (`Ctrl+S`), sync (`Ctrl+Shift+S`), list navigation (`Up`/`Down`), dismiss (`Escape`).
 - Avoid exposing raw KDBX internals (XML paths, cryptic technical dialogs) while preserving full KDBX4 fidelity underneath.
 
 ## Module & Crate Structure
 
-KeePassZ uses a **3-crate Cargo workspace** separating UI-independent domain logic from the GPUI desktop app and the browser native messaging host:
+KeePassZ uses a **4-crate Cargo workspace** separating UI-independent domain logic from the GPUI desktop app, the browser native messaging host, and OS authentication bindings:
 
 ```text
 keepassz/
@@ -37,19 +38,24 @@ keepassz/
     │   ├── examples/gen_fixture.rs   # Synthetic KDBX4 fixture generator (50–500+ entries)
     │   └── examples/browser_host.rs  # Headless browser host (protocol testing without the GUI)
     ├── keepassz-proxy/         # Dependency-free native messaging host (stdio ⇄ Unix socket)
+    ├── keepassz-auth/          # OS user authentication: polkit/fprintd (Linux), LocalAuthentication
+    │                           # (macOS), Windows Hello; SealedSecret for Quick Unlock
+    │                           # (examples/auth_probe.rs: manual check on a machine)
     └── keepassz/               # Desktop GUI application built with gpui-kit
         ├── src/main.rs         # Window setup, keybindings, ExtraIcons, twin vault-door reveal
         ├── src/theme.rs        # Charcoal Dark & crisp Light themes (ThemeTokens synced)
         ├── src/unlock.rs       # QuickUnlock, vector keyhole emblem, Create/Open/Cloud setup
         ├── src/workspace.rs    # Resizable 3-pane workspace, Detail/Editor, Menus, Toasts
         ├── src/settings_view.rs# Dedicated Settings screen (Appearance, Sync, Browser, Security, About)
-        ├── src/browser.rs      # IPC ⇄ GPUI bridge, browser prompt modal
+        ├── src/browser.rs      # IPC ⇄ GPUI bridge, browser prompts (connect, delete, passkey chooser, verify)
+        ├── src/os_auth.rs      # Async wrappers running keepassz-auth on a dedicated thread
         ├── src/workspace/browser_ops.rs # Vault-side handling of browser requests
         ├── src/generator.rs    # Interactive Password Generator modal
         └── src/ui_helpers.rs   # Avatars, strength indicator, shared UI helpers
 ```
 
 - Keeping `keepassz-core` free of `gpui-kit` keeps core unit & sync integration tests fast without linking GPU/windowing dependencies.
+- `keepassz-auth` is separate so its platform bindings can be cross-checked alone (`cargo check -p keepassz-auth --target aarch64-apple-darwin` / `x86_64-pc-windows-msvc`).
 - `keepassz-proxy` links nothing but `std`: browsers spawn it for every extension connection, so it must start instantly and never pull in GPUI or the KDBX/crypto stack.
 
 ## KDBX4 Interoperability Conventions
@@ -94,9 +100,15 @@ KeePassXC-Browser ⇄ native messaging (stdio) ⇄ keepassz-proxy ⇄ Unix socke
 - **Threading**: each connection has a reader thread; key exchange runs inline, every other request on its own worker so status polling keeps working while a prompt is open. Workers block on the GPUI thread (`async-channel` + reply channel); locking the vault drops pending prompts, which answers them as cancelled. Lock/unlock are broadcast as `database-locked` / `database-unlocked`.
 - **Database hash**: hex SHA-256 of the root group UUID (32 lowercase hex chars), byte-identical to KeePassXC.
 - **Supported actions**: `change-public-keys`, `get-databasehash`, `associate` (prompt), `test-associate`, `get-logins` (every match, no per-site prompt), `set-login` (adds or updates immediately; updates keep history), `generate-password` (answered immediately with the default generator), `get-totp`, `lock-database`, `get-database-groups`, `create-new-group`, `delete-entry` (prompt, moves to Trash), `passkeys-register` / `passkeys-get`. `get-database-entries` is denied (KeePassXC default) and global auto-type is declined (KeePassZ has no auto-type).
-- **Passkey flow**: origins must be `https://` or `localhost`; the RP ID must be a registrable suffix of the origin host (or the origin listed in the RP's related origins). Algorithms: first of ES256 / EdDSA / RS256 in the RP's order. "none" attestation, signature counter 0, BE/BS set, own AAGUID `40ffbd27-bae5-43ea-95d4-1c80985effaa`, `credProps` reported. Registration reuses the entry already holding a passkey for the same user handle, else attaches to a login with the same site + username, else creates an entry (in the extension's passkey group if set). `excludeCredentials` is honored. UV is reported because the vault is unlocked; TODO: an in-app re-authentication for `userVerification: "required"`, and an account chooser when several discoverable passkeys match (the newest is used).
+- **Passkey flow**: origins must be `https://` or `localhost`; the RP ID must be a registrable suffix of the origin host (or the origin listed in the RP's related origins). Algorithms: first of ES256 / EdDSA / RS256 in the RP's order. "none" attestation, signature counter 0, BE/BS set, own AAGUID `40ffbd27-bae5-43ea-95d4-1c80985effaa`, `credProps` reported. Registration reuses the entry already holding a passkey for the same user handle, else attaches to a login with the same site + username, else creates an entry (in the extension's passkey group if set). `excludeCredentials` is honored. UV is reported because the vault is unlocked; for `userVerification: "required"` the app verifies the user first (OS authentication, else the master password in a prompt; cancel → `RequestCanceled`), and core refuses such requests without `verified`. When several passkeys match a sign-in, an account chooser picks one. Passkeys can be removed from an entry (item menu → Remove Passkey; history keeps the old version).
 - **Matching**: ports KeePassXC `handleURL` / `sortPriority`: scheme and port must match, host or subdomain within the same registrable domain (Public Suffix List), wildcard / quoted `KP2A_URL*` entries, best match first. Archive, Trash, expired, and hidden entries are never offered.
 - **Testing**: `cargo run -p keepassz-core --example browser_host -- <vault> <password> --socket <path>` serves a vault headlessly; core unit tests cover crypto known-answer vectors, the full session flow with a fake extension, the socket server, manifest install/takeover/restore, and passkey registration + assertion signatures for all three algorithms.
+
+## System Authentication & Quick Unlock
+
+- **Platforms** (`keepassz-auth`): Linux uses polkit `CheckAuthorization` (subject = our system-bus name, `AllowUserInteraction`) on `org.keepassz.KeePassZ.unlockDatabase` / `.verifyUser` (`auth_self`, never `_keep`, so every request authenticates). polkit runs the `polkit-1` PAM stack, so `pam_fprintd` offers the fingerprint first; fprintd is only queried to label the button. The actions ship in `data/polkit/org.keepassz.KeePassZ.policy` (packages install it to `/usr/share/polkit-1/actions/`); without it, Quick Unlock is unavailable and passkey verification falls back to the master password. macOS uses `LAPolicyDeviceOwnerAuthentication` (Touch ID / Face ID / Optic ID, password fallback); Windows uses `UserConsentVerifier`. macOS and Windows are compile-checked only so far.
+- **Quick Unlock**: on lock, the master password is sealed with XSalsa20-Poly1305 under a random per-seal key (memory hygiene: no plaintext while locked) together with the vault path and keyfile path. It is never written to disk and ends when the app quits, the setting is turned off, or the credentials stop opening the vault. Settings → Security → `Unlock with <method>` (on by default when available).
+- **Debug-only mock**: `KEEPASSZ_AUTH_MOCK=allow|deny|cancel|off` replaces the OS authenticator in debug builds for GUI automation (compiled out of release builds).
 
 ## Security, Memory & Performance Hygiene
 
@@ -119,6 +131,7 @@ KeePassXC-Browser ⇄ native messaging (stdio) ⇄ keepassz-proxy ⇄ Unix socke
 - **Remaining**: OS Keyring credential storage, production Dropbox/Google/OneDrive OAuth app keys, and SFTP UI polish.
 
 ### Phase 4 — Browser Integration, Power Features & Packaging (Current / Next)
-- **KeePassXC-Browser protocol** (done on Linux/macOS: `keepassz-proxy`, IPC server, Settings → Browser, passkeys). Remaining: Windows named pipe + registry manifests, Flatpak/Snap manifest paths, native (non-browser) passkey UI, UV-required re-authentication, passkey account chooser.
+- **KeePassXC-Browser protocol** (done on Linux/macOS: `keepassz-proxy`, IPC server, Settings → Browser, passkeys incl. account chooser and UV-required verification). Remaining: Windows named pipe + registry manifests, Flatpak/Snap manifest paths, OS passkey provider integration (macOS credential provider extension, Windows 11 plugin passkey manager; Linux has no platform API yet).
+- **System authentication** (done on Linux via polkit/fprintd; macOS Touch ID and Windows Hello implemented, untested on device). Remaining: parent the Windows Hello dialog to the app window, optional persistent Quick Unlock across restarts (Keychain / TPM-backed), package the polkit policy.
 - **Rich KDBX4 features**: File attachments, entry history viewer & diff/restore, custom icons / opt-in favicons, CSV / 1PUX / Bitwarden import, group management (rename/delete/drag-move).
 - **Headless UI tests & Packaging**: `gpui-kit` `test-support` automated UI tests, system sleep/screen-lock auto-lock hooks, and cross-platform packaging (Arch/AUR, Flatpak/AppImage, macOS `.app`/`.dmg`, Windows installer).

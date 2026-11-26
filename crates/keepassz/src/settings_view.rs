@@ -4,7 +4,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     input::{Input, InputState},
@@ -18,6 +18,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 use crate::browser::BrowserServerStatus;
+use keepassz_auth::Availability;
 use crate::workspace::CloseSettings;
 use keepassz_core::browser::install::{self, default_proxy_path};
 use keepassz_core::browser::{BrowserAssociation, ManifestStatus, SupportedBrowser};
@@ -55,6 +56,9 @@ pub enum SettingsEvent {
     },
     SetBrowserIntegration(bool),
     RemoveBrowserAssociation(String),
+    SetQuickUnlock(bool),
+    /// Probe system authentication again (e.g. after installing the polkit policy).
+    RefreshOsAuth,
 }
 
 /// Dedicated full-window Settings screen (modeled after 1Password / Enpass settings).
@@ -107,6 +111,9 @@ pub struct SettingsView {
     // Browser integration
     browser_enabled: bool,
     browser_status: BrowserServerStatus,
+    quick_unlock: bool,
+    /// `None` while being probed.
+    auth_availability: Option<Availability>,
     browser_rows: Vec<(SupportedBrowser, ManifestStatus)>,
     browser_associations: Vec<BrowserAssociation>,
     browser_error: Option<String>,
@@ -383,6 +390,8 @@ impl SettingsView {
             }),
             browser_enabled: app_config.browser_integration,
             browser_status: BrowserServerStatus::Disabled,
+            quick_unlock: app_config.quick_unlock,
+            auth_availability: None,
             browser_rows: browser_manifest_rows(),
             browser_associations: Vec::new(),
             browser_error: None,
@@ -419,6 +428,151 @@ impl SettingsView {
                 false
             }
         }
+    }
+
+    pub fn set_auth_availability(
+        &mut self,
+        availability: Option<Availability>,
+        cx: &mut Context<Self>,
+    ) {
+        self.auth_availability = availability;
+        cx.notify();
+    }
+
+    /// Settings → Security: Quick Unlock / passkey verification through the OS.
+    fn render_os_auth_card(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let muted_fg = theme.muted_foreground;
+        let ok = hsla(0.40, 0.62, 0.45, 1.0);
+        let warn = hsla(0.09, 0.85, 0.52, 1.0);
+
+        let method = self.auth_availability.as_ref().and_then(Availability::method);
+        let label = method.map_or("System Authentication", |m| m.label());
+        let (status_color, status): (Hsla, String) = match &self.auth_availability {
+            None => (muted_fg, "Checking system authentication…".into()),
+            Some(Availability::Available(m)) => (
+                ok,
+                format!(
+                    "{} is ready. Websites that require passkey verification also ask for it.",
+                    m.label()
+                ),
+            ),
+            Some(Availability::Unavailable(reason)) => (warn, reason.clone()),
+        };
+        let enabled = self.quick_unlock;
+        let available = method.is_some();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .rounded_xl()
+            .bg(secondary)
+            .border_1()
+            .border_color(border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_3()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(32.0))
+                                    .h(px(32.0))
+                                    .rounded_lg()
+                                    .bg(hsla(0.42, 0.62, 0.45, 0.14))
+                                    .text_color(hsla(0.42, 0.66, 0.48, 1.0))
+                                    .child(
+                                        Icon::new(if method.is_none_or(|m| m.is_biometric()) {
+                                            IconName::FingerprintPattern
+                                        } else {
+                                            IconName::KeyRound
+                                        })
+                                        .size_4(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_medium()
+                                            .child(SharedString::from(format!("Unlock with {label}"))),
+                                    )
+                                    .child(
+                                        div().text_xs().text_color(muted_fg).child(
+                                            "After you unlock with your master password, unlock again without typing it until KeePassZ quits. The password stays encrypted in memory and is never saved to disk.",
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        Switch::new("quick-unlock-enable")
+                            .checked(enabled && available)
+                            .disabled(!available)
+                            .on_click(cx.listener(|this, v: &bool, _, cx| {
+                                this.quick_unlock = *v;
+                                cx.emit(SettingsEvent::SetQuickUnlock(*v));
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(status_color)
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(7.0))
+                                    .h(px(7.0))
+                                    .rounded_full()
+                                    .bg(status_color),
+                            )
+                            .child(SharedString::from(status)),
+                    )
+                    .when(!available && self.auth_availability.is_some(), |row| {
+                        row.child(
+                            Button::new("os-auth-recheck")
+                                .outline()
+                                .small()
+                                .label("Check Again")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.auth_availability = None;
+                                    cx.emit(SettingsEvent::RefreshOsAuth);
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
     }
 
     fn toggle_browser_integration(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -1370,6 +1524,7 @@ impl Render for SettingsView {
             Vec::new()
         };
 
+        let os_auth_card = self.render_os_auth_card(cx);
         let clip_secs = self.clipboard_clear_secs;
         let clip_buttons: Vec<_> = [(15u64, "15s"), (30, "30s"), (60, "60s"), (0, "Never")]
             .into_iter()
@@ -2138,6 +2293,7 @@ impl Render for SettingsView {
                                                         .child("Protect sensitive secrets in memory and on your clipboard."),
                                                 ),
                                         )
+                                        .child(os_auth_card)
                                         .child(
                                             div()
                                                 .flex()

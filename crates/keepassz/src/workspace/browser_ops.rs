@@ -2,7 +2,9 @@
 //!
 //! Policy: an associated browser is trusted. Filling, saving/updating logins (already confirmed
 //! in the extension's own banner), creating groups, and passkeys never ask in the app. Only
-//! connecting a new browser and the (extension-UI-less) delete request show a prompt.
+//! connecting a new browser and the (extension-UI-less) delete request show a prompt — plus,
+//! for passkeys, an account chooser when several match and user verification (OS
+//! authentication or master password) when the site requires it.
 
 use gpui_kit::Context;
 use keepassz_core::browser::{
@@ -13,7 +15,11 @@ use keepassz_core::{PasswordOptions, generate_password};
 use uuid::Uuid;
 
 use super::{VaultWorkspace, WorkspaceEvent};
-use crate::browser::{BrowserStep, PromptDecision, PromptKind};
+use crate::browser::{
+    BrowserStep, PasskeyOp, PendingPasskey, PromptDecision, PromptKind, passkey_error,
+};
+use keepassz_core::passkey::PasskeyError;
+use secrecy::{ExposeSecret as _, SecretString};
 
 impl VaultWorkspace {
     pub fn vault_name(&self) -> String {
@@ -136,20 +142,31 @@ impl VaultWorkspace {
                 group_name,
                 ..
             } => {
-                let outcome = self.unlocked.vault.browser_passkey_register(
+                self.note_activity();
+                let plan = self.unlocked.vault.browser_passkey_plan_register(
                     &public_key,
                     &origin,
                     &related_origins,
-                    &group_name,
                 );
-                if let BrowserPasskeyOutcome::Registered {
-                    entry_id, rp_id, ..
-                } = &outcome
-                {
-                    self.selected_id = Some(*entry_id);
-                    self.persist_vault(Some(format!("Saved passkey for {rp_id}")), cx);
-                }
-                Ok(HostReply::Passkey(outcome.response()))
+                let plan = match plan {
+                    Ok(p) => p,
+                    Err(e) => return BrowserStep::Done(passkey_error(e)),
+                };
+                return self.browser_passkey_continue(
+                    PendingPasskey {
+                        op: PasskeyOp::Register {
+                            public_key,
+                            origin,
+                            related_origins,
+                            group_name,
+                        },
+                        rp_id: plan.rp_id,
+                        chosen: None,
+                        verification_required: plan.verification_required,
+                    },
+                    false,
+                    cx,
+                );
             }
             HostRequest::PasskeyGet {
                 public_key,
@@ -158,18 +175,114 @@ impl VaultWorkspace {
                 keys,
             } => {
                 self.note_activity();
-                let outcome = self.unlocked.vault.browser_passkey_get(
+                let plan = self.unlocked.vault.browser_passkey_plan_get(
                     &public_key,
                     &origin,
                     &related_origins,
                     &keys,
                 );
-                if let BrowserPasskeyOutcome::Asserted { rp_id, .. } = &outcome {
-                    self.show_toast(format!("Signed in to {rp_id} with a passkey"), cx);
+                let mut plan = match plan {
+                    Ok(p) => p,
+                    Err(e) => return BrowserStep::Done(passkey_error(e)),
+                };
+                let pending = PendingPasskey {
+                    op: PasskeyOp::Get {
+                        public_key,
+                        origin,
+                        related_origins,
+                        keys,
+                    },
+                    rp_id: plan.rp_id,
+                    chosen: (plan.accounts.len() == 1).then(|| plan.accounts[0].entry_id),
+                    verification_required: plan.verification_required,
+                };
+                if pending.chosen.is_none() {
+                    return BrowserStep::Prompt(PromptKind::ChoosePasskey {
+                        pending,
+                        accounts: std::mem::take(&mut plan.accounts),
+                    });
                 }
-                Ok(HostReply::Passkey(outcome.response()))
+                return self.browser_passkey_continue(pending, false, cx);
             }
         })
+    }
+
+    /// Next step for a passkey request whose account (if any) is settled: verify the user when
+    /// the site requires it, else answer.
+    pub fn browser_passkey_continue(
+        &mut self,
+        pending: PendingPasskey,
+        verified: bool,
+        cx: &mut Context<Self>,
+    ) -> BrowserStep {
+        if pending.verification_required && !verified {
+            return BrowserStep::Verify(pending);
+        }
+        BrowserStep::Done(self.browser_passkey_finish(pending, verified, cx))
+    }
+
+    /// Perform the passkey operation and produce the browser reply.
+    pub fn browser_passkey_finish(
+        &mut self,
+        pending: PendingPasskey,
+        verified: bool,
+        cx: &mut Context<Self>,
+    ) -> HostResult {
+        self.note_activity();
+        let vault = &mut self.unlocked.vault;
+        let outcome = match &pending.op {
+            PasskeyOp::Register {
+                public_key,
+                origin,
+                related_origins,
+                group_name,
+            } => vault.browser_passkey_register(
+                public_key,
+                origin,
+                related_origins,
+                group_name,
+                verified,
+            ),
+            PasskeyOp::Get {
+                public_key,
+                origin,
+                related_origins,
+                keys,
+            } => vault.browser_passkey_get(
+                public_key,
+                origin,
+                related_origins,
+                keys,
+                pending.chosen,
+                verified,
+            ),
+        };
+        match &outcome {
+            BrowserPasskeyOutcome::Registered {
+                entry_id, rp_id, ..
+            } => {
+                self.selected_id = Some(*entry_id);
+                self.persist_vault(Some(format!("Saved passkey for {rp_id}")), cx);
+            }
+            BrowserPasskeyOutcome::Asserted { rp_id, .. } => {
+                self.show_toast(format!("Signed in to {rp_id} with a passkey"), cx);
+            }
+            BrowserPasskeyOutcome::Failed(_) => {}
+        }
+        Ok(HostReply::Passkey(outcome.response()))
+    }
+
+    /// Check a re-entered master password (passkey user verification without OS auth).
+    pub fn verify_master_password(&self, candidate: &SecretString) -> bool {
+        let expected = self.unlocked.master_password.expose_secret().as_bytes();
+        let given = candidate.expose_secret().as_bytes();
+        // Constant-time over the common length.
+        expected.len() == given.len()
+            && expected
+                .iter()
+                .zip(given)
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0
     }
 
     /// `set-login`: the extension's banner already asked the user, so save right away.
@@ -207,15 +320,15 @@ impl VaultWorkspace {
         }
     }
 
-    /// Apply the user's answer to a prompt and produce the reply for the browser.
+    /// Apply the user's answer to a prompt and produce the next step for the browser request.
     pub fn browser_resolve(
         &mut self,
         kind: PromptKind,
         decision: PromptDecision,
         cx: &mut Context<Self>,
-    ) -> HostResult {
+    ) -> BrowserStep {
         self.note_activity();
-        match (kind, decision) {
+        BrowserStep::Done(match (kind, decision) {
             (PromptKind::Associate { id_key, .. }, PromptDecision::Associate { name }) => {
                 self.unlocked
                     .vault
@@ -236,6 +349,23 @@ impl VaultWorkspace {
             }
             (PromptKind::DeleteEntry { .. }, _) => Ok(HostReply::Deleted(false)),
             (PromptKind::Associate { .. }, _) => Err(ErrorCode::ActionCancelledOrDenied),
-        }
+            (
+                PromptKind::ChoosePasskey {
+                    mut pending,
+                    accounts,
+                },
+                PromptDecision::ChoosePasskey(id),
+            ) if accounts.iter().any(|a| a.entry_id == id) => {
+                pending.chosen = Some(id);
+                return self.browser_passkey_continue(pending, false, cx);
+            }
+            // The caller checked the password before resolving.
+            (PromptKind::VerifyPassword { pending }, PromptDecision::Password(_)) => {
+                self.browser_passkey_finish(pending, true, cx)
+            }
+            (PromptKind::ChoosePasskey { .. } | PromptKind::VerifyPassword { .. }, _) => {
+                passkey_error(PasskeyError::RequestCanceled)
+            }
+        })
     }
 }

@@ -29,5 +29,5 @@ pub use server::{
 };
 pub use vault_ext::{
     BrowserAssociation, BrowserPasskeyOutcome, LoginCandidate, LoginQuery, LoginSearch,
-    LoginUpdateCheck,
+    LoginUpdateCheck, PasskeyAccount, PasskeyPlan,
 };

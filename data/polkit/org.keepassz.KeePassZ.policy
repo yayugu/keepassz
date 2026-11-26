@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<!--
+  KeePassZ system authentication (Quick Unlock and passkey user verification).
+  Install to /usr/share/polkit-1/actions/. polkit runs the "polkit-1" PAM stack, so a
+  configured fingerprint reader (pam_fprintd) is offered before the account password.
+  auth_self (never *_keep): every request authenticates again.
+-->
+<policyconfig>
+  <vendor>KeePassZ</vendor>
+  <vendor_url>https://github.com/yayugu/keepassz</vendor_url>
+  <icon_name>keepassz</icon_name>
+
+  <action id="org.keepassz.KeePassZ.unlockDatabase">
+    <description>Quick Unlock a KeePassZ vault</description>
+    <message>Authenticate to unlock your KeePassZ vault</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.keepassz.KeePassZ.verifyUser">
+    <description>Verify your identity to KeePassZ</description>
+    <message>KeePassZ needs to verify it’s you to use a passkey</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>
