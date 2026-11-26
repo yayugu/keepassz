@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+  <title>KeePassZ macOS (Dark)</title>
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2B303B"/>
+      <stop offset="100%" stop-color="#191D24"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#plate)"/>
+  <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="26.25" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+  <path d="M47 61 V47 C47 35.5 54.4 29 64 29 C73.6 29 81 35.5 81 47 V61"
+        fill="none" stroke="#CBD6E2" stroke-width="10.8" stroke-linecap="round"/>
+  <path fill="#34B5A2" fill-rule="evenodd"
+        d="M46.5 56 H81.5 A14.5 14.5 0 0 1 96 70.5 V88.5 A14.5 14.5 0 0 1 81.5 103 H46.5 A14.5 14.5 0 0 1 32 88.5 V70.5 A14.5 14.5 0 0 1 46.5 56 Z
+           M68.3 81.645 V88.5 A4.3 4.3 0 0 1 59.7 88.5 V81.645 A7.5 7.5 0 1 1 68.3 81.645 Z"/>
+</svg>

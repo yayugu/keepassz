@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod app_icon;
 mod browser;
 mod generator;
 mod os_auth;
@@ -125,7 +126,7 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(window_chrome::titlebar_options()),
-                    app_id: Some("keepassz".into()),
+                    app_id: Some("org.keepassz.KeePassZ".into()),
                     ..Default::default()
                 },
                 cx,
@@ -183,14 +184,14 @@ impl KeePassZRoot {
             .or_else(|| config.recent_vaults.first().cloned());
         let (screen, sub) = Self::build_unlock_screen(initial_path, &config, window, cx);
         let browser_enabled = config.browser_integration;
-        let _window_subs = if window_chrome::INTEGRATED_CHROME {
-            vec![
-                cx.observe_window_activation(window, |_, _, cx| cx.notify()),
-                cx.observe_window_bounds(window, |_, _, cx| cx.notify()),
-            ]
-        } else {
-            Vec::new()
-        };
+        app_icon::sync_window_icon(window);
+        let mut _window_subs = vec![window.observe_window_appearance(|window, _| {
+            app_icon::sync_window_icon(window);
+        })];
+        if window_chrome::INTEGRATED_CHROME {
+            _window_subs.push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
+            _window_subs.push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
+        }
         let mut this = Self {
             config,
             last_vault_path,

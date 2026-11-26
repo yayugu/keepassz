@@ -4058,9 +4058,11 @@ dependencies = [
  "gpui-kit",
  "keepassz-auth",
  "keepassz-core",
+ "raw-window-handle",
  "secrecy",
  "serde_json",
  "uuid",
+ "windows 0.62.2",
 ]
 
 [[package]]

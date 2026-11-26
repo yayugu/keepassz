@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=KeePassZ
+GenericName=Password Manager
+Comment=Fast, modern, open-source KeePass (KDBX) password manager
+Exec=keepassz %f
+Icon=org.keepassz.KeePassZ
+Terminal=false
+Categories=Utility;Security;
+Keywords=password;vault;keepass;kdbx;passkey;totp;security;
+MimeType=application/x-keepass2;
+StartupNotify=true
+StartupWMClass=org.keepassz.KeePassZ

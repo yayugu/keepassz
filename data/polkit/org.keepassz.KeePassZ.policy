@@ -11,7 +11,7 @@
 <policyconfig>
   <vendor>KeePassZ</vendor>
   <vendor_url>https://github.com/yayugu/keepassz</vendor_url>
-  <icon_name>keepassz</icon_name>
+  <icon_name>org.keepassz.KeePassZ</icon_name>
 
   <action id="org.keepassz.KeePassZ.unlockDatabase">
     <description>Quick Unlock a KeePassZ vault</description>

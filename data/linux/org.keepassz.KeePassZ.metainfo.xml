@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.keepassz.KeePassZ</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>KeePassZ</name>
+  <summary>Fast, modern, open-source KeePass (KDBX) password manager</summary>
+  <description>
+    <p>
+      KeePassZ is a fast, modern, open-source password manager built in Rust with GPU-accelerated
+      rendering, full KDBX4 interoperability, built-in cloud and protocol synchronization,
+      KeePassXC-Browser integration, and native passkeys support.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.keepassz.KeePassZ.desktop</launchable>
+  <url type="homepage">https://github.com/yayugu/keepassz</url>
+  <url type="bugtracker">https://github.com/yayugu/keepassz/issues</url>
+  <branding>
+    <color type="primary" scheme_preference="light">#34b5a2</color>
+    <color type="primary" scheme_preference="dark">#1c6d63</color>
+  </branding>
+  <categories>
+    <category>Utility</category>
+    <category>Security</category>
+  </categories>
+  <content_rating type="oars-1.1" />
+</component>
