@@ -15,7 +15,7 @@ KeePassZ aims to deliver a password manager that anyone can use effortlessly —
 
 KeePassZ starts by focusing deeply on a great **desktop application** (Linux, macOS, Windows), while cooperating cleanly with the best existing tools in the KeePass ecosystem:
 
-- **Browser Extension**: Use the [KeePassXC-Browser](https://github.com/keepassxreboot/keepassxc-browser) extension. KeePassZ speaks the KeePassXC-Browser native messaging protocol (enable it in Settings → Browser, then click Connect in the extension), so browser autofill works without maintaining yet another extension. Browser connections and per-site permissions are stored exactly like KeePassXC stores them, so the same vault works with either app.
+- **Browser Extension**: Use the [KeePassXC-Browser](https://github.com/keepassxreboot/keepassxc-browser) extension. KeePassZ speaks the KeePassXC-Browser native messaging protocol (enable it in Settings → Browser, then click Connect in the extension), so browser autofill and passkeys work without maintaining yet another extension. Browser connections and passkeys are stored exactly like KeePassXC stores them, so the same vault works with either app.
 - **Smartphones**: Use [KeePassium](https://keepassium.com/) (iOS) or [KeePassDX](https://www.keepassdx.com/) (Android). Both support cloud synchronization and standard KDBX databases; KeePassZ is designed to sync and merge cleanly alongside them.
 
 ## Tech Stack

@@ -1,10 +1,10 @@
 //! Headless KeePassXC-Browser host for protocol testing without the GUI.
 //!
 //! ```bash
-//! cargo run -p keepassz-core --example browser_host -- Vault.kdbx demo1234 [--socket PATH] [--deny] [--list]
+//! cargo run -p keepassz-core --example browser_host -- Vault.kdbx demo1234 [--socket PATH] [--list]
 //! ```
 //! Serves the vault in memory (never writes it back). Association requests are approved as
-//! `headless`, and site access prompts are auto-approved unless `--deny` is given.
+//! `headless`. `--list` prints associations and stored passkeys, then exits.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,6 @@ use secrecy::SecretString;
 
 struct Headless {
     vault: Mutex<Vault>,
-    approve: bool,
 }
 
 impl BrowserHost for Headless {
@@ -49,16 +48,12 @@ impl BrowserHost for Headless {
                     form_url: submit_url.clone(),
                     http_auth,
                     keys,
-                    always_allow_access: false,
                 };
                 let found = v.browser_find_logins(&q);
-                if found.allowed.is_empty() && found.to_confirm.is_empty() {
+                if found.logins.is_empty() {
                     return Err(ErrorCode::NoLoginsFound);
                 }
-                let mut ids: Vec<_> = found.allowed.iter().map(|c| c.id).collect();
-                if self.approve {
-                    ids.extend(found.to_confirm.iter().map(|c| c.id));
-                }
+                let ids: Vec<_> = found.logins.iter().map(|c| c.id).collect();
                 let ids = v.browser_sort_logins(&ids, &url, &submit_url);
                 Ok(HostReply::Logins(
                     ids.into_iter()
@@ -68,7 +63,6 @@ impl BrowserHost for Headless {
             }
             HostRequest::SetLogin {
                 url,
-                submit_url,
                 login,
                 password,
                 uuid,
@@ -81,7 +75,7 @@ impl BrowserHost for Headless {
                     }
                     Some((_, LoginUpdateCheck::NoUsername | LoginUpdateCheck::Unchanged)) => false,
                     _ => v
-                        .browser_add_login(&url, &submit_url, &login, &password, group_uuid)
+                        .browser_add_login(&url, &login, &password, group_uuid)
                         .is_ok(),
                 };
                 Ok(HostReply::Saved(ok))
@@ -99,6 +93,25 @@ impl BrowserHost for Headless {
             HostRequest::DeleteEntry { uuid } => {
                 Ok(HostReply::Deleted(v.move_to_trash(uuid).is_ok()))
             }
+            HostRequest::PasskeyRegister {
+                public_key,
+                origin,
+                related_origins,
+                group_name,
+                ..
+            } => Ok(HostReply::Passkey(
+                v.browser_passkey_register(&public_key, &origin, &related_origins, &group_name)
+                    .response(),
+            )),
+            HostRequest::PasskeyGet {
+                public_key,
+                origin,
+                related_origins,
+                keys,
+            } => Ok(HostReply::Passkey(
+                v.browser_passkey_get(&public_key, &origin, &related_origins, &keys)
+                    .response(),
+            )),
         }
     }
 }
@@ -106,7 +119,7 @@ impl BrowserHost for Headless {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(path), Some(pw)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: browser_host <vault.kdbx> <password> [--socket PATH] [--deny]");
+        eprintln!("usage: browser_host <vault.kdbx> <password> [--socket PATH] [--list]");
         std::process::exit(2);
     };
     let socket = args
@@ -125,9 +138,20 @@ fn main() {
     }
     if args.iter().any(|a| a == "--list") {
         for e in vault.search_entries("") {
-            let (allow, deny) = vault.browser_entry_sites(e.id);
-            if !allow.is_empty() || !deny.is_empty() {
-                eprintln!("entry {:?} allow={allow:?} deny={deny:?}", e.title);
+            if let Some(pk) = vault.entry_passkey(e.id) {
+                eprintln!(
+                    "passkey {:?} rp={} user={:?} credential={} key={}",
+                    e.title,
+                    pk.rp_id,
+                    pk.username,
+                    pk.credential_id,
+                    pk.private_key_pem
+                        .lines()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .get(..12)
+                        .unwrap_or_default()
+                );
             }
         }
         return;
@@ -146,7 +170,6 @@ fn main() {
     }
     let host = Arc::new(Headless {
         vault: Mutex::new(vault),
-        approve: !args.iter().any(|a| a == "--deny"),
     });
     let _server = BrowserServer::start(&socket, host).expect("start server");
     eprintln!("listening on {}", socket.display());

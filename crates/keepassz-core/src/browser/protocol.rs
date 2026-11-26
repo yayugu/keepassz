@@ -75,7 +75,7 @@ impl ErrorCode {
             ErrorCode::CannotCreateNewGroup => "Cannot create new group",
             ErrorCode::NoValidUuidProvided => "No valid UUID provided",
             ErrorCode::AccessToAllEntriesDenied => "Access to all entries is denied",
-            ErrorCode::PasskeysRequestCanceled => "Passkeys are not supported by KeePassZ",
+            ErrorCode::PasskeysRequestCanceled => "Passkeys request canceled",
             ErrorCode::CannotUseReferences => "Username or password cannot contain references",
         }
     }

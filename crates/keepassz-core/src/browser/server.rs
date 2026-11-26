@@ -96,7 +96,7 @@ pub struct CallContext {
 }
 
 /// Validated, decrypted requests the host must answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum HostRequest {
     /// Also used as the "is a database unlocked?" probe before every encrypted action.
     DatabaseHash,
@@ -135,6 +135,22 @@ pub enum HostRequest {
     DeleteEntry {
         uuid: Uuid,
     },
+    /// `navigator.credentials.create()` (options with base64url binary fields).
+    PasskeyRegister {
+        public_key: Value,
+        origin: String,
+        related_origins: Vec<String>,
+        /// Extension's default passkey group (may be empty).
+        group_name: String,
+        keys: Vec<(String, String)>,
+    },
+    /// `navigator.credentials.get()`.
+    PasskeyGet {
+        public_key: Value,
+        origin: String,
+        related_origins: Vec<String>,
+        keys: Vec<(String, String)>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -155,6 +171,8 @@ pub enum HostReply {
         uuid: Uuid,
     },
     Deleted(bool),
+    /// `PublicKeyCredential` JSON, or `{"errorCode": n}` on a passkey error.
+    Passkey(Value),
 }
 
 pub type HostResult = Result<HostReply, ErrorCode>;
@@ -200,6 +218,25 @@ fn uuid_field(v: &Value, key: &str) -> Result<Option<Uuid>, ErrorCode> {
     Uuid::parse_str(s)
         .map(Some)
         .map_err(|_| ErrorCode::NoValidUuidProvided)
+}
+
+/// `keys: [{id, key}, ...]` — every association the extension holds.
+fn connection_keys(inner: &Value) -> Vec<(String, String)> {
+    inner
+        .get("keys")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|k| {
+                    (
+                        str_field(k, "id").to_string(),
+                        str_field(k, "key").to_string(),
+                    )
+                })
+                .filter(|(id, key)| !id.is_empty() && !key.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn params(pairs: Vec<(&str, Value)>) -> Map<String, Value> {
@@ -394,21 +431,7 @@ impl Session {
                 if url.is_empty() {
                     return Err(ErrorCode::NoUrlProvided);
                 }
-                let keys = inner
-                    .get("keys")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .map(|k| {
-                                (
-                                    str_field(k, "id").to_string(),
-                                    str_field(k, "key").to_string(),
-                                )
-                            })
-                            .filter(|(id, key)| !id.is_empty() && !key.is_empty())
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let keys = connection_keys(inner);
                 match call(HostRequest::GetLogins {
                     url: url.to_string(),
                     submit_url: str_field(inner, "submitUrl").to_string(),
@@ -506,7 +529,41 @@ impl Session {
                 }
             }
             "get-database-entries" => Err(ErrorCode::AccessToAllEntriesDenied),
-            "passkeys-get" | "passkeys-register" => Err(ErrorCode::PasskeysRequestCanceled),
+            "passkeys-get" | "passkeys-register" => {
+                self.require_associated()?;
+                let public_key = inner.get("publicKey").cloned().unwrap_or(Value::Null);
+                let origin = str_field(inner, "origin").to_string();
+                let related_origins = inner
+                    .get("relatedOrigins")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|o| o.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let keys = connection_keys(inner);
+                let request = if action == "passkeys-get" {
+                    HostRequest::PasskeyGet {
+                        public_key,
+                        origin,
+                        related_origins,
+                        keys,
+                    }
+                } else {
+                    HostRequest::PasskeyRegister {
+                        public_key,
+                        origin,
+                        related_origins,
+                        group_name: str_field(inner, "groupName").to_string(),
+                        keys,
+                    }
+                };
+                match call(request)? {
+                    HostReply::Passkey(response) => Ok(params(vec![("response", response)])),
+                    other => Err(unexpected(other)),
+                }
+            }
             "request-autotype" => Err(ErrorCode::ActionCancelledOrDenied),
             _ => Err(ErrorCode::IncorrectAction),
         }
@@ -801,6 +858,11 @@ mod tests {
                     json!({"login":"alice","password":"pw","name":"GitHub","uuid":"00"}),
                 ])),
                 HostRequest::GeneratePassword => Ok(HostReply::Password("gen-pw".into())),
+                HostRequest::PasskeyGet { origin, keys, .. } => {
+                    assert_eq!(origin, "https://x.test");
+                    assert_eq!(keys.len(), 1);
+                    Ok(HostReply::Passkey(json!({"errorCode": 15})))
+                }
                 _ => Ok(HostReply::Ok),
             }
         }
@@ -898,8 +960,13 @@ mod tests {
         );
         assert_eq!(r["errorCode"], "18");
 
-        let r = ext.request(&s, &h, json!({"action":"passkeys-get"}));
-        assert_eq!(r["errorCode"], "22");
+        let r = ext.request(
+            &s,
+            &h,
+            json!({"action":"passkeys-get","publicKey":{"challenge":"x"},"origin":"https://x.test",
+                   "keys":[{"id":"ext","key":"IDKEY"}]}),
+        );
+        assert_eq!(r["response"]["errorCode"], 15);
         let r = ext.request(&s, &h, json!({"action":"bogus"}));
         assert_eq!(r["errorCode"], "12");
 
