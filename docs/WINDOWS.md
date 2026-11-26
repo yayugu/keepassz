@@ -28,6 +28,7 @@ Never run GUI experiments against the user's real `%APPDATA%\keepassz\config.jso
 | `KEEPASSZ_BROWSER_REG_PREFIX` | Redirects HKCU native messaging registry keys (e.g. `Software\KeePassZDevSandbox`). |
 | `KEEPASSZ_BROWSER_SOCKET` | Overrides the Named Pipe path (e.g. `\\.\pipe\keepassz-win-verify`). |
 | `KEEPASSZ_AUTH_MOCK` | Debug-only Windows Hello mock: `allow`, `deny`, `cancel`, or `off`. |
+| `KEEPASSZ_ICON_THEME` | Debug-only taskbar icon theme override: `light` or `dark` (otherwise reads `SystemUsesLightTheme`). |
 
 For pure UI verification, also set `"browser_integration": false` in the sandbox `config.json`.
 
@@ -109,5 +110,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\win-verify.ps1 -Bu
 ## 6. Known Windows Follow-Ups
 
 - **App theme vs. DWM outer frame**: `gpui-pre-windows` configures `DWMWA_USE_IMMERSIVE_DARK_MODE` from the OS theme at window creation; syncing it dynamically when toggling KeePassZ's theme independently of Windows OS mode is optional polish.
-- **Application icon & packaging**: Embedding a `.ico` resource via a Windows `build.rs` (`winres`) and building an MSIX/NSIS installer.
+- **Application icon & packaging**: `crates/keepassz/build.rs` embeds `keepassz-light.ico` (resource ID `1`, default executable/pinned icon) and `keepassz-dark.ico` (resource ID `2`) into `keepassz.exe`, and `crates/keepassz/src/app_icon.rs` switches the live `HWND` icon via `WM_SETICON` based on `SystemUsesLightTheme` (reacting to `observe_window_appearance`). Future work: building an MSIX/NSIS installer with `altform-lightunplated` / `altform-unplated` assets.
 - **Windows Hello modal parenting**: Passing the app `HWND` to `UserConsentVerifierInterop::RequestVerificationForWindowAsync` so the Windows Hello dialog attaches directly to KeePassZ.

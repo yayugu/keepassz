@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>KeePassZ (Dark)</title>
+  <path d="M40 58 V39 C40 23 50.5 14 64 14 C77.5 14 88 23 88 39 V58"
+        fill="none" stroke="#CBD6E2" stroke-width="15" stroke-linecap="round"/>
+  <path fill="#34B5A2" fill-rule="evenodd"
+        d="M39 51 H89 A20 20 0 0 1 109 71 V97 A20 20 0 0 1 89 117 H39 A20 20 0 0 1 19 97 V71 A20 20 0 0 1 39 51 Z
+           M70 86.617 V96 A6 6 0 0 1 58 96 V86.617 A10.5 10.5 0 1 1 70 86.617 Z"/>
+</svg>
