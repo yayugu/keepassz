@@ -221,15 +221,15 @@ try {
     $checkLight = New-Object System.Drawing.Bitmap((Join-Path $linDir "256x256\apps\org.keepassz.KeePassZ.png"))
     $checkDark  = New-Object System.Drawing.Bitmap((Join-Path $tmpDir "win-dark-256.png"))
     try {
-        Write-Host "[verify] Light 256px: Corner(0,0)=$($checkLight.GetPixel(0,0)) Body(70,156)=$($checkLight.GetPixel(70,156)) Keyhole(128,156)=$($checkLight.GetPixel(128,156))"
-        Write-Host "[verify] Dark  256px: Corner(0,0)=$($checkDark.GetPixel(0,0)) Body(70,156)=$($checkDark.GetPixel(70,156)) Keyhole(128,156)=$($checkDark.GetPixel(128,156))"
+        Write-Host "[verify] Light 256px: Corner(0,0)=$($checkLight.GetPixel(0,0)) Body(70,164)=$($checkLight.GetPixel(70,164)) Keyhole(128,164)=$($checkLight.GetPixel(128,164))"
+        Write-Host "[verify] Dark  256px: Corner(0,0)=$($checkDark.GetPixel(0,0)) Body(70,164)=$($checkDark.GetPixel(70,164)) Keyhole(128,164)=$($checkDark.GetPixel(128,164))"
         if ($checkLight.GetPixel(0,0).A -ne 0 -or $checkDark.GetPixel(0,0).A -ne 0) {
             throw "Corner pixel is not transparent!"
         }
-        if ($checkDark.GetPixel(128,156).A -ne 0) {
+        if ($checkDark.GetPixel(128,164).A -ne 0) {
             throw "Dark icon keyhole is not transparent!"
         }
-        if ($checkLight.GetPixel(70,156).A -lt 250 -or $checkDark.GetPixel(70,156).A -lt 250) {
+        if ($checkLight.GetPixel(70,164).A -lt 250 -or $checkDark.GetPixel(70,164).A -lt 250) {
             throw "Lock body pixel is unexpectedly transparent!"
         }
     } finally {

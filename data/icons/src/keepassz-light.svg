@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <title>KeePassZ (Light)</title>
-  <path d="M40 58 V39 C40 23 50.5 14 64 14 C77.5 14 88 23 88 39 V58"
-        fill="none" stroke="#8595A4" stroke-width="15" stroke-linecap="round"/>
-  <rect x="19" y="51" width="90" height="66" rx="20" fill="#34B5A2"/>
-  <path d="M70 86.617 V96 A6 6 0 0 1 58 96 V86.617 A10.5 10.5 0 1 1 70 86.617 Z" fill="#1C3030"/>
+  <path d="M37 60 V39 C37 21 49 11 64 11 C79 11 91 21 91 39 V60"
+        fill="none" stroke="#8595A4" stroke-width="17" stroke-linecap="round"/>
+  <rect x="12" y="52" width="104" height="74" rx="22" fill="#34B5A2"/>
+  <path d="M70.8 91.887 V102.7 A6.8 6.8 0 0 1 57.2 102.7 V91.887 A12 12 0 1 1 70.8 91.887 Z" fill="#1C3030"/>
 </svg>
