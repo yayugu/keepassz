@@ -11,11 +11,10 @@ use secrecy::SecretString;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let out_path = PathBuf::from(
-        args.get(1)
-            .map(String::as_str)
-            .unwrap_or("/tmp/keepassz_fixture_500.kdbx"),
-    );
+    let out_path = args
+        .get(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("keepassz_fixture_500.kdbx"));
     let count: usize = args
         .get(2)
         .and_then(|s| s.parse().ok())

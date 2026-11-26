@@ -1,5 +1,6 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -93,16 +94,56 @@ pub fn generate_state() -> String {
 
 pub fn open_in_browser(url: &str) -> SyncResultVal<()> {
     #[cfg(target_os = "linux")]
-    let status = Command::new("xdg-open").arg(url).spawn();
+    {
+        Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| SyncError::Protocol(format!("Failed to open browser: {e}")))?;
+        Ok(())
+    }
 
     #[cfg(target_os = "macos")]
-    let status = Command::new("open").arg(url).spawn();
+    {
+        Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| SyncError::Protocol(format!("Failed to open browser: {e}")))?;
+        Ok(())
+    }
 
     #[cfg(target_os = "windows")]
-    let status = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    {
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::{HSTRING, PCWSTR, w};
 
-    status.map_err(|e| SyncError::Protocol(format!("Failed to open browser: {e}")))?;
-    Ok(())
+        let target = HSTRING::from(url);
+        let res = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(target.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (res.0 as usize) <= 32 {
+            return Err(SyncError::Protocol(format!(
+                "Failed to open browser (ShellExecuteW code {})",
+                res.0 as isize
+            )));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = url;
+        Err(SyncError::Protocol(
+            "Opening browser is not supported on this platform".into(),
+        ))
+    }
 }
 
 pub fn build_dropbox_auth_url(app_key: &str, pkce: &PkcePair, state: &str, redirect_uri: &str) -> SyncResultVal<String> {

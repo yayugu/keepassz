@@ -22,29 +22,49 @@ use super::protocol::{
 
 /// Socket file name (deliberately different from KeePassXC's so both apps can coexist).
 pub const SOCKET_NAME: &str = "org.keepassz.KeePassZ.BrowserServer";
+#[cfg(not(windows))]
 const APP_DIR: &str = "org.keepassz.KeePassZ";
 /// Frames above this size are rejected (Chrome caps host→browser messages at 1 MiB).
 pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
 
 /// Where the desktop app listens and `keepassz-proxy` connects.
-/// `$KEEPASSZ_BROWSER_SOCKET` overrides; otherwise `$XDG_RUNTIME_DIR/app/<id>/<name>` (Linux)
-/// or `$TMPDIR/keepassz-$USER/<name>`.
+/// `$KEEPASSZ_BROWSER_SOCKET` overrides; otherwise `$XDG_RUNTIME_DIR/app/<id>/<name>` (Linux),
+/// `\\.\pipe\<name>.<user>` (Windows), or `$TMPDIR/keepassz-$USER/<name>` (macOS/other).
 pub fn socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("KEEPASSZ_BROWSER_SOCKET").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
     }
-    if cfg!(not(target_os = "macos"))
-        && let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|p| !p.is_empty())
+    #[cfg(windows)]
     {
-        return PathBuf::from(rt)
-            .join("app")
-            .join(APP_DIR)
-            .join(SOCKET_NAME);
+        let raw_user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+        let user: String = raw_user
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let user = if user.is_empty() { "user" } else { &user };
+        return PathBuf::from(format!(r"\\.\pipe\{SOCKET_NAME}.{user}"));
     }
-    let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
-    std::env::temp_dir()
-        .join(format!("keepassz-{user}"))
-        .join(SOCKET_NAME)
+    #[cfg(not(windows))]
+    {
+        if cfg!(not(target_os = "macos"))
+            && let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|p| !p.is_empty())
+        {
+            return PathBuf::from(rt)
+                .join("app")
+                .join(APP_DIR)
+                .join(SOCKET_NAME);
+        }
+        let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
+        std::env::temp_dir()
+            .join(format!("keepassz-{user}"))
+            .join(SOCKET_NAME)
+    }
 }
 
 pub fn read_frame(r: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
@@ -764,6 +784,504 @@ mod unix_server {
 #[cfg(unix)]
 pub use unix_server::BrowserServer;
 
+#[cfg(windows)]
+mod windows_server {
+    use super::*;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
+        ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+        ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
+    };
+    use windows::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{
+        GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+        TokenUser,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
+        WriteFile,
+    };
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+    use windows::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    };
+    use windows::Win32::System::Threading::{
+        CreateEventW, GetCurrentProcess, OpenProcessToken, ResetEvent, SetEvent,
+        WaitForMultipleObjects,
+    };
+    use windows::core::{PCWSTR, PWSTR};
+
+    const INFINITE: u32 = 0xFFFF_FFFF;
+
+    struct OwnedHandle(HANDLE);
+    unsafe impl Send for OwnedHandle {}
+    unsafe impl Sync for OwnedHandle {}
+
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    fn to_wide_null(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain(Some(0)).collect()
+    }
+
+    fn create_manual_event() -> io::Result<OwnedHandle> {
+        let h = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+        Ok(OwnedHandle(h))
+    }
+
+    fn current_user_sid_string() -> io::Result<String> {
+        unsafe {
+            let mut token = HANDLE::default();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
+                .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+            let _token = OwnedHandle(token);
+
+            let mut needed = 0u32;
+            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+            if needed == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut buf = vec![0u8; needed as usize];
+            GetTokenInformation(
+                token,
+                TokenUser,
+                Some(buf.as_mut_ptr() as *mut c_void),
+                needed,
+                &mut needed,
+            )
+            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+
+            let token_user = &*(buf.as_ptr() as *const TOKEN_USER);
+            let mut sid_ptr = PWSTR::null();
+            ConvertSidToStringSidW(token_user.User.Sid, &mut sid_ptr)
+                .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+            let mut len = 0usize;
+            while *sid_ptr.0.add(len) != 0 {
+                len += 1;
+            }
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(sid_ptr.0, len));
+            let _ = LocalFree(Some(HLOCAL(sid_ptr.0 as *mut c_void)));
+            Ok(sid)
+        }
+    }
+
+    fn create_pipe_instance(wide_name: &[u16], first_instance: bool) -> io::Result<OwnedHandle> {
+        let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+        if first_instance {
+            open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+        }
+        let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+
+        // Restrict access to the current user SID (equivalent to Unix 0600).
+        let sddl_wide: Option<Vec<u16>> = current_user_sid_string()
+            .ok()
+            .map(|sid| format!("D:(A;;GA;;;{sid})").encode_utf16().chain(Some(0)).collect());
+
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        let mut sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: std::ptr::null_mut(),
+            bInheritHandle: false.into(),
+        };
+        let sa_ptr = if let Some(ref sddl) = sddl_wide {
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    PCWSTR(sddl.as_ptr()),
+                    SDDL_REVISION_1,
+                    &mut sd,
+                    None,
+                )
+            };
+            if ok.is_ok() {
+                sa.lpSecurityDescriptor = sd.0;
+                Some(&sa as *const SECURITY_ATTRIBUTES)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let handle = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(wide_name.as_ptr()),
+                open_mode,
+                pipe_mode,
+                PIPE_UNLIMITED_INSTANCES,
+                64 * 1024,
+                64 * 1024,
+                0,
+                sa_ptr,
+            )
+        };
+        if !sd.0.is_null() {
+            unsafe {
+                let _ = LocalFree(Some(HLOCAL(sd.0)));
+            }
+        }
+
+        if handle.is_invalid() {
+            let err = unsafe { GetLastError() };
+            if first_instance && (err == ERROR_ACCESS_DENIED || err == ERROR_PIPE_BUSY) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "another KeePassZ instance is serving browser integration",
+                ));
+            }
+            return Err(io::Error::from_raw_os_error(err.0 as i32));
+        }
+        Ok(OwnedHandle(handle))
+    }
+
+    fn is_eof_error(code: windows::core::HRESULT) -> bool {
+        code == ERROR_BROKEN_PIPE.to_hresult()
+            || code == ERROR_PIPE_NOT_CONNECTED.to_hresult()
+            || code == ERROR_OPERATION_ABORTED.to_hresult()
+    }
+
+    fn pipe_read_exact(handle: HANDLE, event: HANDLE, mut buf: &mut [u8]) -> io::Result<bool> {
+        let mut read_any = false;
+        while !buf.is_empty() {
+            unsafe {
+                let _ = ResetEvent(event);
+            }
+            let mut ov = OVERLAPPED {
+                hEvent: event,
+                ..Default::default()
+            };
+            let res = unsafe { ReadFile(handle, Some(buf), None, Some(&mut ov)) };
+            let got = match res {
+                Ok(()) => {
+                    let mut transferred = 0u32;
+                    match unsafe { GetOverlappedResult(handle, &ov, &mut transferred, true) } {
+                        Ok(()) => transferred as usize,
+                        Err(e) if is_eof_error(e.code()) => {
+                            return if read_any {
+                                Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated frame"))
+                            } else {
+                                Ok(false)
+                            };
+                        }
+                        Err(e) => return Err(io::Error::from_raw_os_error(e.code().0)),
+                    }
+                }
+                Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                    let mut transferred = 0u32;
+                    match unsafe { GetOverlappedResult(handle, &ov, &mut transferred, true) } {
+                        Ok(()) => transferred as usize,
+                        Err(e) if is_eof_error(e.code()) => {
+                            return if read_any {
+                                Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated frame"))
+                            } else {
+                                Ok(false)
+                            };
+                        }
+                        Err(e) => return Err(io::Error::from_raw_os_error(e.code().0)),
+                    }
+                }
+                Err(e) if is_eof_error(e.code()) => {
+                    return if read_any {
+                        Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated frame"))
+                    } else {
+                        Ok(false)
+                    };
+                }
+                Err(e) => return Err(io::Error::from_raw_os_error(e.code().0)),
+            };
+            if got == 0 {
+                return if read_any {
+                    Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated frame"))
+                } else {
+                    Ok(false)
+                };
+            }
+            read_any = true;
+            buf = &mut buf[got..];
+        }
+        Ok(true)
+    }
+
+    fn pipe_read_frame(handle: HANDLE, event: HANDLE) -> io::Result<Option<Vec<u8>>> {
+        let mut len_bytes = [0u8; 4];
+        if !pipe_read_exact(handle, event, &mut len_bytes)? {
+            return Ok(None);
+        }
+        let len = u32::from_le_bytes(len_bytes) as usize;
+        if len > MAX_FRAME_LEN {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
+        }
+        let mut body = vec![0u8; len];
+        if !pipe_read_exact(handle, event, &mut body)? {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated frame"));
+        }
+        Ok(Some(body))
+    }
+
+    fn pipe_write_all(handle: HANDLE, event: HANDLE, mut buf: &[u8]) -> io::Result<()> {
+        while !buf.is_empty() {
+            unsafe {
+                let _ = ResetEvent(event);
+            }
+            let mut ov = OVERLAPPED {
+                hEvent: event,
+                ..Default::default()
+            };
+            let res = unsafe { WriteFile(handle, Some(buf), None, Some(&mut ov)) };
+            let written = match res {
+                Ok(()) => {
+                    let mut transferred = 0u32;
+                    unsafe { GetOverlappedResult(handle, &ov, &mut transferred, true) }
+                        .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+                    transferred as usize
+                }
+                Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                    let mut transferred = 0u32;
+                    unsafe { GetOverlappedResult(handle, &ov, &mut transferred, true) }
+                        .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+                    transferred as usize
+                }
+                Err(e) => return Err(io::Error::from_raw_os_error(e.code().0)),
+            };
+            if written == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "pipe write zero"));
+            }
+            buf = &buf[written..];
+        }
+        Ok(())
+    }
+
+    struct Connection {
+        session: Session,
+        pipe: Arc<OwnedHandle>,
+        write_event: Mutex<OwnedHandle>,
+        alive: AtomicBool,
+    }
+
+    impl Connection {
+        fn send(&self, v: &Value) -> bool {
+            let Ok(body) = serde_json::to_vec(v) else {
+                return false;
+            };
+            if body.len() > MAX_FRAME_LEN {
+                return false;
+            }
+            let mut frame = Vec::with_capacity(body.len() + 4);
+            frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            frame.extend_from_slice(&body);
+            let event = self.write_event.lock().unwrap();
+            if pipe_write_all(self.pipe.0, event.0, &frame).is_err() {
+                self.alive.store(false, Ordering::Relaxed);
+                return false;
+            }
+            true
+        }
+
+        fn close(&self) {
+            self.alive.store(false, Ordering::Relaxed);
+            unsafe {
+                let _ = CancelIoEx(self.pipe.0, None);
+                let _ = DisconnectNamedPipe(self.pipe.0);
+            }
+        }
+    }
+
+    /// Running Named Pipe listener. Dropping it (or calling [`BrowserServer::stop`]) closes the
+    /// pipe and every browser connection.
+    pub struct BrowserServer {
+        path: PathBuf,
+        stopped: Arc<AtomicBool>,
+        stop_event: Arc<OwnedHandle>,
+        connections: Arc<Mutex<Vec<Arc<Connection>>>>,
+    }
+
+    impl BrowserServer {
+        /// Create the Named Pipe and start serving. Fails with `AddrInUse` if another live
+        /// KeePassZ instance already owns the pipe.
+        pub fn start(path: impl AsRef<Path>, host: Arc<dyn BrowserHost>) -> io::Result<Self> {
+            let path = path.as_ref().to_path_buf();
+            let wide_name = to_wide_null(&path);
+            let first_pipe = create_pipe_instance(&wide_name, true)?;
+            let stop_event = Arc::new(create_manual_event()?);
+            let stopped = Arc::new(AtomicBool::new(false));
+            let connections: Arc<Mutex<Vec<Arc<Connection>>>> = Arc::default();
+
+            {
+                let stopped = stopped.clone();
+                let stop_event = stop_event.clone();
+                let connections = connections.clone();
+                thread::Builder::new()
+                    .name("kpz-browser-accept".into())
+                    .spawn(move || {
+                        let Ok(connect_event) = create_manual_event() else {
+                            return;
+                        };
+                        let mut current_pipe = Some(first_pipe);
+                        while !stopped.load(Ordering::Relaxed) {
+                            let pipe = match current_pipe.take() {
+                                Some(p) => p,
+                                None => match create_pipe_instance(&wide_name, false) {
+                                    Ok(p) => p,
+                                    Err(_) => {
+                                        thread::sleep(std::time::Duration::from_millis(50));
+                                        continue;
+                                    }
+                                },
+                            };
+                            unsafe {
+                                let _ = ResetEvent(connect_event.0);
+                            }
+                            let mut ov = OVERLAPPED {
+                                hEvent: connect_event.0,
+                                ..Default::default()
+                            };
+                            let connected = match unsafe { ConnectNamedPipe(pipe.0, Some(&mut ov)) } {
+                                Ok(()) => true,
+                                Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => true,
+                                Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                                    let handles = [connect_event.0, stop_event.0];
+                                    let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                                    if wait == WAIT_OBJECT_0 {
+                                        let mut dummy = 0u32;
+                                        unsafe { GetOverlappedResult(pipe.0, &ov, &mut dummy, false) }.is_ok()
+                                    } else {
+                                        unsafe {
+                                            let _ = CancelIoEx(pipe.0, Some(&ov));
+                                        }
+                                        false
+                                    }
+                                }
+                                Err(_) => false,
+                            };
+
+                            if stopped.load(Ordering::Relaxed) || !connected {
+                                continue;
+                            }
+
+                            let Ok(write_event) = create_manual_event() else {
+                                continue;
+                            };
+                            let pipe = Arc::new(pipe);
+                            let conn = Arc::new(Connection {
+                                session: Session::new(),
+                                pipe: pipe.clone(),
+                                write_event: Mutex::new(write_event),
+                                alive: AtomicBool::new(true),
+                            });
+                            connections.lock().unwrap().push(conn.clone());
+                            let host = host.clone();
+                            let connections = connections.clone();
+                            let _ = thread::Builder::new()
+                                .name("kpz-browser-conn".into())
+                                .spawn(move || {
+                                    serve_connection(pipe, conn.clone(), host);
+                                    conn.close();
+                                    connections
+                                        .lock()
+                                        .unwrap()
+                                        .retain(|c| !Arc::ptr_eq(c, &conn));
+                                });
+                        }
+                    })?;
+            }
+
+            Ok(Self {
+                path,
+                stopped,
+                stop_event,
+                connections,
+            })
+        }
+
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+
+        pub fn connection_count(&self) -> usize {
+            self.connections
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c.alive.load(Ordering::Relaxed))
+                .count()
+        }
+
+        /// Send an unsolicited plain message (e.g. `database-locked`) to every connection.
+        pub fn broadcast(&self, msg: &Value) {
+            let conns: Vec<Arc<Connection>> = self.connections.lock().unwrap().clone();
+            for c in conns {
+                c.send(msg);
+            }
+        }
+
+        pub fn stop(&self) {
+            if self.stopped.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            unsafe {
+                let _ = SetEvent(self.stop_event.0);
+            }
+            for c in self.connections.lock().unwrap().drain(..) {
+                c.close();
+            }
+        }
+    }
+
+    impl Drop for BrowserServer {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    fn serve_connection(pipe: Arc<OwnedHandle>, conn: Arc<Connection>, host: Arc<dyn BrowserHost>) {
+        let Ok(read_event) = create_manual_event() else {
+            return;
+        };
+        while let Ok(Some(body)) = pipe_read_frame(pipe.0, read_event.0) {
+            let msg: Value = match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(_) => {
+                    conn.send(&error_reply("", ErrorCode::EmptyMessageReceived));
+                    continue;
+                }
+            };
+            if Session::is_inline(&msg) {
+                if let Some(reply) = conn.session.handle(&msg, host.as_ref()) {
+                    conn.send(&reply);
+                }
+                continue;
+            }
+            let conn = conn.clone();
+            let host = host.clone();
+            let _ = thread::Builder::new()
+                .name("kpz-browser-req".into())
+                .spawn(move || {
+                    if let Some(reply) = conn.session.handle(&msg, host.as_ref())
+                        && conn.alive.load(Ordering::Relaxed)
+                    {
+                        conn.send(&reply);
+                    }
+                });
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use windows_server::BrowserServer;
+
 #[cfg(test)]
 mod tests {
     use super::super::crypto::{KeyPair, random_nonce};
@@ -1044,5 +1562,45 @@ mod tests {
         server.stop();
         assert!(!path.exists());
         assert!(read_frame(&mut c).unwrap().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn named_pipe_roundtrip_and_broadcast() {
+        use std::fs::OpenOptions;
+        let pipe = PathBuf::from(format!(r"\\.\pipe\keepassz-test-{}", Uuid::new_v4()));
+        let server = BrowserServer::start(&pipe, Arc::new(host(true))).unwrap();
+        // A second instance must not steal the pipe
+        let second = BrowserServer::start(&pipe, Arc::new(host(true)));
+        assert!(second.is_err());
+        assert_eq!(second.err().unwrap().kind(), io::ErrorKind::AddrInUse);
+
+        let mut c = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pipe)
+            .unwrap();
+        let ext = KeyPair::generate();
+        let nonce = random_nonce();
+        let req = json!({"action":"change-public-keys","publicKey":ext.public_b64(),"nonce":nonce,"clientID":"c"});
+        write_frame(&mut c, &serde_json::to_vec(&req).unwrap()).unwrap();
+        let reply: Value = serde_json::from_slice(&read_frame(&mut c).unwrap().unwrap()).unwrap();
+        assert_eq!(reply["action"], "change-public-keys");
+
+        for _ in 0..50 {
+            if server.connection_count() == 1 {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(server.connection_count(), 1);
+        server.broadcast(&json!({"action":"database-locked"}));
+        let b: Value = serde_json::from_slice(&read_frame(&mut c).unwrap().unwrap()).unwrap();
+        assert_eq!(b["action"], "database-locked");
+
+        server.stop();
+        // After server stops, reading returns EOF (or broken pipe mapped to error/None)
+        let after = read_frame(&mut c);
+        assert!(matches!(after, Ok(None) | Err(_)));
     }
 }

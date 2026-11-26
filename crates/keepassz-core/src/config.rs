@@ -69,15 +69,33 @@ impl Default for AppConfig {
 
 impl AppConfig {
     pub fn default_path() -> Option<PathBuf> {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-            && !xdg.is_empty()
+        #[cfg(windows)]
         {
-            return Some(PathBuf::from(xdg).join("keepassz").join("config.json"));
+            if let Some(appdata) = std::env::var_os("APPDATA").filter(|p| !p.is_empty()) {
+                return Some(PathBuf::from(appdata).join("keepassz").join("config.json"));
+            }
+            if let Some(profile) = std::env::var_os("USERPROFILE").filter(|p| !p.is_empty()) {
+                return Some(
+                    PathBuf::from(profile)
+                        .join(".config")
+                        .join("keepassz")
+                        .join("config.json"),
+                );
+            }
+            None
         }
-        std::env::var("HOME")
-            .ok()
-            .filter(|h| !h.is_empty())
-            .map(|h| PathBuf::from(h).join(".config").join("keepassz").join("config.json"))
+        #[cfg(not(windows))]
+        {
+            if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+                && !xdg.is_empty()
+            {
+                return Some(PathBuf::from(xdg).join("keepassz").join("config.json"));
+            }
+            std::env::var("HOME")
+                .ok()
+                .filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".config").join("keepassz").join("config.json"))
+        }
     }
 
     pub fn load() -> Self {

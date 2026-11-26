@@ -22,7 +22,7 @@ mod vault_ext;
 
 pub use install::{ManifestStatus, SupportedBrowser};
 pub use protocol::{COMPAT_VERSION, ErrorCode};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use server::BrowserServer;
 pub use server::{
     BrowserHost, CallContext, ClientInfo, HostReply, HostRequest, HostResult, socket_path,

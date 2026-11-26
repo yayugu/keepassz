@@ -57,6 +57,10 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// Create a rotating timestamped backup in `<vault_dir>/.keepassz-backups/` before overwriting
 /// or merging a local `.kdbx` file.
 pub fn create_rotating_backup(local_path: &Path) -> SyncResultVal<Option<PathBuf>> {
+    Ok(backup_file_io(local_path)?)
+}
+
+pub(crate) fn backup_file_io(local_path: &Path) -> std::io::Result<Option<PathBuf>> {
     if !local_path.exists() {
         return Ok(None);
     }

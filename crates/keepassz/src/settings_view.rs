@@ -18,6 +18,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 use crate::browser::BrowserServerStatus;
+use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 use keepassz_auth::Availability;
 use crate::workspace::CloseSettings;
 use keepassz_core::browser::install::{self, default_proxy_path};
@@ -1142,8 +1143,9 @@ impl SettingsView {
     }
 
     fn choose_local_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let start_dir = std::env::var("HOME")
-            .ok()
+        let start_dir = std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()))
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
         let rx = cx.prompt_for_new_path(&start_dir, Some("Vault.kdbx"));
@@ -1582,34 +1584,41 @@ impl Render for SettingsView {
             .size_full()
             .bg(bg)
             .text_color(fg)
-            // Top bar with Back to Vault
+            // Integrated top bar with Back to Vault + drag region + window controls reserve
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .h(px(52.0))
-                    .px_4()
+                    .h(px(TOP_BAR_HEIGHT))
+                    .flex_shrink_0()
+                    .pl_4()
+                    .when(!window_chrome::INTEGRATED_CHROME, |el| el.pr_4())
                     .bg(sidebar_bg)
                     .border_b_1()
                     .border_color(sidebar_border)
                     .child(
+                        div().flex_shrink_0().child(
+                            Button::new("settings-back-btn")
+                                .ghost()
+                                .small()
+                                .icon(IconName::ArrowLeft)
+                                .label("Back to Vault")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(SettingsEvent::Close);
+                                })),
+                        ),
+                    )
+                    .child(window_chrome::with_window_drag(
                         div()
                             .flex()
                             .items_center()
-                            .gap_3()
-                            .child(
-                                Button::new("settings-back-btn")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::ArrowLeft)
-                                    .label("Back to Vault")
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(SettingsEvent::Close);
-                                    })),
-                            )
+                            .flex_1()
+                            .h_full()
+                            .min_w_0()
+                            .pl_3()
                             .child(div().text_base().font_semibold().child("Settings")),
-                    ),
+                    ))
+                    .child(window_chrome::trailing_controls_reserve()),
             )
             // Body: left rail + right content (stacks neatly on narrow screens)
             .child(
