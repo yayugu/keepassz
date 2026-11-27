@@ -9,10 +9,11 @@ This document describes the architecture, design guidelines, KDBX4 interoperabil
   - **Unified Content Top Bar**: Scope-aware search bar (`Search in <Scope>...` reflecting the active sidebar selection) + single prominent `+ New Item` button.
   - **Middle List**: Scoped item count, sort cycle (`A-Z`, `Z-A`, `Recent`), virtualized `uniform_list` rows with readable initials/avatar badges, title, subtitle preview, and TOTP indicator.
   - **Right Detail / Editor Pane**: Clean headerless Enpass-style layout — entry title hero with right-aligned large icon-only actions (`Edit`, `Star`, `More ⋯`, tooltips on hover), card-grouped populated fields (username, password with subtle strength indicator, live TOTP with countdown bar, website, custom fields plain & protected, notes, tags) with generous 32×32px icon-only row actions, and collapsible column-aligned local timestamps.
-- **Focused Lock / Unlock Experience**:
-  - Once a vault is configured, launch directly into a serene password-first `QuickUnlock` screen (two-tone horizontal horizon + high-DPI GPUI vector keyhole emblem).
+- **Focused Lock / Unlock & Onboarding Experience**:
+  - Once a vault is configured, launch directly into a serene single-axis `QuickUnlock` screen centered on the KeePassZ padlock mark, symmetric master-password column, and quiet bottom footer (`Use keyfile` · `Switch vault`).
+  - First-run setup uses a separate multi-step wizard starting with a clear choice (`Create a new vault` vs `I already have a vault` → local or cloud source).
   - After a master-password unlock, the lock screen offers `Unlock with Fingerprint` / `Touch ID` / `Windows Hello` (button, or `Enter` in the empty password field). The OS prompt is never opened automatically.
-  - Non-blocking background KDF decryption with rotating gradient sweep ring, followed by a twin vault-door split reveal directly over the live workspace.
+  - Non-blocking background KDF decryption runs the padlock's mechanical unlock sequence immediately (stiction, spring-release pop with body recoil, metallic stopper micro-bounce, and 3D right-leg swing — snapping back physically on error); once open, the intact lock screen sweeps briskly upward over the live workspace without overlapping the rotation.
 - **Dedicated Settings View**: Full-page categorized settings (Appearance, Sync, Browser, Security, About) rather than cramped drawers.
 - **Browser prompts (rare by design)**: an associated browser is trusted, so filling, saving/updating logins (already confirmed in the extension's banner), creating groups, and passkeys never ask. Only connecting a new browser, the extension-UI-less delete request, the passkey account chooser (several passkeys for one site; `Up`/`Down`), and master-password verification (UV-required passkeys without OS authentication) show a modal above every screen (workspace or Settings), answered with `Enter` / `Escape`.
 - **Keyboard-first ergonomics**: Instant search (`Ctrl+F` / `Ctrl+K`), new item (`Ctrl+N`), password generator modal (`Ctrl+G`), settings (`Ctrl+,`), lock (`Ctrl+L`), save (`Ctrl+S`), sync (`Ctrl+Shift+S`), list navigation (`Up`/`Down`), dismiss (`Escape`).
@@ -42,10 +43,11 @@ keepassz/
     │                           # (macOS), Windows Hello; SealedSecret for Quick Unlock
     │                           # (examples/auth_probe.rs: manual check on a machine)
     └── keepassz/               # Desktop GUI application built with gpui-kit
-        ├── src/main.rs         # Window setup, keybindings, ExtraIcons, twin vault-door reveal
+        ├── src/main.rs         # Window setup, keybindings, ExtraIcons, padlock unlock reveal
+        ├── src/brand_icon.rs   # Purpose-built padlock brand mark variants (hero, sidebar, outline)
         ├── src/window_chrome.rs# Integrated Windows frameless titlebar drag regions & caption controls
-        ├── src/theme.rs        # Charcoal Dark & crisp Light themes (ThemeTokens synced)
-        ├── src/unlock.rs       # QuickUnlock, vector keyhole emblem, Create/Open/Cloud setup
+        ├── src/theme.rs        # Charcoal Dark & crisp Light themes with teal accent (ThemeTokens synced)
+        ├── src/unlock.rs       # QuickUnlock lock screen & multi-step onboarding wizard
         ├── src/workspace.rs    # Resizable 3-pane workspace, Detail/Editor, Menus, Toasts
         ├── src/settings_view.rs# Dedicated Settings screen (Appearance, Sync, Browser, Security, About)
         ├── src/browser.rs      # IPC ⇄ GPUI bridge, browser prompts (connect, delete, passkey chooser, verify)

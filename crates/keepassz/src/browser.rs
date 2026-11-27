@@ -28,6 +28,7 @@ use secrecy::SecretString;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::brand_icon::render_outline_padlock;
 use crate::ui_helpers::avatar_badge;
 
 actions!(
@@ -597,7 +598,7 @@ impl Render for BrowserPromptView {
                             .gap_1p5()
                             .text_xs()
                             .text_color(muted)
-                            .child(Icon::new(IconName::Shield).size_3())
+                            .child(render_outline_padlock(14.0, muted))
                             .child("KeePassXC-Browser"),
                     )
                     .child(

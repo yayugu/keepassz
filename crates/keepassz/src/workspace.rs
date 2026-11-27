@@ -28,6 +28,7 @@ use keepassz_core::{
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
 
+use crate::brand_icon::render_outline_padlock;
 use crate::generator::{GeneratorDrawer, GeneratorEvent};
 use crate::settings_view::SettingsSection;
 use crate::ui_helpers::{avatar_badge, avatar_badge_selected, strength_badge, strength_indicator};
@@ -1039,19 +1040,7 @@ impl VaultWorkspace {
                             .flex_1()
                             .h_full()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .w(px(28.0))
-                                    .h(px(28.0))
-                                    .rounded_md()
-                                    .flex_shrink_0()
-                                    .bg(hsla(0.60, 0.80, 0.56, 0.16))
-                                    .text_color(hsla(0.60, 0.85, 0.62, 1.0))
-                                    .child(Icon::new(IconName::Shield).size_4()),
-                            )
+                            .child(render_outline_padlock(19.0, muted_fg))
                             .child(
                                 div()
                                     .flex()
@@ -2497,12 +2486,12 @@ impl VaultWorkspace {
                                         let accent = if urgent {
                                             hsla(0.04, 0.85, 0.56, 1.0)
                                         } else {
-                                            hsla(0.60, 0.82, 0.58, 1.0)
+                                            theme.primary
                                         };
                                         let accent_bg = if urgent {
                                             hsla(0.04, 0.80, 0.54, 0.16)
                                         } else {
-                                            hsla(0.60, 0.78, 0.54, 0.16)
+                                            hsla(0.475, 0.65, 0.44, 0.16)
                                         };
 
                                         card.child(

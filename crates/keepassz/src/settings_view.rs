@@ -17,6 +17,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, hsla,
     prelude::FluentBuilder as _, px,
 };
+use crate::brand_icon::{HeroPadlockState, render_hero_padlock};
 use crate::browser::BrowserServerStatus;
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 use keepassz_auth::Availability;
@@ -1365,6 +1366,7 @@ impl Render for SettingsView {
         let fg = cx.theme().foreground;
         let muted_fg = cx.theme().muted_foreground;
         let list_hover = cx.theme().list_hover;
+        let is_dark = cx.theme().is_dark();
         let narrow = window.viewport_size().width < px(760.0);
 
         let nav_general = self.nav_item(
@@ -1400,7 +1402,7 @@ impl Render for SettingsView {
             "set-nav-security",
             SettingsSection::Security,
             "Security",
-            IconName::Shield,
+            IconName::Lock,
             hsla(0.10, 0.82, 0.52, 0.18),
             hsla(0.10, 0.85, 0.56, 1.0),
             cx,
@@ -2343,18 +2345,13 @@ impl Render for SettingsView {
                                                 .bg(secondary)
                                                 .border_1()
                                                 .border_color(border)
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .w(px(44.0))
-                                                        .h(px(44.0))
-                                                        .rounded_xl()
-                                                        .bg(hsla(0.58, 0.78, 0.54, 0.16))
-                                                        .text_color(hsla(0.58, 0.85, 0.62, 1.0))
-                                                        .child(Icon::new(IconName::Shield).size_6()),
-                                                )
+                                                .child(render_hero_padlock(
+                                                    44.0,
+                                                    false,
+                                                    secondary,
+                                                    is_dark,
+                                                    HeroPadlockState::Static,
+                                                ))
                                                 .child(
                                                     div()
                                                         .flex()

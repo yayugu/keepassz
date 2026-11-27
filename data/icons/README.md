@@ -1,6 +1,6 @@
 # KeePassZ Application Icons
 
-KeePassZ uses the **B1 Emerald Teal** flat geometric padlock across Windows, Linux, and macOS.
+KeePassZ uses a flat geometric padlock app icon across Windows, Linux, and macOS.
 
 ## Color System
 

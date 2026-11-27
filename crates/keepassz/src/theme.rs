@@ -1,8 +1,9 @@
 use gpui_kit::component::theme::{Theme, ThemeMode, ThemeTokens};
 use gpui_kit::{App, Hsla, Window, hsla, rgb};
 
-/// Apply KeePassZ's refined Light or Dark palette (inspired by 1Password & Enpass:
-/// warm charcoal surfaces + crisp blue accent in Dark mode, clean crisp canvas in Light mode).
+/// Apply KeePassZ's refined Light or Dark palette:
+/// warm charcoal surfaces in Dark mode, crisp light canvas in Light mode, paired with a
+/// restrained teal accent harmonized with the KeePassZ app icon (`#34B5A2`).
 pub fn apply_keepassz_theme(dark: bool, window: Option<&mut Window>, cx: &mut App) {
     let mode = if dark {
         ThemeMode::Dark
@@ -25,10 +26,11 @@ pub fn apply_keepassz_theme(dark: bool, window: Option<&mut Window>, cx: &mut Ap
         let fg: Hsla = rgb(0xf0f2f5).into();
         let muted_fg: Hsla = rgb(0x9499a6).into();
 
-        // Calm modern blue accent
-        let primary: Hsla = rgb(0x2563eb).into();
-        let primary_hover: Hsla = rgb(0x3b82f6).into();
-        let primary_active: Hsla = rgb(0x1d4ed8).into();
+        // Calm teal accent harmonized with the padlock icon (#34B5A2) with strong white contrast
+        let primary: Hsla = rgb(0x229e8d).into();
+        let primary_hover: Hsla = rgb(0x2ab3a0).into();
+        let primary_active: Hsla = rgb(0x1c8476).into();
+        let ring_teal: Hsla = rgb(0x34b5a2).into();
         let white: Hsla = rgb(0xffffff).into();
 
         colors.background = bg;
@@ -62,8 +64,8 @@ pub fn apply_keepassz_theme(dark: bool, window: Option<&mut Window>, cx: &mut Ap
         colors.list = bg;
         colors.list_even = bg;
         colors.list_hover = rgb(0x272930).into();
-        colors.list_active = hsla(0.60, 0.84, 0.56, 0.18);
-        colors.list_active_border = primary_hover;
+        colors.list_active = hsla(0.475, 0.65, 0.44, 0.20);
+        colors.list_active_border = ring_teal;
 
         colors.primary = primary;
         colors.primary_hover = primary_hover;
@@ -85,11 +87,11 @@ pub fn apply_keepassz_theme(dark: bool, window: Option<&mut Window>, cx: &mut Ap
         colors.button_secondary_active = rgb(0x353842).into();
         colors.button_secondary_foreground = fg;
 
-        colors.ring = primary_hover;
-        colors.caret = primary_hover;
-        colors.selection = hsla(0.60, 0.84, 0.56, 0.28);
-        colors.link = rgb(0x60a5fa).into();
-        colors.link_hover = rgb(0x93c5fd).into();
+        colors.ring = ring_teal;
+        colors.caret = ring_teal;
+        colors.selection = hsla(0.475, 0.65, 0.44, 0.28);
+        colors.link = rgb(0x4fd1be).into();
+        colors.link_hover = rgb(0x7be2d3).into();
         colors.scrollbar_thumb = hsla(0.0, 0.0, 0.65, 0.25);
         colors.scrollbar_thumb_hover = hsla(0.0, 0.0, 0.75, 0.42);
     } else {
@@ -101,9 +103,10 @@ pub fn apply_keepassz_theme(dark: bool, window: Option<&mut Window>, cx: &mut Ap
         let fg: Hsla = rgb(0x111827).into();
         let muted_fg: Hsla = rgb(0x64748b).into();
 
-        let primary: Hsla = rgb(0x2563eb).into();
-        let primary_hover: Hsla = rgb(0x1d4ed8).into();
-        let primary_active: Hsla = rgb(0x1e40af).into();
+        // Crisp deep teal for legible white button text on Light surfaces
+        let primary: Hsla = rgb(0x188f7e).into();
+        let primary_hover: Hsla = rgb(0x147a6c).into();
+        let primary_active: Hsla = rgb(0x10665a).into();
         let white: Hsla = rgb(0xffffff).into();
 
         colors.background = bg;
@@ -126,7 +129,7 @@ pub fn apply_keepassz_theme(dark: bool, window: Option<&mut Window>, cx: &mut Ap
 
         colors.list = bg;
         colors.list_hover = rgb(0xf3f5f9).into();
-        colors.list_active = hsla(0.61, 0.83, 0.53, 0.11);
+        colors.list_active = hsla(0.475, 0.72, 0.34, 0.11);
         colors.list_active_border = primary;
 
         colors.primary = primary;
