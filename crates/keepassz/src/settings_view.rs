@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 use crate::brand_icon::{HeroPadlockState, render_hero_padlock};
 use crate::browser::BrowserServerStatus;
+use crate::ui_helpers::{ButtonLabelExt as _, WIN_TEXT_OPTICAL_OFFSET_PX};
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 use keepassz_auth::Availability;
 use crate::workspace::CloseSettings;
@@ -557,7 +558,10 @@ impl SettingsView {
                                     .w(px(7.0))
                                     .h(px(7.0))
                                     .rounded_full()
-                                    .bg(status_color),
+                                    .bg(status_color)
+                                    .when(WIN_TEXT_OPTICAL_OFFSET_PX > 0.0, |el| {
+                                        el.relative().top(px(WIN_TEXT_OPTICAL_OFFSET_PX))
+                                    }),
                             )
                             .child(SharedString::from(status)),
                     )
@@ -566,7 +570,7 @@ impl SettingsView {
                             Button::new("os-auth-recheck")
                                 .outline()
                                 .small()
-                                .label("Check Again")
+                                .ui_label("Check Again")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.auth_availability = None;
                                     cx.emit(SettingsEvent::RefreshOsAuth);
@@ -659,7 +663,16 @@ impl SettingsView {
                     .gap_2()
                     .text_xs()
                     .text_color(status_color)
-                    .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(status_color))
+                    .child(
+                        div()
+                            .w(px(7.0))
+                            .h(px(7.0))
+                            .rounded_full()
+                            .bg(status_color)
+                            .when(WIN_TEXT_OPTICAL_OFFSET_PX > 0.0, |el| {
+                                el.relative().top(px(WIN_TEXT_OPTICAL_OFFSET_PX))
+                            }),
+                    )
                     .child(SharedString::from(status_text)),
             )
             .when(enabled, |c| {
@@ -691,7 +704,7 @@ impl SettingsView {
                         Button::new(SharedString::from(format!("browser-rm-{}", browser.key())))
                             .small()
                             .outline()
-                            .label("Remove")
+                            .ui_label("Remove")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.browser_error = None;
                                 if let Err(e) = install::uninstall(browser) {
@@ -712,7 +725,7 @@ impl SettingsView {
                         Button::new(SharedString::from(format!("browser-use-{}", browser.key())))
                             .small()
                             .primary()
-                            .label("Use KeePassZ")
+                            .ui_label("Use KeePassZ")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.browser_error = None;
                                 this.set_up_browser(browser);
@@ -726,7 +739,7 @@ impl SettingsView {
                         Button::new(SharedString::from(format!("browser-add-{}", browser.key())))
                             .small()
                             .primary()
-                            .label("Set Up")
+                            .ui_label("Set Up")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.browser_error = None;
                                 this.set_up_browser(browser);
@@ -863,7 +876,7 @@ impl SettingsView {
                             .small()
                             .ghost()
                             .icon(IconName::Unlink)
-                            .label("Disconnect")
+                            .ui_label("Disconnect")
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(SettingsEvent::RemoveBrowserAssociation(id.clone()));
                             })),
@@ -1307,7 +1320,7 @@ impl SettingsView {
             .py_2()
             .rounded_lg()
             .cursor_pointer()
-            .when(active, |el| el.bg(sidebar_accent).font_medium())
+            .when(active, |el| el.bg(sidebar_accent))
             .when(!active, |el| el.hover(move |s| s.bg(list_hover)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.section = section;
@@ -1432,7 +1445,7 @@ impl Render for SettingsView {
                 .small()
                 .when(active, |b| b.primary())
                 .when(!active, |b| b.outline())
-                .label(k.label())
+                .ui_label(k.label())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sync_kind = k;
                     this.last_error = None;
@@ -1537,7 +1550,7 @@ impl Render for SettingsView {
                     .small()
                     .when(clip_secs == val, |b| b.primary())
                     .when(clip_secs != val, |b| b.outline())
-                    .label(label)
+                    .ui_label(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.clipboard_clear_secs = val;
                         cx.emit(SettingsEvent::SetSecurity {
@@ -1563,7 +1576,7 @@ impl Render for SettingsView {
                 .small()
                 .when(lock_mins == val, |b| b.primary())
                 .when(lock_mins != val, |b| b.outline())
-                .label(label)
+                .ui_label(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.auto_lock_minutes = val;
                     cx.emit(SettingsEvent::SetSecurity {
@@ -1604,7 +1617,7 @@ impl Render for SettingsView {
                                 .ghost()
                                 .small()
                                 .icon(IconName::ArrowLeft)
-                                .label("Back to Vault")
+                                .ui_label("Back to Vault")
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(SettingsEvent::Close);
                                 })),
@@ -1715,7 +1728,7 @@ impl Render for SettingsView {
                                                                 .icon(IconName::Sun)
                                                                 .when(!is_dark, |b| b.primary())
                                                                 .when(is_dark, |b| b.outline())
-                                                                .label("Light")
+                                                                .ui_label("Light")
                                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                                     this.dark_mode = false;
                                                                     cx.emit(SettingsEvent::SetDarkMode(false));
@@ -1728,7 +1741,7 @@ impl Render for SettingsView {
                                                                 .icon(IconName::Moon)
                                                                 .when(is_dark, |b| b.primary())
                                                                 .when(!is_dark, |b| b.outline())
-                                                                .label("Dark")
+                                                                .ui_label("Dark")
                                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                                     this.dark_mode = true;
                                                                     cx.emit(SettingsEvent::SetDarkMode(true));
@@ -1757,7 +1770,7 @@ impl Render for SettingsView {
                                                                 .small()
                                                                 .when(!is_compact, |b| b.primary())
                                                                 .when(is_compact, |b| b.outline())
-                                                                .label("Comfortable")
+                                                                .ui_label("Comfortable")
                                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                                     this.compact_density = false;
                                                                     cx.emit(SettingsEvent::SetCompactDensity(false));
@@ -1769,7 +1782,7 @@ impl Render for SettingsView {
                                                                 .small()
                                                                 .when(is_compact, |b| b.primary())
                                                                 .when(!is_compact, |b| b.outline())
-                                                                .label("Compact")
+                                                                .ui_label("Compact")
                                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                                     this.compact_density = true;
                                                                     cx.emit(SettingsEvent::SetCompactDensity(true));
@@ -1847,7 +1860,13 @@ impl Render for SettingsView {
                                                             .text_xs()
                                                             .font_medium()
                                                             .text_color(hsla(0.58, 0.85, 0.62, 1.0))
-                                                            .child(SharedString::from(self.sync_kind.label())),
+                                                            .child(
+                                                                div()
+                                                                    .when(WIN_TEXT_OPTICAL_OFFSET_PX > 0.0, |el| {
+                                                                        el.relative().top(px(-WIN_TEXT_OPTICAL_OFFSET_PX))
+                                                                    })
+                                                                    .child(SharedString::from(self.sync_kind.label())),
+                                                            ),
                                                     ),
                                             )
                                         })
@@ -1917,7 +1936,7 @@ impl Render for SettingsView {
                                                                     .primary()
                                                                     .small()
                                                                     .icon(IconName::ExternalLink)
-                                                                    .label(if self.oauth_in_progress {
+                                                                    .ui_label(if self.oauth_in_progress {
                                                                         "Waiting for browser..."
                                                                     } else if dbx_connected {
                                                                         "Re-authorize Dropbox"
@@ -1934,7 +1953,7 @@ impl Render for SettingsView {
                                                                         .outline()
                                                                         .small()
                                                                         .icon(IconName::FolderOpen)
-                                                                        .label(if self.listing_files {
+                                                                        .ui_label(if self.listing_files {
                                                                             "Loading..."
                                                                         } else {
                                                                             "Browse .kdbx Files"
@@ -1978,7 +1997,7 @@ impl Render for SettingsView {
                                                             Button::new("set-dbx-adv")
                                                                 .ghost()
                                                                 .xsmall()
-                                                                .label(if self.show_dropbox_advanced {
+                                                                .ui_label(if self.show_dropbox_advanced {
                                                                     "Hide advanced OAuth settings"
                                                                 } else {
                                                                     "Advanced (Custom App Key / Manual Tokens)"
@@ -2059,7 +2078,7 @@ impl Render for SettingsView {
                                                                     .primary()
                                                                     .small()
                                                                     .icon(IconName::ExternalLink)
-                                                                    .label(if self.oauth_in_progress {
+                                                                    .ui_label(if self.oauth_in_progress {
                                                                         "Waiting for browser..."
                                                                     } else if gd_connected {
                                                                         "Re-authorize Google"
@@ -2076,7 +2095,7 @@ impl Render for SettingsView {
                                                                         .outline()
                                                                         .small()
                                                                         .icon(IconName::FolderOpen)
-                                                                        .label(if self.listing_files {
+                                                                        .ui_label(if self.listing_files {
                                                                             "Loading..."
                                                                         } else {
                                                                             "Browse .kdbx Files"
@@ -2115,7 +2134,7 @@ impl Render for SettingsView {
                                                         Button::new("set-gd-adv")
                                                             .ghost()
                                                             .xsmall()
-                                                            .label(if self.show_google_manual {
+                                                            .ui_label(if self.show_google_manual {
                                                                 "Hide manual tokens"
                                                             } else {
                                                                 "Manual tokens"
@@ -2211,7 +2230,7 @@ impl Render for SettingsView {
                                                                 Button::new("set-local-choose")
                                                                     .outline()
                                                                     .small()
-                                                                    .label("Choose")
+                                                                    .ui_label("Choose")
                                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                                         this.choose_local_target(window, cx);
                                                                     })),
@@ -2254,7 +2273,7 @@ impl Render for SettingsView {
                                                                 .primary()
                                                                 .small()
                                                                 .icon(IconName::RefreshCw)
-                                                                .label(if self.syncing {
+                                                                .ui_label(if self.syncing {
                                                                     "Syncing..."
                                                                 } else {
                                                                     "Save & Sync Now"
@@ -2269,7 +2288,7 @@ impl Render for SettingsView {
                                                             Button::new("set-sync-save")
                                                                 .outline()
                                                                 .small()
-                                                                .label("Save")
+                                                                .ui_label("Save")
                                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                                     this.save_sync_clicked(false, cx);
                                                                 })),
@@ -2280,7 +2299,7 @@ impl Render for SettingsView {
                                                                     .ghost()
                                                                     .small()
                                                                     .icon(IconName::Unlink)
-                                                                    .label("Disconnect")
+                                                                    .ui_label("Disconnect")
                                                                     .on_click(cx.listener(|_, _, _, cx| {
                                                                         cx.emit(SettingsEvent::DisconnectSync);
                                                                     })),
