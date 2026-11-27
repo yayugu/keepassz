@@ -37,7 +37,7 @@ use crate::browser::{
 };
 
 use crate::settings_view::{SettingsEvent, SettingsSection, SettingsView};
-use crate::theme::apply_keepassz_theme;
+use crate::theme::{apply_keepassz_theme, register_bundled_fonts};
 use crate::unlock::{QuickUnlockTicket, UnlockEvent, UnlockView, UnlockedVault};
 use crate::workspace::{
     CancelEdit, CloseSettings, FocusSearch, LockVault, NewItem, OpenSettings, SaveItem, SelectNext,
@@ -96,6 +96,7 @@ fn main() {
         .with_assets(AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            register_bundled_fonts(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-f", FocusSearch, Some("KeePassZWorkspace")),
                 KeyBinding::new("ctrl-k", FocusSearch, Some("KeePassZWorkspace")),

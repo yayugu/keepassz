@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::brand_icon::render_outline_padlock;
-use crate::ui_helpers::{ButtonLabelExt as _, avatar_badge};
+use crate::ui_helpers::avatar_badge;
 
 actions!(
     keepassz_browser,
@@ -608,14 +608,14 @@ impl Render for BrowserPromptView {
                             .child(
                                 Button::new("bp-cancel")
                                     .outline()
-                                    .ui_label(cancel_label)
+                                    .label(cancel_label)
                                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                             )
                             .child(
                                 Button::new("bp-confirm")
                                     .when(destructive, |b| b.danger())
                                     .when(!destructive, |b| b.primary())
-                                    .ui_label(SharedString::from(confirm_label))
+                                    .label(SharedString::from(confirm_label))
                                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                             ),
                     ),
