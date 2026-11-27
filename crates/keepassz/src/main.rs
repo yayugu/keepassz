@@ -803,7 +803,12 @@ impl Render for KeePassZRoot {
             (None, Screen::Unlocked(ws)) => ws.clone().into_any_element(),
         };
 
-        let mut root = div().relative().size_full().overflow_hidden().child(base);
+        let mut root = div()
+            .font(theme::ui_font())
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(base);
 
         // KeePassXC-Browser prompt above every screen (workspace or settings)
         if let Some(active) = &self.browser_prompt {
