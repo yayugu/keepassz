@@ -39,6 +39,12 @@ ed25519-dalek = { version = "2", features = ["pkcs8", "pem", "rand_core"] }
 rsa = { version = "0.9", features = ["sha2"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 
+# Patch cosmic-text 0.19.0 for Linux font fallback:
+# - Prefer requested/script/common fallback families over exact weight matching (pop-os/cosmic-text#241, #551)
+# - Match Han unification locale by language subtag (pop-os/cosmic-text@8306435)
+[patch.crates-io]
+cosmic-text = { git = "https://github.com/yayugu/cosmic-text.git", branch = "keepassz-fallback-fix" }
+
 # Optimize KDBX cryptography, Argon2/AES KDF, decompression, and XML parsing even in `dev` builds
 # so `cargo run` unlocks large vaults at native release speed (~35-50ms instead of seconds).
 [profile.dev.package.keepass]
