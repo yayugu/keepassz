@@ -1,5 +1,26 @@
+use std::borrow::Cow;
+
 use gpui_kit::component::theme::{Theme, ThemeMode, ThemeTokens};
 use gpui_kit::{App, Hsla, Window, hsla, rgb};
+
+/// Bundled cross-platform UI font family (`Inter`, static Regular 400 / Medium 500 / SemiBold 600).
+pub const UI_FONT_FAMILY: &str = "Inter";
+
+/// Bundled cross-platform monospace font family (`Cascadia Mono`, static Regular 400).
+pub const MONO_FONT_FAMILY: &str = "Cascadia Mono";
+
+/// Register bundled static UI and monospace fonts into GPUI's text system so rendering,
+/// weights, and vertical alignment are consistent across Linux, Windows, and macOS.
+pub fn register_bundled_fonts(cx: &mut App) {
+    cx.text_system()
+        .add_fonts(vec![
+            Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/CascadiaMono-Regular.ttf")),
+        ])
+        .expect("failed to load bundled fonts");
+}
 
 /// Apply KeePassZ's refined Light or Dark palette:
 /// warm charcoal surfaces in Dark mode, crisp light canvas in Light mode, paired with a
@@ -150,8 +171,11 @@ pub fn apply_keepassz_theme(dark: bool, window: Option<&mut Window>, cx: &mut Ap
         colors.scrollbar_thumb_hover = hsla(0.0, 0.0, 0.25, 0.48);
     }
 
-    // Re-derive ThemeTokens from updated ThemeColor so gpui-component widgets
-    // (especially Button::primary / Button::outline / surface tokens) use our exact palette.
+    // Apply bundled cross-platform fonts and re-derive ThemeTokens + gpui-base defaults
+    // so every widget (buttons, inputs, tooltips, overlays) uses our exact palette & typography.
     let theme = Theme::global_mut(cx);
+    theme.font_family = UI_FONT_FAMILY.into();
+    theme.mono_font_family = MONO_FONT_FAMILY.into();
     theme.tokens = ThemeTokens::from(&theme.colors);
+    Theme::sync_base(cx);
 }

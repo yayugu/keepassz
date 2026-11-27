@@ -13,7 +13,7 @@ use keepassz_core::{
     PassphraseOptions, PasswordOptions, estimate_strength, generate_passphrase, generate_password,
 };
 
-use crate::ui_helpers::{ButtonLabelExt as _, strength_badge};
+use crate::ui_helpers::strength_badge;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GeneratorMode {
@@ -125,8 +125,8 @@ impl Render for GeneratorDrawer {
                     .bg(theme.secondary)
                     .child(
                         div()
+                            .font_family(theme.mono_font_family.clone())
                             .text_sm()
-                            .font_medium()
                             .text_color(theme.foreground)
                             .min_w_0()
                             .child(SharedString::from(generated.clone())),
@@ -160,7 +160,7 @@ impl Render for GeneratorDrawer {
                             .outline()
                             .small()
                             .icon(IconName::RefreshCw)
-                            .ui_label("Regenerate")
+                            .label("Regenerate")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.regenerate(cx);
                             })),
@@ -171,7 +171,7 @@ impl Render for GeneratorDrawer {
                             .primary()
                             .small()
                             .icon(IconName::Copy)
-                            .ui_label("Copy")
+                            .label("Copy")
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(GeneratorEvent::Copy(pw.clone()));
                             }))
@@ -183,7 +183,7 @@ impl Render for GeneratorDrawer {
                                 .success()
                                 .small()
                                 .icon(IconName::Check)
-                                .ui_label("Use")
+                                .label("Use")
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(GeneratorEvent::UsePassword(pw.clone()));
                                 })),
@@ -205,7 +205,7 @@ impl Render for GeneratorDrawer {
                                 .small()
                                 .when(is_pw, |b| b.primary())
                                 .when(!is_pw, |b| b.ghost())
-                                .ui_label("Random")
+                                .label("Random")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.mode = GeneratorMode::Password;
                                     this.regenerate(cx);
@@ -219,7 +219,7 @@ impl Render for GeneratorDrawer {
                                 .small()
                                 .when(!is_pw, |b| b.primary())
                                 .when(is_pw, |b| b.ghost())
-                                .ui_label("Passphrase")
+                                .label("Passphrase")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.mode = GeneratorMode::Passphrase;
                                     this.regenerate(cx);
@@ -250,7 +250,7 @@ impl Render for GeneratorDrawer {
                                             Button::new("len-minus")
                                                 .outline()
                                                 .xsmall()
-                                                .ui_label("-")
+                                                .label("-")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.pw_opts.length = this
                                                         .pw_opts
@@ -272,7 +272,7 @@ impl Render for GeneratorDrawer {
                                             Button::new("len-plus")
                                                 .outline()
                                                 .xsmall()
-                                                .ui_label("+")
+                                                .label("+")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.pw_opts.length =
                                                         (this.pw_opts.length + 2).min(64);
@@ -340,7 +340,7 @@ impl Render for GeneratorDrawer {
                             .xsmall()
                             .when(active, |b| b.primary())
                             .when(!active, |b| b.outline())
-                            .ui_label(label)
+                            .label(label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.phrase_opts.separator = val_s.clone();
                                 this.regenerate(cx);
@@ -368,7 +368,7 @@ impl Render for GeneratorDrawer {
                                             Button::new("words-minus")
                                                 .outline()
                                                 .xsmall()
-                                                .ui_label("-")
+                                                .label("-")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.phrase_opts.word_count = this
                                                         .phrase_opts
@@ -390,7 +390,7 @@ impl Render for GeneratorDrawer {
                                             Button::new("words-plus")
                                                 .outline()
                                                 .xsmall()
-                                                .ui_label("+")
+                                                .label("+")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.phrase_opts.word_count =
                                                         (this.phrase_opts.word_count + 1).min(10);

@@ -1,50 +1,6 @@
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::button::Button;
-use gpui_kit::{
-    Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div, hsla,
-    prelude::FluentBuilder as _, px,
-};
+use gpui_kit::{Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div, hsla, px};
 use keepassz_core::PasswordStrength;
-
-/// Optical vertical alignment compensation for Windows system UI fonts (`Yu Gothic UI` / `Segoe UI`).
-///
-/// Both fonts have asymmetric line metrics (`ascent = 1.079em`, `descent = 0.251em`, Latin cap
-/// height `≈ 0.70em`), so GPUI's `paint_line` places glyph visual centers ~1–1.5px below the
-/// geometric vertical center of their line box. On Linux/macOS this offset is `0.0`.
-pub const WIN_TEXT_OPTICAL_OFFSET_PX: f32 = if cfg!(target_os = "windows") {
-    1.25
-} else {
-    0.0
-};
-
-/// Extension on `gpui_kit::component::button::Button` that applies Windows optical vertical
-/// centering to the text label while leaving icons untouched and staying a zero-cost passthrough
-/// on non-Windows platforms.
-pub trait ButtonLabelExt {
-    fn ui_label(self, label: impl Into<SharedString>) -> Self;
-}
-
-impl ButtonLabelExt for Button {
-    fn ui_label(self, label: impl Into<SharedString>) -> Self {
-        #[cfg(target_os = "windows")]
-        {
-            let label: SharedString = label.into();
-            self.accessibility_label(label.clone()).child(
-                div()
-                    .min_w_0()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .relative()
-                    .top(px(-WIN_TEXT_OPTICAL_OFFSET_PX))
-                    .child(label),
-            )
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            self.label(label)
-        }
-    }
-}
 
 /// Subtle, low-noise password strength indicator for detail views (tiny colored dot + muted label).
 /// Keeps primary values prominent and avoids loud badges overlapping row controls.
@@ -63,16 +19,7 @@ pub fn strength_indicator(strength: PasswordStrength, muted_fg: Hsla) -> impl In
         .items_center()
         .gap_1()
         .flex_shrink_0()
-        .child(
-            div()
-                .w(px(6.0))
-                .h(px(6.0))
-                .rounded_full()
-                .bg(dot)
-                .when(WIN_TEXT_OPTICAL_OFFSET_PX > 0.0, |el| {
-                    el.relative().top(px(WIN_TEXT_OPTICAL_OFFSET_PX))
-                }),
-        )
+        .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(dot))
         .child(
             div()
                 .text_xs()
@@ -100,13 +47,7 @@ pub fn strength_badge(strength: PasswordStrength) -> impl IntoElement {
         .text_xs()
         .font_medium()
         .text_color(fg)
-        .child(
-            div()
-                .when(WIN_TEXT_OPTICAL_OFFSET_PX > 0.0, |el| {
-                    el.relative().top(px(-WIN_TEXT_OPTICAL_OFFSET_PX))
-                })
-                .child(SharedString::from(strength.label())),
-        )
+        .child(SharedString::from(strength.label()))
 }
 
 /// Deterministic monogram avatar badge (similar to 1Password's clean entry icons).
@@ -141,13 +82,7 @@ fn avatar_badge_styled(title: &str, size_px: f32, selected: bool) -> impl IntoEl
         .text_color(fg)
         .text_size(px(font_px))
         .font_semibold()
-        .child(
-            div()
-                .when(WIN_TEXT_OPTICAL_OFFSET_PX > 0.0, |el| {
-                    el.relative().top(px(-WIN_TEXT_OPTICAL_OFFSET_PX))
-                })
-                .child(SharedString::from(initials)),
-        )
+        .child(SharedString::from(initials))
 }
 
 fn extract_initials(title: &str) -> String {

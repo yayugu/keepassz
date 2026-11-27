@@ -31,7 +31,7 @@ use crate::brand_icon::{
     HeroPadlockState, PADLOCK_OPEN_BASE_SECS, PadlockPose, eval_open_pose, render_hero_padlock,
 };
 use crate::os_auth;
-use crate::ui_helpers::{ButtonLabelExt as _, strength_badge};
+use crate::ui_helpers::strength_badge;
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 
 fn ease_out_cubic(t: f32) -> f32 {
@@ -1509,7 +1509,7 @@ impl UnlockView {
                                                     Button::new("quick-browse-kf")
                                                         .outline()
                                                         .small()
-                                                        .ui_label("Browse")
+                                                        .label("Browse")
                                                         .on_click(cx.listener(
                                                             |this, _, window, cx| {
                                                                 this.browse_keyfile(window, cx);
@@ -1527,7 +1527,7 @@ impl UnlockView {
                                             .when(self.unlocking, |b| {
                                                 b.icon(Icon::new(IconName::LoaderCircle).size_4())
                                             })
-                                            .ui_label(if self.unlocking {
+                                            .label(if self.unlocking {
                                                 self.unlock_status.clone()
                                             } else {
                                                 "Unlock".to_string()
@@ -1548,7 +1548,7 @@ impl UnlockView {
                                                 .large()
                                                 .w_full()
                                                 .icon(Icon::new(icon).size_4())
-                                                .ui_label(SharedString::from(format!(
+                                                .label(SharedString::from(format!(
                                                     "Unlock with {}",
                                                     method.label()
                                                 )))
@@ -1618,7 +1618,7 @@ impl UnlockView {
                             .ghost()
                             .xsmall()
                             .text_color(muted_fg)
-                            .ui_label(if self.show_keyfile {
+                            .label(if self.show_keyfile {
                                 "Hide keyfile"
                             } else {
                                 "Use keyfile"
@@ -1637,7 +1637,7 @@ impl UnlockView {
                                 .xsmall()
                                 .text_color(muted_fg)
                                 .icon(Icon::new(IconName::ChevronUp).size_3())
-                                .ui_label("Switch vault")
+                                .label("Switch vault")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if this.unlocking {
                                         return;
@@ -1653,7 +1653,7 @@ impl UnlockView {
                                 .ghost()
                                 .xsmall()
                                 .text_color(muted_fg)
-                                .ui_label("Open or create vault…")
+                                .label("Open or create vault…")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.goto_wizard(WizardStep::Welcome, window, cx);
                                 })),
@@ -1861,7 +1861,7 @@ impl UnlockView {
                                     .ghost()
                                     .small()
                                     .icon(IconName::ArrowLeft)
-                                    .ui_label("Back to Unlock")
+                                    .label("Back to Unlock")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.return_to_quick_unlock(window, cx);
                                     })),
@@ -2083,7 +2083,7 @@ impl UnlockView {
                             .xsmall()
                             .text_color(muted_fg)
                             .icon(Icon::new(IconName::ArrowLeft).size_3p5())
-                            .ui_label("Back")
+                            .label("Back")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.goto_wizard(back_step, window, cx);
                             })),
@@ -2215,7 +2215,7 @@ impl UnlockView {
                                 Button::new("wizard-create-change-path")
                                     .ghost()
                                     .xsmall()
-                                    .ui_label("Change…")
+                                    .label("Change…")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.browse_create_path(window, cx);
                                     })),
@@ -2227,7 +2227,7 @@ impl UnlockView {
                     .primary()
                     .large()
                     .w_full()
-                    .ui_label("Continue")
+                    .label("Continue")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.advance_to_create_password(window, cx);
                     })),
@@ -2326,7 +2326,7 @@ impl UnlockView {
                     .w_full()
                     .disabled(self.unlocking)
                     .when(self.unlocking, |b| b.icon(IconName::LoaderCircle))
-                    .ui_label(if self.unlocking {
+                    .label(if self.unlocking {
                         self.unlock_status.clone()
                     } else {
                         "Create Vault".into()
@@ -2492,7 +2492,7 @@ impl UnlockView {
                     .large()
                     .w_full()
                     .icon(IconName::FolderOpen)
-                    .ui_label("Choose .kdbx file…")
+                    .label("Choose .kdbx file…")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.browse_open_vault(true, window, cx);
                     })),
@@ -2587,7 +2587,7 @@ impl UnlockView {
                                 .ghost()
                                 .xsmall()
                                 .text_color(muted_fg)
-                                .ui_label(if self.show_manual_local_path {
+                                .label(if self.show_manual_local_path {
                                     "Hide manual path"
                                 } else {
                                     "Enter file path manually"
@@ -2612,7 +2612,7 @@ impl UnlockView {
                                 .child(
                                     Button::new("wizard-local-manual-next")
                                         .outline()
-                                        .ui_label("Next")
+                                        .label("Next")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.advance_to_local_unlock(window, cx);
                                         })),
@@ -2670,7 +2670,7 @@ impl UnlockView {
                             Button::new("wizard-browse-kf")
                                 .outline()
                                 .small()
-                                .ui_label("Browse")
+                                .label("Browse")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.browse_keyfile(window, cx);
                                 })),
@@ -2684,7 +2684,7 @@ impl UnlockView {
                     .w_full()
                     .disabled(busy)
                     .when(self.unlocking, |b| b.icon(IconName::LoaderCircle))
-                    .ui_label(if self.unlocking {
+                    .label(if self.unlocking {
                         self.unlock_status.clone()
                     } else {
                         "Unlock Vault".into()
@@ -2698,7 +2698,7 @@ impl UnlockView {
                     Button::new("wizard-toggle-kf")
                         .ghost()
                         .xsmall()
-                        .ui_label(if self.show_keyfile {
+                        .label(if self.show_keyfile {
                             "Hide keyfile"
                         } else {
                             "Use a keyfile"
@@ -2869,7 +2869,7 @@ impl UnlockView {
                                 Button::new("cloud-reconnect-dbx")
                                     .ghost()
                                     .xsmall()
-                                    .ui_label("Reconnect")
+                                    .label("Reconnect")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.start_cloud_oauth(window, cx);
                                     })),
@@ -2888,7 +2888,7 @@ impl UnlockView {
                             } else {
                                 IconName::ExternalLink
                             })
-                            .ui_label(if self.cloud_busy {
+                            .label(if self.cloud_busy {
                                 "Waiting for browser…"
                             } else {
                                 "Sign in with Dropbox"
@@ -2903,7 +2903,7 @@ impl UnlockView {
                                 .ghost()
                                 .xsmall()
                                 .text_color(muted_fg)
-                                .ui_label(if self.show_cloud_advanced {
+                                .label(if self.show_cloud_advanced {
                                     "Hide custom App Key"
                                 } else {
                                     "Advanced: Custom App Key"
@@ -2971,7 +2971,7 @@ impl UnlockView {
                                     .child(
                                         Button::new("cloud-dbx-continue")
                                             .primary()
-                                            .ui_label("Continue")
+                                            .label("Continue")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.advance_to_cloud_unlock(window, cx);
                                             })),
@@ -3013,7 +3013,7 @@ impl UnlockView {
                                 Button::new("cloud-reconnect-gd")
                                     .ghost()
                                     .xsmall()
-                                    .ui_label("Reconnect")
+                                    .label("Reconnect")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.start_cloud_oauth(window, cx);
                                     })),
@@ -3040,7 +3040,7 @@ impl UnlockView {
                             } else {
                                 IconName::ExternalLink
                             })
-                            .ui_label(if self.cloud_busy {
+                            .label(if self.cloud_busy {
                                 "Waiting for browser…"
                             } else {
                                 "Sign in with Google"
@@ -3077,7 +3077,7 @@ impl UnlockView {
                             .child(
                                 Button::new("cloud-gd-continue")
                                     .primary()
-                                    .ui_label("Continue")
+                                    .label("Continue")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.advance_to_cloud_unlock(window, cx);
                                     })),
@@ -3134,7 +3134,7 @@ impl UnlockView {
                         .primary()
                         .large()
                         .w_full()
-                        .ui_label("Continue")
+                        .label("Continue")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.advance_to_cloud_unlock(window, cx);
                         })),
@@ -3231,7 +3231,7 @@ impl UnlockView {
                                 Button::new("wizard-cloud-change-cache")
                                     .ghost()
                                     .xsmall()
-                                    .ui_label("Change…")
+                                    .label("Change…")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.browse_cloud_cache_path(window, cx);
                                     })),
@@ -3249,7 +3249,7 @@ impl UnlockView {
                     } else {
                         IconName::Cloud
                     })
-                    .ui_label(if self.cloud_busy {
+                    .label(if self.cloud_busy {
                         "Downloading & unlocking…"
                     } else {
                         "Download & Unlock"

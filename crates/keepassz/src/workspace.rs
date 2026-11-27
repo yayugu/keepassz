@@ -31,10 +31,7 @@ use uuid::Uuid;
 use crate::brand_icon::render_outline_padlock;
 use crate::generator::{GeneratorDrawer, GeneratorEvent};
 use crate::settings_view::SettingsSection;
-use crate::ui_helpers::{
-    ButtonLabelExt as _, WIN_TEXT_OPTICAL_OFFSET_PX, avatar_badge, avatar_badge_selected,
-    strength_badge, strength_indicator,
-};
+use crate::ui_helpers::{avatar_badge, avatar_badge_selected, strength_badge, strength_indicator};
 use crate::unlock::UnlockedVault;
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 
@@ -1291,7 +1288,7 @@ impl VaultWorkspace {
                         .primary()
                         .small()
                         .icon(IconName::Plus)
-                        .ui_label("New Item")
+                        .label("New Item")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_new_editor(window, cx);
                         })),
@@ -1370,7 +1367,7 @@ impl VaultWorkspace {
                                     Button::new("empty-trash-btn")
                                         .ghost()
                                         .xsmall()
-                                        .ui_label("Empty")
+                                        .label("Empty")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.unlocked.vault.empty_trash();
                                             this.persist_vault(Some("Trash emptied".into()), cx);
@@ -1382,7 +1379,7 @@ impl VaultWorkspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(sort_icon)
-                                    .ui_label(sort_label)
+                                    .label(sort_label)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.cycle_sort(cx);
                                     })),
@@ -1419,7 +1416,7 @@ impl VaultWorkspace {
                                     .outline()
                                     .small()
                                     .icon(IconName::Plus)
-                                    .ui_label("New Item")
+                                    .label("New Item")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_new_editor(window, cx);
                                     })),
@@ -1615,7 +1612,7 @@ impl VaultWorkspace {
                     .xsmall()
                     .when(selected_group.is_none(), |b| b.primary())
                     .when(selected_group.is_some(), |b| b.outline())
-                    .ui_label(self.unlocked.vault.name().to_string())
+                    .label(self.unlocked.vault.name().to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(f) = &mut this.editor {
                             f.group_id = None;
@@ -1631,7 +1628,7 @@ impl VaultWorkspace {
                         .xsmall()
                         .when(active, |b| b.primary())
                         .when(!active, |b| b.outline())
-                        .ui_label(g.name.clone())
+                        .label(g.name.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(f) = &mut this.editor {
                                 f.group_id = Some(gid);
@@ -1735,7 +1732,7 @@ impl VaultWorkspace {
                                 Button::new("editor-cancel")
                                     .ghost()
                                     .xsmall()
-                                    .ui_label("Cancel")
+                                    .label("Cancel")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.cancel_editor(cx);
                                     })),
@@ -1745,7 +1742,7 @@ impl VaultWorkspace {
                                     .primary()
                                     .xsmall()
                                     .icon(IconName::Check)
-                                    .ui_label("Save")
+                                    .label("Save")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_editor(window, cx);
                                     })),
@@ -1821,7 +1818,7 @@ impl VaultWorkspace {
                                                 Button::new("editor-open-gen")
                                                     .outline()
                                                     .icon(IconName::Sparkles)
-                                                    .ui_label("Generate")
+                                                    .label("Generate")
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.note_activity();
                                                         this.show_generator = true;
@@ -1864,7 +1861,7 @@ impl VaultWorkspace {
                                                     .ghost()
                                                     .xsmall()
                                                     .icon(IconName::Plus)
-                                                    .ui_label("Add Field")
+                                                    .label("Add Field")
                                                     .on_click(cx.listener(
                                                         |this, _, window, cx| {
                                                             this.add_editor_custom_field(
@@ -2006,7 +2003,10 @@ impl VaultWorkspace {
                             .child(
                                 div()
                                     .text_base()
-                                    .font_medium()
+                                    .when(cf_prot, |el| {
+                                        el.font_family(theme.mono_font_family.clone())
+                                    })
+                                    .when(!cf_prot, |el| el.font_medium())
                                     .text_color(theme.foreground)
                                     .child(SharedString::from(display_val)),
                             ),
@@ -2416,8 +2416,10 @@ impl VaultWorkspace {
                                                         )
                                                         .child(
                                                             div()
+                                                                .font_family(
+                                                                    theme.mono_font_family.clone(),
+                                                                )
                                                                 .text_base()
-                                                                .font_medium()
                                                                 .text_color(theme.foreground)
                                                                 .overflow_hidden()
                                                                 .whitespace_nowrap()
@@ -2537,33 +2539,20 @@ impl VaultWorkspace {
                                                                         .text_xs()
                                                                         .font_medium()
                                                                         .text_color(accent)
-                                                                        .child(
-                                                                            div()
-                                                                                .when(
-                                                                                    WIN_TEXT_OPTICAL_OFFSET_PX
-                                                                                        > 0.0,
-                                                                                    |el| {
-                                                                                        el.relative()
-                                                                                            .top(px(
-                                                                                                -WIN_TEXT_OPTICAL_OFFSET_PX,
-                                                                                            ))
-                                                                                    },
-                                                                                )
-                                                                                .child(
-                                                                                    SharedString::from(
-                                                                                        format!(
-                                                                                            "{}s",
-                                                                                            totp.remaining_secs
-                                                                                        ),
-                                                                                    ),
-                                                                                ),
-                                                                        ),
+                                                                        .child(SharedString::from(
+                                                                            format!(
+                                                                                "{}s",
+                                                                                totp.remaining_secs
+                                                                            ),
+                                                                        )),
                                                                 ),
                                                         )
                                                         .child(
                                                             div()
+                                                                .font_family(
+                                                                    theme.mono_font_family.clone(),
+                                                                )
                                                                 .text_2xl()
-                                                                .font_semibold()
                                                                 .text_color(theme.foreground)
                                                                 .child(SharedString::from(
                                                                     totp.formatted,
@@ -2813,14 +2802,7 @@ impl VaultWorkspace {
                                             .text_xs()
                                             .text_color(theme.foreground)
                                             .child(Icon::new(IconName::Tag).size_3())
-                                            .child(
-                                                div()
-                                                    .when(WIN_TEXT_OPTICAL_OFFSET_PX > 0.0, |el| {
-                                                        el.relative()
-                                                            .top(px(-WIN_TEXT_OPTICAL_OFFSET_PX))
-                                                    })
-                                                    .child(SharedString::from(tag.clone())),
-                                            )
+                                            .child(SharedString::from(tag.clone()))
                                     })),
                             )
                         })
