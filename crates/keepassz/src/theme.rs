@@ -94,11 +94,11 @@ fn detect_locale_region() -> LocaleRegion {
 ///   which already handles `Yu Gothic UI`, `Microsoft YaHei UI`, `Malgun Gothic`, and all other
 ///   scripts. We only prepend the single locale-matched Google Fonts Noto family so `Noto Sans JP`
 ///   (etc.) is preferred when installed.
-/// - **Linux (`cosmic-text`)**: `cosmic-text` already handles non-CJK scripts and `Noto Sans` /
-///   `DejaVu Sans` / emoji in `unix.rs`. We only prepend the locale-matched `Noto Sans CJK *` /
-///   `Noto Sans *` pair to cover two gaps in `cosmic-text`: its `han_unification` only matches
-///   exact `"ja"`/`"ko"` (not `"ja-JP"`/`"ko-KR"`), and it does not list the Google Fonts family
-///   name (`"Noto Sans JP"` etc., e.g. Arch `ttf-noto-sans-jp`).
+/// - **Linux (`cosmic-text`)**: `cosmic-text` (patched via `[patch.crates-io]`) already handles
+///   subtag-aware Han unification (`Noto Sans CJK *`), non-CJK scripts, and weight-tolerant
+///   fallback matching. We still include the locale-matched `Noto Sans CJK *` / `Noto Sans *`
+///   pair so setups that install Google Fonts' `"Noto Sans JP"` (e.g. Arch `ttf-noto-sans-jp`)
+///   instead of `"Noto Sans CJK JP"` are also matched cleanly.
 /// - **macOS (`CoreText`)**: CoreText's native locale-aware cascade (`Hiragino Sans`, `PingFang`,
 ///   `Apple SD Gothic Neo`, etc.) already runs automatically, so no overrides are needed.
 fn build_ui_font_fallbacks(region: LocaleRegion) -> Vec<String> {
