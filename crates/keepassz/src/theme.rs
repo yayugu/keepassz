@@ -51,8 +51,6 @@ fn parse_locale_region(raw: &str) -> LocaleRegion {
             LocaleRegion::TraditionalChineseHk
         } else if base.contains("-tw") || base.contains("-hant") {
             LocaleRegion::TraditionalChineseTw
-        } else if base.contains("-cn") || base.contains("-sg") || base.contains("-hans") {
-            LocaleRegion::SimplifiedChinese
         } else {
             LocaleRegion::SimplifiedChinese
         }
@@ -89,106 +87,70 @@ fn detect_locale_region() -> LocaleRegion {
     }
 }
 
-/// Ordered sans-serif fallback list for glyphs not covered by bundled `Inter` (chiefly CJK).
+/// Minimal locale-aware sans-serif fallbacks for glyphs not covered by bundled `Inter`.
 ///
-/// Explicit fallbacks serve two critical purposes:
-/// - **Linux (`cosmic-text`)**: When a named embedded font (`Inter`) has no `font_fallbacks`,
-///   `cosmic-text` falls back by scanning the raw `fontdb` in database order, mixing arbitrary
-///   Serif/Mincho and Sans fonts across kana and kanji. Naming an explicit sans-serif cascade
-///   guarantees a single cohesive sans-serif CJK face (missing names are silently skipped).
-/// - **Windows (`DirectWrite`)**: Prefers `Noto Sans JP` / locale-appropriate Noto CJK when
-///   installed, then cleanly falls back to native UI fonts (`Yu Gothic UI`, `Microsoft YaHei UI`,
-///   `Malgun Gothic`, etc.) and DirectWrite's system fallback for all other scripts.
-/// - **Multi-locale (Han Unification)**: Orders JP / SC / TC / HK / KR CJK fonts according to the
-///   user's OS locale so unified Han ideographs use the expected regional glyph forms.
+/// Each platform delegates native UI fonts and all non-CJK scripts to its OS text engine:
+/// - **Windows (`DirectWrite`)**: `gpui-pre-windows` always appends `GetSystemFontFallback()`,
+///   which already handles `Yu Gothic UI`, `Microsoft YaHei UI`, `Malgun Gothic`, and all other
+///   scripts. We only prepend the single locale-matched Google Fonts Noto family so `Noto Sans JP`
+///   (etc.) is preferred when installed.
+/// - **Linux (`cosmic-text`)**: `cosmic-text` already handles non-CJK scripts and `Noto Sans` /
+///   `DejaVu Sans` / emoji in `unix.rs`. We only prepend the locale-matched `Noto Sans CJK *` /
+///   `Noto Sans *` pair to cover two gaps in `cosmic-text`: its `han_unification` only matches
+///   exact `"ja"`/`"ko"` (not `"ja-JP"`/`"ko-KR"`), and it does not list the Google Fonts family
+///   name (`"Noto Sans JP"` etc., e.g. Arch `ttf-noto-sans-jp`).
+/// - **macOS (`CoreText`)**: CoreText's native locale-aware cascade (`Hiragino Sans`, `PingFang`,
+///   `Apple SD Gothic Neo`, etc.) already runs automatically, so no overrides are needed.
 fn build_ui_font_fallbacks(region: LocaleRegion) -> Vec<String> {
     #[cfg(target_os = "macos")]
-    let (jp, sc, tw, hk, kr, generic): (&[&str], &[&str], &[&str], &[&str], &[&str], &[&str]) = (
-        &["Hiragino Sans", "Noto Sans JP", "Noto Sans CJK JP"],
-        &["PingFang SC", "Noto Sans SC", "Noto Sans CJK SC"],
-        &["PingFang TC", "Noto Sans TC", "Noto Sans CJK TC"],
-        &["PingFang HK", "PingFang TC", "Noto Sans HK", "Noto Sans CJK HK"],
-        &["Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR"],
-        &[".AppleSystemUIFont"],
-    );
+    {
+        let _ = region;
+        Vec::new()
+    }
 
     #[cfg(target_os = "windows")]
-    let (jp, sc, tw, hk, kr, generic): (&[&str], &[&str], &[&str], &[&str], &[&str], &[&str]) = (
-        &["Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic UI", "Meiryo UI", "BIZ UDPGothic"],
-        &["Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei"],
-        &["Noto Sans TC", "Noto Sans CJK TC", "Microsoft JhengHei UI", "Microsoft JhengHei"],
-        &["Noto Sans HK", "Noto Sans CJK HK", "Noto Sans TC", "Microsoft JhengHei UI"],
-        &["Noto Sans KR", "Noto Sans CJK KR", "Malgun Gothic"],
-        &["Segoe UI"],
-    );
+    {
+        let names: &[&str] = match region {
+            LocaleRegion::Japanese => &["Noto Sans JP"],
+            LocaleRegion::SimplifiedChinese => &["Noto Sans SC"],
+            LocaleRegion::TraditionalChineseTw => &["Noto Sans TC"],
+            LocaleRegion::TraditionalChineseHk => &["Noto Sans HK"],
+            LocaleRegion::Korean => &["Noto Sans KR"],
+            LocaleRegion::Other => &[],
+        };
+        names.iter().map(|s| (*s).to_string()).collect()
+    }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let (jp, sc, tw, hk, kr, generic): (&[&str], &[&str], &[&str], &[&str], &[&str], &[&str]) = (
-        &[
-            "Noto Sans CJK JP",
-            "Noto Sans JP",
-            "Source Han Sans JP",
-            "IBM Plex Sans JP",
-            "BIZ UDPGothic",
-            "IPAexGothic",
-            "IPAPGothic",
-            "IPAGothic",
-            "VL PGothic",
-            "VL Gothic",
-            "TakaoPGothic",
-            "TakaoGothic",
-        ],
-        &[
-            "Noto Sans CJK SC",
-            "Noto Sans SC",
-            "Source Han Sans CN",
-            "WenQuanYi Micro Hei",
-        ],
-        &["Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TW"],
-        &[
-            "Noto Sans CJK HK",
-            "Noto Sans HK",
-            "Noto Sans CJK TC",
-            "Noto Sans TC",
-        ],
-        &[
-            "Noto Sans CJK KR",
-            "Noto Sans KR",
-            "Source Han Sans K",
-            "NanumGothic",
-        ],
-        &["Noto Sans", "DejaVu Sans", ".SystemUIFont"],
-    );
-
-    let ordered_groups: [&[&str]; 6] = match region {
-        LocaleRegion::Japanese => [jp, sc, tw, kr, hk, generic],
-        LocaleRegion::SimplifiedChinese => [sc, tw, jp, kr, hk, generic],
-        LocaleRegion::TraditionalChineseTw => [tw, hk, sc, jp, kr, generic],
-        LocaleRegion::TraditionalChineseHk => [hk, tw, sc, jp, kr, generic],
-        LocaleRegion::Korean => [kr, jp, sc, tw, hk, generic],
-        LocaleRegion::Other => [jp, sc, tw, kr, hk, generic],
-    };
-
-    let mut out = Vec::new();
-    for group in ordered_groups {
-        for &name in group {
-            if !out.iter().any(|existing: &String| existing == name) {
-                out.push(name.to_string());
-            }
-        }
+    {
+        let names: &[&str] = match region {
+            LocaleRegion::Japanese => &["Noto Sans CJK JP", "Noto Sans JP"],
+            LocaleRegion::SimplifiedChinese => &["Noto Sans CJK SC", "Noto Sans SC"],
+            LocaleRegion::TraditionalChineseTw => &["Noto Sans CJK TC", "Noto Sans TC"],
+            LocaleRegion::TraditionalChineseHk => &["Noto Sans CJK HK", "Noto Sans HK"],
+            LocaleRegion::Korean => &["Noto Sans CJK KR", "Noto Sans KR"],
+            LocaleRegion::Other => &[],
+        };
+        names.iter().map(|s| (*s).to_string()).collect()
     }
-    out
 }
 
-/// Global UI font (`Inter`) paired with locale-aware cross-platform sans-serif fallbacks.
+/// Global UI font (`Inter`) paired with minimal locale-aware fallbacks.
 pub fn ui_font() -> Font {
-    static FALLBACKS: OnceLock<FontFallbacks> = OnceLock::new();
+    static FALLBACKS: OnceLock<Option<FontFallbacks>> = OnceLock::new();
     let fallbacks = FALLBACKS
-        .get_or_init(|| FontFallbacks::from_fonts(build_ui_font_fallbacks(detect_locale_region())))
+        .get_or_init(|| {
+            let names = build_ui_font_fallbacks(detect_locale_region());
+            if names.is_empty() {
+                None
+            } else {
+                Some(FontFallbacks::from_fonts(names))
+            }
+        })
         .clone();
     Font {
         family: UI_FONT_FAMILY.into(),
-        fallbacks: Some(fallbacks),
+        fallbacks,
         ..Default::default()
     }
 }
@@ -369,18 +331,31 @@ mod tests {
     }
 
     #[test]
-    fn fallback_list_prioritizes_locale_and_deduplicates() {
+    fn fallback_list_is_minimal_and_locale_scoped() {
         let ja = build_ui_font_fallbacks(LocaleRegion::Japanese);
         let sc = build_ui_font_fallbacks(LocaleRegion::SimplifiedChinese);
         let kr = build_ui_font_fallbacks(LocaleRegion::Korean);
+        let other = build_ui_font_fallbacks(LocaleRegion::Other);
 
-        assert!(ja[0].contains("JP") || ja[0].contains("Hiragino"));
-        assert!(sc[0].contains("SC") || sc[0].contains("PingFang"));
-        assert!(kr[0].contains("KR") || kr[0].contains("Gothic"));
+        assert!(other.is_empty());
 
-        let mut deduped = ja.clone();
-        deduped.sort();
-        deduped.dedup();
-        assert_eq!(ja.len(), deduped.len());
+        #[cfg(target_os = "macos")]
+        {
+            assert!(ja.is_empty());
+            assert!(sc.is_empty());
+            assert!(kr.is_empty());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(ja, ["Noto Sans JP"]);
+            assert_eq!(sc, ["Noto Sans SC"]);
+            assert_eq!(kr, ["Noto Sans KR"]);
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            assert_eq!(ja, ["Noto Sans CJK JP", "Noto Sans JP"]);
+            assert_eq!(sc, ["Noto Sans CJK SC", "Noto Sans SC"]);
+            assert_eq!(kr, ["Noto Sans CJK KR", "Noto Sans KR"]);
+        }
     }
 }
