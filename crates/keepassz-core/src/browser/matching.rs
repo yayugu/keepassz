@@ -1,6 +1,10 @@
-//! URL matching and result ordering compatible with KeePassXC's `BrowserService`
-//! (`handleURL`, `handleURLWithWildcards`, `sortPriority`), so the same vault fills the same
-//! logins whether KeePassXC or KeePassZ answers the browser extension.
+//! URL matching and result ordering for the KeePassXC-Browser protocol.
+//!
+//! Uses Public Suffix List registrable ("base") domain matching (`eTLD+1`, like 1Password /
+//! Bitwarden) so logins saved on `www.`, `login.`, or regional subdomains match sibling
+//! subdomains of the same site while keeping multi-tenant suffixes (e.g. `github.io`) isolated.
+//! `sort_priority` still ranks exact URL, exact host, and parent-domain entries first, and
+//! `KP2A_URL*` wildcards / quoted exact URLs work the same as in KeePassXC.
 
 use std::net::IpAddr;
 
@@ -144,7 +148,9 @@ pub fn handle_url(
     {
         return false;
     }
-    if entry.scheme() != site.scheme() {
+    let scheme_matches = entry.scheme() == site.scheme()
+        || (entry.scheme() == "http" && site.scheme() == "https");
+    if !scheme_matches {
         return false;
     }
 
@@ -156,10 +162,10 @@ pub fn handle_url(
         .host_str()
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
-    if base_domain(&site_host) != base_domain(&entry_host) {
+    if site_host.is_empty() {
         return false;
     }
-    site_host == entry_host || site_host.ends_with(&format!(".{entry_host}"))
+    base_domain(&site_host) == base_domain(&entry_host)
 }
 
 fn handle_url_with_wildcards(entry: &Url, site: &Url) -> bool {
@@ -238,12 +244,25 @@ fn is_parent_of(parent: &Url, child: &Url) -> bool {
     ours.ends_with('/') || theirs.as_bytes()[ours.len()] == b'/'
 }
 
-/// Highest sort priority among `urls` for the page (`100` exact … `50` subdomain of form host).
+/// Highest sort priority among `urls` for the page (`100` exact … `30` same base domain as form host).
 pub fn sort_priority(urls: &[String], site_url: &str, form_url: &str) -> i32 {
     let site = Url::parse(site_url).ok().map(strip_url);
     let form = Url::parse(form_url).ok().map(strip_url);
     let Some(site) = site else {
         return 0;
+    };
+
+    let site_host = site.host_str().unwrap_or_default().to_ascii_lowercase();
+    let site_base = base_domain(&site_host);
+    let form_host = form
+        .as_ref()
+        .and_then(|f| f.host_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let form_base = if form_host.is_empty() {
+        String::new()
+    } else {
+        base_domain(&form_host)
     };
 
     let priority = |given: &str| -> i32 {
@@ -254,9 +273,17 @@ pub fn sort_priority(urls: &[String], site_url: &str, form_url: &str) -> i32 {
             let _ = url.set_scheme("https");
         }
         let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-        if (!host.contains('.') && host != "localhost") || url.scheme() != site.scheme() {
+        if !host.contains('.') && host != "localhost" {
             return 0;
         }
+        let scheme_penalty = if url.scheme() == site.scheme() {
+            0
+        } else if url.scheme() == "http" && site.scheme() == "https" {
+            let _ = url.set_scheme("https");
+            1
+        } else {
+            return 0;
+        };
         let same = |a: &Url, b: &Url| a.as_str() == b.as_str();
         let same_no_query = |a: &Url, b: &Url| {
             let mut a = a.clone();
@@ -265,34 +292,38 @@ pub fn sort_priority(urls: &[String], site_url: &str, form_url: &str) -> i32 {
             b.set_query(None);
             a.as_str() == b.as_str()
         };
-        if same(&url, &site) || form.as_ref().is_some_and(|f| same(&url, f)) {
-            return 100;
-        }
-        if same_no_query(&url, &site) || form.as_ref().is_some_and(|f| same_no_query(&url, f)) {
-            return 90;
-        }
-        if is_parent_of(&url, &site) || form.as_ref().is_some_and(|f| is_parent_of(&url, f)) {
-            return 85;
-        }
-        let site_host = site.host_str().unwrap_or_default().to_ascii_lowercase();
-        let form_host = form
-            .as_ref()
-            .and_then(|f| f.host_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if host == site_host {
-            return 80;
-        }
-        if !form_host.is_empty() && host == form_host {
-            return 70;
-        }
-        if site_host.ends_with(&host) {
-            return 60;
-        }
-        if !form_host.is_empty() && form_host.ends_with(&host) {
-            return 50;
-        }
-        0
+        let entry_base = base_domain(&host);
+        let score = if same(&url, &site) || form.as_ref().is_some_and(|f| same(&url, f)) {
+            100
+        } else if same_no_query(&url, &site)
+            || form.as_ref().is_some_and(|f| same_no_query(&url, f))
+        {
+            90
+        } else if is_parent_of(&url, &site) || form.as_ref().is_some_and(|f| is_parent_of(&url, f))
+        {
+            85
+        } else if host == site_host {
+            80
+        } else if !form_host.is_empty() && host == form_host {
+            70
+        } else if !site_base.is_empty()
+            && entry_base == site_base
+            && site_host.ends_with(&format!(".{host}"))
+        {
+            60
+        } else if !form_base.is_empty()
+            && entry_base == form_base
+            && form_host.ends_with(&format!(".{host}"))
+        {
+            50
+        } else if !site_base.is_empty() && entry_base == site_base {
+            40
+        } else if !form_base.is_empty() && entry_base == form_base {
+            30
+        } else {
+            return 0;
+        };
+        score - scheme_penalty
     };
 
     urls.iter().map(|u| priority(u)).max().unwrap_or(0)
@@ -316,17 +347,27 @@ mod tests {
             "http://github.kpz.test/login.html",
             "http://github.kpz.test/"
         ));
-        assert!(!m("http://github.kpz.test", "http://mail.kpz.test/"));
+        // Sibling subdomains within the same registrable domain match (e.g. www / login / ja)
+        assert!(m(
+            "https://www.aliexpress.com/item/123.html",
+            "https://ja.aliexpress.com/item/456.html"
+        ));
+        assert!(m(
+            "https://login.aliexpress.com/",
+            "https://ja.aliexpress.com/item/456.html"
+        ));
         assert!(m(
             "https://example.com",
             "https://accounts.example.com/signin"
         ));
-        assert!(!m("https://accounts.example.com", "https://example.com/"));
+        assert!(m("https://accounts.example.com", "https://example.com/"));
+        assert!(m("https://www.example.com", "https://example.com/"));
         assert!(!m("https://example.com", "https://notexample.com/"));
         assert!(!m("https://example.com", "https://example.com.evil.net/"));
         assert!(m("http://localhost:8765", "http://localhost:8765/basic/"));
         assert!(!m("http://localhost:8765", "http://localhost:9999/"));
         assert!(m("http://127.0.0.1:8765", "http://127.0.0.1:8765/x"));
+        assert!(!m("http://127.0.0.1", "http://127.0.0.2/"));
     }
 
     #[test]
@@ -334,14 +375,23 @@ mod tests {
         // Scheme-less entry URLs are treated as https
         assert!(m("example.com", "https://example.com/"));
         assert!(!m("example.com", "http://example.com/"));
+        // Never downgrade https entry to plaintext http
         assert!(!m("https://example.com", "http://example.com/"));
+        // Upgrading an older http entry to https is allowed
+        assert!(m("http://example.com", "https://example.com/"));
+        assert!(m("http://s.aliexpress.com/x", "https://ja.aliexpress.com/item/1"));
     }
 
     #[test]
-    fn public_suffix_is_never_a_match_root() {
+    fn public_suffix_and_private_hosting_isolation() {
         assert!(!m("https://co.uk", "https://bank.co.uk/"));
         assert!(m("https://bank.co.uk", "https://www.bank.co.uk/"));
+        assert!(m("https://www.bank.co.uk", "https://online.bank.co.uk/"));
         assert!(!m("https://bank.co.uk", "https://other.co.uk/"));
+        // Multi-tenant hosting suffixes in the PSL private list stay isolated
+        assert!(!m("https://alice.github.io", "https://bob.github.io/"));
+        assert!(!m("https://github.io", "https://alice.github.io/"));
+        assert!(m("https://alice.github.io", "https://app.alice.github.io/"));
     }
 
     #[test]
@@ -372,25 +422,25 @@ mod tests {
     }
 
     #[test]
-    fn omit_www() {
+    fn omit_www_for_wildcards() {
         assert!(!handle_url(
-            "https://www.example.com",
-            "https://example.com/",
+            "https://www.example.com/app/*",
+            "https://example.com/app/login",
             "",
             false,
-            false
+            true
         ));
         assert!(handle_url(
-            "https://www.example.com",
-            "https://example.com/",
+            "https://www.example.com/app/*",
+            "https://example.com/app/login",
             "",
             true,
-            false
+            true
         ));
     }
 
     #[test]
-    fn priorities_follow_keepassxc() {
+    fn priorities_rank_exact_above_parent_and_sibling() {
         let site = "http://github.kpz.test/login.html";
         let p = |u: &str| sort_priority(&[u.to_string()], site, site);
         assert_eq!(p("http://github.kpz.test/login.html"), 100);
@@ -404,9 +454,28 @@ mod tests {
         );
         assert_eq!(p("http://github.kpz.test"), 85);
         assert_eq!(p("http://github.kpz.test/other.html"), 80);
-        assert_eq!(p("http://kpz.test"), 60); // site host ends with entry host
+        assert_eq!(p("http://kpz.test"), 60); // site host is subdomain of entry host
+        assert_eq!(p("http://mail.kpz.test"), 40); // sibling subdomain (same base domain)
         assert_eq!(p("https://github.kpz.test"), 0);
         assert_eq!(p("github.kpz.test"), 0); // scheme-less → https ≠ http
+        // HTTPS site: exact scheme beats upgraded http entry at same specificity
+        let https_site = "https://ja.aliexpress.com/item/1";
+        assert_eq!(
+            sort_priority(&["https://www.aliexpress.com/".into()], https_site, ""),
+            40
+        );
+        assert_eq!(
+            sort_priority(&["http://s.aliexpress.com/x".into()], https_site, ""),
+            39
+        );
+        assert_eq!(
+            sort_priority(&["https://ja.aliexpress.com/".into()], https_site, ""),
+            85
+        );
+        assert_eq!(
+            sort_priority(&["http://ja.aliexpress.com/".into()], https_site, ""),
+            84
+        );
     }
 
     #[test]

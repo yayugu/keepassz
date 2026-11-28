@@ -867,7 +867,7 @@ mod tests {
                 "b",
                 "http://github.kpz.test/login.html",
             ),
-            ("Mail", "carol", "c", "http://mail.kpz.test"),
+            ("Mail", "carol", "c", "http://mail.other.test"),
         ]);
         // Unknown key → nothing
         let unassociated = LoginQuery {
@@ -890,10 +890,29 @@ mod tests {
             vec![ids[0], ids[1]]
         );
 
-        let other = query(&mut v, "http://mail.kpz.test/");
+        let other = query(&mut v, "http://mail.other.test/");
         let r = v.browser_find_logins(&other);
         assert_eq!(r.logins.len(), 1);
         assert_eq!(r.logins[0].id, ids[2]);
+    }
+
+    #[test]
+    fn sibling_subdomains_match_and_sort_exact_host_first() {
+        let (mut v, ids) = vault_with(&[
+            (
+                "Aliexpress",
+                "user@example.com",
+                "pw",
+                "https://www.aliexpress.com/item/123.html",
+            ),
+            ("Aliexpress JP", "jp@example.com", "pw2", "https://ja.aliexpress.com/"),
+        ]);
+        let q = query(&mut v, "https://ja.aliexpress.com/item/999.html");
+        let r = v.browser_find_logins(&q);
+        let found: Vec<Uuid> = r.logins.iter().map(|c| c.id).collect();
+        assert!(found.contains(&ids[0]) && found.contains(&ids[1]));
+        let sorted = v.browser_sort_logins(&found, &q.site_url, &q.form_url);
+        assert_eq!(sorted, vec![ids[1], ids[0]]);
     }
     #[test]
     fn trash_archive_and_hidden_entries_are_excluded() {
