@@ -2,14 +2,18 @@ use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use gpui_kit::component::theme::{Theme, ThemeMode, ThemeTokens};
-use gpui_kit::{App, Font, FontFallbacks, FontFeatures, Hsla, Window, hsla, rgb};
+use gpui_kit::{App, Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Window, hsla, rgb};
 
 /// Bundled cross-platform UI font family (`Inter`, static Regular 400 / Medium 500 / SemiBold 600).
 pub const UI_FONT_FAMILY: &str = "Inter";
 
-/// Bundled cross-platform monospace font family (`Cascadia Mono`, static Light 300).
-/// Using Light weight keeps protected/monospace values visually balanced next to `Inter` Regular.
+/// Bundled cross-platform monospace font family (`Cascadia Mono`, static SemiLight 350).
+/// SemiLight (350) sits cleanly between Light (300, too thin) and Regular (400, too heavy)
+/// so protected/monospace values feel visually matched next to `Inter` Regular (400).
 pub const MONO_FONT_FAMILY: &str = "Cascadia Mono";
+
+/// Explicit font weight matching the bundled `CascadiaMono-SemiLight.ttf` (`usWeightClass = 350`).
+pub const MONO_FONT_WEIGHT: FontWeight = FontWeight(350.0);
 
 /// Register bundled static UI and monospace fonts into GPUI's text system so rendering,
 /// weights, and vertical alignment are consistent across Linux, Windows, and macOS.
@@ -19,7 +23,7 @@ pub fn register_bundled_fonts(cx: &mut App) {
             Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf")),
             Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.ttf")),
             Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
-            Cow::Borrowed(include_bytes!("../assets/fonts/CascadiaMono-Light.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/CascadiaMono-SemiLight.ttf")),
         ])
         .expect("failed to load bundled fonts");
 }
