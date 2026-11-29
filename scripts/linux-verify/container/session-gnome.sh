@@ -88,6 +88,12 @@ if command -v gdctl >/dev/null 2>&1 && [ "$SCALE" != "1.0" ] && [ "$SCALE" != "1
     fi
 fi
 
+# Export Wayland/X11 env to session D-Bus so activated services inherit the display
+WAYLAND_DISPLAY="$DE_WAYLAND" DISPLAY="${DE_XDISPLAY:-}" \
+dbus-update-activation-environment \
+    WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE DESKTOP_SESSION \
+    >/dev/null 2>&1 || true
+
 # Start xdg-desktop-portal for theme/file-dialog integration
 WAYLAND_DISPLAY="$DE_WAYLAND" /usr/libexec/xdg-desktop-portal-gtk >/tmp/kpz-logs/portal-gtk.log 2>&1 &
 WAYLAND_DISPLAY="$DE_WAYLAND" /usr/libexec/xdg-desktop-portal-gnome >/tmp/kpz-logs/portal-gnome.log 2>&1 &

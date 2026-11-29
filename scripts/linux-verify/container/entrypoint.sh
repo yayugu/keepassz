@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+ulimit -c 0 || true
 
 export HOME=/home/tester
 export USER=tester
