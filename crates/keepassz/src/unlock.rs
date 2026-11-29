@@ -1419,11 +1419,11 @@ impl UnlockView {
                     .items_center()
                     .h(px(TOP_BAR_HEIGHT))
                     .flex_shrink_0()
-                    .child(window_chrome::leading_controls_reserve(window, cx))
+                    .children(window_chrome::leading_controls_reserve(window, cx))
                     .child(window_chrome::with_window_drag(
                         div().flex_1().h_full(),
                     ))
-                    .child(window_chrome::trailing_controls_reserve(window, cx)),
+                    .children(window_chrome::trailing_controls_reserve(window, cx)),
             )
             // Single-axis centered unlock stack (strictly symmetric 320px column)
             .child(
@@ -1869,7 +1869,7 @@ impl UnlockView {
                     .when(!window_chrome::has_trailing_controls(window, cx), |el| {
                         el.pr_4()
                     })
-                    .child(window_chrome::leading_controls_reserve(window, cx))
+                    .children(window_chrome::leading_controls_reserve(window, cx))
                     .when(self.has_configured_vault && step == WizardStep::Welcome, |el| {
                         el.child(
                             div().flex_shrink_0().child(
@@ -1887,7 +1887,7 @@ impl UnlockView {
                     .child(window_chrome::with_window_drag(
                         div().flex_1().min_w(px(16.0)).h_full(),
                     ))
-                    .child(window_chrome::trailing_controls_reserve(window, cx)),
+                    .children(window_chrome::trailing_controls_reserve(window, cx)),
             )
             .child(
                 div()

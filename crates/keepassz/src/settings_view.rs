@@ -1609,7 +1609,7 @@ impl Render for SettingsView {
                     .rounded_tr(radii.top_right)
                     .border_b_1()
                     .border_color(sidebar_border)
-                    .child(window_chrome::leading_controls_reserve(window, cx))
+                    .children(window_chrome::leading_controls_reserve(window, cx))
                     .child(
                         div().flex_shrink_0().child(
                             Button::new("settings-back-btn")
@@ -1632,7 +1632,7 @@ impl Render for SettingsView {
                             .pl_3()
                             .child(div().text_base().font_semibold().child("Settings")),
                     ))
-                    .child(window_chrome::trailing_controls_reserve(window, cx)),
+                    .children(window_chrome::trailing_controls_reserve(window, cx)),
             )
             // Body: left rail + right content (stacks neatly on narrow screens)
             .child(
