@@ -930,7 +930,7 @@ impl VaultWorkspace {
 
     /// Full-height Left Pane (always visible, resizable).
     /// Trash is shown ONLY when non-empty (or actively selected).
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let sidebar_bg = cx.theme().sidebar;
         let sidebar_border = cx.theme().sidebar_border;
         let muted_fg = cx.theme().muted_foreground;
@@ -1015,12 +1015,15 @@ impl VaultWorkspace {
         );
         let has_tags = !tag_rows.is_empty();
 
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
         div()
             .flex()
             .flex_col()
             .size_full()
             .min_w_0()
             .bg(sidebar_bg)
+            .rounded_tl(radii.top_left)
+            .rounded_bl(radii.bottom_left)
             // Sidebar top header: Vault identity (window drag region on Windows) + vertical three-dot menu (`⋮`)
             .child(
                 div()
@@ -1029,9 +1032,13 @@ impl VaultWorkspace {
                     .justify_between()
                     .gap_2()
                     .h(px(TOP_BAR_HEIGHT))
-                    .px_3()
+                    .when(!window_chrome::has_leading_controls(window, cx), |el| {
+                        el.pl_3()
+                    })
+                    .pr_3()
                     .border_b_1()
                     .border_color(sidebar_border)
+                    .child(window_chrome::leading_controls_reserve(window, cx))
                     .child(window_chrome::with_window_drag(
                         div()
                             .flex()
@@ -1255,16 +1262,20 @@ impl VaultWorkspace {
     /// Unified Top Bar spanning Middle + Right panes (1Password architecture):
     /// Scoped search bar on left, native window drag spacer in the middle, primary `+ New Item`
     /// action and Windows caption controls reserve on the right.
-    fn render_content_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_content_top_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
         div()
             .flex()
             .items_center()
             .h(px(TOP_BAR_HEIGHT))
             .flex_shrink_0()
             .pl_4()
-            .when(!window_chrome::INTEGRATED_CHROME, |el| el.pr_4())
+            .when(!window_chrome::has_trailing_controls(window, cx), |el| {
+                el.pr_4()
+            })
             .bg(theme.background)
+            .rounded_tr(radii.top_right)
             .border_b_1()
             .border_color(theme.border)
             .child(
@@ -1294,7 +1305,7 @@ impl VaultWorkspace {
                         })),
                 ),
             )
-            .child(window_chrome::trailing_controls_reserve())
+            .child(window_chrome::trailing_controls_reserve(window, cx))
     }
 
     /// Middle Pane: aligned 40px subheader (scope + count + sort) + virtualized list with scrollbar.
@@ -3433,6 +3444,13 @@ impl Render for VaultWorkspace {
             .size_full()
             .bg(bg)
             .text_color(fg)
+            .map(|el| {
+                let radii = gpui_kit::component::window_corner_radii(window, cx);
+                el.rounded_tl(radii.top_left)
+                    .rounded_tr(radii.top_right)
+                    .rounded_bl(radii.bottom_left)
+                    .rounded_br(radii.bottom_right)
+            })
             // Outer resizable split: Full-height Left Sidebar | Right Content Area (Unified Top Bar + Resizable List/Detail)
             .child(
                 h_resizable("workspace-outer")
@@ -3442,7 +3460,7 @@ impl Render for VaultWorkspace {
                             .size(px(230.0))
                             .size_range(px(180.0)..px(340.0))
                             .fixed()
-                            .child(self.render_sidebar(cx)),
+                            .child(self.render_sidebar(window, cx)),
                     )
                     .child(
                         resizable_panel()
@@ -3453,7 +3471,7 @@ impl Render for VaultWorkspace {
                                     .flex_col()
                                     .size_full()
                                     .min_w_0()
-                                    .child(self.render_content_top_bar(cx))
+                                    .child(self.render_content_top_bar(window, cx))
                                     .child(
                                         div().flex_1().min_h_0().min_w_0().child(
                                             h_resizable("workspace-inner")

@@ -309,6 +309,17 @@ pub fn apply_keepassz_theme(dark: bool, window: Option<&mut Window>, cx: &mut Ap
     let theme = Theme::global_mut(cx);
     theme.font_family = UI_FONT_FAMILY.into();
     theme.mono_font_family = MONO_FONT_FAMILY.into();
+    #[cfg(target_os = "linux")]
+    {
+        // Native-feeling rounded window corners for Linux client-side decorations;
+        // `gpui-kit`'s `WindowBorder` automatically flattens tiled/maximized edges to 0px.
+        theme.window_radius = gpui_kit::px(10.0);
+        theme.colors.window_border = if theme.is_dark() {
+            hsla(0.0, 0.0, 1.0, 0.14)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.14)
+        };
+    }
     theme.tokens = ThemeTokens::from(&theme.colors);
     Theme::sync_base(cx);
 }

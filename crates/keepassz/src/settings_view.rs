@@ -1575,6 +1575,7 @@ impl Render for SettingsView {
         })
         .collect();
 
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
         div()
             .key_context("KeePassZSettings")
             .track_focus(&self.focus_handle)
@@ -1585,6 +1586,10 @@ impl Render for SettingsView {
             .flex_col()
             .size_full()
             .bg(bg)
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .text_color(fg)
             // Integrated top bar with Back to Vault + drag region + window controls reserve
             .child(
@@ -1593,11 +1598,18 @@ impl Render for SettingsView {
                     .items_center()
                     .h(px(TOP_BAR_HEIGHT))
                     .flex_shrink_0()
-                    .pl_4()
-                    .when(!window_chrome::INTEGRATED_CHROME, |el| el.pr_4())
+                    .when(!window_chrome::has_leading_controls(window, cx), |el| {
+                        el.pl_4()
+                    })
+                    .when(!window_chrome::has_trailing_controls(window, cx), |el| {
+                        el.pr_4()
+                    })
                     .bg(sidebar_bg)
+                    .rounded_tl(radii.top_left)
+                    .rounded_tr(radii.top_right)
                     .border_b_1()
                     .border_color(sidebar_border)
+                    .child(window_chrome::leading_controls_reserve(window, cx))
                     .child(
                         div().flex_shrink_0().child(
                             Button::new("settings-back-btn")
@@ -1620,7 +1632,7 @@ impl Render for SettingsView {
                             .pl_3()
                             .child(div().text_base().font_semibold().child("Settings")),
                     ))
-                    .child(window_chrome::trailing_controls_reserve()),
+                    .child(window_chrome::trailing_controls_reserve(window, cx)),
             )
             // Body: left rail + right content (stacks neatly on narrow screens)
             .child(
@@ -1651,6 +1663,7 @@ impl Render for SettingsView {
                                     .border_color(sidebar_border)
                                     .p_3()
                                     .gap_1()
+                                    .rounded_bl(radii.bottom_left)
                             })
                             .bg(sidebar_bg)
                             .child(nav_general)
