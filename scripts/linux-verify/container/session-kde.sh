@@ -78,9 +78,8 @@ export KDE_FULL_SESSION=true
 export KDE_SESSION_VERSION=6
 export QT_QPA_PLATFORM=wayland
 
-# Apply full KDE color scheme (including [WM] titlebar colors) before starting KWin
+# Clear any stale kdeglobals; color scheme is applied live once KWin + Plasma are running.
 rm -f "$XDG_CONFIG_HOME/kdeglobals"
-plasma-apply-colorscheme "$COLOR_SCHEME" >/tmp/kpz-logs/colorscheme.log 2>&1 || true
 
 # Launch kwin_wayland nested inside host Wayland compositor with XWayland support
 WAYLAND_DISPLAY="$HOST_WAYLAND_DISPLAY" \
@@ -129,6 +128,15 @@ done
 # Ensure nested KWin window fills host sway output
 SWAYSOCK="$HOST_SWAYSOCK" swaymsg 'fullscreen enable' >/dev/null 2>&1 || true
 
+# Export Wayland/X11 env to the session D-Bus so activated Qt daemons (ksecretd, xdg-desktop-portal-kde, ...)
+# never launch without a display and abort via qFatal/SIGABRT.
+WAYLAND_DISPLAY="$DE_WAYLAND" DISPLAY="$DE_XDISPLAY" \
+QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software \
+dbus-update-activation-environment \
+    WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE \
+    DESKTOP_SESSION XDG_MENU_PREFIX KDE_FULL_SESSION KDE_SESSION_VERSION \
+    QT_QPA_PLATFORM QT_QUICK_BACKEND >/dev/null 2>&1 || true
+
 # Start KDE core session daemons required for Plasma Shell & Kickoff app menu
 KACT="$(find /usr/libexec /usr/lib -name kactivitymanagerd 2>/dev/null | head -n1 || true)"
 if [ -n "$KACT" ]; then
@@ -151,8 +159,11 @@ WAYLAND_DISPLAY="$DE_WAYLAND" DISPLAY="$DE_XDISPLAY" \
     plasma-apply-colorscheme "$COLOR_SCHEME" >/tmp/kpz-logs/colorscheme.log 2>&1 || true
 
 # Start KDE xdg-desktop-portal
-WAYLAND_DISPLAY="$DE_WAYLAND" /usr/libexec/xdg-desktop-portal-kde >/tmp/kpz-logs/portal-kde.log 2>&1 &
-WAYLAND_DISPLAY="$DE_WAYLAND" /usr/libexec/xdg-desktop-portal -r >/tmp/kpz-logs/portal.log 2>&1 &
+WAYLAND_DISPLAY="$DE_WAYLAND" DISPLAY="$DE_XDISPLAY" \
+    QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software \
+    /usr/libexec/xdg-desktop-portal-kde >/tmp/kpz-logs/portal-kde.log 2>&1 &
+WAYLAND_DISPLAY="$DE_WAYLAND" DISPLAY="$DE_XDISPLAY" \
+    /usr/libexec/xdg-desktop-portal -r >/tmp/kpz-logs/portal.log 2>&1 &
 
 cat >/tmp/session.env <<EOF
 export DE_WAYLAND_DISPLAY="$DE_WAYLAND"

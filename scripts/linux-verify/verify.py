@@ -144,6 +144,8 @@ def cmd_up(rt: str, args: argparse.Namespace) -> int:
         "--name",
         container_name(de),
         "--shm-size=1g",
+        "--ulimit",
+        "core=0",
         "-p",
         f"127.0.0.1:{args.port}:6080",
         "-e",
