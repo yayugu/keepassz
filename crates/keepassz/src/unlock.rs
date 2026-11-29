@@ -1357,7 +1357,7 @@ impl UnlockView {
 
     fn render_quick_unlock(
         &self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -1400,12 +1400,17 @@ impl UnlockView {
         let quick_offer = self.quick_offer(cx);
         let busy = self.unlocking;
 
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
         div()
             .relative()
             .flex()
             .flex_col()
             .size_full()
             .bg(bg)
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .text_color(fg)
             // Clean integrated top bar: window drag area only (no redundant brand badge or theme toggle)
             .child(
@@ -1414,10 +1419,11 @@ impl UnlockView {
                     .items_center()
                     .h(px(TOP_BAR_HEIGHT))
                     .flex_shrink_0()
+                    .child(window_chrome::leading_controls_reserve(window, cx))
                     .child(window_chrome::with_window_drag(
                         div().flex_1().h_full(),
                     ))
-                    .child(window_chrome::trailing_controls_reserve()),
+                    .child(window_chrome::trailing_controls_reserve(window, cx)),
             )
             // Single-axis centered unlock stack (strictly symmetric 320px column)
             .child(
@@ -1839,11 +1845,16 @@ impl UnlockView {
 
         let step_gen = self.wizard_transition_gen;
 
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(canvas_bg)
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .text_color(fg)
             // Integrated top bar: optional Back to Unlock (only when returning from an existing vault) + drag region
             .child(
@@ -1852,8 +1863,13 @@ impl UnlockView {
                     .items_center()
                     .h(px(TOP_BAR_HEIGHT))
                     .flex_shrink_0()
-                    .pl_4()
-                    .when(!window_chrome::INTEGRATED_CHROME, |el| el.pr_4())
+                    .when(!window_chrome::has_leading_controls(window, cx), |el| {
+                        el.pl_4()
+                    })
+                    .when(!window_chrome::has_trailing_controls(window, cx), |el| {
+                        el.pr_4()
+                    })
+                    .child(window_chrome::leading_controls_reserve(window, cx))
                     .when(self.has_configured_vault && step == WizardStep::Welcome, |el| {
                         el.child(
                             div().flex_shrink_0().child(
@@ -1871,7 +1887,7 @@ impl UnlockView {
                     .child(window_chrome::with_window_drag(
                         div().flex_1().min_w(px(16.0)).h_full(),
                     ))
-                    .child(window_chrome::trailing_controls_reserve()),
+                    .child(window_chrome::trailing_controls_reserve(window, cx)),
             )
             .child(
                 div()

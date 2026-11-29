@@ -125,6 +125,7 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(window_chrome::titlebar_options()),
+                    window_decorations: window_chrome::window_decorations(),
                     app_id: Some("org.keepassz.KeePassZ".into()),
                     ..Default::default()
                 },
@@ -190,6 +191,8 @@ impl KeePassZRoot {
         if window_chrome::INTEGRATED_CHROME {
             _window_subs.push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
             _window_subs.push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
+            #[cfg(target_os = "linux")]
+            _window_subs.push(cx.observe_button_layout_changed(window, |_, _, cx| cx.notify()));
         }
         let mut this = Self {
             config,
@@ -803,11 +806,16 @@ impl Render for KeePassZRoot {
             (None, Screen::Unlocked(ws)) => ws.clone().into_any_element(),
         };
 
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
         let mut root = div()
             .font(theme::ui_font())
             .relative()
             .size_full()
             .overflow_hidden()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .child(base);
 
         // KeePassXC-Browser prompt above every screen (workspace or settings)
@@ -872,8 +880,9 @@ impl Render for KeePassZRoot {
             }
         }
 
-        if let Some(controls) = window_chrome::render_window_controls(window, cx) {
-            root = root.child(controls);
+        let controls = window_chrome::render_window_controls(window, cx);
+        if !controls.is_empty() {
+            root = root.children(controls);
         }
 
         root
