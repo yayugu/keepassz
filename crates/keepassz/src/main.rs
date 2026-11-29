@@ -49,8 +49,11 @@ gpui_kit::assets::icon_assets!(
     [
         Archive,
         ArrowDownAZ,
+        ArrowDownWideNarrow,
         ArrowDownZA,
         ArrowUpDown,
+        ArrowUpNarrowWide,
+        Check,
         Clock,
         Cloud,
         CloudCheck,
@@ -70,10 +73,16 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
+/// Optically centered Lucide folder icon (`y: 3.5..20.5`, center `12.0` in `24x24`).
+const CENTERED_FOLDER_SVG: &[u8] = include_bytes!("../assets/icons/folder.svg");
+
 struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if path == "icons/folder.svg" {
+            return Ok(Some(Cow::Borrowed(CENTERED_FOLDER_SVG)));
+        }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
         }
@@ -728,6 +737,10 @@ impl KeePassZRoot {
                     });
                 }
             }
+            WorkspaceEvent::SortChanged(sort) => {
+                this.config.sort = *sort;
+                let _ = this.config.save();
+            }
         });
         let prev_lock = match (&self.screen, reveal_sweep_ms) {
             (Screen::Locked(view), Some(ms)) => Some((view.clone(), ms)),
@@ -758,6 +771,11 @@ impl KeePassZRoot {
     }
 
     fn lock_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Flush deferred KDBX usage_count/last_access updates locally in the background without
+        // blocking the lock transition or triggering cloud sync.
+        if let Screen::Unlocked(ws) = &self.screen {
+            ws.update(cx, |w, cx| w.flush_usage_in_background(cx));
+        }
         // Keep the master password sealed in memory for Quick Unlock (never written to disk).
         self.quick_unlock = match (&self.screen, self.config.quick_unlock, self.os_auth_method()) {
             (Screen::Unlocked(ws), true, Some(_)) => ws.read(cx).quick_unlock_ticket(),

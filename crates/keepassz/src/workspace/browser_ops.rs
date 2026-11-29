@@ -264,7 +264,10 @@ impl VaultWorkspace {
                 self.selected_id = Some(*entry_id);
                 self.persist_vault(Some(format!("Saved passkey for {rp_id}")), cx);
             }
-            BrowserPasskeyOutcome::Asserted { rp_id, .. } => {
+            BrowserPasskeyOutcome::Asserted {
+                entry_id, rp_id, ..
+            } => {
+                self.record_entry_usage(*entry_id, cx);
                 self.show_toast(format!("Signed in to {rp_id} with a passkey"), cx);
             }
             BrowserPasskeyOutcome::Failed(_) => {}

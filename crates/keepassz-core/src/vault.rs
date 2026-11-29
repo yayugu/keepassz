@@ -3,11 +3,12 @@ use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
-use chrono::{NaiveDateTime, Utc};
+use chrono::NaiveDateTime;
 use keepass::DatabaseKey;
 use keepass::config::DatabaseVersion;
-use keepass::db::{CustomDataItem, CustomDataValue, Database, GroupId, GroupRef, Value, fields};
+use keepass::db::{CustomDataItem, CustomDataValue, Database, GroupId, GroupRef, Times, Value, fields};
 use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{Result, VaultError};
@@ -30,11 +31,110 @@ pub enum SidebarFilter {
     Trash,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortOrder {
-    TitleAsc,
-    TitleDesc,
-    ModifiedDesc,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortField {
+    Title,
+    Created,
+    Modified,
+    FrequentlyUsed,
+    RecentlyUsed,
+}
+
+impl SortField {
+    pub const ALL: [SortField; 5] = [
+        SortField::Title,
+        SortField::Created,
+        SortField::Modified,
+        SortField::FrequentlyUsed,
+        SortField::RecentlyUsed,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SortField::Title => "Title",
+            SortField::Created => "Date Created",
+            SortField::Modified => "Date Modified",
+            SortField::FrequentlyUsed => "Frequently Used",
+            SortField::RecentlyUsed => "Recently Used",
+        }
+    }
+
+    pub fn default_direction(self) -> SortDirection {
+        match self {
+            SortField::Title => SortDirection::Ascending,
+            SortField::Created
+            | SortField::Modified
+            | SortField::FrequentlyUsed
+            | SortField::RecentlyUsed => SortDirection::Descending,
+        }
+    }
+
+    /// Direction choices in display order for the sort menu.
+    pub fn direction_choices(self) -> [(SortDirection, &'static str); 2] {
+        match self {
+            SortField::Title => [
+                (SortDirection::Ascending, "A to Z"),
+                (SortDirection::Descending, "Z to A"),
+            ],
+            SortField::Created | SortField::Modified | SortField::RecentlyUsed => [
+                (SortDirection::Descending, "Newest First"),
+                (SortDirection::Ascending, "Oldest First"),
+            ],
+            SortField::FrequentlyUsed => [
+                (SortDirection::Descending, "Most Used"),
+                (SortDirection::Ascending, "Least Used"),
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortDirection {
+    Ascending,
+    Descending,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SortSpec {
+    pub field: SortField,
+    pub direction: SortDirection,
+}
+
+impl Default for SortSpec {
+    fn default() -> Self {
+        Self::title_asc()
+    }
+}
+
+impl SortSpec {
+    pub const fn new(field: SortField, direction: SortDirection) -> Self {
+        Self { field, direction }
+    }
+
+    pub const fn title_asc() -> Self {
+        Self {
+            field: SortField::Title,
+            direction: SortDirection::Ascending,
+        }
+    }
+
+    pub fn for_field(field: SortField) -> Self {
+        Self {
+            field,
+            direction: field.default_direction(),
+        }
+    }
+
+    pub fn direction_label(self) -> &'static str {
+        let choices = self.field.direction_choices();
+        if choices[0].0 == self.direction {
+            choices[0].1
+        } else {
+            choices[1].1
+        }
+    }
 }
 
 /// Summary of a user-visible group (excluding Recycle Bin).
@@ -87,7 +187,10 @@ pub struct EntrySummary {
     pub in_archive: bool,
     pub in_trash: bool,
     pub has_totp: bool,
+    pub created: Option<NaiveDateTime>,
     pub last_modified: Option<NaiveDateTime>,
+    pub last_access: Option<NaiveDateTime>,
+    pub usage_count: usize,
 }
 
 /// Editable fields for creating or updating an entry.
@@ -247,7 +350,43 @@ impl Vault {
             .db
             .merge(&other.db)
             .map_err(|e| VaultError::Merge(e.to_string()))?;
+
+        // `keepass-rs` ignores `usage_count` and `last_access` during entry merges.
+        // Monotonically keep the higher usage count and latest access time without touching
+        // `last_modification`, so usage updates never create merge conflicts or history noise.
+        let mut other_ids = Vec::new();
+        collect_entry_ids(other.db.root(), &mut other_ids);
+        for id in other_ids {
+            let Some(other_entry) = other.db.entry(id.into()) else {
+                continue;
+            };
+            let other_usage = other_entry.times.usage_count;
+            let other_access = other_entry.times.last_access;
+            if let Some(mut dest_entry) = self.db.entry_mut(id.into()) {
+                dest_entry.times.usage_count = match (dest_entry.times.usage_count, other_usage) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+                dest_entry.times.last_access = match (dest_entry.times.last_access, other_access) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+        }
+
         Ok(log.events.len())
+    }
+
+    /// Increment an entry's standard KDBX4 `<UsageCount>` and update `<LastAccessTime>` without
+    /// modifying `<LastModificationTime>` (so usage tracking never creates KDBX merge conflicts).
+    pub fn record_entry_usage(&mut self, id: Uuid) -> bool {
+        let Some(mut entry) = self.db.entry_mut(id.into()) else {
+            return false;
+        };
+        let next = entry.times.usage_count.unwrap_or(0).saturating_add(1);
+        entry.times.usage_count = Some(next);
+        entry.times.last_access = Some(Times::now());
+        true
     }
 
     /// Atomically save the vault to disk (write temp file in same directory -> sync -> rename).
@@ -368,7 +507,7 @@ impl Vault {
         if let Some(id) = self.archive_group_id() {
             return id;
         }
-        let now = Utc::now().naive_utc();
+        let now = Times::now();
         let mut root = self.db.root_mut();
         let mut grp = root.add_group();
         grp.name = ARCHIVE_GROUP_NAME.to_string();
@@ -394,7 +533,7 @@ impl Vault {
         let bin_id = bin.id();
         self.db.meta.recyclebin_enabled = Some(true);
         self.db.meta.recyclebin_uuid = Some(bin_id.uuid());
-        self.db.meta.recyclebin_changed = Some(Utc::now().naive_utc());
+        self.db.meta.recyclebin_changed = Some(Times::now());
         bin_id
     }
 
@@ -412,7 +551,7 @@ impl Vault {
             .group_id
             .map(GroupId::from_uuid)
             .unwrap_or_else(|| self.db.root().id());
-        let now = Utc::now().naive_utc();
+        let now = Times::now();
         let mut group = self
             .db
             .group_mut(target_group_id)
@@ -427,7 +566,7 @@ impl Vault {
 
     /// Update an existing entry while recording its prior version in KDBX history.
     pub fn update_entry(&mut self, id: Uuid, draft: EntryDraft) -> Result<()> {
-        let now = Utc::now().naive_utc();
+        let now = Times::now();
         let mut entry = self
             .db
             .entry_mut(id.into())
@@ -456,7 +595,7 @@ impl Vault {
 
     /// Toggle whether an entry is marked as Favorite.
     pub fn toggle_favorite(&mut self, id: Uuid) -> Result<bool> {
-        let now = Utc::now().naive_utc();
+        let now = Times::now();
         let mut entry = self
             .db
             .entry_mut(id.into())
@@ -490,7 +629,7 @@ impl Vault {
             }
         };
         let archive_id = self.ensure_archive_group();
-        let now = Utc::now().naive_utc();
+        let now = Times::now();
         let mut entry = self
             .db
             .entry_mut(id.into())
@@ -530,7 +669,7 @@ impl Vault {
                 })
         };
         let target_id = restored_target.unwrap_or_else(|| self.db.root().id());
-        let now = Utc::now().naive_utc();
+        let now = Times::now();
         let mut entry = self
             .db
             .entry_mut(id.into())
@@ -648,7 +787,7 @@ impl Vault {
     /// List all user tags across active (non-trash) entries, excluding the internal Favorite tag.
     pub fn tags(&self) -> Vec<TagSummary> {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for item in self.list_entries(&SidebarFilter::All, "", SortOrder::TitleAsc) {
+        for item in self.list_entries(&SidebarFilter::All, "", SortSpec::title_asc()) {
             for tag in item.tags {
                 if !tag.eq_ignore_ascii_case(FAVORITE_TAG) {
                     *counts.entry(tag).or_insert(0) += 1;
@@ -662,22 +801,22 @@ impl Vault {
     }
 
     pub fn active_count(&self) -> usize {
-        self.list_entries(&SidebarFilter::All, "", SortOrder::TitleAsc)
+        self.list_entries(&SidebarFilter::All, "", SortSpec::title_asc())
             .len()
     }
 
     pub fn favorites_count(&self) -> usize {
-        self.list_entries(&SidebarFilter::Favorites, "", SortOrder::TitleAsc)
+        self.list_entries(&SidebarFilter::Favorites, "", SortSpec::title_asc())
             .len()
     }
 
     pub fn archive_count(&self) -> usize {
-        self.list_entries(&SidebarFilter::Archive, "", SortOrder::TitleAsc)
+        self.list_entries(&SidebarFilter::Archive, "", SortSpec::title_asc())
             .len()
     }
 
     pub fn trash_count(&self) -> usize {
-        self.list_entries(&SidebarFilter::Trash, "", SortOrder::TitleAsc)
+        self.list_entries(&SidebarFilter::Trash, "", SortSpec::title_asc())
             .len()
     }
 
@@ -757,12 +896,12 @@ impl Vault {
         }
     }
 
-    /// List entries matching the sidebar filter, search query, and sort order.
+    /// List entries matching the sidebar filter, search query, and sort spec.
     pub fn list_entries(
         &self,
         filter: &SidebarFilter,
         query: &str,
-        sort: SortOrder,
+        sort: SortSpec,
     ) -> Vec<EntrySummary> {
         let q = query.trim().to_lowercase();
         let bin_id = self.recycle_bin_id();
@@ -805,27 +944,48 @@ impl Vault {
             }
         }
 
-        match sort {
-            SortOrder::TitleAsc => {
-                out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        let asc = sort.direction == SortDirection::Ascending;
+        let cmp_title = |a: &EntrySummary, b: &EntrySummary| {
+            a.title
+                .to_lowercase()
+                .cmp(&b.title.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        };
+
+        out.sort_by(|a, b| match sort.field {
+            SortField::Title => {
+                let ord = cmp_title(a, b);
+                if asc { ord } else { ord.reverse() }
             }
-            SortOrder::TitleDesc => {
-                out.sort_by(|a, b| b.title.to_lowercase().cmp(&a.title.to_lowercase()));
+            SortField::Created => {
+                let ord = a.created.cmp(&b.created);
+                let ord = if asc { ord } else { ord.reverse() };
+                ord.then_with(|| cmp_title(a, b))
             }
-            SortOrder::ModifiedDesc => {
-                out.sort_by(|a, b| {
-                    b.last_modified
-                        .cmp(&a.last_modified)
-                        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-                });
+            SortField::Modified => {
+                let ord = a.last_modified.cmp(&b.last_modified);
+                let ord = if asc { ord } else { ord.reverse() };
+                ord.then_with(|| cmp_title(a, b))
             }
-        }
+            SortField::FrequentlyUsed => {
+                let ord = a.usage_count.cmp(&b.usage_count);
+                let ord = if asc { ord } else { ord.reverse() };
+                ord.then_with(|| b.last_access.cmp(&a.last_access))
+                    .then_with(|| cmp_title(a, b))
+            }
+            SortField::RecentlyUsed => {
+                let ord = a.last_access.cmp(&b.last_access);
+                let ord = if asc { ord } else { ord.reverse() };
+                ord.then_with(|| b.usage_count.cmp(&a.usage_count))
+                    .then_with(|| cmp_title(a, b))
+            }
+        });
         out
     }
 
     /// Convenience search across all active entries sorted alphabetically.
     pub fn search_entries(&self, query: &str) -> Vec<EntrySummary> {
-        self.list_entries(&SidebarFilter::All, query, SortOrder::TitleAsc)
+        self.list_entries(&SidebarFilter::All, query, SortSpec::title_asc())
     }
 
     /// Retrieve full entry details (including current live TOTP snapshot) by UUID.
@@ -1198,7 +1358,10 @@ fn collect_entries(
                 in_archive,
                 in_trash,
                 has_totp: entry.get(fields::OTP).is_some(),
+                created: entry.times.creation,
                 last_modified: entry.times.last_modification,
+                last_access: entry.times.last_access,
+                usage_count: entry.times.usage_count.unwrap_or(0),
             });
         }
     }
@@ -1454,7 +1617,7 @@ mod tests {
         assert!(reopened.search_entries("GitHub").is_empty());
         assert_eq!(
             reopened
-                .list_entries(&SidebarFilter::Archive, "GitHub", SortOrder::TitleAsc)
+                .list_entries(&SidebarFilter::Archive, "GitHub", SortSpec::title_asc())
                 .len(),
             1
         );
@@ -1515,5 +1678,86 @@ mod tests {
                 "expected GitHub Main in keepassxc-cli output, got: {stdout}"
             );
         }
+    }
+
+    #[test]
+    fn usage_tracking_sorting_and_conflict_free_merge() {
+        let mut vault = Vault::new("UsageTest");
+        let a = vault
+            .add_entry(EntryDraft {
+                title: "Alpha".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let b = vault
+            .add_entry(EntryDraft {
+                title: "Beta".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let c = vault
+            .add_entry(EntryDraft {
+                title: "Gamma".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let mod_before = vault.get_entry(b).unwrap().last_modified;
+        assert!(vault.record_entry_usage(b));
+        assert!(vault.record_entry_usage(b));
+        assert!(vault.record_entry_usage(c));
+        assert_eq!(
+            vault.get_entry(b).unwrap().last_modified,
+            mod_before,
+            "record_entry_usage must not alter last_modification"
+        );
+
+        let freq_desc = vault.list_entries(
+            &SidebarFilter::All,
+            "",
+            SortSpec::new(SortField::FrequentlyUsed, SortDirection::Descending),
+        );
+        let titles: Vec<&str> = freq_desc.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, vec!["Beta", "Gamma", "Alpha"]);
+        assert_eq!(freq_desc[0].usage_count, 2);
+        assert_eq!(freq_desc[1].usage_count, 1);
+        assert_eq!(freq_desc[2].usage_count, 0);
+
+        let freq_asc = vault.list_entries(
+            &SidebarFilter::All,
+            "",
+            SortSpec::new(SortField::FrequentlyUsed, SortDirection::Ascending),
+        );
+        assert_eq!(freq_asc[0].title, "Alpha");
+        assert_eq!(freq_asc[2].title, "Beta");
+
+        // Save & reopen preserves standard KDBX4 <UsageCount> & <LastAccessTime>.
+        let master = SecretString::from("usage-pw".to_string());
+        let bytes = vault.save_bytes(&master, None).unwrap();
+        let mut remote = Vault::open_bytes(&bytes, &master, None).unwrap();
+
+        // Device A uses Alpha 3 times; Device B uses Beta 4 more times (total 6) without editing.
+        for _ in 0..3 {
+            vault.record_entry_usage(a);
+        }
+        for _ in 0..4 {
+            remote.record_entry_usage(b);
+        }
+
+        let events = vault.merge_from(&remote).unwrap();
+        assert_eq!(
+            events, 0,
+            "usage-only divergence must not trigger merge conflict events"
+        );
+        let merged = vault.list_entries(
+            &SidebarFilter::All,
+            "",
+            SortSpec::for_field(SortField::FrequentlyUsed),
+        );
+        let counts: Vec<(&str, usize)> = merged
+            .iter()
+            .map(|e| (e.title.as_str(), e.usage_count))
+            .collect();
+        assert_eq!(counts, vec![("Beta", 6), ("Alpha", 3), ("Gamma", 1)]);
     }
 }

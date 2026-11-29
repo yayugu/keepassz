@@ -51,24 +51,30 @@ pub fn strength_badge(strength: PasswordStrength) -> impl IntoElement {
 }
 
 /// Deterministic monogram avatar badge (similar to 1Password's clean entry icons).
-pub fn avatar_badge(title: &str, size_px: f32) -> impl IntoElement {
-    avatar_badge_styled(title, size_px, false)
+pub fn avatar_badge(title: &str, size_px: f32, dark: bool) -> impl IntoElement {
+    avatar_badge_styled(title, size_px, false, dark)
 }
 
-/// High-contrast avatar badge variant for active/selected blue list rows.
+/// High-contrast avatar badge variant for active/selected list rows.
 pub fn avatar_badge_selected(title: &str, size_px: f32) -> impl IntoElement {
-    avatar_badge_styled(title, size_px, true)
+    avatar_badge_styled(title, size_px, true, true)
 }
 
-fn avatar_badge_styled(title: &str, size_px: f32, selected: bool) -> impl IntoElement {
+fn avatar_badge_styled(title: &str, size_px: f32, selected: bool, dark: bool) -> impl IntoElement {
     let initials = extract_initials(title);
     let (bg, fg) = if selected {
         (hsla(0.0, 0.0, 1.0, 0.22), hsla(0.0, 0.0, 1.0, 1.0))
     } else {
-        palette_for_title(title)
+        palette_for_title(title, dark)
     };
     let radius = (size_px * 0.24).clamp(6.0, 12.0);
-    let font_px = (size_px * 0.40).clamp(11.0, 20.0);
+    let single_wide = initials.chars().count() == 1
+        && initials.chars().next().is_some_and(is_wide_script);
+    let font_px = if single_wide {
+        (size_px * 0.44).clamp(12.0, 22.0)
+    } else {
+        (size_px * 0.40).clamp(11.0, 20.0)
+    };
 
     div()
         .flex()
@@ -85,18 +91,51 @@ fn avatar_badge_styled(title: &str, size_px: f32, selected: bool) -> impl IntoEl
         .child(SharedString::from(initials))
 }
 
+fn is_wide_script(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3040..=0x30FF // Hiragana & Katakana
+            | 0x31F0..=0x31FF // Katakana Phonetic Extensions
+            | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
+            | 0x4E00..=0x9FFF // CJK Unified Ideographs
+            | 0xAC00..=0xD7AF // Hangul Syllables
+            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+            | 0xFF66..=0xFF9F // Halfwidth Katakana
+    )
+}
+
 fn extract_initials(title: &str) -> String {
-    let trimmed = title.trim();
-    if trimmed.is_empty() {
-        return "?".to_string();
-    }
-    let mut chars = trimmed.chars();
-    let first = chars.next().unwrap();
-    let second = trimmed
+    let words: Vec<String> = title
         .split_whitespace()
-        .nth(1)
+        .map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>())
+        .filter(|w| !w.is_empty())
+        .collect();
+
+    let Some(first_word) = words.first() else {
+        return title
+            .trim()
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_string());
+    };
+
+    let mut first_chars = first_word.chars();
+    let first = first_chars.next().unwrap();
+
+    // Wide CJK / Kana / Hangul characters read best as a single balanced glyph.
+    if is_wide_script(first) {
+        return first.to_string();
+    }
+
+    // For Latin/numeric titles, prefer the first char of the second word only when it is
+    // non-CJK (avoids awkward mixed monograms like "Aマ" for "ANA マイレージクラブ");
+    // otherwise fall back to the second character of the first word.
+    let second = words
+        .get(1)
         .and_then(|w| w.chars().next())
-        .or_else(|| chars.next());
+        .filter(|c| !is_wide_script(*c))
+        .or_else(|| first_chars.next().filter(|c| !is_wide_script(*c)));
 
     let mut out = String::new();
     out.extend(first.to_uppercase());
@@ -110,18 +149,48 @@ fn extract_initials(title: &str) -> String {
     out
 }
 
-fn palette_for_title(title: &str) -> (Hsla, Hsla) {
+fn palette_for_title(title: &str, dark: bool) -> (Hsla, Hsla) {
     let hash: usize = title
         .bytes()
         .fold(5381usize, |acc, b| acc.wrapping_mul(33).wrapping_add(b as usize));
-    let palettes: [(Hsla, Hsla); 7] = [
-        (hsla(0.58, 0.70, 0.52, 0.18), hsla(0.58, 0.72, 0.42, 1.0)), // Blue
-        (hsla(0.41, 0.62, 0.45, 0.18), hsla(0.41, 0.66, 0.34, 1.0)), // Emerald
-        (hsla(0.76, 0.58, 0.56, 0.18), hsla(0.76, 0.58, 0.44, 1.0)), // Violet
-        (hsla(0.07, 0.78, 0.52, 0.18), hsla(0.07, 0.76, 0.42, 1.0)), // Amber
-        (hsla(0.95, 0.68, 0.54, 0.18), hsla(0.95, 0.68, 0.44, 1.0)), // Rose
-        (hsla(0.51, 0.68, 0.46, 0.18), hsla(0.51, 0.70, 0.36, 1.0)), // Cyan
-        (hsla(0.65, 0.62, 0.56, 0.18), hsla(0.65, 0.62, 0.44, 1.0)), // Indigo
-    ];
-    palettes[hash % palettes.len()]
+    if dark {
+        let palettes: [(Hsla, Hsla); 7] = [
+            (hsla(0.58, 0.65, 0.56, 0.22), hsla(0.58, 0.85, 0.76, 1.0)), // Blue
+            (hsla(0.41, 0.58, 0.48, 0.22), hsla(0.41, 0.72, 0.70, 1.0)), // Emerald
+            (hsla(0.76, 0.58, 0.60, 0.22), hsla(0.76, 0.80, 0.78, 1.0)), // Violet
+            (hsla(0.08, 0.76, 0.54, 0.22), hsla(0.08, 0.90, 0.74, 1.0)), // Amber
+            (hsla(0.95, 0.68, 0.58, 0.22), hsla(0.95, 0.84, 0.76, 1.0)), // Rose
+            (hsla(0.51, 0.64, 0.48, 0.22), hsla(0.51, 0.78, 0.72, 1.0)), // Cyan
+            (hsla(0.65, 0.60, 0.60, 0.22), hsla(0.65, 0.82, 0.78, 1.0)), // Indigo
+        ];
+        palettes[hash % palettes.len()]
+    } else {
+        let palettes: [(Hsla, Hsla); 7] = [
+            (hsla(0.58, 0.70, 0.52, 0.16), hsla(0.58, 0.72, 0.40, 1.0)), // Blue
+            (hsla(0.41, 0.62, 0.45, 0.16), hsla(0.41, 0.66, 0.32, 1.0)), // Emerald
+            (hsla(0.76, 0.58, 0.56, 0.16), hsla(0.76, 0.58, 0.42, 1.0)), // Violet
+            (hsla(0.07, 0.78, 0.52, 0.16), hsla(0.07, 0.76, 0.40, 1.0)), // Amber
+            (hsla(0.95, 0.68, 0.54, 0.16), hsla(0.95, 0.68, 0.42, 1.0)), // Rose
+            (hsla(0.51, 0.68, 0.46, 0.16), hsla(0.51, 0.70, 0.34, 1.0)), // Cyan
+            (hsla(0.65, 0.62, 0.56, 0.16), hsla(0.65, 0.62, 0.42, 1.0)), // Indigo
+        ];
+        palettes[hash % palettes.len()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_initials;
+
+    #[test]
+    fn extracts_clean_monograms_across_scripts() {
+        assert_eq!(extract_initials("GitHub"), "Gi");
+        assert_eq!(extract_initials("1Password Test"), "1T");
+        assert_eq!(extract_initials("Amazon JP"), "Aj");
+        assert_eq!(extract_initials("三井住友カード (NL Gold)"), "三");
+        assert_eq!(extract_initials("楽天カード VISA"), "楽");
+        assert_eq!(extract_initials("ANA マイレージクラブ"), "An");
+        assert_eq!(extract_initials("(Test) Vault"), "Tv");
+        assert_eq!(extract_initials("   "), "?");
+    }
 }
