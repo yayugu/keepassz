@@ -6,15 +6,16 @@ WIDTH="${1:-1440}"
 HEIGHT="${2:-900}"
 SCALE="${3:-1.0}"
 THEME="${4:-light}"
+BUTTON_LAYOUT="${5:-:minimize,maximize,close}"
 
-echo "[gnome] Initializing GNOME Shell session (${WIDTH}x${HEIGHT} scale=${SCALE} theme=${THEME})"
+echo "[gnome] Initializing GNOME Shell session (${WIDTH}x${HEIGHT} scale=${SCALE} theme=${THEME} button_layout=${BUTTON_LAYOUT})"
 
 # Configure GNOME / Yaru theme (GNOME 50 enables fractional scaling natively)
 gsettings set org.gnome.desktop.interface icon-theme 'Yaru' || true
 gsettings set org.gnome.desktop.interface font-name 'Noto Sans 11' || true
 gsettings set org.gnome.desktop.interface document-font-name 'Noto Sans 11' || true
 gsettings set org.gnome.desktop.interface monospace-font-name 'Noto Sans Mono 10' || true
-gsettings set org.gnome.desktop.wm.preferences button-layout ':minimize,maximize,close' || true
+gsettings set org.gnome.desktop.wm.preferences button-layout "$BUTTON_LAYOUT" || true
 gsettings set org.gnome.desktop.session idle-delay 0 || true
 gsettings set org.gnome.desktop.screensaver lock-enabled false || true
 
@@ -101,6 +102,7 @@ export XDG_SESSION_TYPE="wayland"
 export DESKTOP_SESSION="gnome"
 export KPZ_SCALE="$SCALE"
 export KPZ_THEME="$THEME"
+export KPZ_BUTTON_LAYOUT="$BUTTON_LAYOUT"
 export DE_PID="$GNOME_PID"
 EOF
 

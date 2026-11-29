@@ -156,6 +156,8 @@ def cmd_up(rt: str, args: argparse.Namespace) -> int:
         f"KPZ_SCALE={args.scale}",
         "-e",
         f"KPZ_THEME={args.theme}",
+        "-e",
+        f"KPZ_BUTTON_LAYOUT={args.button_layout}",
         "-v",
         f"{REPO_ROOT}:/workspace:ro",
         "-v",
@@ -244,6 +246,12 @@ def cmd_theme(rt: str, args: argparse.Namespace) -> int:
 def cmd_scale(rt: str, args: argparse.Namespace) -> int:
     de = find_active_de(rt, args.de)
     exec_in(rt, de, ["/opt/linux-verify/de-ctl.sh", "scale", str(args.factor)])
+    return 0
+
+
+def cmd_button_layout(rt: str, args: argparse.Namespace) -> int:
+    de = find_active_de(rt, args.de)
+    exec_in(rt, de, ["/opt/linux-verify/de-ctl.sh", "button-layout", args.layout])
     return 0
 
 
@@ -353,6 +361,11 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--de", choices=["gnome", "kde"], default="gnome")
     up.add_argument("--scale", default="1.0", help="Display scale factor (e.g. 1.0, 1.25, 1.5, 2.0)")
     up.add_argument("--theme", choices=["light", "dark"], default="light")
+    up.add_argument(
+        "--button-layout",
+        default=":minimize,maximize,close",
+        help="Window button layout (e.g. 'appmenu:close', ':minimize,maximize,close', 'close,minimize,maximize:')",
+    )
     up.add_argument("--size", default="1440x900", help="Virtual display WxH (default: 1440x900)")
     up.add_argument("--port", type=int, default=6080, help="Local noVNC port (default: 6080)")
     up.add_argument("--timeout", type=int, default=90, help="Startup readiness timeout in seconds")
@@ -373,6 +386,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sc = sub.add_parser("scale", help="Switch display scale factor live (e.g. 1.0, 1.25, 1.5, 2.0)")
     sc.add_argument("factor")
+
+    bl = sub.add_parser(
+        "button-layout",
+        help="Switch OS window button layout live (gnome|ubuntu|macos|elementary or raw 'left:right')",
+    )
+    bl.add_argument("layout")
 
     ln = sub.add_parser("launch", help="Launch keepassz, file manager, or app launcher inside DE")
     ln.add_argument("target", choices=["keepassz", "files", "launcher"])
@@ -416,6 +435,7 @@ def main() -> int:
         "build": cmd_build,
         "theme": cmd_theme,
         "scale": cmd_scale,
+        "button-layout": cmd_button_layout,
         "launch": cmd_launch,
         "kill-apps": cmd_kill_apps,
         "shot": cmd_shot,

@@ -28,9 +28,10 @@ WIDTH="${KPZ_WIDTH:-1440}"
 HEIGHT="${KPZ_HEIGHT:-900}"
 SCALE="${KPZ_SCALE:-1.0}"
 THEME="${KPZ_THEME:-light}"
+BUTTON_LAYOUT="${KPZ_BUTTON_LAYOUT:-:minimize,maximize,close}"
 DE="${KPZ_DE:-gnome}"
 
-echo "[entrypoint] Starting Linux desktop sandbox: DE=$DE ${WIDTH}x${HEIGHT} scale=$SCALE theme=$THEME"
+echo "[entrypoint] Starting Linux desktop sandbox: DE=$DE ${WIDTH}x${HEIGHT} scale=$SCALE theme=$THEME button_layout=$BUTTON_LAYOUT"
 
 # 1. Start session D-Bus + mock system D-Bus (needed by GNOME Shell 50 without systemd/logind)
 DBUS_ADDR="unix:path=$XDG_RUNTIME_DIR/bus"
@@ -125,13 +126,14 @@ export GALLIUM_DRIVER=llvmpipe
 export KPZ_DE="$DE"
 export KPZ_WIDTH="$WIDTH"
 export KPZ_HEIGHT="$HEIGHT"
+export KPZ_BUTTON_LAYOUT="$BUTTON_LAYOUT"
 EOF
 
 # 5. Start target DE session inside the host compositor
 if [ "$DE" = "gnome" ]; then
-    /opt/linux-verify/session-gnome.sh "$WIDTH" "$HEIGHT" "$SCALE" "$THEME"
+    /opt/linux-verify/session-gnome.sh "$WIDTH" "$HEIGHT" "$SCALE" "$THEME" "$BUTTON_LAYOUT"
 elif [ "$DE" = "kde" ]; then
-    /opt/linux-verify/session-kde.sh "$WIDTH" "$HEIGHT" "$SCALE" "$THEME"
+    /opt/linux-verify/session-kde.sh "$WIDTH" "$HEIGHT" "$SCALE" "$THEME" "$BUTTON_LAYOUT"
 else
     echo "[entrypoint] Unknown KPZ_DE=$DE (expected gnome or kde)" >&2
     exit 1
