@@ -1024,7 +1024,9 @@ impl VaultWorkspace {
             .bg(sidebar_bg)
             .rounded_tl(radii.top_left)
             .rounded_bl(radii.bottom_left)
-            // Sidebar top header: Vault identity (window drag region on Windows) + vertical three-dot menu (`⋮`)
+            // Sidebar top header: Vault identity (window drag region) + vertical three-dot menu (`⋮`).
+            // Uses `pl_5` (20px) so the padlock aligns vertically with the sidebar nav icons below
+            // (`p_3` 12px + `px_2` 8px = 20px).
             .child(
                 div()
                     .flex()
@@ -1033,12 +1035,12 @@ impl VaultWorkspace {
                     .gap_2()
                     .h(px(TOP_BAR_HEIGHT))
                     .when(!window_chrome::has_leading_controls(window, cx), |el| {
-                        el.pl_3()
+                        el.pl_5()
                     })
                     .pr_3()
                     .border_b_1()
                     .border_color(sidebar_border)
-                    .child(window_chrome::leading_controls_reserve(window, cx))
+                    .children(window_chrome::leading_controls_reserve(window, cx))
                     .child(window_chrome::with_window_drag(
                         div()
                             .flex()
@@ -1305,7 +1307,7 @@ impl VaultWorkspace {
                         })),
                 ),
             )
-            .child(window_chrome::trailing_controls_reserve(window, cx))
+            .children(window_chrome::trailing_controls_reserve(window, cx))
     }
 
     /// Middle Pane: aligned 40px subheader (scope + count + sort) + virtualized list with scrollbar.

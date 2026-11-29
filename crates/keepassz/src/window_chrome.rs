@@ -14,16 +14,21 @@
 //!   and right-click native window menu (`window.show_window_menu`).
 //! - **macOS**: All helpers remain no-ops so macOS keeps its native chrome untouched.
 
+#[cfg(target_os = "linux")]
 use std::cell::Cell;
+#[cfg(target_os = "linux")]
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, window_corner_radii};
+#[cfg(target_os = "linux")]
+use gpui_kit::{Decorations, MouseButton, MouseMoveEvent, WindowButtonLayout};
+#[cfg(any(target_os = "linux", test))]
+use gpui_kit::WindowControls;
 use gpui_kit::{
-    AnyElement, App, Decorations, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseMoveEvent, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
-    TitlebarOptions, Window, WindowButton, WindowButtonLayout, WindowControlArea, WindowControls,
-    WindowDecorations, div, hsla, prelude::FluentBuilder as _, px, rgb,
+    AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement as _, Pixels,
+    StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window, WindowButton,
+    WindowControlArea, WindowDecorations, div, hsla, px, rgb,
 };
 
 /// Shared height of the top header bar across Workspace, Unlock/Setup, and Settings screens.
@@ -82,6 +87,7 @@ pub fn uses_inline_controls(window: &Window) -> bool {
 }
 
 /// Filter a side's button slots against compositor `WindowControls` capabilities.
+#[cfg(any(target_os = "linux", test))]
 fn filter_supported_buttons(
     slots: &[Option<WindowButton>],
     supported: WindowControls,
@@ -223,22 +229,34 @@ pub fn has_trailing_controls(window: &Window, cx: &App) -> bool {
 }
 
 /// Left-side reserve inside a 52px top bar so leading header elements never collide with
-/// left-aligned window controls.
-pub fn leading_controls_reserve(window: &Window, cx: &App) -> impl IntoElement {
+/// left-aligned window controls. Returns `None` when no leading controls are present so flex
+/// containers with `gap_*` never insert a phantom gap.
+pub fn leading_controls_reserve(window: &Window, cx: &App) -> Option<AnyElement> {
     let (left, _) = resolved_buttons(window, cx);
     let width = controls_reserve_width(left.len());
-    div().when(width > 0.0, |el| {
-        el.mr_3().w(px(width)).h_full().flex_shrink_0()
+    (width > 0.0).then(|| {
+        div()
+            .mr_3()
+            .w(px(width))
+            .h_full()
+            .flex_shrink_0()
+            .into_any_element()
     })
 }
 
 /// Right-side reserve inside a 52px top bar so header actions never collide with right-aligned
-/// caption controls.
-pub fn trailing_controls_reserve(window: &Window, cx: &App) -> impl IntoElement {
+/// caption controls. Returns `None` when no trailing controls are present so flex containers
+/// with `gap_*` never insert a phantom gap.
+pub fn trailing_controls_reserve(window: &Window, cx: &App) -> Option<AnyElement> {
     let (_, right) = resolved_buttons(window, cx);
     let width = controls_reserve_width(right.len());
-    div().when(width > 0.0, |el| {
-        el.ml_3().w(px(width)).h_full().flex_shrink_0()
+    (width > 0.0).then(|| {
+        div()
+            .ml_3()
+            .w(px(width))
+            .h_full()
+            .flex_shrink_0()
+            .into_any_element()
     })
 }
 
