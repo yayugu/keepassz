@@ -1,11 +1,12 @@
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Easing, Presence, StyledExt as _, Transition};
+use gpui_kit::base::{Easing, Presence, SelectableText, StyledExt as _, Transition};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -15,10 +16,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Pixels, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window, actions, div, hsla,
-    prelude::FluentBuilder as _, px, relative, uniform_list,
+    FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
+    UniformListScrollHandle, Window, actions, div, hsla, prelude::FluentBuilder as _, px, relative,
+    rgb, uniform_list,
 };
 use keepassz_core::{
     AppConfig, CustomField, EntryDetail, EntryDraft, EntrySummary, SidebarFilter, SidebarSnapshot,
@@ -31,7 +33,12 @@ use uuid::Uuid;
 use crate::brand_icon::render_outline_padlock;
 use crate::generator::{GeneratorDrawer, GeneratorEvent};
 use crate::settings_view::SettingsSection;
-use crate::ui_helpers::{avatar_badge, avatar_badge_selected, strength_badge, strength_indicator};
+use crate::theme::{detail_label_color, disambiguated_font_features, tabular_font_features};
+use crate::ui_helpers::{
+    FieldFontTier, MASKED_SECRET_BULLETS, avatar_badge, avatar_badge_selected,
+    classify_custom_field_tier, format_card_number, is_card_number_field, password_highlights,
+    split_url_scheme, strength_badge, strength_indicator,
+};
 use crate::unlock::UnlockedVault;
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 
@@ -2221,6 +2228,7 @@ impl VaultWorkspace {
 
     fn render_detail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let is_dark = theme.is_dark();
         let detail: Option<EntryDetail> = self
             .selected_id
             .and_then(|id| self.unlocked.vault.get_entry(id).ok());
@@ -2258,20 +2266,36 @@ impl VaultWorkspace {
         let entry_id = entry.id;
         let pw_plain = entry.password.expose_secret().to_string();
         let pw_strength = estimate_strength(&pw_plain);
-        let pw_display = if self.reveal_password {
-            pw_plain.clone()
+
+        let label_color = detail_label_color(is_dark);
+        let row_hover_bg = hsla(0.475, 0.55, 0.44, if is_dark { 0.14 } else { 0.08 });
+        let copy_fg: gpui_kit::Hsla = if is_dark {
+            rgb(0x5ec2b3).into()
         } else {
-            "••••••••••••".to_string()
+            theme.primary
         };
+        let tag_chip_bg: gpui_kit::Hsla = if is_dark {
+            rgb(0x2a2d35).into()
+        } else {
+            rgb(0xf1f3f6).into()
+        };
+        let tag_chip_hover_bg: gpui_kit::Hsla = if is_dark {
+            rgb(0x343843).into()
+        } else {
+            rgb(0xe5e9f0).into()
+        };
+        let disambig_features = disambiguated_font_features();
+        let tabular_features = tabular_font_features();
 
         let has_user = !entry.username.is_empty();
         let has_pw = !pw_plain.is_empty();
         let has_totp = entry.totp.is_some();
         let has_url = !entry.url.is_empty();
-        let has_standard_fields = has_user || has_pw || has_totp || has_url;
+        let has_primary_creds = has_user || has_pw || has_totp;
         let has_custom_fields = !entry.custom_fields.is_empty();
 
-        // Build Custom Field rows
+        // Build Custom Field rows (clean click-to-copy row + hover "Copy" + 3-tier typography
+        // + 1Password-style middle masking for credit card numbers).
         let custom_count = entry.custom_fields.len();
         let custom_rows: Vec<_> = entry
             .custom_fields
@@ -2282,108 +2306,137 @@ impl VaultWorkspace {
                 let cf_name = cf.name.clone();
                 let cf_val = cf.value.clone();
                 let cf_prot = cf.protected;
+                let is_card = cf_prot && is_card_number_field(&cf_name, &cf_val);
                 let revealed = !cf_prot || self.revealed_custom_fields.contains(&cf_name);
                 let display_val = if cf_val.is_empty() {
                     "—".to_string()
+                } else if is_card {
+                    format_card_number(&cf_val, revealed)
                 } else if revealed {
                     cf_val.clone()
                 } else {
-                    "••••••••••••".to_string()
+                    MASKED_SECRET_BULLETS.to_string()
                 };
+                let font_tier = classify_custom_field_tier(&cf_name, &cf_val, cf_prot, revealed);
                 let reveal_key = cf_name.clone();
                 let copy_label = cf_name.clone();
                 let copy_val = cf_val.clone();
+                let has_val = !cf_val.is_empty();
+                let row_group = SharedString::from(format!("cf-row-{idx}"));
+
+                let value_el = match font_tier {
+                    FieldFontTier::Normal => div()
+                        .text_size(px(14.0))
+                        .line_height(px(20.0))
+                        .text_color(theme.foreground)
+                        .child(SharedString::from(display_val))
+                        .into_any_element(),
+                    FieldFontTier::Disambiguated { tabular } => div()
+                        .text_size(px(14.0))
+                        .line_height(px(20.0))
+                        .font_features(if tabular {
+                            tabular_features.clone()
+                        } else {
+                            disambig_features.clone()
+                        })
+                        .text_color(theme.foreground)
+                        .child(SharedString::from(display_val))
+                        .into_any_element(),
+                    FieldFontTier::ProtectedMono => div()
+                        .font_family(theme.mono_font_family.clone())
+                        .font_weight(FontWeight::LIGHT)
+                        .text_size(px(14.0))
+                        .line_height(px(20.0))
+                        .text_color(theme.foreground)
+                        .child(SharedString::from(display_val))
+                        .into_any_element(),
+                };
 
                 div()
+                    .group(row_group.clone())
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .px_4()
-                    .py_3p5()
+                    .items_stretch()
                     .when(!is_last, |r| r.border_b_1().border_color(theme.border))
+                    .when(has_val, |r| r.hover(move |s| s.bg(row_hover_bg)))
                     .child(
                         div()
+                            .id(SharedString::from(format!("cf-copy-{idx}")))
                             .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .min_w_0()
                             .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .px_4()
+                            .py_2p5()
+                            .when(has_val, |el| {
+                                el.cursor_pointer().on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.record_entry_usage(entry_id, cx);
+                                        this.copy_secret(
+                                            &copy_label,
+                                            copy_val.clone(),
+                                            cf_prot,
+                                            cx,
+                                        );
+                                    },
+                                ))
+                            })
                             .child(
                                 div()
                                     .flex()
-                                    .items_center()
-                                    .gap_1p5()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .min_w_0()
+                                    .flex_1()
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(theme.muted_foreground)
+                                            .text_color(label_color)
                                             .child(SharedString::from(cf_name)),
                                     )
-                                    .when(cf_prot, |el| {
-                                        el.child(
-                                            Icon::new(IconName::Lock)
-                                                .size_3()
-                                                .text_color(theme.muted_foreground),
-                                        )
-                                    }),
+                                    .child(value_el),
                             )
-                            .child(
-                                div()
-                                    .text_base()
-                                    .when(cf_prot, |el| {
-                                        el.font_family(theme.mono_font_family.clone())
-                                    })
-                                    .when(!cf_prot, |el| el.font_medium())
-                                    .text_color(theme.foreground)
-                                    .child(SharedString::from(display_val)),
-                            ),
+                            .when(has_val, |el| {
+                                el.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(copy_fg)
+                                        .opacity(0.0)
+                                        .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                                        .child("Copy"),
+                                )
+                            }),
                     )
-                    .when(!cf_val.is_empty(), |row| {
+                    .when(cf_prot && has_val, |row| {
+                        let base_opacity = if revealed { 0.72 } else { 0.0 };
                         row.child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .pr_2()
                                 .flex_shrink_0()
-                                .opacity(0.82)
-                                .hover(|s| s.opacity(1.0))
-                                .when(cf_prot, |btns| {
-                                    btns.child(
-                                        Button::new(SharedString::from(format!("cf-rev-{idx}")))
-                                            .ghost()
-                                            .tooltip(if revealed { "Hide" } else { "Show" })
-                                            .icon(if revealed {
-                                                IconName::EyeOff
-                                            } else {
-                                                IconName::Eye
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.note_activity();
-                                                if !this
-                                                    .revealed_custom_fields
-                                                    .remove(&reveal_key)
-                                                {
-                                                    this.revealed_custom_fields
-                                                        .insert(reveal_key.clone());
-                                                }
-                                                cx.notify();
-                                            })),
-                                    )
-                                })
+                                .opacity(base_opacity)
+                                .group_hover(row_group.clone(), |s| s.opacity(1.0))
                                 .child(
-                                    Button::new(SharedString::from(format!("cf-copy-{idx}")))
+                                    Button::new(SharedString::from(format!("cf-rev-{idx}")))
                                         .ghost()
-                                        .tooltip("Copy")
-                                        .icon(IconName::Copy)
+                                        .xsmall()
+                                        .tooltip(if revealed { "Hide" } else { "Show" })
+                                        .icon(if revealed {
+                                            IconName::EyeOff
+                                        } else {
+                                            IconName::Eye
+                                        })
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.record_entry_usage(entry_id, cx);
-                                            this.copy_secret(
-                                                &copy_label,
-                                                copy_val.clone(),
-                                                cf_prot,
-                                                cx,
-                                            );
+                                            this.note_activity();
+                                            if !this.revealed_custom_fields.remove(&reveal_key) {
+                                                this.revealed_custom_fields
+                                                    .insert(reveal_key.clone());
+                                            }
+                                            cx.notify();
                                         })),
                                 ),
                         )
@@ -2391,7 +2444,149 @@ impl VaultWorkspace {
             })
             .collect();
 
-        root.child(
+        // Slim 38px right-pane action strip aligned with the middle pane's top sort strip.
+        // Keeping Edit / Favorite / More here gives the entry title below the full pane width.
+        let action_bar = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_1()
+            .h(px(38.0))
+            .px_5()
+            .flex_shrink_0()
+            .when(!entry.in_trash && !entry.in_archive, |el| {
+                el.child(
+                    Button::new("detail-edit")
+                        .ghost()
+                        .small()
+                        .tooltip("Edit")
+                        .icon(Icon::new(IconName::Pencil).size(px(14.0)))
+                        .label("Edit")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_item_menu = false;
+                            this.open_edit_selected(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("detail-fav")
+                        .ghost()
+                        .xsmall()
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .tooltip(if entry.favorite {
+                            "Remove from Favorites"
+                        } else {
+                            "Add to Favorites"
+                        })
+                        .icon(
+                            Icon::new(if entry.favorite {
+                                IconName::StarFill
+                            } else {
+                                IconName::Star
+                            })
+                            .size(px(16.0))
+                            .when(entry.favorite, |i| {
+                                i.text_color(hsla(0.11, 0.90, 0.50, 1.0))
+                            }),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Ok(fav) = this.unlocked.vault.toggle_favorite(entry_id) {
+                                let msg = if fav {
+                                    "Added to Favorites"
+                                } else {
+                                    "Removed from Favorites"
+                                };
+                                this.persist_vault(Some(msg.into()), cx);
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("detail-more")
+                        .when(self.show_item_menu, |b| b.secondary())
+                        .when(!self.show_item_menu, |b| b.ghost())
+                        .xsmall()
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .tooltip("More actions")
+                        .icon(Icon::new(IconName::Ellipsis).size(px(16.0)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.note_activity();
+                            this.show_menu = false;
+                            this.show_item_menu = !this.show_item_menu;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(entry.in_archive, |el| {
+                el.child(
+                    Button::new("detail-unarchive")
+                        .ghost()
+                        .small()
+                        .tooltip("Unarchive")
+                        .icon(Icon::new(IconName::RotateCcw).size(px(14.0)))
+                        .label("Unarchive")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.unlocked.vault.unarchive_entry(entry_id).is_ok() {
+                                this.persist_vault(Some("Restored from Archive".into()), cx);
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("detail-more-arch")
+                        .when(self.show_item_menu, |b| b.secondary())
+                        .when(!self.show_item_menu, |b| b.ghost())
+                        .xsmall()
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .tooltip("More actions")
+                        .icon(Icon::new(IconName::Ellipsis).size(px(16.0)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.note_activity();
+                            this.show_menu = false;
+                            this.show_item_menu = !this.show_item_menu;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(entry.in_trash, |el| {
+                el.child(
+                    Button::new("detail-restore")
+                        .ghost()
+                        .small()
+                        .tooltip("Restore")
+                        .icon(Icon::new(IconName::RotateCcw).size(px(14.0)))
+                        .label("Restore")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.unlocked.vault.restore_from_trash(entry_id).is_ok() {
+                                this.persist_vault(Some("Restored item".into()), cx);
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("detail-delete-forever")
+                        .ghost()
+                        .xsmall()
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .tooltip("Delete permanently")
+                        .icon(Icon::new(IconName::Trash).size(px(15.0)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.unlocked.vault.delete_permanently(entry_id).is_ok() {
+                                this.persist_vault(Some("Permanently deleted".into()), cx);
+                            }
+                        })),
+                )
+            });
+
+        // Stable content-keyed ElementId so SelectableText refreshes its handle after edits.
+        let notes_el_id = {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            entry_id.hash(&mut hasher);
+            entry.notes.hash(&mut hasher);
+            SharedString::from(format!("notes-text-{:x}", hasher.finish()))
+        };
+
+        root.child(action_bar).child(
             div()
                 .id("detail-scroll")
                 .flex()
@@ -2399,233 +2594,41 @@ impl VaultWorkspace {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scrollbar()
-                .px_8()
-                .py_6()
+                .px_7()
+                .pt_1()
+                .pb_8()
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .w_full()
-                        .max_w(px(760.0))
-                        .mx_auto()
+                        .max_w(px(680.0))
                         .gap_5()
-                        // Entry Title Hero + Right-aligned Enpass-style icon-only actions (Edit / Star / More)
+                        // Entry Title Hero (full pane width, 20px, vertically centered, up to 2 lines)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .justify_between()
-                                .gap_4()
+                                .gap_3p5()
                                 .min_w_0()
+                                .child(avatar_badge(&entry.title, 48.0, is_dark))
                                 .child(
                                     div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_3p5()
                                         .flex_1()
                                         .min_w_0()
-                                        .child(avatar_badge(&entry.title, 48.0, theme.is_dark()))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_2xl()
-                                                .font_semibold()
-                                                .text_color(theme.foreground)
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .child(SharedString::from(entry.title.clone())),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .flex_shrink_0()
-                                        .when(!entry.in_trash && !entry.in_archive, |el| {
-                                            el.child(
-                                                Button::new("detail-edit")
-                                                    .ghost()
-                                                    .w(px(36.0))
-                                                    .h(px(36.0))
-                                                    .tooltip("Edit")
-                                                    .icon(Icon::new(IconName::Pencil).size(px(19.0)))
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            this.show_item_menu = false;
-                                                            this.open_edit_selected(window, cx);
-                                                        },
-                                                    )),
-                                            )
-                                            .child(
-                                                Button::new("detail-fav")
-                                                    .ghost()
-                                                    .w(px(36.0))
-                                                    .h(px(36.0))
-                                                    .tooltip(if entry.favorite {
-                                                        "Remove from Favorites"
-                                                    } else {
-                                                        "Add to Favorites"
-                                                    })
-                                                    .icon(
-                                                        Icon::new(if entry.favorite {
-                                                            IconName::StarFill
-                                                        } else {
-                                                            IconName::Star
-                                                        })
-                                                        .size(px(19.0))
-                                                        .when(entry.favorite, |i| {
-                                                            i.text_color(hsla(
-                                                                0.11, 0.90, 0.50, 1.0,
-                                                            ))
-                                                        }),
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            if let Ok(fav) = this
-                                                                .unlocked
-                                                                .vault
-                                                                .toggle_favorite(entry_id)
-                                                            {
-                                                                let msg = if fav {
-                                                                    "Added to Favorites"
-                                                                } else {
-                                                                    "Removed from Favorites"
-                                                                };
-                                                                this.persist_vault(
-                                                                    Some(msg.into()),
-                                                                    cx,
-                                                                );
-                                                            }
-                                                        },
-                                                    )),
-                                            )
-                                            .child(
-                                                Button::new("detail-more")
-                                                    .when(self.show_item_menu, |b| b.secondary())
-                                                    .when(!self.show_item_menu, |b| b.ghost())
-                                                    .w(px(36.0))
-                                                    .h(px(36.0))
-                                                    .tooltip("More actions")
-                                                    .icon(
-                                                        Icon::new(IconName::Ellipsis).size(px(19.0)),
-                                                    )
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.note_activity();
-                                                        this.show_menu = false;
-                                                        this.show_item_menu = !this.show_item_menu;
-                                                        cx.notify();
-                                                    })),
-                                            )
-                                        })
-                                        .when(entry.in_archive, |el| {
-                                            el.child(
-                                                Button::new("detail-unarchive")
-                                                    .ghost()
-                                                    .w(px(36.0))
-                                                    .h(px(36.0))
-                                                    .tooltip("Unarchive")
-                                                    .icon(
-                                                        Icon::new(IconName::RotateCcw)
-                                                            .size(px(19.0)),
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            if this
-                                                                .unlocked
-                                                                .vault
-                                                                .unarchive_entry(entry_id)
-                                                                .is_ok()
-                                                            {
-                                                                this.persist_vault(
-                                                                    Some(
-                                                                        "Restored from Archive"
-                                                                            .into(),
-                                                                    ),
-                                                                    cx,
-                                                                );
-                                                            }
-                                                        },
-                                                    )),
-                                            )
-                                            .child(
-                                                Button::new("detail-more-arch")
-                                                    .when(self.show_item_menu, |b| b.secondary())
-                                                    .when(!self.show_item_menu, |b| b.ghost())
-                                                    .w(px(36.0))
-                                                    .h(px(36.0))
-                                                    .tooltip("More actions")
-                                                    .icon(
-                                                        Icon::new(IconName::Ellipsis).size(px(19.0)),
-                                                    )
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.note_activity();
-                                                        this.show_menu = false;
-                                                        this.show_item_menu = !this.show_item_menu;
-                                                        cx.notify();
-                                                    })),
-                                            )
-                                        })
-                                        .when(entry.in_trash, |el| {
-                                            el.child(
-                                                Button::new("detail-restore")
-                                                    .ghost()
-                                                    .w(px(36.0))
-                                                    .h(px(36.0))
-                                                    .tooltip("Restore")
-                                                    .icon(
-                                                        Icon::new(IconName::RotateCcw)
-                                                            .size(px(19.0)),
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            if this
-                                                                .unlocked
-                                                                .vault
-                                                                .restore_from_trash(entry_id)
-                                                                .is_ok()
-                                                            {
-                                                                this.persist_vault(
-                                                                    Some("Restored item".into()),
-                                                                    cx,
-                                                                );
-                                                            }
-                                                        },
-                                                    )),
-                                            )
-                                            .child(
-                                                Button::new("detail-delete-forever")
-                                                    .ghost()
-                                                    .w(px(36.0))
-                                                    .h(px(36.0))
-                                                    .tooltip("Delete permanently")
-                                                    .icon(Icon::new(IconName::Trash).size(px(19.0)))
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            if this
-                                                                .unlocked
-                                                                .vault
-                                                                .delete_permanently(entry_id)
-                                                                .is_ok()
-                                                            {
-                                                                this.persist_vault(
-                                                                    Some(
-                                                                        "Permanently deleted"
-                                                                            .into(),
-                                                                    ),
-                                                                    cx,
-                                                                );
-                                                            }
-                                                        },
-                                                    )),
-                                            )
-                                        }),
+                                        .text_size(px(19.5))
+                                        .line_height(px(24.5))
+                                        .font_semibold()
+                                        .text_color(theme.foreground)
+                                        .overflow_hidden()
+                                        .line_clamp(2)
+                                        .text_ellipsis()
+                                        .child(SharedString::from(entry.title.clone())),
                                 ),
                         )
-                        // Standard Credentials Card (only populated rows!)
-                        .when(has_standard_fields, |el| {
+                        // Primary Credentials Card (clean border-only card on canvas background,
+                        // holding only Username / Password / TOTP like 1Password)
+                        .when(has_primary_creds, |el| {
                             el.child(
                                 div()
                                     .flex()
@@ -2634,22 +2637,36 @@ impl VaultWorkspace {
                                     .rounded_xl()
                                     .border_1()
                                     .border_color(theme.border)
-                                    .bg(theme.secondary)
+                                    .bg(theme.background)
+                                    .overflow_hidden()
                                     // Username
                                     .when(has_user, |card| {
                                         let user = entry.username.clone();
-                                        let has_below = has_pw || has_totp || has_url;
+                                        let has_below = has_pw || has_totp;
                                         card.child(
                                             div()
+                                                .id("row-copy-username")
+                                                .group("row-username")
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
                                                 .gap_3()
                                                 .px_4()
-                                                .py_3p5()
+                                                .py_2p5()
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(row_hover_bg))
                                                 .when(has_below, |r| {
                                                     r.border_b_1().border_color(theme.border)
                                                 })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.record_entry_usage(entry_id, cx);
+                                                    this.copy_secret(
+                                                        "username",
+                                                        user.clone(),
+                                                        false,
+                                                        cx,
+                                                    );
+                                                }))
                                                 .child(
                                                     div()
                                                         .flex()
@@ -2660,122 +2677,201 @@ impl VaultWorkspace {
                                                         .child(
                                                             div()
                                                                 .text_xs()
-                                                                .text_color(theme.muted_foreground)
+                                                                .text_color(label_color)
                                                                 .child("Username"),
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_base()
-                                                                .font_medium()
+                                                                .text_size(px(14.0))
+                                                                .line_height(px(20.0))
+                                                                .font_features(
+                                                                    disambig_features.clone(),
+                                                                )
                                                                 .text_color(theme.foreground)
                                                                 .overflow_hidden()
                                                                 .whitespace_nowrap()
                                                                 .text_ellipsis()
                                                                 .child(SharedString::from(
-                                                                    user.clone(),
+                                                                    entry.username.clone(),
                                                                 )),
                                                         ),
                                                 )
                                                 .child(
                                                     div()
-                                                        .flex()
-                                                        .items_center()
                                                         .flex_shrink_0()
-                                                        .opacity(0.82)
-                                                        .hover(|s| s.opacity(1.0))
-                                                        .child(
-                                                            Button::new("copy-username")
-                                                                .ghost()
-                                                                .tooltip("Copy")
-                                                                .icon(IconName::Copy)
-                                                                .on_click(cx.listener(
-                                                                    move |this, _, _, cx| {
-                                                                        this.record_entry_usage(entry_id, cx);
-                                                                        this.copy_secret(
-                                                                            "username",
-                                                                            user.clone(),
-                                                                            false,
-                                                                            cx,
-                                                                        );
-                                                                    },
-                                                                )),
-                                                        ),
+                                                        .text_xs()
+                                                        .font_semibold()
+                                                        .text_color(copy_fg)
+                                                        .opacity(0.0)
+                                                        .group_hover("row-username", |s| {
+                                                            s.opacity(1.0)
+                                                        })
+                                                        .child("Copy"),
                                                 ),
                                         )
                                     })
                                     // Password
                                     .when(has_pw, |card| {
                                         let pw = pw_plain.clone();
-                                        let has_below = has_totp || has_url;
+                                        let revealed = self.reveal_password;
+                                        let pw_value_el = if revealed {
+                                            let runs = password_highlights(&pw_plain, is_dark);
+                                            div()
+                                                .font_family(theme.mono_font_family.clone())
+                                                .font_weight(FontWeight::LIGHT)
+                                                .text_size(px(14.0))
+                                                .line_height(px(20.0))
+                                                .text_color(theme.foreground)
+                                                .min_w_0()
+                                                .child(
+                                                    StyledText::new(SharedString::from(
+                                                        pw_plain.clone(),
+                                                    ))
+                                                    .with_highlights(runs),
+                                                )
+                                                .into_any_element()
+                                        } else {
+                                            div()
+                                                .text_size(px(14.0))
+                                                .line_height(px(20.0))
+                                                .text_color(theme.foreground)
+                                                .child(SharedString::from(MASKED_SECRET_BULLETS))
+                                                .into_any_element()
+                                        };
+                                        let eye_base_opacity = if revealed { 0.72 } else { 0.0 };
+
                                         card.child(
                                             div()
+                                                .relative()
+                                                .group("row-password")
                                                 .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap_3()
-                                                .px_4()
-                                                .py_3p5()
-                                                .when(has_below, |r| {
+                                                .items_stretch()
+                                                .hover(move |s| s.bg(row_hover_bg))
+                                                .when(has_totp, |r| {
                                                     r.border_b_1().border_color(theme.border)
+                                                })
+                                                // When hidden and idle, align strength indicator flush with
+                                                // the card's right 16px rail (matching TOTP countdown).
+                                                .when(!revealed, |row| {
+                                                    row.child(
+                                                        div()
+                                                            .absolute()
+                                                            .right_4()
+                                                            .top_0()
+                                                            .bottom_0()
+                                                            .flex()
+                                                            .items_center()
+                                                            .opacity(1.0)
+                                                            .group_hover("row-password", |s| {
+                                                                s.opacity(0.0)
+                                                            })
+                                                            .child(strength_indicator(
+                                                                pw_strength,
+                                                                theme.muted_foreground,
+                                                            )),
+                                                    )
                                                 })
                                                 .child(
                                                     div()
+                                                        .id("row-copy-password")
                                                         .flex()
-                                                        .flex_col()
-                                                        .gap_1()
-                                                        .min_w_0()
                                                         .flex_1()
+                                                        .min_w_0()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap_3()
+                                                        .px_4()
+                                                        .py_2p5()
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.record_entry_usage(
+                                                                    entry_id, cx,
+                                                                );
+                                                                this.copy_secret(
+                                                                    "password",
+                                                                    pw.clone(),
+                                                                    true,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
                                                         .child(
                                                             div()
                                                                 .flex()
-                                                                .items_center()
-                                                                .gap_2()
+                                                                .flex_col()
+                                                                .gap_0p5()
                                                                 .min_w_0()
+                                                                .flex_1()
                                                                 .child(
                                                                     div()
                                                                         .text_xs()
-                                                                        .text_color(
-                                                                            theme.muted_foreground,
-                                                                        )
+                                                                        .text_color(label_color)
                                                                         .child("Password"),
                                                                 )
-                                                                .child(strength_indicator(
-                                                                    pw_strength,
-                                                                    theme.muted_foreground,
-                                                                )),
+                                                                .child(pw_value_el),
                                                         )
                                                         .child(
                                                             div()
-                                                                .font_family(
-                                                                    theme.mono_font_family.clone(),
-                                                                )
-                                                                .text_base()
-                                                                .text_color(theme.foreground)
-                                                                .overflow_hidden()
-                                                                .whitespace_nowrap()
-                                                                .text_ellipsis()
-                                                                .child(SharedString::from(
-                                                                    pw_display.clone(),
-                                                                )),
+                                                                .relative()
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_end()
+                                                                .flex_shrink_0()
+                                                                .when(revealed, |el| {
+                                                                    el.child(
+                                                                        div()
+                                                                            .opacity(1.0)
+                                                                            .group_hover(
+                                                                                "row-password",
+                                                                                |s| s.opacity(0.0),
+                                                                            )
+                                                                            .child(
+                                                                                strength_indicator(
+                                                                                    pw_strength,
+                                                                                    theme
+                                                                                        .muted_foreground,
+                                                                                ),
+                                                                            ),
+                                                                    )
+                                                                })
+                                                                .child(
+                                                                    div()
+                                                                        .when(revealed, |el| {
+                                                                            el.absolute().right_0()
+                                                                        })
+                                                                        .text_xs()
+                                                                        .font_semibold()
+                                                                        .text_color(copy_fg)
+                                                                        .opacity(0.0)
+                                                                        .group_hover(
+                                                                            "row-password",
+                                                                            |s| s.opacity(1.0),
+                                                                        )
+                                                                        .child("Copy"),
+                                                                ),
                                                         ),
                                                 )
                                                 .child(
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap_1()
+                                                        .pr_2()
                                                         .flex_shrink_0()
-                                                        .opacity(0.82)
-                                                        .hover(|s| s.opacity(1.0))
+                                                        .opacity(eye_base_opacity)
+                                                        .group_hover("row-password", |s| {
+                                                            s.opacity(1.0)
+                                                        })
                                                         .child(
                                                             Button::new("toggle-pw-reveal")
                                                                 .ghost()
-                                                                .tooltip(if self.reveal_password {
+                                                                .xsmall()
+                                                                .tooltip(if revealed {
                                                                     "Hide"
                                                                 } else {
                                                                     "Show"
                                                                 })
-                                                                .icon(if self.reveal_password {
+                                                                .icon(if revealed {
                                                                     IconName::EyeOff
                                                                 } else {
                                                                     IconName::Eye
@@ -2788,28 +2884,11 @@ impl VaultWorkspace {
                                                                         cx.notify();
                                                                     },
                                                                 )),
-                                                        )
-                                                        .child(
-                                                            Button::new("copy-password")
-                                                                .ghost()
-                                                                .tooltip("Copy")
-                                                                .icon(IconName::Copy)
-                                                                .on_click(cx.listener(
-                                                                    move |this, _, _, cx| {
-                                                                        this.record_entry_usage(entry_id, cx);
-                                                                        this.copy_secret(
-                                                                            "password",
-                                                                            pw.clone(),
-                                                                            true,
-                                                                            cx,
-                                                                        );
-                                                                    },
-                                                                )),
                                                         ),
                                                 ),
                                         )
                                     })
-                                    // TOTP with live countdown progress bar
+                                    // One-Time Password (TOTP) with Inter tabular numerals & compact countdown
                                     .when_some(entry.totp.clone(), |card, totp| {
                                         let code = totp.code.clone();
                                         let frac = if totp.period_secs > 0 {
@@ -2824,125 +2903,28 @@ impl VaultWorkspace {
                                         } else {
                                             theme.primary
                                         };
-                                        let accent_bg = if urgent {
-                                            hsla(0.04, 0.80, 0.54, 0.16)
-                                        } else {
-                                            hsla(0.475, 0.65, 0.44, 0.16)
-                                        };
 
                                         card.child(
                                             div()
+                                                .id("row-copy-totp")
+                                                .group("row-totp")
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
                                                 .gap_3()
                                                 .px_4()
-                                                .py_3p5()
-                                                .when(has_url, |r| {
-                                                    r.border_b_1().border_color(theme.border)
-                                                })
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap_1()
-                                                        .min_w_0()
-                                                        .flex_1()
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap_2()
-                                                                .child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .text_color(
-                                                                            theme.muted_foreground,
-                                                                        )
-                                                                        .child("One-Time Password"),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .px_1p5()
-                                                                        .py_0p5()
-                                                                        .rounded_full()
-                                                                        .bg(accent_bg)
-                                                                        .text_xs()
-                                                                        .font_medium()
-                                                                        .text_color(accent)
-                                                                        .child(SharedString::from(
-                                                                            format!(
-                                                                                "{}s",
-                                                                                totp.remaining_secs
-                                                                            ),
-                                                                        )),
-                                                                ),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .font_family(
-                                                                    theme.mono_font_family.clone(),
-                                                                )
-                                                                .text_2xl()
-                                                                .text_color(theme.foreground)
-                                                                .child(SharedString::from(
-                                                                    totp.formatted,
-                                                                )),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .w(px(140.0))
-                                                                .h(px(3.0))
-                                                                .rounded_full()
-                                                                .bg(theme.border)
-                                                                .overflow_hidden()
-                                                                .child(
-                                                                    div()
-                                                                        .h_full()
-                                                                        .w(relative(frac))
-                                                                        .bg(accent),
-                                                                ),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .flex_shrink_0()
-                                                        .opacity(0.82)
-                                                        .hover(|s| s.opacity(1.0))
-                                                        .child(
-                                                            Button::new("copy-totp")
-                                                                .ghost()
-                                                                .tooltip("Copy")
-                                                                .icon(IconName::Copy)
-                                                                .on_click(cx.listener(
-                                                                    move |this, _, _, cx| {
-                                                                        this.record_entry_usage(entry_id, cx);
-                                                                        this.copy_secret(
-                                                                            "TOTP code",
-                                                                            code.clone(),
-                                                                            true,
-                                                                            cx,
-                                                                        );
-                                                                    },
-                                                                )),
-                                                        ),
-                                                ),
-                                        )
-                                    })
-                                    // Website
-                                    .when(has_url, |card| {
-                                        let url_copy = entry.url.clone();
-                                        let url_open = entry.url.clone();
-                                        card.child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap_3()
-                                                .px_4()
-                                                .py_3p5()
+                                                .py_2p5()
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(row_hover_bg))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.record_entry_usage(entry_id, cx);
+                                                    this.copy_secret(
+                                                        "TOTP code",
+                                                        code.clone(),
+                                                        true,
+                                                        cx,
+                                                    );
+                                                }))
                                                 .child(
                                                     div()
                                                         .flex()
@@ -2953,93 +2935,86 @@ impl VaultWorkspace {
                                                         .child(
                                                             div()
                                                                 .text_xs()
-                                                                .text_color(theme.muted_foreground)
-                                                                .child("Website"),
+                                                                .text_color(label_color)
+                                                                .child("One-Time Password"),
                                                         )
                                                         .child(
                                                             div()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap_1p5()
-                                                                .min_w_0()
-                                                                .text_base()
-                                                                .font_medium()
-                                                                .text_color(theme.link)
-                                                                .child(
-                                                                    Icon::new(IconName::Globe)
-                                                                        .size_3p5()
-                                                                        .flex_shrink_0(),
+                                                                .text_size(px(19.0))
+                                                                .line_height(px(24.0))
+                                                                .font_features(
+                                                                    tabular_features.clone(),
                                                                 )
-                                                                .child(
-                                                                    div()
-                                                                        .flex_1()
-                                                                        .min_w_0()
-                                                                        .overflow_hidden()
-                                                                        .whitespace_nowrap()
-                                                                        .text_ellipsis()
-                                                                        .child(SharedString::from(
-                                                                            entry.url.clone(),
-                                                                        )),
-                                                                ),
+                                                                .text_color(theme.foreground)
+                                                                .child(SharedString::from(
+                                                                    totp.formatted,
+                                                                )),
                                                         ),
                                                 )
                                                 .child(
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap_1()
+                                                        .gap_3()
                                                         .flex_shrink_0()
-                                                        .opacity(0.82)
-                                                        .hover(|s| s.opacity(1.0))
                                                         .child(
-                                                            Button::new("open-url")
-                                                                .ghost()
-                                                                .tooltip("Open website")
-                                                                .icon(IconName::ExternalLink)
-                                                                .on_click(cx.listener(
-                                                                    move |this, _, _, cx| {
-                                                                        this.note_activity();
-                                                                        this.record_entry_usage(entry_id, cx);
-                                                                        let target = if url_open
-                                                                            .starts_with("http://")
-                                                                            || url_open
-                                                                                .starts_with(
-                                                                                    "https://",
-                                                                                )
-                                                                        {
-                                                                            url_open.clone()
-                                                                        } else {
-                                                                            format!(
-                                                                                "https://{url_open}"
-                                                                            )
-                                                                        };
-                                                                        cx.open_url(&target);
-                                                                    },
-                                                                )),
+                                                            div()
+                                                                .text_xs()
+                                                                .font_semibold()
+                                                                .text_color(copy_fg)
+                                                                .opacity(0.0)
+                                                                .group_hover("row-totp", |s| {
+                                                                    s.opacity(1.0)
+                                                                })
+                                                                .child("Copy"),
                                                         )
                                                         .child(
-                                                            Button::new("copy-url")
-                                                                .ghost()
-                                                                .tooltip("Copy")
-                                                                .icon(IconName::Copy)
-                                                                .on_click(cx.listener(
-                                                                    move |this, _, _, cx| {
-                                                                        this.record_entry_usage(entry_id, cx);
-                                                                        this.copy_secret(
-                                                                            "website URL",
-                                                                            url_copy.clone(),
-                                                                            false,
-                                                                            cx,
-                                                                        );
-                                                                    },
-                                                                )),
+                                                            div()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .items_end()
+                                                                .gap_1()
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_features(
+                                                                            tabular_features
+                                                                                .clone(),
+                                                                        )
+                                                                        .text_color(if urgent {
+                                                                            accent
+                                                                        } else {
+                                                                            theme.muted_foreground
+                                                                        })
+                                                                        .child(SharedString::from(
+                                                                            format!(
+                                                                                "{}s",
+                                                                                totp.remaining_secs
+                                                                            ),
+                                                                        )),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .w(px(36.0))
+                                                                        .h(px(3.0))
+                                                                        .rounded_full()
+                                                                        .bg(theme.border)
+                                                                        .overflow_hidden()
+                                                                        .child(
+                                                                            div()
+                                                                                .h_full()
+                                                                                .w(relative(frac))
+                                                                                .bg(accent),
+                                                                        ),
+                                                                ),
                                                         ),
                                                 ),
                                         )
                                     }),
                             )
                         })
-                        // Custom Fields Card (credit cards, finance, identity, arbitrary KDBX fields)
+                        // Custom Fields Card (primary card for cards/finance/identity entries,
+                        // or clean secondary border-only card when paired with login credentials)
                         .when(has_custom_fields, |el| {
                             el.child(
                                 div()
@@ -3049,11 +3024,117 @@ impl VaultWorkspace {
                                     .rounded_xl()
                                     .border_1()
                                     .border_color(theme.border)
-                                    .bg(theme.secondary)
+                                    .bg(theme.background)
+                                    .overflow_hidden()
                                     .children(custom_rows),
                             )
                         })
-                        // Passkey (KeePassXC-compatible KPEX_PASSKEY_* fields; private key stays hidden)
+                        // Website (flat open section like 1Password: click URL directly to open,
+                        // no globe or external-link icon; hover shows "Copy")
+                        .when(has_url, |el| {
+                            let url_open = entry.url.clone();
+                            let url_copy = entry.url.clone();
+                            let (scheme, host_rest) = split_url_scheme(&entry.url);
+                            let scheme = scheme.to_string();
+                            let host_rest = host_rest.to_string();
+
+                            el.child(
+                                div()
+                                    .group("row-website")
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .px_4()
+                                    .py_1p5()
+                                    .rounded_lg()
+                                    .hover(move |s| s.bg(row_hover_bg))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(label_color)
+                                                    .child("Website"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("open-url")
+                                                    .flex()
+                                                    .items_baseline()
+                                                    .min_w_0()
+                                                    .text_size(px(14.0))
+                                                    .line_height(px(20.0))
+                                                    .cursor_pointer()
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.note_activity();
+                                                            this.record_entry_usage(entry_id, cx);
+                                                            let target = if url_open
+                                                                .starts_with("http://")
+                                                                || url_open.starts_with("https://")
+                                                            {
+                                                                url_open.clone()
+                                                            } else {
+                                                                format!("https://{url_open}")
+                                                            };
+                                                            cx.open_url(&target);
+                                                        },
+                                                    ))
+                                                    .when(!scheme.is_empty(), |u| {
+                                                        u.child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .text_color(theme.muted_foreground)
+                                                                .child(SharedString::from(scheme)),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .overflow_hidden()
+                                                            .whitespace_nowrap()
+                                                            .text_ellipsis()
+                                                            .text_color(theme.link)
+                                                            .hover(|s| s.underline())
+                                                            .child(SharedString::from(host_rest)),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("copy-url")
+                                            .flex_shrink_0()
+                                            .px_2()
+                                            .py_1()
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(copy_fg)
+                                            .opacity(0.0)
+                                            .group_hover("row-website", |s| s.opacity(1.0))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.record_entry_usage(entry_id, cx);
+                                                this.copy_secret(
+                                                    "website URL",
+                                                    url_copy.clone(),
+                                                    false,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child("Copy"),
+                                    ),
+                            )
+                        })
+                        // Passkey (clean open flat section)
                         .when_some(entry.passkey.clone(), |el, pk| {
                             let username = if pk.username.is_empty() {
                                 "Passkey".to_string()
@@ -3066,23 +3147,21 @@ impl VaultWorkspace {
                                     .items_center()
                                     .gap_3()
                                     .px_4()
-                                    .py_3p5()
-                                    .rounded_xl()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .bg(theme.secondary)
+                                    .py_1()
                                     .child(
                                         div()
                                             .flex()
                                             .flex_shrink_0()
                                             .items_center()
                                             .justify_center()
-                                            .w(px(32.0))
-                                            .h(px(32.0))
+                                            .w(px(30.0))
+                                            .h(px(30.0))
                                             .rounded_lg()
-                                            .bg(hsla(0.42, 0.62, 0.45, 0.14))
-                                            .text_color(hsla(0.42, 0.66, 0.48, 1.0))
-                                            .child(Icon::new(IconName::FingerprintPattern).size_4()),
+                                            .bg(hsla(0.475, 0.62, 0.45, 0.14))
+                                            .text_color(label_color)
+                                            .child(
+                                                Icon::new(IconName::FingerprintPattern).size_4(),
+                                            ),
                                     )
                                     .child(
                                         div()
@@ -3094,13 +3173,13 @@ impl VaultWorkspace {
                                             .child(
                                                 div()
                                                     .text_xs()
-                                                    .text_color(theme.muted_foreground)
+                                                    .text_color(label_color)
                                                     .child("Passkey"),
                                             )
                                             .child(
                                                 div()
-                                                    .text_base()
-                                                    .font_medium()
+                                                    .text_size(px(14.0))
+                                                    .line_height(px(20.0))
                                                     .text_color(theme.foreground)
                                                     .truncate()
                                                     .child(SharedString::from(username)),
@@ -3115,150 +3194,235 @@ impl VaultWorkspace {
                                     ),
                             )
                         })
-                        // Tags
+                        // Notes (flat open section, partial text selection via SelectableText +
+                        // top-right Copy button for one-click full copy)
+                        .when(!entry.notes.is_empty(), |el| {
+                            let notes_copy = entry.notes.clone();
+                            el.child(
+                                div()
+                                    .group("row-notes")
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .px_4()
+                                    .py_1()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(label_color)
+                                                    .child("Notes"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .opacity(0.45)
+                                                    .group_hover("row-notes", |s| s.opacity(1.0))
+                                                    .child(
+                                                        Button::new("copy-notes")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .tooltip("Copy notes")
+                                                            .icon(
+                                                                Icon::new(IconName::Copy)
+                                                                    .size(px(13.0)),
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.record_entry_usage(
+                                                                        entry_id, cx,
+                                                                    );
+                                                                    this.copy_secret(
+                                                                        "notes",
+                                                                        notes_copy.clone(),
+                                                                        false,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .line_height(px(21.0))
+                                            .text_color(theme.foreground)
+                                            .child(SelectableText::new(
+                                                notes_el_id,
+                                                SharedString::from(entry.notes.clone()),
+                                            )),
+                                    ),
+                            )
+                        })
+                        // Tags (flat open section with soft borderless chips like 1Password)
                         .when(!entry.tags.is_empty(), |el| {
                             el.child(
                                 div()
                                     .flex()
-                                    .flex_wrap()
-                                    .gap_1p5()
-                                    .children(entry.tags.iter().map(|tag| {
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .px_2p5()
-                                            .py_1()
-                                            .rounded_full()
-                                            .bg(theme.secondary)
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .text_xs()
-                                            .text_color(theme.foreground)
-                                            .child(Icon::new(IconName::Tag).size_3())
-                                            .child(SharedString::from(tag.clone()))
-                                    })),
-                            )
-                        })
-                        // Notes
-                        .when(!entry.notes.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .flex()
                                     .flex_col()
                                     .gap_1p5()
-                                    .p_4()
-                                    .rounded_xl()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .bg(theme.secondary)
+                                    .px_4()
+                                    .py_1()
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child("Notes"),
+                                            .text_color(label_color)
+                                            .child("Tags"),
                                     )
                                     .child(
                                         div()
-                                            .text_sm()
-                                            .text_color(theme.foreground)
-                                            .child(SharedString::from(entry.notes.clone())),
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap_1p5()
+                                            .children(entry.tags.iter().enumerate().map(
+                                                |(idx, tag)| {
+                                                    let tag_filter = tag.clone();
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "detail-tag-{idx}"
+                                                        )))
+                                                        .px_2p5()
+                                                        .py_0p5()
+                                                        .rounded_full()
+                                                        .bg(tag_chip_bg)
+                                                        .cursor_pointer()
+                                                        .hover(move |s| s.bg(tag_chip_hover_bg))
+                                                        .text_xs()
+                                                        .text_color(theme.foreground)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.set_filter(
+                                                                    SidebarFilter::Tag(
+                                                                        tag_filter.clone(),
+                                                                    ),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(SharedString::from(tag.clone()))
+                                                },
+                                            )),
                                     ),
                             )
                         })
-                        // Collapsible & column-aligned timestamps footer (1Password + Enpass best of both)
+                        // 1Password-style collapsible timestamp timeline (no duplicate Modified row;
+                        // thin vertical connector linking Last edited -> KDBX history -> Created)
                         .when(entry.last_modified.is_some() || entry.created.is_some(), |el| {
                             let expanded = self.timestamps_expanded;
                             let muted = theme.muted_foreground;
+                            let line_color = theme.border;
                             let hover_bg = theme.list_hover;
-                            let summary_text = entry
-                                .last_modified
-                                .or(entry.created)
-                                .map(|ts| format!("Last edited {}", format_local_ts(ts)))
-                                .unwrap_or_else(|| "Timestamps".into());
+
+                            let (summary_text, show_created_child) = match (
+                                entry.last_modified,
+                                entry.created,
+                            ) {
+                                (Some(lm), created) => {
+                                    (format!("Last edited {}", format_local_ts(lm)), created)
+                                }
+                                (None, Some(cr)) => (format!("Created {}", format_local_ts(cr)), None),
+                                (None, None) => unreachable!(),
+                            };
+
+                            let history = &entry.history_timestamps;
+                            let visible_history: Vec<NaiveDateTime> =
+                                history.iter().take(5).copied().collect();
+                            let hidden_history_count =
+                                history.len().saturating_sub(visible_history.len());
+                            let has_children =
+                                show_created_child.is_some() || !visible_history.is_empty();
+
+                            let connector = |h_px: f32| {
+                                div()
+                                    .ml(px(2.0))
+                                    .my_1()
+                                    .w(px(1.0))
+                                    .h(px(h_px))
+                                    .bg(line_color)
+                            };
+
                             el.child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap_1p5()
-                                    .pt_1()
+                                    .pt_2()
                                     .child(
                                         div()
                                             .id("toggle-timestamps")
                                             .flex()
                                             .items_center()
                                             .gap_1p5()
-                                            .px_1p5()
+                                            .pl_0p5()
+                                            .pr_2()
                                             .py_1()
                                             .rounded_md()
-                                            .cursor_pointer()
                                             .text_xs()
+                                            .font_features(tabular_features.clone())
                                             .text_color(muted)
-                                            .hover(move |s| s.bg(hover_bg))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.note_activity();
-                                                this.timestamps_expanded =
-                                                    !this.timestamps_expanded;
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                Icon::new(if expanded {
-                                                    IconName::ChevronDown
-                                                } else {
-                                                    IconName::ChevronRight
-                                                })
-                                                .size_3(),
-                                            )
+                                            .when(has_children, |btn| {
+                                                btn.cursor_pointer()
+                                                    .hover(move |s| s.bg(hover_bg))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.note_activity();
+                                                        this.timestamps_expanded =
+                                                            !this.timestamps_expanded;
+                                                        cx.notify();
+                                                    }))
+                                            })
+                                            .when(has_children, |btn| {
+                                                btn.child(
+                                                    Icon::new(if expanded {
+                                                        IconName::ChevronDown
+                                                    } else {
+                                                        IconName::ChevronRight
+                                                    })
+                                                    .size(px(12.0)),
+                                                )
+                                            })
                                             .child(SharedString::from(summary_text)),
                                     )
-                                    .when(expanded, |col| {
+                                    .when(expanded && has_children, |col| {
                                         col.child(
                                             div()
                                                 .flex()
                                                 .flex_col()
-                                                .gap_1()
-                                                .pl_5()
+                                                .pl(px(20.0))
                                                 .text_xs()
-                                                .when_some(entry.last_modified, |rows, ts| {
-                                                    rows.child(
-                                                        div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .child(
-                                                                div()
-                                                                    .w(px(76.0))
-                                                                    .flex_shrink_0()
-                                                                    .text_color(muted)
-                                                                    .child("Modified"),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_color(muted)
-                                                                    .child(SharedString::from(
-                                                                        format_local_ts(ts),
-                                                                    )),
-                                                            ),
-                                                    )
+                                                .font_features(tabular_features.clone())
+                                                .text_color(muted)
+                                                .children(visible_history.into_iter().map(|ts| {
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .child(connector(14.0))
+                                                        .child(SharedString::from(format!(
+                                                            "Edited {}",
+                                                            format_local_ts(ts)
+                                                        )))
+                                                }))
+                                                .when(hidden_history_count > 0, |col| {
+                                                    let label = if hidden_history_count == 1 {
+                                                        "+ 1 earlier edit".to_string()
+                                                    } else {
+                                                        format!(
+                                                            "+ {hidden_history_count} earlier edits"
+                                                        )
+                                                    };
+                                                    col.child(connector(10.0))
+                                                        .child(SharedString::from(label))
                                                 })
-                                                .when_some(entry.created, |rows, ts| {
-                                                    rows.child(
-                                                        div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .child(
-                                                                div()
-                                                                    .w(px(76.0))
-                                                                    .flex_shrink_0()
-                                                                    .text_color(muted)
-                                                                    .child("Created"),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_color(muted)
-                                                                    .child(SharedString::from(
-                                                                        format_local_ts(ts),
-                                                                    )),
-                                                            ),
+                                                .when_some(show_created_child, |col, ts| {
+                                                    col.child(connector(18.0)).child(
+                                                        SharedString::from(format!(
+                                                            "Created {}",
+                                                            format_local_ts(ts)
+                                                        )),
                                                     )
                                                 }),
                                         )
@@ -3735,8 +3899,8 @@ impl VaultWorkspace {
             .child(
                 div()
                     .absolute()
-                    .top(px(122.0 + slide_y))
-                    .right(px(32.0))
+                    .top(px(TOP_BAR_HEIGHT + 38.0 + slide_y))
+                    .right(px(20.0))
                     .w(px(216.0))
                     .p_1p5()
                     .rounded_xl()

@@ -126,6 +126,7 @@ impl Render for GeneratorDrawer {
                     .child(
                         div()
                             .font_family(theme.mono_font_family.clone())
+                            .font_weight(gpui_kit::FontWeight::LIGHT)
                             .text_sm()
                             .text_color(theme.foreground)
                             .min_w_0()

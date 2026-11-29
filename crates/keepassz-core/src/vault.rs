@@ -237,6 +237,9 @@ pub struct EntryDetail {
     pub group_name: String,
     pub created: Option<NaiveDateTime>,
     pub last_modified: Option<NaiveDateTime>,
+    /// Intermediate historical modification timestamps (newest-first, deduplicated against
+    /// `last_modified` and `created`), populated from KDBX entry history.
+    pub history_timestamps: Vec<NaiveDateTime>,
     /// Passkey stored in this entry (KeePassXC `KPEX_PASSKEY_*` fields), if any.
     pub passkey: Option<PasskeySummary>,
 }
@@ -1030,6 +1033,22 @@ impl Vault {
             .collect();
         custom_fields.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
 
+        let created = entry.times.creation;
+        let last_modified = entry.times.last_modification;
+        let mut history_timestamps: Vec<NaiveDateTime> = entry
+            .history
+            .as_ref()
+            .map(|h| {
+                h.get_entries()
+                    .iter()
+                    .filter_map(|old| old.times.last_modification)
+                    .filter(|ts| Some(*ts) != last_modified && Some(*ts) != created)
+                    .collect()
+            })
+            .unwrap_or_default();
+        history_timestamps.sort_unstable_by(|a, b| b.cmp(a));
+        history_timestamps.dedup();
+
         Ok(EntryDetail {
             id: entry.id().uuid(),
             title: entry.get(fields::TITLE).unwrap_or_default().to_string(),
@@ -1048,8 +1067,9 @@ impl Vault {
             in_trash: self.is_entry_in_trash(id),
             group_id: parent.id().uuid(),
             group_name: parent.name.clone(),
-            created: entry.times.creation,
-            last_modified: entry.times.last_modification,
+            created,
+            last_modified,
+            history_timestamps,
             passkey: self.entry_passkey(id).map(|pk| PasskeySummary {
                 rp_id: pk.rp_id,
                 username: pk.username,
@@ -1759,5 +1779,93 @@ mod tests {
             .map(|e| (e.title.as_str(), e.usage_count))
             .collect();
         assert_eq!(counts, vec![("Beta", 6), ("Alpha", 3), ("Gamma", 1)]);
+    }
+
+    #[test]
+    fn detail_exposes_deduplicated_kdbx_history_timestamps() {
+        let mut vault = Vault::new("History Vault");
+        let id = vault
+            .add_entry(EntryDraft {
+                title: "Bank".into(),
+                username: "alice".into(),
+                password: "v1".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let t0 = chrono::NaiveDate::from_ymd_opt(2026, 1, 1)
+            .unwrap()
+            .and_hms_opt(10, 0, 0)
+            .unwrap();
+        let t1 = chrono::NaiveDate::from_ymd_opt(2026, 2, 1)
+            .unwrap()
+            .and_hms_opt(11, 0, 0)
+            .unwrap();
+        let t2 = chrono::NaiveDate::from_ymd_opt(2026, 3, 1)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let t3 = chrono::NaiveDate::from_ymd_opt(2026, 4, 1)
+            .unwrap()
+            .and_hms_opt(13, 0, 0)
+            .unwrap();
+
+        // Seed distinct timestamps across creation and two edits so history captures t1 & t2.
+        {
+            let mut e = vault.db.entry_mut(id.into()).unwrap();
+            e.times.creation = Some(t0);
+            e.times.last_modification = Some(t0);
+        }
+        vault
+            .update_entry(
+                id,
+                EntryDraft {
+                    title: "Bank".into(),
+                    username: "alice".into(),
+                    password: "v2".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        {
+            let mut e = vault.db.entry_mut(id.into()).unwrap();
+            e.times.last_modification = Some(t1);
+        }
+        vault
+            .update_entry(
+                id,
+                EntryDraft {
+                    title: "Bank".into(),
+                    username: "alice".into(),
+                    password: "v3".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        {
+            let mut e = vault.db.entry_mut(id.into()).unwrap();
+            e.times.last_modification = Some(t2);
+        }
+        vault
+            .update_entry(
+                id,
+                EntryDraft {
+                    title: "Bank".into(),
+                    username: "alice".into(),
+                    password: "v4".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        {
+            let mut e = vault.db.entry_mut(id.into()).unwrap();
+            e.times.last_modification = Some(t3);
+        }
+
+        let detail = vault.get_entry(id).unwrap();
+        assert_eq!(detail.created, Some(t0));
+        assert_eq!(detail.last_modified, Some(t3));
+        // Intermediate edits only (t0 == created and t3 == last_modified are excluded), newest-first.
+        assert_eq!(detail.history_timestamps, vec![t2, t1]);
     }
 }
