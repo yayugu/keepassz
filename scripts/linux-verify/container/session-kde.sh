@@ -6,8 +6,9 @@ WIDTH="${1:-1440}"
 HEIGHT="${2:-900}"
 SCALE="${3:-1.0}"
 THEME="${4:-light}"
+BUTTON_LAYOUT="${5:-:minimize,maximize,close}"
 
-echo "[kde] Initializing KDE Plasma session (${WIDTH}x${HEIGHT} scale=${SCALE} theme=${THEME})"
+echo "[kde] Initializing KDE Plasma session (${WIDTH}x${HEIGHT} scale=${SCALE} theme=${THEME} button_layout=${BUTTON_LAYOUT})"
 
 mkdir -p "$XDG_CONFIG_HOME"
 if [ "$THEME" = "dark" ]; then
@@ -29,6 +30,24 @@ gtk-icon-theme-name=breeze
 EOF
 done
 
+# Convert GNOME button-layout string (left:right) to KWin kdecoration2 codes (I=min, A=max, X=close)
+kde_buttons_side() {
+    local side="$1"
+    local out=""
+    local tok
+    IFS=',' read -ra toks <<<"$side"
+    for tok in "${toks[@]}"; do
+        case "$tok" in
+            minimize) out+="I" ;;
+            maximize) out+="A" ;;
+            close) out+="X" ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+KDE_BTN_LEFT="$(kde_buttons_side "${BUTTON_LAYOUT%%:*}")"
+KDE_BTN_RIGHT="$(kde_buttons_side "${BUTTON_LAYOUT#*:}")"
+
 cat >"$XDG_CONFIG_HOME/kwinrc" <<EOF
 [Compositing]
 OpenGLIsUnsafe=false
@@ -38,6 +57,10 @@ Number=1
 
 [Xwayland]
 Scale=${SCALE}
+
+[org.kde.kdecoration2]
+ButtonsOnLeft=${KDE_BTN_LEFT}
+ButtonsOnRight=${KDE_BTN_RIGHT}
 EOF
 
 # Disable screen locking
@@ -142,6 +165,7 @@ export KDE_FULL_SESSION="true"
 export KDE_SESSION_VERSION="6"
 export KPZ_SCALE="$SCALE"
 export KPZ_THEME="$THEME"
+export KPZ_BUTTON_LAYOUT="$BUTTON_LAYOUT"
 export DE_PID="$KWIN_PID"
 EOF
 

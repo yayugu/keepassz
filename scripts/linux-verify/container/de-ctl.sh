@@ -111,6 +111,55 @@ EOF
         echo "[de-ctl] Scale set to $SCALE"
         ;;
 
+    button-layout)
+        RAW="${1:?usage: de-ctl.sh button-layout <gnome|ubuntu|macos|left|raw-layout>}"
+        case "$RAW" in
+            gnome|close-only) LAYOUT="appmenu:close" ;;
+            ubuntu|windows|default) LAYOUT=":minimize,maximize,close" ;;
+            macos|left) LAYOUT="close,minimize,maximize:" ;;
+            elementary) LAYOUT="close:maximize" ;;
+            *) LAYOUT="$RAW" ;;
+        esac
+        if [ "$KPZ_DE" = "gnome" ]; then
+            gsettings set org.gnome.desktop.wm.preferences button-layout "$LAYOUT"
+        elif [ "$KPZ_DE" = "kde" ]; then
+            python3 - "$LAYOUT" "$XDG_CONFIG_HOME" <<'PY'
+import configparser, pathlib, sys
+layout, cfg_dir = sys.argv[1], pathlib.Path(sys.argv[2])
+left_s, right_s = (layout.split(":", 1) if ":" in layout else ("", layout))
+def conv(side):
+    m = {"minimize": "I", "maximize": "A", "close": "X"}
+    return "".join(m.get(t.strip(), "") for t in side.split(",") if t.strip())
+kwinrc = cfg_dir / "kwinrc"
+cp = configparser.RawConfigParser()
+cp.optionxform = str
+if kwinrc.exists():
+    cp.read(kwinrc)
+if not cp.has_section("org.kde.kdecoration2"):
+    cp.add_section("org.kde.kdecoration2")
+cp.set("org.kde.kdecoration2", "ButtonsOnLeft", conv(left_s))
+cp.set("org.kde.kdecoration2", "ButtonsOnRight", conv(right_s))
+with kwinrc.open("w") as f:
+    cp.write(f, space_around_delimiters=False)
+for g in ("gtk-3.0", "gtk-4.0"):
+    p = cfg_dir / g / "settings.ini"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    gcp = configparser.RawConfigParser()
+    gcp.optionxform = str
+    if p.exists():
+        gcp.read(p)
+    if not gcp.has_section("Settings"):
+        gcp.add_section("Settings")
+    gcp.set("Settings", "gtk-decoration-layout", layout)
+    with p.open("w") as f:
+        gcp.write(f, space_around_delimiters=False)
+PY
+            dbus-send --session --type=signal /KWin org.kde.KWin.reloadConfig >/dev/null 2>&1 || true
+        fi
+        sed -i "s/^export KPZ_BUTTON_LAYOUT=.*/export KPZ_BUTTON_LAYOUT=\"${LAYOUT}\"/" /tmp/session.env 2>/dev/null || true
+        echo "[de-ctl] Button layout set to $LAYOUT"
+        ;;
+
     launch)
         TARGET="${1:?usage: de-ctl.sh launch <keepassz|files|launcher> ...}"
         shift || true
@@ -239,6 +288,7 @@ out = {
     "height": int(os.environ.get("KPZ_HEIGHT", "0") or 0),
     "scale": os.environ.get("KPZ_SCALE", ""),
     "theme": os.environ.get("KPZ_THEME", ""),
+    "button_layout": os.environ.get("KPZ_BUTTON_LAYOUT", ""),
     "host_wayland": os.environ.get("HOST_WAYLAND_DISPLAY", ""),
     "de_wayland": os.environ.get("DE_WAYLAND_DISPLAY", ""),
     "de_xdisplay": os.environ.get("DE_XDISPLAY", ""),

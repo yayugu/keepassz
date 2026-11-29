@@ -11,6 +11,7 @@ Uses **Podman** (rootless, auto-detected first) or **Docker**, runs GPU-free via
 | **Desktop (`--de`)** | `gnome`, `kde` | **GNOME 50** (Wayland CSD + Nautilus + Yaru) / **KDE Plasma 6.6** (Wayland SSD + Dolphin + Breeze) |
 | **Scaling (`--scale`)** | `1.0`, `1.25`, `1.5`, `2.0`, ... | Real Wayland fractional scaling (`gdctl` on GNOME, `kwin_wayland` / `kscreen-doctor` on KDE) |
 | **OS Theme (`--theme`)** | `light`, `dark` | Live system light/dark switching (window chrome, file manager, launcher, portals) |
+| **Button Layout (`--button-layout`)** | `gnome` (`appmenu:close`), `ubuntu` (`:minimize,maximize,close`), `macos` (`close,minimize,maximize:`), `elementary` (`close:maximize`) | Live CSD caption button layout testing |
 | **Display Backend (`--backend`)** | `wayland`, `x11` | Native Wayland or XWayland (`WAYLAND_DISPLAY=""`) |
 | **Desktop Integration** | Auto-installed | Runs `scripts/install-linux-desktop.sh` so launcher, taskbar/dock, and file manager icons can be verified |
 
@@ -33,9 +34,12 @@ python3 scripts/linux-verify/verify.py launch keepassz --backend x11 --app-theme
 python3 scripts/linux-verify/verify.py launch files
 python3 scripts/linux-verify/verify.py launch launcher
 
-# 4. Switch theme or fractional scale live
+# 4. Switch theme, fractional scale, or window button layout live
 python3 scripts/linux-verify/verify.py theme dark
 python3 scripts/linux-verify/verify.py scale 1.5
+python3 scripts/linux-verify/verify.py button-layout gnome   # close-only (appmenu:close)
+python3 scripts/linux-verify/verify.py button-layout macos   # left-aligned (close,minimize,maximize:)
+python3 scripts/linux-verify/verify.py button-layout ubuntu  # right-aligned (:minimize,maximize,close)
 
 # 5. Capture screenshots (with optional 100px coordinate grid) and drive input
 python3 scripts/linux-verify/verify.py shot .dev/linux-shots/gnome.png --grid
