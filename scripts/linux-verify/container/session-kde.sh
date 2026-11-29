@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source /tmp/host.env
+
+WIDTH="${1:-1440}"
+HEIGHT="${2:-900}"
+SCALE="${3:-1.0}"
+THEME="${4:-light}"
+
+echo "[kde] Initializing KDE Plasma session (${WIDTH}x${HEIGHT} scale=${SCALE} theme=${THEME})"
+
+mkdir -p "$XDG_CONFIG_HOME"
+if [ "$THEME" = "dark" ]; then
+    COLOR_SCHEME="BreezeDark"
+    GTK_DARK="1"
+else
+    COLOR_SCHEME="BreezeLight"
+    GTK_DARK="0"
+fi
+
+# Configure GTK theme to match Plasma dark/light mode
+for d in gtk-3.0 gtk-4.0; do
+    mkdir -p "$XDG_CONFIG_HOME/$d"
+    cat >"$XDG_CONFIG_HOME/$d/settings.ini" <<EOF
+[Settings]
+gtk-application-prefer-dark-theme=${GTK_DARK}
+gtk-theme-name=Breeze
+gtk-icon-theme-name=breeze
+EOF
+done
+
+cat >"$XDG_CONFIG_HOME/kwinrc" <<EOF
+[Compositing]
+OpenGLIsUnsafe=false
+
+[Desktops]
+Number=1
+
+[Xwayland]
+Scale=${SCALE}
+EOF
+
+# Disable screen locking
+cat >"$XDG_CONFIG_HOME/kscreenlockerrc" <<EOF
+[Daemon]
+Autolock=false
+LockOnResume=false
+EOF
+
+export XDG_CURRENT_DESKTOP=KDE
+export XDG_SESSION_TYPE=wayland
+export DESKTOP_SESSION=plasma
+export XDG_MENU_PREFIX=plasma-
+export KDE_FULL_SESSION=true
+export KDE_SESSION_VERSION=6
+export QT_QPA_PLATFORM=wayland
+
+# Apply full KDE color scheme (including [WM] titlebar colors) before starting KWin
+rm -f "$XDG_CONFIG_HOME/kdeglobals"
+plasma-apply-colorscheme "$COLOR_SCHEME" >/tmp/kpz-logs/colorscheme.log 2>&1 || true
+
+# Launch kwin_wayland nested inside host Wayland compositor with XWayland support
+WAYLAND_DISPLAY="$HOST_WAYLAND_DISPLAY" \
+KWIN_COMPOSE=Q \
+kwin_wayland \
+    --wayland-display "$HOST_WAYLAND_DISPLAY" \
+    --width "$WIDTH" \
+    --height "$HEIGHT" \
+    --scale "$SCALE" \
+    --xwayland \
+    --socket wayland-kde \
+    >/tmp/kpz-logs/kwin.log 2>&1 &
+KWIN_PID=$!
+
+DE_WAYLAND=""
+for _ in $(seq 1 120); do
+    if [ -S "$XDG_RUNTIME_DIR/wayland-kde" ]; then
+        DE_WAYLAND="wayland-kde"
+        break
+    fi
+    if ! kill -0 "$KWIN_PID" 2>/dev/null; then
+        echo "[kde] ERROR: kwin_wayland exited early!" >&2
+        cat /tmp/kpz-logs/kwin.log >&2 || true
+        exit 1
+    fi
+    sleep 0.2
+done
+
+if [ -z "$DE_WAYLAND" ]; then
+    echo "[kde] ERROR: timed out waiting for kwin_wayland socket" >&2
+    cat /tmp/kpz-logs/kwin.log >&2 || true
+    exit 1
+fi
+
+DE_XDISPLAY=""
+for _ in $(seq 1 25); do
+    for xs in /tmp/.X11-unix/X*; do
+        if [ -S "$xs" ]; then
+            DE_XDISPLAY=":$(basename "$xs" | sed 's/^X//')"
+            break 2
+        fi
+    done
+    sleep 0.1
+done
+
+# Ensure nested KWin window fills host sway output
+SWAYSOCK="$HOST_SWAYSOCK" swaymsg 'fullscreen enable' >/dev/null 2>&1 || true
+
+# Start KDE core session daemons required for Plasma Shell & Kickoff app menu
+KACT="$(find /usr/libexec /usr/lib -name kactivitymanagerd 2>/dev/null | head -n1 || true)"
+if [ -n "$KACT" ]; then
+    WAYLAND_DISPLAY="$DE_WAYLAND" DISPLAY="$DE_XDISPLAY" "$KACT" >/tmp/kpz-logs/kactivitymanagerd.log 2>&1 &
+fi
+WAYLAND_DISPLAY="$DE_WAYLAND" DISPLAY="$DE_XDISPLAY" kded6 >/tmp/kpz-logs/kded6.log 2>&1 &
+sleep 0.8
+
+# Rebuild KDE application menu cache so newly installed .desktop entries appear in Kickoff
+kbuildsycoca6 --noincremental >/tmp/kpz-logs/sycoca.log 2>&1 || true
+
+# Launch KDE Plasma shell (panel, task manager, Kickoff launcher, wallpaper)
+WAYLAND_DISPLAY="$DE_WAYLAND" DISPLAY="$DE_XDISPLAY" \
+QT_QUICK_BACKEND=software \
+plasmashell --no-respawn >/tmp/kpz-logs/plasmashell.log 2>&1 &
+
+# Wait briefly for plasmashell, then apply requested color scheme live (updates KWin titlebars + Plasma panel)
+sleep 2.0
+WAYLAND_DISPLAY="$DE_WAYLAND" DISPLAY="$DE_XDISPLAY" \
+    plasma-apply-colorscheme "$COLOR_SCHEME" >/tmp/kpz-logs/colorscheme.log 2>&1 || true
+
+# Start KDE xdg-desktop-portal
+WAYLAND_DISPLAY="$DE_WAYLAND" /usr/libexec/xdg-desktop-portal-kde >/tmp/kpz-logs/portal-kde.log 2>&1 &
+WAYLAND_DISPLAY="$DE_WAYLAND" /usr/libexec/xdg-desktop-portal -r >/tmp/kpz-logs/portal.log 2>&1 &
+
+cat >/tmp/session.env <<EOF
+export DE_WAYLAND_DISPLAY="$DE_WAYLAND"
+export DE_XDISPLAY="$DE_XDISPLAY"
+export XDG_CURRENT_DESKTOP="KDE"
+export XDG_SESSION_TYPE="wayland"
+export DESKTOP_SESSION="plasma"
+export XDG_MENU_PREFIX="plasma-"
+export KDE_FULL_SESSION="true"
+export KDE_SESSION_VERSION="6"
+export KPZ_SCALE="$SCALE"
+export KPZ_THEME="$THEME"
+export DE_PID="$KWIN_PID"
+EOF
+
+echo "[kde] Ready: WAYLAND_DISPLAY=$DE_WAYLAND DISPLAY=${DE_XDISPLAY:-none} (pid=$KWIN_PID)"
