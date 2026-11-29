@@ -1,31 +1,227 @@
+use std::ops::Range;
+
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::{Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div, hsla, px};
+use gpui_kit::{
+    HighlightStyle, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div, hsla,
+    px, rgb,
+};
 use keepassz_core::PasswordStrength;
 
-/// Subtle, low-noise password strength indicator for detail views (tiny colored dot + muted label).
-/// Keeps primary values prominent and avoids loud badges overlapping row controls.
+/// Subtle, low-noise password strength indicator for detail views (muted label + tiny colored ring).
+/// Placed on the right side of the Password row (like 1Password) when not hovered.
 pub fn strength_indicator(strength: PasswordStrength, muted_fg: Hsla) -> impl IntoElement {
     let dot = match strength {
         PasswordStrength::Empty => hsla(0.0, 0.0, 0.55, 0.7),
         PasswordStrength::Weak => hsla(0.0, 0.78, 0.55, 1.0),
         PasswordStrength::Fair => hsla(0.08, 0.85, 0.52, 1.0),
-        PasswordStrength::Good => hsla(0.14, 0.80, 0.48, 1.0),
-        PasswordStrength::Strong => hsla(0.39, 0.65, 0.46, 1.0),
-        PasswordStrength::Fantastic => hsla(0.42, 0.72, 0.46, 1.0),
+        PasswordStrength::Good => hsla(0.24, 0.62, 0.46, 1.0),
+        PasswordStrength::Strong => hsla(0.39, 0.65, 0.44, 1.0),
+        PasswordStrength::Fantastic => hsla(0.39, 0.72, 0.42, 1.0),
     };
 
     div()
         .flex()
         .items_center()
-        .gap_1()
+        .gap_1p5()
         .flex_shrink_0()
-        .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(dot))
         .child(
             div()
                 .text_xs()
                 .text_color(muted_fg)
                 .child(SharedString::from(strength.label())),
         )
+        .child(
+            div()
+                .w(px(11.0))
+                .h(px(11.0))
+                .rounded_full()
+                .border_2()
+                .border_color(dot),
+        )
+}
+
+/// Three-tier typography classification for detail-pane field values:
+/// - `Normal`: standard `Inter` (names, brands, URLs, notes)
+/// - `Disambiguated`: `Inter` with OpenType `ss02` (+ `tnum` when numeric) for usernames, codes,
+///   expiration dates, masked card numbers, and non-protected IDs where `1/l/I` or `0/O` matter
+/// - `ProtectedMono`: bundled `Cascadia Mono` Light (300) for revealed protected secrets
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldFontTier {
+    Normal,
+    Disambiguated { tabular: bool },
+    ProtectedMono,
+}
+
+/// Determine whether a custom field represents a payment card number suitable for 1Password-style
+/// partial middle masking (`4532 •••• •••• 3333`) instead of opaque full masking.
+pub fn is_card_number_field(name: &str, value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ' ' || c == '-')
+    {
+        return false;
+    }
+    let digit_count = trimmed.chars().filter(char::is_ascii_digit).count();
+    if !(13..=19).contains(&digit_count) {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.contains("card")
+        || lower.contains("number")
+        || lower == "cc"
+        || lower.starts_with("cc ")
+        || lower.ends_with(" cc")
+        || name.contains("カード")
+        || name.contains("番号")
+}
+
+/// Format a payment card number for display:
+/// - Masked (1Password style): keeps first 4 and last 4 digits visible and masks middle digits in
+///   4-character groups (`4532 •••• •••• 3333`).
+/// - Revealed: formats digits in clean 4-digit groups (`4532 1111 2222 3333`).
+/// Note: copying always uses the raw value stored in KDBX.
+pub fn format_card_number(value: &str, revealed: bool) -> String {
+    let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() < 13 {
+        return value.to_string();
+    }
+    if revealed {
+        return group_chunks(&digits, 4);
+    }
+    let first = &digits[..4];
+    let last = &digits[digits.len() - 4..];
+    let mid_len = digits.len() - 8;
+    let bullets = "•".repeat(mid_len);
+    let mid_grouped = group_chunks(&bullets, 4);
+    format!("{first} {mid_grouped} {last}")
+}
+
+fn group_chunks(s: &str, chunk_chars: usize) -> String {
+    let mut out = String::with_capacity(s.len() + s.len() / chunk_chars);
+    for (idx, ch) in s.chars().enumerate() {
+        if idx > 0 && idx % chunk_chars == 0 {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Consistent opaque bullet mask for non-card protected secrets (matches 1Password's fixed 10 dots
+/// so neither passwords nor short CVVs leak exact character lengths).
+pub const MASKED_SECRET_BULLETS: &str = "••••••••••";
+
+/// Pick the display font tier for a custom field in the detail pane.
+pub fn classify_custom_field_tier(
+    name: &str,
+    value: &str,
+    protected: bool,
+    revealed: bool,
+) -> FieldFontTier {
+    if protected {
+        if is_card_number_field(name, value) && !revealed {
+            return FieldFontTier::Disambiguated { tabular: true };
+        }
+        return if revealed {
+            FieldFontTier::ProtectedMono
+        } else {
+            FieldFontTier::Normal
+        };
+    }
+
+    let trimmed = value.trim();
+    let has_digit = trimmed.chars().any(|c| c.is_ascii_digit());
+    let looks_numeric_code = has_digit
+        && trimmed.chars().all(|c| {
+            c.is_ascii_digit() || matches!(c, ' ' | '-' | '/' | '.' | ':' | '+' | '(' | ')')
+        });
+    if looks_numeric_code {
+        return FieldFontTier::Disambiguated { tabular: true };
+    }
+
+    let lower = name.to_ascii_lowercase();
+    let looks_like_id = has_digit
+        || lower.contains("id")
+        || lower.contains("user")
+        || lower.contains("login")
+        || lower.contains("email")
+        || lower.contains("key")
+        || lower.contains("code")
+        || lower.contains("account")
+        || lower.contains("license");
+    if looks_like_id {
+        FieldFontTier::Disambiguated { tabular: false }
+    } else {
+        FieldFontTier::Normal
+    }
+}
+
+/// Split a URL into `(scheme_prefix, display_rest)` so `https://` can be rendered in muted color
+/// while the host/path stands out in the link accent color (like 1Password).
+pub fn split_url_scheme(url: &str) -> (&str, &str) {
+    if let Some(pos) = url.find("://") {
+        let split = pos + 3;
+        (&url[..split], &url[split..])
+    } else {
+        ("", url)
+    }
+}
+
+/// Build 1Password-inspired syntax color highlights for a revealed password:
+/// ASCII digits get a crisp blue/teal tint, punctuation/symbols get a warm amber/coral tint,
+/// and letters inherit the default foreground color.
+pub fn password_highlights(password: &str, dark: bool) -> Vec<(Range<usize>, HighlightStyle)> {
+    let digit_color: Hsla = if dark {
+        rgb(0x66b8ff).into()
+    } else {
+        rgb(0x0b66c3).into()
+    };
+    let symbol_color: Hsla = if dark {
+        rgb(0xf29b68).into()
+    } else {
+        rgb(0xc4511a).into()
+    };
+
+    let mut runs: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    let mut cur_kind: Option<u8> = None;
+    let mut cur_start: usize = 0;
+
+    let flush = |runs: &mut Vec<(Range<usize>, HighlightStyle)>,
+                 kind: Option<u8>,
+                 start: usize,
+                 end: usize| {
+        if let Some(k) = kind
+            && end > start
+        {
+            let color = if k == 1 { digit_color } else { symbol_color };
+            runs.push((
+                start..end,
+                HighlightStyle {
+                    color: Some(color),
+                    ..Default::default()
+                },
+            ));
+        }
+    };
+
+    for (idx, ch) in password.char_indices() {
+        let kind = if ch.is_ascii_digit() {
+            Some(1)
+        } else if ch.is_ascii_punctuation() || (!ch.is_alphanumeric() && !ch.is_whitespace()) {
+            Some(2)
+        } else {
+            None
+        };
+        if kind != cur_kind {
+            flush(&mut runs, cur_kind, cur_start, idx);
+            cur_kind = kind;
+            cur_start = idx;
+        }
+    }
+    flush(&mut runs, cur_kind, cur_start, password.len());
+    runs
 }
 
 /// Tasteful, legible color for password strength pills (used in editor & generator).
@@ -180,7 +376,10 @@ fn palette_for_title(title: &str, dark: bool) -> (Hsla, Hsla) {
 
 #[cfg(test)]
 mod tests {
-    use super::extract_initials;
+    use super::{
+        FieldFontTier, classify_custom_field_tier, extract_initials, format_card_number,
+        is_card_number_field, password_highlights, split_url_scheme,
+    };
 
     #[test]
     fn extracts_clean_monograms_across_scripts() {
@@ -192,5 +391,76 @@ mod tests {
         assert_eq!(extract_initials("ANA マイレージクラブ"), "An");
         assert_eq!(extract_initials("(Test) Vault"), "Tv");
         assert_eq!(extract_initials("   "), "?");
+    }
+
+    #[test]
+    fn detects_and_formats_card_numbers_like_1password() {
+        assert!(is_card_number_field("Card Number", "4532-1111-2222-3333"));
+        assert!(is_card_number_field("カード番号", "3528000012345678"));
+        assert!(!is_card_number_field("CVV", "412"));
+        assert!(!is_card_number_field("Recovery Key", "4532-1111-2222-3333"));
+        assert!(!is_card_number_field("Card Number", "not-a-number-1234"));
+
+        assert_eq!(
+            format_card_number("4532-1111-2222-3333", false),
+            "4532 •••• •••• 3333"
+        );
+        assert_eq!(
+            format_card_number("4532-1111-2222-3333", true),
+            "4532 1111 2222 3333"
+        );
+        assert_eq!(
+            format_card_number("378282246310005", false),
+            "3782 •••• ••• 0005"
+        );
+    }
+
+    #[test]
+    fn classifies_three_tier_field_fonts() {
+        assert_eq!(
+            classify_custom_field_tier("Cardholder", "YAYUGU TARO", false, true),
+            FieldFontTier::Normal
+        );
+        assert_eq!(
+            classify_custom_field_tier("Expiration", "08/29", false, true),
+            FieldFontTier::Disambiguated { tabular: true }
+        );
+        assert_eq!(
+            classify_custom_field_tier("Member ID", "ab12cd", false, true),
+            FieldFontTier::Disambiguated { tabular: false }
+        );
+        assert_eq!(
+            classify_custom_field_tier("Card Number", "4532-1111-2222-3333", true, false),
+            FieldFontTier::Disambiguated { tabular: true }
+        );
+        assert_eq!(
+            classify_custom_field_tier("Card Number", "4532-1111-2222-3333", true, true),
+            FieldFontTier::ProtectedMono
+        );
+        assert_eq!(
+            classify_custom_field_tier("CVV", "412", true, true),
+            FieldFontTier::ProtectedMono
+        );
+    }
+
+    #[test]
+    fn splits_url_schemes_cleanly() {
+        assert_eq!(
+            split_url_scheme("https://my.1password.com/app"),
+            ("https://", "my.1password.com/app")
+        );
+        assert_eq!(
+            split_url_scheme("http://localhost:8765"),
+            ("http://", "localhost:8765")
+        );
+        assert_eq!(split_url_scheme("github.com"), ("", "github.com"));
+    }
+
+    #[test]
+    fn highlights_password_digits_and_symbols() {
+        let runs = password_highlights("aB12!@c", false);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].0, 2..4); // "12"
+        assert_eq!(runs[1].0, 4..6); // "!@"
     }
 }

@@ -1,13 +1,14 @@
 use std::borrow::Cow;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::component::theme::{Theme, ThemeMode, ThemeTokens};
-use gpui_kit::{App, Font, FontFallbacks, Hsla, Window, hsla, rgb};
+use gpui_kit::{App, Font, FontFallbacks, FontFeatures, Hsla, Window, hsla, rgb};
 
 /// Bundled cross-platform UI font family (`Inter`, static Regular 400 / Medium 500 / SemiBold 600).
 pub const UI_FONT_FAMILY: &str = "Inter";
 
-/// Bundled cross-platform monospace font family (`Cascadia Mono`, static Regular 400).
+/// Bundled cross-platform monospace font family (`Cascadia Mono`, static Light 300).
+/// Using Light weight keeps protected/monospace values visually balanced next to `Inter` Regular.
 pub const MONO_FONT_FAMILY: &str = "Cascadia Mono";
 
 /// Register bundled static UI and monospace fonts into GPUI's text system so rendering,
@@ -18,9 +19,43 @@ pub fn register_bundled_fonts(cx: &mut App) {
             Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf")),
             Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.ttf")),
             Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
-            Cow::Borrowed(include_bytes!("../assets/fonts/CascadiaMono-Regular.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/CascadiaMono-Light.ttf")),
         ])
         .expect("failed to load bundled fonts");
+}
+
+/// Inter OpenType disambiguation features (`ss02`: tailed `l`, serifed `I`, slashed `0`, open digits)
+/// for values where visually similar characters must stay distinct without switching to monospace.
+pub fn disambiguated_font_features() -> FontFeatures {
+    static FEATURES: OnceLock<FontFeatures> = OnceLock::new();
+    FEATURES
+        .get_or_init(|| FontFeatures(Arc::new(vec![("ss02".into(), 1)])))
+        .clone()
+}
+
+/// Inter OpenType tabular numerals + disambiguation (`tnum`, `zero`, `ss02`) for numeric codes
+/// such as TOTP codes, card numbers, and timestamps so digits align steadily without jitter.
+pub fn tabular_font_features() -> FontFeatures {
+    static FEATURES: OnceLock<FontFeatures> = OnceLock::new();
+    FEATURES
+        .get_or_init(|| {
+            FontFeatures(Arc::new(vec![
+                ("tnum".into(), 1),
+                ("zero".into(), 1),
+                ("ss02".into(), 1),
+            ]))
+        })
+        .clone()
+}
+
+/// Calm teal-tinted label color for right-pane field headings, echoing 1Password's subtle
+/// accent-colored labels while staying harmonized with KeePassZ's `#34B5A2` brand palette.
+pub fn detail_label_color(dark: bool) -> Hsla {
+    if dark {
+        rgb(0x5ec2b3).into()
+    } else {
+        rgb(0x1f7a6e).into()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
