@@ -2492,91 +2492,33 @@ impl VaultWorkspace {
                 };
 
                 div()
+                    .relative()
                     .group(card_group.clone())
                     .flex()
                     .flex_col()
-                    .gap_1p5()
-                    .p_4()
+                    .gap_1()
+                    .px_4()
+                    .py_3()
                     .rounded_xl()
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.secondary)
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(label_color)
-                                    .child(SharedString::from(cf_name)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_0p5()
-                                    .opacity(if cf_prot && revealed { 0.85 } else { 0.55 })
-                                    .group_hover(card_group.clone(), |s| s.opacity(1.0))
-                                    .when(cf_prot, |el| {
-                                        el.child(
-                                            Button::new(SharedString::from(format!(
-                                                "cf-ml-rev-{idx}"
-                                            )))
-                                            .ghost()
-                                            .w(px(30.0))
-                                            .h(px(30.0))
-                                            .tooltip(if revealed { "Hide" } else { "Show" })
-                                            .icon(
-                                                Icon::new(if revealed {
-                                                    IconName::EyeOff
-                                                } else {
-                                                    IconName::Eye
-                                                })
-                                                .size(px(16.0)),
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.note_activity();
-                                                if !this
-                                                    .revealed_custom_fields
-                                                    .remove(&reveal_key)
-                                                {
-                                                    this.revealed_custom_fields
-                                                        .insert(reveal_key.clone());
-                                                }
-                                                cx.notify();
-                                            })),
-                                        )
-                                    })
-                                    .child(
-                                        Button::new(SharedString::from(format!(
-                                            "cf-ml-copy-{idx}"
-                                        )))
-                                        .ghost()
-                                        .w(px(30.0))
-                                        .h(px(30.0))
-                                        .tooltip("Copy")
-                                        .icon(Icon::new(IconName::Copy).size(px(16.0)))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.record_entry_usage(entry_id, cx);
-                                            this.copy_secret(
-                                                &copy_label,
-                                                copy_val.clone(),
-                                                cf_prot,
-                                                cx,
-                                            );
-                                        })),
-                                    ),
-                            ),
+                            .text_xs()
+                            .text_color(label_color)
+                            .when(cf_prot, |el| el.pr_16())
+                            .when(!cf_prot, |el| el.pr_8())
+                            .child(SharedString::from(cf_name)),
                     )
                     .child(if revealed {
                         div()
                             .when(cf_prot, |el| {
                                 el.font_family(theme.mono_font_family.clone())
                                     .font_weight(MONO_FONT_WEIGHT)
+                                    .pr_16()
                             })
+                            .when(!cf_prot, |el| el.pr_8())
                             .text_size(px(14.0))
                             .line_height(px(21.0))
                             .text_color(theme.foreground)
@@ -2590,6 +2532,59 @@ impl VaultWorkspace {
                             .child(SharedString::from(MASKED_SECRET_BULLETS))
                             .into_any_element()
                     })
+                    .child(
+                        div()
+                            .absolute()
+                            .top_1p5()
+                            .right_2()
+                            .flex()
+                            .items_center()
+                            .gap_0p5()
+                            .opacity(if cf_prot && revealed { 0.85 } else { 0.55 })
+                            .group_hover(card_group.clone(), |s| s.opacity(1.0))
+                            .when(cf_prot, |el| {
+                                el.child(
+                                    Button::new(SharedString::from(format!("cf-ml-rev-{idx}")))
+                                        .ghost()
+                                        .w(px(30.0))
+                                        .h(px(30.0))
+                                        .tooltip(if revealed { "Hide" } else { "Show" })
+                                        .icon(
+                                            Icon::new(if revealed {
+                                                IconName::EyeOff
+                                            } else {
+                                                IconName::Eye
+                                            })
+                                            .size(px(16.0)),
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.note_activity();
+                                            if !this.revealed_custom_fields.remove(&reveal_key) {
+                                                this.revealed_custom_fields
+                                                    .insert(reveal_key.clone());
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new(SharedString::from(format!("cf-ml-copy-{idx}")))
+                                    .ghost()
+                                    .w(px(30.0))
+                                    .h(px(30.0))
+                                    .tooltip("Copy")
+                                    .icon(Icon::new(IconName::Copy).size(px(16.0)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.record_entry_usage(entry_id, cx);
+                                        this.copy_secret(
+                                            &copy_label,
+                                            copy_val.clone(),
+                                            cf_prot,
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    )
             })
             .collect();
 
@@ -3441,66 +3436,33 @@ impl VaultWorkspace {
                                 // Multi-line custom fields (tinted selectable blocks)
                                 .children(multiline_custom_cards)
                                 // Notes (tinted bordered card signalling multi-line selectable user notes
-                                // — works identically for Login trailing notes and standalone Secure Notes)
+                                // — works identically for Login trailing notes and standalone Secure Notes;
+                                // Copy button floats in the top-right corner so it never inflates top padding)
                                 .when(!entry.notes.is_empty(), |el| {
                                     let notes_copy = entry.notes.clone();
                                     el.child(
                                         div()
+                                            .relative()
                                             .group("row-notes")
                                             .flex()
                                             .flex_col()
-                                            .gap_1p5()
-                                            .p_4()
+                                            .gap_1()
+                                            .px_4()
+                                            .py_3()
                                             .rounded_xl()
                                             .border_1()
                                             .border_color(theme.border)
                                             .bg(theme.secondary)
                                             .child(
                                                 div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(label_color)
-                                                            .child("Notes"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .opacity(0.55)
-                                                            .group_hover("row-notes", |s| {
-                                                                s.opacity(1.0)
-                                                            })
-                                                            .child(
-                                                                Button::new("copy-notes")
-                                                                    .ghost()
-                                                                    .w(px(30.0))
-                                                                    .h(px(30.0))
-                                                                    .tooltip("Copy notes")
-                                                                    .icon(
-                                                                        Icon::new(IconName::Copy)
-                                                                            .size(px(16.0)),
-                                                                    )
-                                                                    .on_click(cx.listener(
-                                                                        move |this, _, _, cx| {
-                                                                            this.record_entry_usage(
-                                                                                entry_id, cx,
-                                                                            );
-                                                                            this.copy_secret(
-                                                                                "notes",
-                                                                                notes_copy.clone(),
-                                                                                false,
-                                                                                cx,
-                                                                            );
-                                                                        },
-                                                                    )),
-                                                            ),
-                                                    ),
+                                                    .pr_8()
+                                                    .text_xs()
+                                                    .text_color(label_color)
+                                                    .child("Notes"),
                                             )
                                             .child(
                                                 div()
+                                                    .pr_8()
                                                     .text_size(px(14.0))
                                                     .line_height(px(21.0))
                                                     .text_color(theme.foreground)
@@ -3508,6 +3470,38 @@ impl VaultWorkspace {
                                                         notes_el_id,
                                                         SharedString::from(entry.notes.clone()),
                                                     )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .top_1p5()
+                                                    .right_2()
+                                                    .opacity(0.55)
+                                                    .group_hover("row-notes", |s| s.opacity(1.0))
+                                                    .child(
+                                                        Button::new("copy-notes")
+                                                            .ghost()
+                                                            .w(px(30.0))
+                                                            .h(px(30.0))
+                                                            .tooltip("Copy notes")
+                                                            .icon(
+                                                                Icon::new(IconName::Copy)
+                                                                    .size(px(16.0)),
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.record_entry_usage(
+                                                                        entry_id, cx,
+                                                                    );
+                                                                    this.copy_secret(
+                                                                        "notes",
+                                                                        notes_copy.clone(),
+                                                                        false,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                    ),
                                             ),
                                     )
                                 })
