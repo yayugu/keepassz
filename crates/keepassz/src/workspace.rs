@@ -22,8 +22,8 @@ use gpui_kit::{
 };
 use keepassz_core::{
     AppConfig, CustomField, EntryDetail, EntryDraft, EntrySummary, SidebarFilter, SidebarSnapshot,
-    SortOrder, SyncBackendConfig, SyncProfile, SyncState, build_backend, estimate_strength,
-    sync_vault,
+    SortDirection, SortField, SortSpec, SyncBackendConfig, SyncProfile, SyncState, build_backend,
+    estimate_strength, sync_vault,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
@@ -65,6 +65,7 @@ pub enum WorkspaceEvent {
     SyncProfileChanged,
     SyncStatusChanged,
     BrowserAssociationsChanged,
+    SortChanged(SortSpec),
 }
 
 struct CustomFieldRow {
@@ -102,7 +103,7 @@ pub struct VaultWorkspace {
     inner_resizable: Entity<ResizableState>,
     list_scroll_handle: UniformListScrollHandle,
     filter: SidebarFilter,
-    sort: SortOrder,
+    sort: SortSpec,
     search_input: Entity<InputState>,
     query: String,
     selected_id: Option<Uuid>,
@@ -114,8 +115,9 @@ pub struct VaultWorkspace {
     cached_items: Vec<EntrySummary>,
     search_placeholder: String,
 
-    // 1Password-style vertical three-dot app menu & item more-actions menu
+    // 1Password-style popovers: vertical app menu, sort menu, and item more-actions menu
     show_menu: bool,
+    show_sort_menu: bool,
     show_item_menu: bool,
     timestamps_expanded: bool,
 
@@ -128,6 +130,8 @@ pub struct VaultWorkspace {
     // Background save state (prevents Argon2 save from blocking UI thread)
     saving: bool,
     save_pending: bool,
+    /// Pending usage_count / last_access updates deferred until next save, lock, or exit.
+    usage_dirty: bool,
 
     sync_profile: Option<SyncProfile>,
     syncing: bool,
@@ -140,6 +144,21 @@ pub struct VaultWorkspace {
 }
 
 impl EventEmitter<WorkspaceEvent> for VaultWorkspace {}
+
+impl Drop for VaultWorkspace {
+    fn drop(&mut self) {
+        // Persist any deferred usage_count / last_access updates locally on direct exit
+        // (lock_vault already flushes asynchronously and clears `usage_dirty`).
+        if self.usage_dirty {
+            self.usage_dirty = false;
+            let _ = self.unlocked.vault.save_file(
+                &self.unlocked.path,
+                &self.unlocked.master_password,
+                self.unlocked.keyfile.as_deref(),
+            );
+        }
+    }
+}
 
 impl Focusable for VaultWorkspace {
     fn focus_handle(&self, _cx: &gpui_kit::App) -> FocusHandle {
@@ -158,11 +177,12 @@ impl VaultWorkspace {
         let clipboard_clear_secs = app_config.clipboard_clear_secs;
         let auto_lock_minutes = app_config.auto_lock_minutes;
         let compact_density = app_config.compact_density;
+        let initial_sort = app_config.sort;
 
         let cached_sidebar = unlocked.vault.sidebar_snapshot();
         let cached_items = unlocked
             .vault
-            .list_entries(&SidebarFilter::All, "", SortOrder::TitleAsc);
+            .list_entries(&SidebarFilter::All, "", initial_sort);
         let initial_selected = cached_items.first().map(|e| e.id);
 
         let outer_resizable = cx.new(|_| ResizableState::default());
@@ -170,13 +190,17 @@ impl VaultWorkspace {
 
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search in All Items..."));
-        let sub_search = cx.subscribe_in(&search_input, window, |this, state, ev, _, cx| {
-            if matches!(ev, InputEvent::Change) {
+        let sub_search = cx.subscribe_in(&search_input, window, |this, state, ev, _, cx| match ev {
+            InputEvent::Change => {
                 this.note_activity();
                 this.query = state.read(cx).value().to_string();
                 this.refresh_items_cache();
                 cx.notify();
             }
+            InputEvent::Focus | InputEvent::Blur => {
+                cx.notify();
+            }
+            _ => {}
         });
 
         let new_group_input = cx.new(|cx| InputState::new(window, cx).placeholder("New group name"));
@@ -251,7 +275,7 @@ impl VaultWorkspace {
             inner_resizable,
             list_scroll_handle: UniformListScrollHandle::new(),
             filter: SidebarFilter::All,
-            sort: SortOrder::TitleAsc,
+            sort: initial_sort,
             search_input,
             query: String::new(),
             selected_id: initial_selected,
@@ -261,6 +285,7 @@ impl VaultWorkspace {
             cached_items,
             search_placeholder: "Search in All Items...".to_string(),
             show_menu: false,
+            show_sort_menu: false,
             show_item_menu: false,
             timestamps_expanded: false,
             editor: None,
@@ -270,6 +295,7 @@ impl VaultWorkspace {
             show_generator: false,
             saving: false,
             save_pending: false,
+            usage_dirty: false,
             sync_profile,
             syncing: false,
             sync_error: None,
@@ -376,6 +402,7 @@ impl VaultWorkspace {
         self.filter = filter;
         self.editor = None;
         self.show_menu = false;
+        self.show_sort_menu = false;
         self.show_item_menu = false;
         self.refresh_items_cache();
         let placeholder = format!("Search in {}...", self.scope_label());
@@ -531,6 +558,8 @@ impl VaultWorkspace {
             return;
         }
         self.saving = true;
+        // Real saves include any pending usage_count / last_access updates for free.
+        self.usage_dirty = false;
         cx.notify();
 
         let vault_snapshot = self.unlocked.vault.clone();
@@ -585,6 +614,39 @@ impl VaultWorkspace {
             });
         })
         .detach();
+    }
+
+    /// Record an entry usage event (`Copy`, `Open URL`, `Passkey`) in KDBX4 `<UsageCount>` and
+    /// `<LastAccessTime>` without immediately saving or triggering cloud sync.
+    pub fn record_entry_usage(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.unlocked.vault.record_entry_usage(id) {
+            self.usage_dirty = true;
+            if matches!(
+                self.sort.field,
+                SortField::FrequentlyUsed | SortField::RecentlyUsed
+            ) {
+                self.refresh_items_cache();
+                cx.notify();
+            }
+        }
+    }
+
+    /// Flush deferred usage-count updates to the local `.kdbx` file on a background thread
+    /// (without triggering cloud sync or blocking the lock transition).
+    pub fn flush_usage_in_background(&mut self, cx: &mut Context<Self>) {
+        if !self.usage_dirty {
+            return;
+        }
+        self.usage_dirty = false;
+        let vault_snapshot = self.unlocked.vault.clone();
+        let path = self.unlocked.path.clone();
+        let password = SecretString::from(self.unlocked.master_password.expose_secret().to_string());
+        let keyfile = self.unlocked.keyfile.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = vault_snapshot.save_file(&path, &password, keyfile.as_deref());
+            })
+            .detach();
     }
 
     /// Seal the credentials this vault was unlocked with, for Quick Unlock after locking.
@@ -903,13 +965,33 @@ impl VaultWorkspace {
         cx.notify();
     }
 
-    fn cycle_sort(&mut self, cx: &mut Context<Self>) {
+    fn set_sort_field(&mut self, field: SortField, cx: &mut Context<Self>) {
         self.note_activity();
-        self.sort = match self.sort {
-            SortOrder::TitleAsc => SortOrder::TitleDesc,
-            SortOrder::TitleDesc => SortOrder::ModifiedDesc,
-            SortOrder::ModifiedDesc => SortOrder::TitleAsc,
-        };
+        self.show_sort_menu = false;
+        if self.sort.field != field {
+            self.sort = SortSpec::for_field(field);
+            self.refresh_items_cache();
+            cx.emit(WorkspaceEvent::SortChanged(self.sort));
+        }
+        cx.notify();
+    }
+
+    fn set_sort_direction(&mut self, direction: SortDirection, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.show_sort_menu = false;
+        if self.sort.direction != direction {
+            self.sort.direction = direction;
+            self.refresh_items_cache();
+            cx.emit(WorkspaceEvent::SortChanged(self.sort));
+        }
+        cx.notify();
+    }
+
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.query.clear();
+        self.search_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
         self.refresh_items_cache();
         cx.notify();
     }
@@ -1016,6 +1098,7 @@ impl VaultWorkspace {
         let has_tags = !tag_rows.is_empty();
 
         let radii = gpui_kit::component::window_corner_radii(window, cx);
+        let list_hover = cx.theme().list_hover;
         div()
             .flex()
             .flex_col()
@@ -1024,32 +1107,78 @@ impl VaultWorkspace {
             .bg(sidebar_bg)
             .rounded_tl(radii.top_left)
             .rounded_bl(radii.bottom_left)
-            // Sidebar top header: Vault identity (window drag region) + vertical three-dot menu (`⋮`).
-            // Uses `pl_5` (20px) so the padlock aligns vertically with the sidebar nav icons below
-            // (`p_3` 12px + `px_2` 8px = 20px).
+            // 1Password-style 2-tier spacious sidebar header (~96px), intentionally sitting well
+            // below the 52px content top bar so the two lines never awkwardly near-align and the
+            // top-left corner has generous breathing room.
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .h(px(TOP_BAR_HEIGHT))
-                    .when(!window_chrome::has_leading_controls(window, cx), |el| {
-                        el.pl_5()
-                    })
-                    .pr_3()
+                    .flex_col()
                     .border_b_1()
                     .border_color(sidebar_border)
-                    .children(window_chrome::leading_controls_reserve(window, cx))
+                    // Tier 1: quiet brand title (or left window-controls reserve) + vertical `⋮` menu
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .h(px(44.0))
+                            .pt_1()
+                            .when(!window_chrome::has_leading_controls(window, cx), |el| {
+                                el.pl_5()
+                            })
+                            .pr_2p5()
+                            .children(window_chrome::leading_controls_reserve(window, cx))
+                            .child(window_chrome::with_window_drag(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .flex_1()
+                                    .h_full()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(fg)
+                                            .opacity(0.90)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child("KeePassZ"),
+                                    ),
+                            ))
+                            .child(
+                                div().flex_shrink_0().child(
+                                    Button::new("sidebar-menu-btn")
+                                        .when(self.show_menu, |b| b.secondary())
+                                        .when(!self.show_menu, |b| b.ghost())
+                                        .w(px(32.0))
+                                        .h(px(32.0))
+                                        .icon(Icon::new(IconName::EllipsisVertical).size(px(18.0)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.note_activity();
+                                            this.show_sort_menu = false;
+                                            this.show_item_menu = false;
+                                            this.show_menu = !this.show_menu;
+                                            cx.notify();
+                                        })),
+                                ),
+                            ),
+                    )
+                    // Tier 2: Vault identity block (padlock + vault name + sync status)
                     .child(window_chrome::with_window_drag(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .flex_1()
-                            .h_full()
+                            .gap_2p5()
+                            .pl_5()
+                            .pr_4()
+                            .pt_1()
+                            .pb_3p5()
                             .min_w_0()
-                            .child(render_outline_padlock(19.0, muted_fg))
+                            .child(render_outline_padlock(20.0, muted_fg))
                             .child(
                                 div()
                                     .flex()
@@ -1059,6 +1188,7 @@ impl VaultWorkspace {
                                     .child(
                                         div()
                                             .text_sm()
+                                            .line_height(px(18.0))
                                             .font_semibold()
                                             .text_color(fg)
                                             .overflow_hidden()
@@ -1068,7 +1198,9 @@ impl VaultWorkspace {
                                     )
                                     .child(
                                         div()
+                                            .mt(px(1.0))
                                             .text_xs()
+                                            .line_height(px(15.0))
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .text_ellipsis()
@@ -1080,21 +1212,7 @@ impl VaultWorkspace {
                                             .child(SharedString::from(sync_subtitle)),
                                     ),
                             ),
-                    ))
-                    .child(
-                        div().flex_shrink_0().child(
-                            Button::new("sidebar-menu-btn")
-                                .when(self.show_menu, |b| b.secondary())
-                                .when(!self.show_menu, |b| b.ghost())
-                                .small()
-                                .icon(IconName::EllipsisVertical)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.note_activity();
-                                    this.show_menu = !this.show_menu;
-                                    cx.notify();
-                                })),
-                        ),
-                    ),
+                    )),
             )
             // Scrollable navigation body with scrollbar
             .child(
@@ -1127,7 +1245,8 @@ impl VaultWorkspace {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .px_2()
+                                    .pl_2()
+                                    .pr_0p5()
                                     .child(
                                         div()
                                             .text_xs()
@@ -1136,10 +1255,19 @@ impl VaultWorkspace {
                                             .child("GROUPS"),
                                     )
                                     .child(
-                                        Button::new("add-group-btn")
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::Plus)
+                                        // Compact 20x20 icon button whose `+` center aligns
+                                        // squarely with the right-aligned count column below.
+                                        div()
+                                            .id("add-group-btn")
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .w(px(20.0))
+                                            .h(px(20.0))
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .text_color(muted_fg)
+                                            .hover(move |s| s.bg(list_hover).text_color(fg))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.note_activity();
                                                 this.adding_group = !this.adding_group;
@@ -1148,7 +1276,8 @@ impl VaultWorkspace {
                                                         .update(cx, |s, cx| s.focus(window, cx));
                                                 }
                                                 cx.notify();
-                                            })),
+                                            }))
+                                            .child(Icon::new(IconName::Plus).size(px(13.0))),
                                     ),
                             )
                             .when(self.adding_group, |el| {
@@ -1207,9 +1336,11 @@ impl VaultWorkspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
+        let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
         let sidebar_accent = theme.sidebar_accent;
         let list_hover = theme.list_hover;
+        let icon_color = if active { fg } else { muted_fg };
 
         div()
             .id(SharedString::from(id.to_string()))
@@ -1238,7 +1369,7 @@ impl VaultWorkspace {
                         Icon::new(icon)
                             .size_4()
                             .flex_shrink_0()
-                            .text_color(muted_fg),
+                            .text_color(icon_color),
                     )
                     .child(
                         div()
@@ -1255,18 +1386,34 @@ impl VaultWorkspace {
                     div()
                         .text_xs()
                         .flex_shrink_0()
-                        .text_color(muted_fg)
+                        .text_color(if active { fg } else { muted_fg })
+                        .opacity(if active { 0.78 } else { 1.0 })
                         .child(SharedString::from(count.to_string())),
                 )
             })
     }
 
     /// Unified Top Bar spanning Middle + Right panes (1Password architecture):
-    /// Scoped search bar on left, native window drag spacer in the middle, primary `+ New Item`
-    /// action and Windows caption controls reserve on the right.
+    /// Centered scoped search bar flanked by native window drag regions, primary `+ New Item`
+    /// action and window caption controls reserve on the right.
     fn render_content_top_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let radii = gpui_kit::component::window_corner_radii(window, cx);
+        let search_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
+        let show_shortcut_hint = self.query.is_empty() && !search_focused;
+        let shortcut_label = if cfg!(target_os = "macos") {
+            "⌘K"
+        } else {
+            "Ctrl+K"
+        };
+        let hint_bg = if theme.is_dark() {
+            hsla(0.0, 0.0, 1.0, 0.06)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.05)
+        };
+        let hint_border = theme.border;
+        let hint_fg = theme.muted_foreground;
+
         div()
             .flex()
             .items_center()
@@ -1280,16 +1427,35 @@ impl VaultWorkspace {
             .rounded_tr(radii.top_right)
             .border_b_1()
             .border_color(theme.border)
+            .child(window_chrome::with_window_drag(
+                div().flex_1().min_w(px(12.0)).h_full(),
+            ))
             .child(
                 div()
-                    .w(px(420.0))
-                    .min_w(px(160.0))
-                    .max_w(px(460.0))
+                    .w(px(460.0))
+                    .min_w(px(200.0))
+                    .max_w(px(540.0))
                     .flex_shrink(1.0)
                     .child(
                         Input::new(&self.search_input)
                             .cleanable(true)
-                            .prefix(Icon::new(IconName::Search).size_4()),
+                            .prefix(Icon::new(IconName::Search).size_4())
+                            .when(show_shortcut_hint, |input| {
+                                input.suffix(
+                                    div()
+                                        .px_1p5()
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(hint_bg)
+                                        .border_1()
+                                        .border_color(hint_border)
+                                        .text_size(px(10.5))
+                                        .line_height(px(14.0))
+                                        .text_color(hint_fg)
+                                        .opacity(0.85)
+                                        .child(shortcut_label),
+                                )
+                            }),
                     ),
             )
             .child(window_chrome::with_window_drag(
@@ -1310,102 +1476,89 @@ impl VaultWorkspace {
             .children(window_chrome::trailing_controls_reserve(window, cx))
     }
 
-    /// Middle Pane: aligned 40px subheader (scope + count + sort) + virtualized list with scrollbar.
+    /// Middle Pane: clean borderless sort strip (or tinted search-results bar) + virtualized list.
     fn render_item_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let is_dark = theme.is_dark();
         let item_count = self.cached_items.len();
-        let scope = self.scope_label();
-        let sort_icon = match self.sort {
-            SortOrder::TitleAsc => IconName::ArrowDownAZ,
-            SortOrder::TitleDesc => IconName::ArrowDownZA,
-            SortOrder::ModifiedDesc => IconName::ArrowUpDown,
-        };
-        let sort_label = match self.sort {
-            SortOrder::TitleAsc => "A-Z",
-            SortOrder::TitleDesc => "Z-A",
-            SortOrder::ModifiedDesc => "Recent",
-        };
         let is_trash = self.filter == SidebarFilter::Trash;
+        let query_trimmed = self.query.trim().to_string();
+        let is_searching = !query_trimmed.is_empty();
+
+        let sort_icon = match self.sort.direction {
+            SortDirection::Descending => IconName::ArrowDownWideNarrow,
+            SortDirection::Ascending => IconName::ArrowUpNarrowWide,
+        };
+        let sort_tooltip = format!(
+            "Sort: {} ({})",
+            self.sort.field.label(),
+            self.sort.direction_label()
+        );
+        let sort_active_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.24 } else { 0.16 });
+        let sort_fg = if self.show_sort_menu {
+            if is_dark {
+                hsla(0.475, 0.72, 0.70, 1.0)
+            } else {
+                theme.primary
+            }
+        } else {
+            theme.muted_foreground
+        };
+
+        let sort_btn = div()
+            .flex_shrink_0()
+            .rounded_md()
+            .when(self.show_sort_menu, |el| el.bg(sort_active_bg))
+            .child(
+                Button::new("sort-menu-btn")
+                    .ghost()
+                    .xsmall()
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .tooltip(sort_tooltip)
+                    .icon(Icon::new(sort_icon).size(px(15.0)).text_color(sort_fg))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.note_activity();
+                        this.show_menu = false;
+                        this.show_item_menu = false;
+                        this.show_sort_menu = !this.show_sort_menu;
+                        cx.notify();
+                    })),
+            );
+
+        let search_banner_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.18 } else { 0.11 });
+        let search_banner_fg = if is_dark {
+            hsla(0.475, 0.40, 0.92, 1.0)
+        } else {
+            theme.foreground
+        };
+        let float_pill_bg = if self.show_sort_menu {
+            sort_active_bg
+        } else {
+            let mut c = theme.background;
+            c.a = 0.88;
+            c
+        };
+        let list_top_pad = px(38.0);
 
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
             .min_w_0()
             .bg(theme.background)
-            // Aligned 40px Subheader: Scope + Item Count + Sort / Empty Trash
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .h(px(40.0))
-                    .px_3()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(theme.foreground)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(SharedString::from(scope)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .flex_shrink_0()
-                                    .text_color(theme.muted_foreground)
-                                    .child(SharedString::from(format!("({item_count})"))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .flex_shrink_0()
-                            .when(is_trash && item_count > 0, |el| {
-                                el.child(
-                                    Button::new("empty-trash-btn")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("Empty")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.unlocked.vault.empty_trash();
-                                            this.persist_vault(Some("Trash emptied".into()), cx);
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new("sort-cycle-btn")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(sort_icon)
-                                    .label(sort_label)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cycle_sort(cx);
-                                    })),
-                            ),
-                    ),
-            )
-            // Virtualized item rows + vertical scrollbar on scroll
+            // Virtualized item rows + vertical scrollbar on scroll.
+            // Uses a constant 38px top padding so row 0 rests cleanly below the floating sort
+            // button (or search banner) initially, scrolls smoothly up behind the float button,
+            // and never shifts vertically when typing or clearing search text.
             .when(item_count == 0, |el| {
                 el.child(
                     div()
                         .flex()
                         .flex_col()
                         .flex_1()
+                        .pt(list_top_pad)
                         .items_center()
                         .justify_center()
                         .p_6()
@@ -1415,7 +1568,7 @@ impl VaultWorkspace {
                             div()
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
-                                .child(if !self.query.is_empty() {
+                                .child(if is_searching {
                                     "No matching items in this view"
                                 } else if is_trash {
                                     "Trash is empty"
@@ -1423,7 +1576,7 @@ impl VaultWorkspace {
                                     "No items yet"
                                 }),
                         )
-                        .when(!is_trash && self.query.is_empty(), |empty| {
+                        .when(!is_trash && !is_searching, |empty| {
                             empty.child(
                                 Button::new("empty-new-item")
                                     .outline()
@@ -1446,9 +1599,10 @@ impl VaultWorkspace {
                         .child(
                             uniform_list(
                                 "entry-uniform-list",
-                                item_count,
+                                item_count + 1,
                                 cx.processor(|this, range: Range<usize>, _window, cx| {
                                     let theme = cx.theme();
+                                    let is_dark = theme.is_dark();
                                     let fg = theme.foreground;
                                     let muted_fg = theme.muted_foreground;
                                     let primary = theme.primary;
@@ -1457,12 +1611,33 @@ impl VaultWorkspace {
                                     let list_hover = theme.list_hover;
                                     let compact = this.compact_density;
                                     let row_h = if compact { px(48.0) } else { px(60.0) };
-                                    let avatar_sz = if compact { 28.0 } else { 34.0 };
+                                    let avatar_sz = if compact { 28.0 } else { 36.0 };
                                     let selected_id = this.selected_id;
+                                    let total = this.cached_items.len();
 
                                     range
-                                        .filter_map(|ix| this.cached_items.get(ix))
-                                        .map(|item| {
+                                        .filter_map(|ix| {
+                                            if ix == total {
+                                                let count_label = if total == 1 {
+                                                    "1 Item".to_string()
+                                                } else {
+                                                    format!("{total} Items")
+                                                };
+                                                return Some(
+                                                    div()
+                                                        .w_full()
+                                                        .h(row_h)
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .text_xs()
+                                                        .text_color(muted_fg)
+                                                        .opacity(0.72)
+                                                        .child(SharedString::from(count_label))
+                                                        .into_any_element(),
+                                                );
+                                            }
+                                            let item = this.cached_items.get(ix)?;
                                             let is_selected = Some(item.id) == selected_id;
                                             let id = item.id;
                                             let subtitle = item.subtitle.clone();
@@ -1470,127 +1645,172 @@ impl VaultWorkspace {
                                             let sub_fg =
                                                 if is_selected { selected_sub_fg } else { muted_fg };
 
-                                            div().h(row_h).px_2().pb_1().child(
+                                            Some(
                                                 div()
-                                                    .id(SharedString::from(format!("row-{id}")))
-                                                    .flex()
-                                                    .items_center()
-                                                    .size_full()
-                                                    .gap_2p5()
-                                                    .px_2p5()
-                                                    .rounded_lg()
-                                                    .cursor_pointer()
-                                                    .when(is_selected, |el| el.bg(primary))
-                                                    .when(!is_selected, |el| {
-                                                        el.hover(move |s| s.bg(list_hover))
-                                                    })
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.note_activity();
-                                                        this.selected_id = Some(id);
-                                                        this.reveal_password = false;
-                                                        this.revealed_custom_fields.clear();
-                                                        this.timestamps_expanded = false;
-                                                        this.editor = None;
-                                                        this.show_menu = false;
-                                                        this.show_item_menu = false;
-                                                        this.generator.update(cx, |g, cx| {
-                                                            g.set_can_apply(false, cx)
-                                                        });
-                                                        cx.notify();
-                                                    }))
-                                                    .child(if is_selected {
-                                                        avatar_badge_selected(&item.title, avatar_sz)
-                                                            .into_any_element()
-                                                    } else {
-                                                        avatar_badge(&item.title, avatar_sz)
-                                                            .into_any_element()
-                                                    })
+                                                    .h(row_h)
+                                                    .px_2()
+                                                    .pb_1()
                                                     .child(
                                                         div()
+                                                            .id(SharedString::from(format!(
+                                                                "row-{id}"
+                                                            )))
                                                             .flex()
-                                                            .flex_col()
-                                                            .justify_center()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .overflow_hidden()
+                                                            .items_center()
+                                                            .size_full()
+                                                            .gap_2p5()
+                                                            .px_2p5()
+                                                            .rounded_lg()
+                                                            .cursor_pointer()
+                                                            .when(is_selected, |el| el.bg(primary))
+                                                            .when(!is_selected, |el| {
+                                                                el.hover(move |s| s.bg(list_hover))
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.note_activity();
+                                                                    this.selected_id = Some(id);
+                                                                    this.reveal_password = false;
+                                                                    this.revealed_custom_fields
+                                                                        .clear();
+                                                                    this.timestamps_expanded =
+                                                                        false;
+                                                                    this.editor = None;
+                                                                    this.show_menu = false;
+                                                                    this.show_sort_menu = false;
+                                                                    this.show_item_menu = false;
+                                                                    this.generator.update(
+                                                                        cx,
+                                                                        |g, cx| {
+                                                                            g.set_can_apply(
+                                                                                false, cx,
+                                                                            )
+                                                                        },
+                                                                    );
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                            .child(if is_selected {
+                                                                avatar_badge_selected(
+                                                                    &item.title,
+                                                                    avatar_sz,
+                                                                )
+                                                                .into_any_element()
+                                                            } else {
+                                                                avatar_badge(
+                                                                    &item.title,
+                                                                    avatar_sz,
+                                                                    is_dark,
+                                                                )
+                                                                .into_any_element()
+                                                            })
                                                             .child(
                                                                 div()
                                                                     .flex()
-                                                                    .items_center()
-                                                                    .justify_between()
-                                                                    .gap_1()
+                                                                    .flex_col()
+                                                                    .justify_center()
+                                                                    .flex_1()
                                                                     .min_w_0()
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_1()
-                                                                            .min_w_0()
-                                                                            .text_sm()
-                                                                            .font_medium()
-                                                                            .text_color(title_fg)
-                                                                            .overflow_hidden()
-                                                                            .whitespace_nowrap()
-                                                                            .text_ellipsis()
-                                                                            .child(
-                                                                                SharedString::from(
-                                                                                    item.title
-                                                                                        .clone(),
-                                                                                ),
-                                                                            ),
-                                                                    )
+                                                                    .overflow_hidden()
                                                                     .child(
                                                                         div()
                                                                             .flex()
                                                                             .items_center()
+                                                                            .justify_between()
                                                                             .gap_1()
-                                                                            .flex_shrink_0()
-                                                                            .when(
-                                                                                item.has_totp,
-                                                                                |b| {
-                                                                                    b.child(
-                                                                                        Icon::new(
-                                                                                            IconName::Clock,
-                                                                                        )
-                                                                                        .size_3()
-                                                                                        .text_color(
-                                                                                            sub_fg,
-                                                                                        ),
+                                                                            .min_w_0()
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex_1()
+                                                                                    .min_w_0()
+                                                                                    .text_sm()
+                                                                                    .line_height(px(
+                                                                                        18.0,
+                                                                                    ))
+                                                                                    .font_medium()
+                                                                                    .text_color(
+                                                                                        title_fg,
                                                                                     )
-                                                                                },
+                                                                                    .overflow_hidden(
+                                                                                    )
+                                                                                    .whitespace_nowrap(
+                                                                                    )
+                                                                                    .text_ellipsis()
+                                                                                    .child(
+                                                                                        SharedString::from(
+                                                                                            item.title
+                                                                                                .clone(),
+                                                                                        ),
+                                                                                    ),
                                                                             )
-                                                                            .when(
-                                                                                item.favorite,
-                                                                                |b| {
-                                                                                    b.child(
-                                                                                        Icon::new(
-                                                                                            IconName::StarFill,
-                                                                                        )
-                                                                                        .size_3()
-                                                                                        .text_color(
-                                                                                            if is_selected {
-                                                                                                hsla(0.13, 0.96, 0.72, 1.0)
-                                                                                            } else {
-                                                                                                hsla(0.11, 0.90, 0.50, 1.0)
-                                                                                            },
-                                                                                        ),
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap_1()
+                                                                                    .flex_shrink_0()
+                                                                                    .when(
+                                                                                        item.has_totp,
+                                                                                        |b| {
+                                                                                            b.child(
+                                                                                                Icon::new(
+                                                                                                    IconName::Clock,
+                                                                                                )
+                                                                                                .size_3()
+                                                                                                .text_color(
+                                                                                                    sub_fg,
+                                                                                                ),
+                                                                                            )
+                                                                                        },
                                                                                     )
-                                                                                },
+                                                                                    .when(
+                                                                                        item.favorite,
+                                                                                        |b| {
+                                                                                            b.child(
+                                                                                                Icon::new(
+                                                                                                    IconName::StarFill,
+                                                                                                )
+                                                                                                .size_3()
+                                                                                                .text_color(
+                                                                                                    if is_selected {
+                                                                                                        hsla(0.13, 0.96, 0.72, 1.0)
+                                                                                                    } else {
+                                                                                                        hsla(0.11, 0.90, 0.50, 1.0)
+                                                                                                    },
+                                                                                                ),
+                                                                                            )
+                                                                                        },
+                                                                                    ),
                                                                             ),
+                                                                    )
+                                                                    .when(
+                                                                        !subtitle.is_empty(),
+                                                                        |sub| {
+                                                                            sub.child(
+                                                                                div()
+                                                                                    .text_xs()
+                                                                                    .line_height(px(
+                                                                                        15.0,
+                                                                                    ))
+                                                                                    .text_color(
+                                                                                        sub_fg,
+                                                                                    )
+                                                                                    .overflow_hidden(
+                                                                                    )
+                                                                                    .whitespace_nowrap(
+                                                                                    )
+                                                                                    .text_ellipsis()
+                                                                                    .child(
+                                                                                        SharedString::from(
+                                                                                            subtitle,
+                                                                                        ),
+                                                                                    ),
+                                                                            )
+                                                                        },
                                                                     ),
-                                                            )
-                                                            .when(!subtitle.is_empty(), |sub| {
-                                                                sub.child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .text_color(sub_fg)
-                                                                        .overflow_hidden()
-                                                                        .whitespace_nowrap()
-                                                                        .text_ellipsis()
-                                                                        .child(SharedString::from(
-                                                                            subtitle,
-                                                                        )),
-                                                                )
-                                                            }),
-                                                    ),
+                                                            ),
+                                                    )
+                                                    .into_any_element(),
                                             )
                                         })
                                         .collect()
@@ -1598,9 +1818,104 @@ impl VaultWorkspace {
                             )
                             .track_scroll(&self.list_scroll_handle)
                             .size_full()
-                            .py_1p5(),
+                            .pt(list_top_pad)
+                            .pb_2(),
                         )
                         .vertical_scrollbar(&self.list_scroll_handle),
+                )
+            })
+            // Floating top overlay:
+            // - Searching: opaque-backed tinted search-results bar (34px tall) + clear `×` + sort
+            // - Normal: small floating sort button at top-right (+ floating Empty Trash in Trash)
+            .child(if is_searching {
+                let summary = match item_count {
+                    0 => format!("No results for “{query_trimmed}”"),
+                    1 => format!("1 result for “{query_trimmed}”"),
+                    n => format!("{n} results for “{query_trimmed}”"),
+                };
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(34.0))
+                    .bg(theme.background)
+                    .occlude()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .size_full()
+                            .px_3()
+                            .bg(search_banner_bg)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(search_banner_fg)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(SharedString::from(summary)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .flex_shrink_0()
+                                    .child(
+                                        Button::new("clear-search-banner-btn")
+                                            .ghost()
+                                            .xsmall()
+                                            .w(px(24.0))
+                                            .h(px(24.0))
+                                            .tooltip("Clear search")
+                                            .icon(Icon::new(IconName::X).size(px(13.0)))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.clear_search(window, cx);
+                                            })),
+                                    )
+                                    .child(sort_btn),
+                            ),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .absolute()
+                    .top(px(4.0))
+                    .right(px(12.0))
+                    .rounded_md()
+                    .bg(float_pill_bg)
+                    .occlude()
+                    .child(sort_btn)
+                    .into_any_element()
+            })
+            .when(!is_searching && is_trash && item_count > 0, |el| {
+                let mut pill_bg = theme.background;
+                pill_bg.a = 0.88;
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(4.0))
+                        .left(px(10.0))
+                        .rounded_md()
+                        .bg(pill_bg)
+                        .occlude()
+                        .child(
+                            Button::new("empty-trash-btn")
+                                .ghost()
+                                .xsmall()
+                                .label("Empty Trash")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.unlocked.vault.empty_trash();
+                                    this.persist_vault(Some("Trash emptied".into()), cx);
+                                })),
+                        ),
                 )
             })
     }
@@ -2062,6 +2377,7 @@ impl VaultWorkspace {
                                         .tooltip("Copy")
                                         .icon(IconName::Copy)
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.record_entry_usage(entry_id, cx);
                                             this.copy_secret(
                                                 &copy_label,
                                                 copy_val.clone(),
@@ -2108,7 +2424,7 @@ impl VaultWorkspace {
                                         .gap_3p5()
                                         .flex_1()
                                         .min_w_0()
-                                        .child(avatar_badge(&entry.title, 48.0))
+                                        .child(avatar_badge(&entry.title, 48.0, theme.is_dark()))
                                         .child(
                                             div()
                                                 .flex_1()
@@ -2374,6 +2690,7 @@ impl VaultWorkspace {
                                                                 .icon(IconName::Copy)
                                                                 .on_click(cx.listener(
                                                                     move |this, _, _, cx| {
+                                                                        this.record_entry_usage(entry_id, cx);
                                                                         this.copy_secret(
                                                                             "username",
                                                                             user.clone(),
@@ -2479,6 +2796,7 @@ impl VaultWorkspace {
                                                                 .icon(IconName::Copy)
                                                                 .on_click(cx.listener(
                                                                     move |this, _, _, cx| {
+                                                                        this.record_entry_usage(entry_id, cx);
                                                                         this.copy_secret(
                                                                             "password",
                                                                             pw.clone(),
@@ -2600,6 +2918,7 @@ impl VaultWorkspace {
                                                                 .icon(IconName::Copy)
                                                                 .on_click(cx.listener(
                                                                     move |this, _, _, cx| {
+                                                                        this.record_entry_usage(entry_id, cx);
                                                                         this.copy_secret(
                                                                             "TOTP code",
                                                                             code.clone(),
@@ -2680,6 +2999,7 @@ impl VaultWorkspace {
                                                                 .on_click(cx.listener(
                                                                     move |this, _, _, cx| {
                                                                         this.note_activity();
+                                                                        this.record_entry_usage(entry_id, cx);
                                                                         let target = if url_open
                                                                             .starts_with("http://")
                                                                             || url_open
@@ -2704,6 +3024,7 @@ impl VaultWorkspace {
                                                                 .icon(IconName::Copy)
                                                                 .on_click(cx.listener(
                                                                     move |this, _, _, cx| {
+                                                                        this.record_entry_usage(entry_id, cx);
                                                                         this.copy_secret(
                                                                             "website URL",
                                                                             url_copy.clone(),
@@ -3107,7 +3428,7 @@ impl VaultWorkspace {
             .child(
                 div()
                     .absolute()
-                    .top(px(48.0 + slide_y))
+                    .top(px(44.0 + slide_y))
                     .left(px(12.0))
                     .w(px(248.0))
                     .p_1p5()
@@ -3132,6 +3453,138 @@ impl VaultWorkspace {
                     .child(m_theme)
                     .child(div().h(px(1.0)).my_1().bg(border))
                     .child(m_lock),
+            )
+    }
+
+    /// 1Password-style Sort popover menu anchored beneath the middle pane's sort button.
+    fn render_sort_menu(&self, progress: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let popover = theme.popover;
+        let hover = theme.list_hover;
+        let fg = theme.foreground;
+        let check_color = if theme.is_dark() {
+            hsla(0.475, 0.72, 0.66, 1.0)
+        } else {
+            theme.primary
+        };
+
+        let sidebar_w = self
+            .outer_resizable
+            .read(cx)
+            .sizes()
+            .first()
+            .map(|p| f32::from(*p))
+            .filter(|w| *w > 0.0)
+            .unwrap_or(230.0);
+        let list_w = self
+            .inner_resizable
+            .read(cx)
+            .sizes()
+            .first()
+            .map(|p| f32::from(*p))
+            .filter(|w| *w > 0.0)
+            .unwrap_or(340.0);
+
+        let menu_w = 220.0_f32;
+        // Right-align the popover with the floating sort button at the right edge of the middle pane.
+        let left_x = (sidebar_w + list_w - menu_w - 10.0).max(sidebar_w + 8.0);
+        let top_y = TOP_BAR_HEIGHT + 36.0;
+        let slide_y = -6.0 * (1.0 - progress);
+
+        let current_field = self.sort.field;
+        let current_dir = self.sort.direction;
+
+        let field_rows: Vec<_> = SortField::ALL
+            .into_iter()
+            .map(|field| {
+                let active = field == current_field;
+                div()
+                    .id(SharedString::from(format!("sort-field-{}", field.label())))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(fg)
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_sort_field(field, cx);
+                    }))
+                    .child(SharedString::from(field.label()))
+                    .when(active, |el| {
+                        el.child(Icon::new(IconName::Check).size_4().text_color(check_color))
+                    })
+            })
+            .collect();
+
+        let dir_rows: Vec<_> = current_field
+            .direction_choices()
+            .into_iter()
+            .map(|(dir, label)| {
+                let active = dir == current_dir;
+                div()
+                    .id(SharedString::from(format!("sort-dir-{label}")))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(fg)
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_sort_direction(dir, cx);
+                    }))
+                    .child(SharedString::from(label))
+                    .when(active, |el| {
+                        el.child(Icon::new(IconName::Check).size_4().text_color(check_color))
+                    })
+            })
+            .collect();
+
+        div()
+            .id("sort-menu-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.show_sort_menu = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(top_y + slide_y))
+                    .left(px(left_x))
+                    .w(px(menu_w))
+                    .p_1p5()
+                    .rounded_xl()
+                    .bg(popover)
+                    .border_1()
+                    .border_color(border)
+                    .shadow_xl()
+                    .opacity(progress)
+                    .occlude()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .children(field_rows)
+                    .child(div().h(px(1.0)).my_1().bg(border))
+                    .children(dir_rows),
             )
     }
 
@@ -3245,6 +3698,7 @@ impl VaultWorkspace {
                 None,
                 move |this, _, cx| {
                     this.show_item_menu = false;
+                    this.record_entry_usage(entry_id, cx);
                     this.copy_secret("username", u.clone(), false, cx);
                 },
                 cx,
@@ -3259,6 +3713,7 @@ impl VaultWorkspace {
                 None,
                 move |this, _, cx| {
                     this.show_item_menu = false;
+                    this.record_entry_usage(entry_id, cx);
                     this.copy_secret("password", p.clone(), true, cx);
                 },
                 cx,
@@ -3374,6 +3829,9 @@ impl Render for VaultWorkspace {
         let menu_presence = Presence::new("app-menu-presence", self.show_menu)
             .transition(Transition::new(Duration::from_millis(140)).easing(Easing::EaseOut))
             .sample(window, cx);
+        let sort_menu_presence = Presence::new("sort-menu-presence", self.show_sort_menu)
+            .transition(Transition::new(Duration::from_millis(140)).easing(Easing::EaseOut))
+            .sample(window, cx);
         let item_menu_presence = Presence::new("item-menu-presence", self.show_item_menu)
             .transition(Transition::new(Duration::from_millis(140)).easing(Easing::EaseOut))
             .sample(window, cx);
@@ -3390,6 +3848,7 @@ impl Render for VaultWorkspace {
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.note_activity();
                 this.show_menu = false;
+                this.show_sort_menu = false;
                 this.search_input.update(cx, |s, cx| s.focus(window, cx));
             }))
             .on_action(cx.listener(|this, _: &NewItem, window, cx| {
@@ -3398,12 +3857,14 @@ impl Render for VaultWorkspace {
             .on_action(cx.listener(|this, _: &ToggleGenerator, _, cx| {
                 this.note_activity();
                 this.show_menu = false;
+                this.show_sort_menu = false;
                 this.show_generator = !this.show_generator;
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.note_activity();
                 this.show_menu = false;
+                this.show_sort_menu = false;
                 cx.emit(WorkspaceEvent::OpenSettings(SettingsSection::General));
             }))
             .on_action(cx.listener(|_, _: &LockVault, _, cx| {
@@ -3426,6 +3887,9 @@ impl Render for VaultWorkspace {
             .on_action(cx.listener(|this, _: &CancelEdit, _, cx| {
                 if this.show_item_menu {
                     this.show_item_menu = false;
+                    cx.notify();
+                } else if this.show_sort_menu {
+                    this.show_sort_menu = false;
                     cx.notify();
                 } else if this.show_menu {
                     this.show_menu = false;
@@ -3497,6 +3961,10 @@ impl Render for VaultWorkspace {
             // Animated vertical three-dot app popover menu
             .when(menu_presence.should_render(), |el| {
                 el.child(self.render_app_menu(menu_presence.progress, cx))
+            })
+            // Animated 1Password-style sort popover menu
+            .when(sort_menu_presence.should_render(), |el| {
+                el.child(self.render_sort_menu(sort_menu_presence.progress, cx))
             })
             // Animated item-level `⋯` more actions menu
             .when(item_menu_presence.should_render(), |el| {

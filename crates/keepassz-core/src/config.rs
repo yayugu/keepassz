@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, VaultError};
 use crate::sync::SyncProfile;
+use crate::vault::SortSpec;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -35,6 +36,9 @@ pub struct AppConfig {
     /// takes effect when system authentication is available.
     #[serde(default = "default_true")]
     pub quick_unlock: bool,
+    /// Preferred item list sort field and direction.
+    #[serde(default)]
+    pub sort: SortSpec,
 }
 
 fn default_true() -> bool {
@@ -63,6 +67,7 @@ impl Default for AppConfig {
             oauth_google_client_secret: String::new(),
             browser_integration: true,
             quick_unlock: true,
+            sort: SortSpec::default(),
         }
     }
 }

@@ -487,7 +487,7 @@ impl Render for BrowserPromptView {
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(PromptDecision::ChoosePasskey(id));
                                     }))
-                                    .child(avatar_badge(&a.title, 32.0))
+                                    .child(avatar_badge(&a.title, 32.0, cx.theme().is_dark()))
                                     .child(
                                         div()
                                             .flex()
