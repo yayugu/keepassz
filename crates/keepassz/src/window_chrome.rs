@@ -3,26 +3,25 @@
 //! - **Windows**: Sets `TitlebarOptions { appears_transparent: true, .. }` so GPUI hides the OS
 //!   titlebar while keeping native Windows 11 DWM rounded corners, shadow, resize borders,
 //!   Aero Snap, Snap Layouts (`HTMAXBUTTON`), double-click maximize (`HTCAPTION`), and system menu.
-//!   Windows 11 Fluent caption buttons sit flush at the top-right inside the 52px header band.
 //! - **Linux**: Requests `WindowDecorations::Client` so GNOME (Mutter), KDE (KWin), Hyprland,
-//!   and XWayland all render a clean inline header without a redundant system titlebar.
+//!   and XWayland all render the same clean inline header without a redundant system titlebar.
 //!   Outer shadow, 1px frame border, rounded corners, 8-way resize borders, and tiled/maximized
-//!   flattening are handled by `gpui-kit`'s `WindowBorder` root wrapper. Caption buttons follow
-//!   the OS `button-layout` (`cx.button_layout()`) filtered by compositor `wm_capabilities`
-//!   (`window.window_controls()`), supporting right-aligned (`:minimize,maximize,close`),
-//!   GNOME close-only (`appmenu:close`), and left-aligned (`close,minimize,maximize:`) layouts.
-//!   Drag regions also support left-drag move, double-click maximize/restore, and right-click
-//!   native window menu (`window.show_window_menu`).
+//!   flattening are handled by `gpui-kit`'s `WindowBorder` root wrapper. Caption buttons share
+//!   the same full-height flat Fluent aesthetic as Windows, follow the OS `button-layout`
+//!   (`cx.button_layout()`) filtered by compositor `wm_capabilities` (`window.window_controls()`),
+//!   and clip their outer corner to `window_corner_radii` so hover fills never spill past rounded
+//!   floating corners. Drag regions also support left-drag move, double-click maximize/restore,
+//!   and right-click native window menu (`window.show_window_menu`).
 //! - **macOS**: All helpers remain no-ops so macOS keeps its native chrome untouched.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::component::{ActiveTheme as _, Icon, window_corner_radii};
 use gpui_kit::{
     AnyElement, App, Decorations, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseMoveEvent, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    MouseMoveEvent, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
     TitlebarOptions, Window, WindowButton, WindowButtonLayout, WindowControlArea, WindowControls,
     WindowDecorations, div, hsla, prelude::FluentBuilder as _, px, rgb,
 };
@@ -30,19 +29,8 @@ use gpui_kit::{
 /// Shared height of the top header bar across Workspace, Unlock/Setup, and Settings screens.
 pub const TOP_BAR_HEIGHT: f32 = 52.0;
 
-/// Standard Windows 11 Fluent caption button width (`46px` × 3 = `138px`).
-#[cfg(target_os = "windows")]
-const WIN_CONTROL_BUTTON_WIDTH: f32 = 46.0;
-
-/// Linux circular inline caption button metrics (harmonizes with Libadwaita / KDE Breeze).
-#[cfg(target_os = "linux")]
-const LINUX_BTN_SIZE: f32 = 28.0;
-#[cfg(target_os = "linux")]
-const LINUX_BTN_GAP: f32 = 6.0;
-#[cfg(target_os = "linux")]
-const LINUX_EDGE_PAD: f32 = 12.0;
-#[cfg(target_os = "linux")]
-const LINUX_INNER_GAP: f32 = 8.0;
+/// Full-height flat caption button width (`46px` × 3 = `138px`), unified across Windows & Linux.
+pub const CONTROL_BUTTON_WIDTH: f32 = 46.0;
 
 /// Whether KeePassZ renders an integrated frameless titlebar on the current target OS.
 pub const INTEGRATED_CHROME: bool = cfg!(any(target_os = "windows", target_os = "linux"));
@@ -155,22 +143,7 @@ fn controls_reserve_width(count: usize) -> f32 {
     if count == 0 {
         return 0.0;
     }
-    #[cfg(target_os = "windows")]
-    {
-        WIN_CONTROL_BUTTON_WIDTH * count as f32
-    }
-    #[cfg(target_os = "linux")]
-    {
-        LINUX_EDGE_PAD
-            + (LINUX_BTN_SIZE * count as f32)
-            + (LINUX_BTN_GAP * count.saturating_sub(1) as f32)
-            + LINUX_INNER_GAP
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    {
-        let _ = count;
-        0.0
-    }
+    CONTROL_BUTTON_WIDTH * count as f32
 }
 
 /// Mark a non-interactive header element as a window drag region.
@@ -250,28 +223,22 @@ pub fn has_trailing_controls(window: &Window, cx: &App) -> bool {
 }
 
 /// Left-side reserve inside a 52px top bar so leading header elements never collide with
-/// left-aligned Linux window controls (e.g. `close,minimize,maximize:` or `close:maximize`).
-///
-/// Renders zero-width when no buttons are placed on the left side.
+/// left-aligned window controls.
 pub fn leading_controls_reserve(window: &Window, cx: &App) -> impl IntoElement {
     let (left, _) = resolved_buttons(window, cx);
     let width = controls_reserve_width(left.len());
-    div().when(width > 0.0, |el| el.w(px(width)).h_full().flex_shrink_0())
+    div().when(width > 0.0, |el| {
+        el.mr_3().w(px(width)).h_full().flex_shrink_0()
+    })
 }
 
 /// Right-side reserve inside a 52px top bar so header actions never collide with right-aligned
 /// caption controls.
-///
-/// Renders zero-width when no buttons are placed on the right side (e.g. left-aligned Linux
-/// layouts, macOS, or server-side decorated fallback).
 pub fn trailing_controls_reserve(window: &Window, cx: &App) -> impl IntoElement {
     let (_, right) = resolved_buttons(window, cx);
     let width = controls_reserve_width(right.len());
     div().when(width > 0.0, |el| {
-        el.when(cfg!(target_os = "windows"), |el| el.ml_3())
-            .w(px(width))
-            .h_full()
-            .flex_shrink_0()
+        el.ml_3().w(px(width)).h_full().flex_shrink_0()
     })
 }
 
@@ -279,7 +246,7 @@ pub fn trailing_controls_reserve(window: &Window, cx: &App) -> impl IntoElement 
 ///
 /// Rendered at the root (`KeePassZRoot`) above screens, modals, and reveal animations so window
 /// controls stay accessible and optically aligned with every screen's 52px header bar.
-/// Returns left and/or right control strips according to platform and OS `button-layout`.
+/// Uses the same crisp, borderless full-height Fluent style on both Windows and Linux.
 pub fn render_window_controls(window: &Window, cx: &App) -> Vec<AnyElement> {
     let (left_buttons, right_buttons) = resolved_buttons(window, cx);
     if left_buttons.is_empty() && right_buttons.is_empty() {
@@ -290,6 +257,7 @@ pub fn render_window_controls(window: &Window, cx: &App) -> Vec<AnyElement> {
     let is_dark = theme.is_dark();
     let is_active = window.is_window_active();
     let is_maximized = window.is_maximized();
+    let radii = window_corner_radii(window, cx);
 
     let fg = if is_active {
         let mut c = theme.foreground;
@@ -302,47 +270,133 @@ pub fn render_window_controls(window: &Window, cx: &App) -> Vec<AnyElement> {
     };
     let fg_hover = theme.foreground;
 
+    let neutral_hover_bg = if is_dark {
+        hsla(0.0, 0.0, 1.0, 0.08)
+    } else {
+        hsla(0.0, 0.0, 0.0, 0.055)
+    };
+    let neutral_active_bg = if is_dark {
+        hsla(0.0, 0.0, 1.0, 0.045)
+    } else {
+        hsla(0.0, 0.0, 0.0, 0.03)
+    };
+
+    // Exact Windows 11 Fluent close button accent
+    let close_hover_bg: Hsla = rgb(0xc42b1c).into();
+    let close_active_bg: Hsla = rgb(0xb2271a).into();
+    let close_hover_fg: Hsla = rgb(0xffffff).into();
+
+    let make_button = move |side: &'static str,
+                            btn: WindowButton,
+                            round_tl: Pixels,
+                            round_tr: Pixels| {
+        let (id, icon, area, hover_bg, active_bg, hover_fg) = match btn {
+            WindowButton::Minimize => (
+                if side == "left" {
+                    "win-ctrl-left-min"
+                } else {
+                    "win-ctrl-min"
+                },
+                IconName::WindowMinimize,
+                WindowControlArea::Min,
+                neutral_hover_bg,
+                neutral_active_bg,
+                fg_hover,
+            ),
+            WindowButton::Maximize => (
+                if side == "left" {
+                    "win-ctrl-left-max"
+                } else {
+                    "win-ctrl-max"
+                },
+                if is_maximized {
+                    IconName::WindowRestore
+                } else {
+                    IconName::WindowMaximize
+                },
+                WindowControlArea::Max,
+                neutral_hover_bg,
+                neutral_active_bg,
+                fg_hover,
+            ),
+            WindowButton::Close => (
+                if side == "left" {
+                    "win-ctrl-left-close"
+                } else {
+                    "win-ctrl-close"
+                },
+                IconName::WindowClose,
+                WindowControlArea::Close,
+                close_hover_bg,
+                close_active_bg,
+                close_hover_fg,
+            ),
+        };
+
+        let el = div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(CONTROL_BUTTON_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .rounded_tl(round_tl)
+            .rounded_tr(round_tr)
+            .text_color(fg)
+            .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+            .active(move |s| s.bg(active_bg).text_color(hover_fg));
+
+        #[cfg(target_os = "windows")]
+        let el = el.window_control_area(area);
+
+        #[cfg(target_os = "linux")]
+        let el = {
+            let _ = area;
+            el.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                match btn {
+                    WindowButton::Minimize => window.minimize_window(),
+                    WindowButton::Maximize => window.zoom_window(),
+                    WindowButton::Close => window.remove_window(),
+                }
+            })
+        };
+
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        let _ = area;
+
+        el.child(Icon::new(icon).size(px(15.0)))
+    };
+
     let mut strips = Vec::with_capacity(2);
 
-    #[cfg(target_os = "windows")]
-    {
-        let neutral_hover_bg = if is_dark {
-            hsla(0.0, 0.0, 1.0, 0.08)
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.055)
-        };
-        let neutral_active_bg = if is_dark {
-            hsla(0.0, 0.0, 1.0, 0.045)
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.03)
-        };
-        let close_hover_bg: Hsla = rgb(0xc42b1c).into();
-        let close_active_bg: Hsla = rgb(0xb2271a).into();
-        let close_hover_fg: Hsla = rgb(0xffffff).into();
+    // 51px height stops 1px above the 52px header's bottom hairline border so button hover fills
+    // never overwrite the separator line.
+    if !left_buttons.is_empty() {
+        let strip = div()
+            .id("win-caption-controls-left")
+            .absolute()
+            .top_0()
+            .left_0()
+            .h(px(TOP_BAR_HEIGHT - 1.0))
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .occlude()
+            .children(left_buttons.into_iter().enumerate().map(|(idx, btn)| {
+                let tl = if idx == 0 { radii.top_left } else { px(0.0) };
+                make_button("left", btn, tl, px(0.0))
+            }));
+        strips.push(strip.into_any_element());
+    }
 
-        let make_button = |id: &'static str,
-                           icon: IconName,
-                           area: WindowControlArea,
-                           hover_bg: Hsla,
-                           active_bg: Hsla,
-                           hover_fg: Hsla| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(WIN_CONTROL_BUTTON_WIDTH))
-                .h_full()
-                .flex_shrink_0()
-                .text_color(fg)
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                .active(move |s| s.bg(active_bg).text_color(hover_fg))
-                .window_control_area(area)
-                .child(Icon::new(icon).size(px(15.0)))
-        };
-
-        // 51px height stops 1px above the 52px header's bottom hairline border so button hover fills
-        // never overwrite the separator line.
+    if !right_buttons.is_empty() {
+        let last = right_buttons.len() - 1;
         let strip = div()
             .id("win-caption-controls")
             .absolute()
@@ -353,182 +407,17 @@ pub fn render_window_controls(window: &Window, cx: &App) -> Vec<AnyElement> {
             .items_center()
             .flex_shrink_0()
             .occlude()
-            .children(right_buttons.into_iter().map(|btn| match btn {
-                WindowButton::Minimize => make_button(
-                    "win-ctrl-min",
-                    IconName::WindowMinimize,
-                    WindowControlArea::Min,
-                    neutral_hover_bg,
-                    neutral_active_bg,
-                    fg_hover,
-                ),
-                WindowButton::Maximize => make_button(
-                    "win-ctrl-max",
-                    if is_maximized {
-                        IconName::WindowRestore
-                    } else {
-                        IconName::WindowMaximize
-                    },
-                    WindowControlArea::Max,
-                    neutral_hover_bg,
-                    neutral_active_bg,
-                    fg_hover,
-                ),
-                WindowButton::Close => make_button(
-                    "win-ctrl-close",
-                    IconName::WindowClose,
-                    WindowControlArea::Close,
-                    close_hover_bg,
-                    close_active_bg,
-                    close_hover_fg,
-                ),
+            .children(right_buttons.into_iter().enumerate().map(|(idx, btn)| {
+                let tr = if idx == last {
+                    radii.top_right
+                } else {
+                    px(0.0)
+                };
+                make_button("right", btn, px(0.0), tr)
             }));
-
         strips.push(strip.into_any_element());
     }
 
-    #[cfg(target_os = "linux")]
-    {
-        // Subtle Adwaita/Breeze-inspired circular caption buttons.
-        let idle_bg = if is_dark {
-            hsla(0.0, 0.0, 1.0, 0.06)
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.045)
-        };
-        let neutral_hover_bg = if is_dark {
-            hsla(0.0, 0.0, 1.0, 0.14)
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.10)
-        };
-        let neutral_active_bg = if is_dark {
-            hsla(0.0, 0.0, 1.0, 0.09)
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.15)
-        };
-        let close_hover_bg: Hsla = if is_dark {
-            rgb(0xd93831).into()
-        } else {
-            rgb(0xc82b24).into()
-        };
-        let close_active_bg: Hsla = rgb(0xa8221c).into();
-        let close_hover_fg: Hsla = rgb(0xffffff).into();
-
-        let make_linux_button = move |side: &'static str, btn: WindowButton| {
-            let (id, icon, hover_bg, active_bg, hover_fg) = match btn {
-                WindowButton::Minimize => (
-                    if side == "left" {
-                        "linux-ctrl-left-min"
-                    } else {
-                        "linux-ctrl-right-min"
-                    },
-                    IconName::WindowMinimize,
-                    neutral_hover_bg,
-                    neutral_active_bg,
-                    fg_hover,
-                ),
-                WindowButton::Maximize => (
-                    if side == "left" {
-                        "linux-ctrl-left-max"
-                    } else {
-                        "linux-ctrl-right-max"
-                    },
-                    if is_maximized {
-                        IconName::WindowRestore
-                    } else {
-                        IconName::WindowMaximize
-                    },
-                    neutral_hover_bg,
-                    neutral_active_bg,
-                    fg_hover,
-                ),
-                WindowButton::Close => (
-                    if side == "left" {
-                        "linux-ctrl-left-close"
-                    } else {
-                        "linux-ctrl-right-close"
-                    },
-                    IconName::WindowClose,
-                    close_hover_bg,
-                    close_active_bg,
-                    close_hover_fg,
-                ),
-            };
-
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(LINUX_BTN_SIZE))
-                .h(px(LINUX_BTN_SIZE))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(idle_bg)
-                .text_color(fg)
-                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                .active(move |s| s.bg(active_bg).text_color(hover_fg))
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    match btn {
-                        WindowButton::Minimize => window.minimize_window(),
-                        WindowButton::Maximize => window.zoom_window(),
-                        WindowButton::Close => window.remove_window(),
-                    }
-                })
-                .child(Icon::new(icon).size(px(13.0)))
-        };
-
-        if !left_buttons.is_empty() {
-            let strip = div()
-                .id("linux-caption-controls-left")
-                .absolute()
-                .top_0()
-                .left_0()
-                .h(px(TOP_BAR_HEIGHT - 1.0))
-                .pl(px(LINUX_EDGE_PAD))
-                .flex()
-                .items_center()
-                .gap(px(LINUX_BTN_GAP))
-                .flex_shrink_0()
-                .occlude()
-                .children(
-                    left_buttons
-                        .into_iter()
-                        .map(|btn| make_linux_button("left", btn)),
-                );
-            strips.push(strip.into_any_element());
-        }
-
-        if !right_buttons.is_empty() {
-            let strip = div()
-                .id("linux-caption-controls-right")
-                .absolute()
-                .top_0()
-                .right_0()
-                .h(px(TOP_BAR_HEIGHT - 1.0))
-                .pr(px(LINUX_EDGE_PAD))
-                .flex()
-                .items_center()
-                .gap(px(LINUX_BTN_GAP))
-                .flex_shrink_0()
-                .occlude()
-                .children(
-                    right_buttons
-                        .into_iter()
-                        .map(|btn| make_linux_button("right", btn)),
-                );
-            strips.push(strip.into_any_element());
-        }
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    let _ = (left_buttons, right_buttons, is_dark, is_maximized, fg, fg_hover);
-    #[cfg(target_os = "windows")]
-    let _ = left_buttons;
     strips
 }
 
@@ -578,12 +467,9 @@ mod tests {
     }
 
     #[test]
-    fn reserve_width_is_zero_when_empty() {
+    fn reserve_width_matches_button_count() {
         assert_eq!(controls_reserve_width(0), 0.0);
-        #[cfg(target_os = "linux")]
-        {
-            assert_eq!(controls_reserve_width(1), 48.0);
-            assert_eq!(controls_reserve_width(3), 116.0);
-        }
+        assert_eq!(controls_reserve_width(1), CONTROL_BUTTON_WIDTH);
+        assert_eq!(controls_reserve_width(3), CONTROL_BUTTON_WIDTH * 3.0);
     }
 }
