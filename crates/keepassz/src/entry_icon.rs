@@ -376,8 +376,8 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "credit card payment ビザ クレジットカード",
         EntryIconKind::Category,
         TileTone::Vivid {
-            light: 0x1A1F71,
-            dark: 0x242D8C
+            light: 0x173B8C,
+            dark: 0x1E46A0
         }
     ),
     entry_icon!(
@@ -386,8 +386,8 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "credit card payment マスターカード クレジットカード",
         EntryIconKind::Category,
         TileTone::Vivid {
-            light: 0xE62A1B,
-            dark: 0xDE2E20
+            light: 0xF7941D,
+            dark: 0xE88915
         }
     ),
     entry_icon!(
@@ -395,10 +395,7 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "JCB",
         "credit card payment クレジットカード",
         EntryIconKind::Category,
-        TileTone::Vivid {
-            light: 0x007940,
-            dark: 0x078248
-        }
+        TileTone::WhiteBase
     ),
     entry_icon!(
         "card-amex",
@@ -406,8 +403,8 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "american express credit card アメックス クレジットカード",
         EntryIconKind::Category,
         TileTone::Vivid {
-            light: 0x016FD0,
-            dark: 0x0B74D4
+            light: 0x007BC1,
+            dark: 0x0B80C7
         }
     ),
     entry_icon!(

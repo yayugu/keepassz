@@ -1,9 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
-  <!-- Pure white flat interlocking Mastercard circles with classic center lens cutout -->
+  <!-- Enpass-inspired monochrome Mastercard: solid white left circle + horizontally striped right circle -->
+  <defs>
+    <clipPath id="mc-right-clip">
+      <circle cx="40.5" cy="32.0" r="11.2"/>
+    </clipPath>
+  </defs>
   <g fill="#FFFFFF">
-    <!-- Left solid circle minus right-circle gap -->
-    <path d="M 24.0 18.0 A 14.0 14.0 0 1 0 24.0 46.0 A 14.0 14.0 0 0 0 32.0 43.5 A 14.0 14.0 0 0 1 32.0 20.5 A 14.0 14.0 0 0 0 24.0 18.0 Z"/>
-    <!-- Right solid circle minus left-circle overlap (drawn as crisp ring + interlocked lens bars) -->
-    <path fill-rule="evenodd" d="M 40.0 18.0 A 14.0 14.0 0 1 0 40.0 46.0 A 14.0 14.0 0 1 0 40.0 18.0 Z M 40.0 22.8 A 9.2 9.2 0 1 1 40.0 41.2 A 9.2 9.2 0 1 1 40.0 22.8 Z"/>
+    <circle cx="23.5" cy="32.0" r="13.2"/>
+    <path fill-rule="evenodd" d="M 40.5 18.8 A 13.2 13.2 0 1 0 40.5 45.2 A 13.2 13.2 0 1 0 40.5 18.8 Z M 40.5 21.6 A 10.4 10.4 0 1 1 40.5 42.4 A 10.4 10.4 0 1 1 40.5 21.6 Z"/>
+    <g clip-path="url(#mc-right-clip)">
+      <rect x="27.0" y="22.8" width="26.0" height="2.4" rx="1.2"/>
+      <rect x="27.0" y="27.8" width="26.0" height="2.4" rx="1.2"/>
+      <rect x="27.0" y="32.8" width="26.0" height="2.4" rx="1.2"/>
+      <rect x="27.0" y="37.8" width="26.0" height="2.4" rx="1.2"/>
+    </g>
   </g>
 </svg>
