@@ -31,7 +31,7 @@ pub enum EntryIconKind {
     Category,
 }
 
-/// Three-tier tile color grammar from `docs/ENTRY_ICON_DESIGN.md`.
+/// Tile color grammar from `docs/ENTRY_ICON_DESIGN.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileTone {
     /// Vivid brand/category color fill (subtle inner ring in Dark Mode).
@@ -40,6 +40,8 @@ pub enum TileTone {
     DarkBrand { light: u32, dark: u32 },
     /// White tile in Light Mode (`#FFFFFF` + subtle dark hairline) -> elevated charcoal `#2C2F38` in Dark Mode.
     WhiteBase,
+    /// Calm neutral monotone tile (`#EEF1F5` in Light, `#2B2E36` in Dark) for repeated icons without highlight noise.
+    NeutralMonotone,
 }
 
 pub struct EntryIconSpec {
@@ -49,6 +51,7 @@ pub struct EntryIconSpec {
     pub kind: EntryIconKind,
     pub tone: TileTone,
     pub svg_bytes: &'static [u8],
+    pub dark_svg_bytes: Option<&'static [u8]>,
 }
 
 impl EntryIconSpec {
@@ -84,6 +87,13 @@ impl EntryIconSpec {
                     (0xFFFFFF, Some(hsla(0.60, 0.45, 0.12, 0.10)))
                 }
             }
+            TileTone::NeutralMonotone => {
+                if dark {
+                    (0x2B2E36, Some(hsla(0.0, 0.0, 1.0, 0.14)))
+                } else {
+                    (0xEEF1F5, Some(hsla(0.60, 0.45, 0.12, 0.09)))
+                }
+            }
         };
         let border = if selected {
             Some(hsla(0.0, 0.0, 1.0, 0.28))
@@ -93,10 +103,19 @@ impl EntryIconSpec {
         (bg_hex, border)
     }
 
+    pub fn glyph_bytes_for_theme(&self, dark: bool) -> &'static [u8] {
+        if dark {
+            self.dark_svg_bytes.unwrap_or(self.svg_bytes)
+        } else {
+            self.svg_bytes
+        }
+    }
+
     fn light_bg_hex_string(&self) -> String {
         let hex = match self.tone {
             TileTone::Vivid { light, .. } | TileTone::DarkBrand { light, .. } => light,
             TileTone::WhiteBase => 0xFFFFFF,
+            TileTone::NeutralMonotone => 0xEEF1F5,
         };
         format!("#{hex:06X}")
     }
@@ -111,6 +130,18 @@ macro_rules! entry_icon {
             kind: $kind,
             tone: $tone,
             svg_bytes: include_bytes!(concat!("../assets/entry-icons/", $id, ".svg")),
+            dark_svg_bytes: None,
+        }
+    };
+    ($id:literal, $label:literal, $kw:literal, $kind:expr, $tone:expr, dark_svg: $dark_file:literal) => {
+        EntryIconSpec {
+            id: $id,
+            label: $label,
+            keywords: $kw,
+            kind: $kind,
+            tone: $tone,
+            svg_bytes: include_bytes!(concat!("../assets/entry-icons/", $id, ".svg")),
+            dark_svg_bytes: Some(include_bytes!(concat!("../assets/entry-icons/", $dark_file))),
         }
     };
 }
@@ -386,8 +417,8 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "credit card payment マスターカード クレジットカード",
         EntryIconKind::Category,
         TileTone::Vivid {
-            light: 0xF7941D,
-            dark: 0xE88915
+            light: 0xF08519,
+            dark: 0xE07B16
         }
     ),
     entry_icon!(
@@ -395,7 +426,8 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "JCB",
         "credit card payment クレジットカード",
         EntryIconKind::Category,
-        TileTone::WhiteBase
+        TileTone::NeutralMonotone,
+        dark_svg: "card-jcb-dark.svg"
     ),
     entry_icon!(
         "card-amex",
@@ -403,8 +435,8 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "american express credit card アメックス クレジットカード",
         EntryIconKind::Category,
         TileTone::Vivid {
-            light: 0x007BC1,
-            dark: 0x0B80C7
+            light: 0x006FCF,
+            dark: 0x0B74D4
         }
     ),
     entry_icon!(
@@ -529,12 +561,13 @@ fn opaque_pixmap_to_render_image(pixmap: tiny_skia::Pixmap) -> Option<Arc<Render
 fn builtin_render_image(
     spec: &'static EntryIconSpec,
     bg_hex: u32,
+    dark: bool,
     device_px: u32,
 ) -> Option<Arc<RenderImage>> {
-    static CACHE: OnceLock<Mutex<HashMap<(&'static str, u32, u32), Arc<RenderImage>>>> =
+    static CACHE: OnceLock<Mutex<HashMap<(&'static str, u32, bool, u32), Arc<RenderImage>>>> =
         OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (spec.id, bg_hex, device_px);
+    let key = (spec.id, bg_hex, dark, device_px);
     if let Ok(guard) = cache.lock()
         && let Some(hit) = guard.get(&key)
     {
@@ -542,7 +575,7 @@ fn builtin_render_image(
     }
 
     let opts = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_data(spec.svg_bytes, &opts).ok()?;
+    let tree = resvg::usvg::Tree::from_data(spec.glyph_bytes_for_theme(dark), &opts).ok()?;
     let mut pixmap = tiny_skia::Pixmap::new(device_px, device_px)?;
     let (r, g, b) = hex_to_rgb8(bg_hex);
     pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
@@ -627,7 +660,7 @@ pub fn render_builtin_entry_icon(
     let (bg_hex, border) = spec.tile_hex_and_border(dark, selected);
     let radius = entry_icon_radius(size_px);
     let device_px = icon_device_px(size_px, scale_factor);
-    let rendered = builtin_render_image(spec, bg_hex, device_px);
+    let rendered = builtin_render_image(spec, bg_hex, dark, device_px);
 
     let mut tile = div()
         .relative()
@@ -759,13 +792,13 @@ pub fn rasterize_builtin_to_png(id: &str) -> Option<Vec<u8>> {
     let glyph_inner = &glyph_str[inner_start..inner_end];
 
     let bg = spec.light_bg_hex_string();
-    let border = if matches!(spec.tone, TileTone::WhiteBase) {
+    let border = if matches!(spec.tone, TileTone::WhiteBase | TileTone::NeutralMonotone) {
         r#"<rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.86" fill="none" stroke="rgba(15,23,42,0.12)" stroke-width="1.5"/>"#
     } else {
         ""
     };
     let full_svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="{s}" height="{s}"><rect x="0" y="0" width="64" height="64" rx="15.36" fill="{bg}"/>{glyph_inner}{border}</svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="{s}" height="{s}"><defs><clipPath id="kpz-tile-clip"><rect x="0" y="0" width="64" height="64" rx="15.36"/></clipPath></defs><g clip-path="url(#kpz-tile-clip)"><rect x="0" y="0" width="64" height="64" fill="{bg}"/>{glyph_inner}</g>{border}</svg>"#,
         s = KDBX_ICON_SIZE
     );
 
@@ -899,12 +932,14 @@ mod tests {
             let decoded = image::load_from_memory(&png).unwrap();
             assert_eq!(decoded.dimensions(), (KDBX_ICON_SIZE, KDBX_ICON_SIZE));
 
-            // Also verify exact 1:1 device-pixel RenderImage for 36px@2x (72px)
-            let (bg_hex, _) = spec.tile_hex_and_border(false, false);
-            let ri = builtin_render_image(spec, bg_hex, 72)
-                .unwrap_or_else(|| panic!("failed to build RenderImage for `{}`", spec.id));
-            assert_eq!(ri.size(0).width.0, 72);
-            assert_eq!(ri.size(0).height.0, 72);
+            // Also verify exact 1:1 device-pixel RenderImage for 36px@2x (72px) in both Light & Dark
+            for dark in [false, true] {
+                let (bg_hex, _) = spec.tile_hex_and_border(dark, false);
+                let ri = builtin_render_image(spec, bg_hex, dark, 72)
+                    .unwrap_or_else(|| panic!("failed to build RenderImage for `{}`", spec.id));
+                assert_eq!(ri.size(0).width.0, 72);
+                assert_eq!(ri.size(0).height.0, 72);
+            }
         }
     }
 
