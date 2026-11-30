@@ -18,9 +18,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, Image, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, PathPromptOptions, Pixels, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, PathPromptOptions, Pixels, Render, RenderImage, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
     UniformListScrollHandle, Window, actions, div, hsla, prelude::FluentBuilder as _, px, relative,
     rgb, uniform_list,
 };
@@ -34,8 +34,9 @@ use uuid::Uuid;
 
 use crate::brand_icon::render_outline_padlock;
 use crate::entry_icon::{
-    ENTRY_ICON_CATALOG, EntryIconKind, gpui_image_from_kdbx_bytes, normalize_local_image_to_png,
-    rasterize_builtin_to_png, render_builtin_entry_icon, render_entry_icon,
+    ENTRY_ICON_CATALOG, EntryIconKind, custom_render_image_from_kdbx_bytes, custom_tile_bg_hex,
+    icon_device_px, normalize_local_image_to_png, rasterize_builtin_to_png,
+    render_builtin_entry_icon, render_entry_icon,
 };
 use crate::generator::{GeneratorDrawer, GeneratorEvent};
 use crate::settings_view::SettingsSection;
@@ -106,7 +107,6 @@ struct EditorForm {
     original_explicit_builtin: Option<String>,
     original_custom_icon_id: Option<Uuid>,
     icon_choice: EntryIconChoice,
-    custom_preview_image: Option<Arc<Image>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -132,7 +132,7 @@ pub struct VaultWorkspace {
     // Cached snapshots so render() stays O(visible rows) even on 500+ entry vaults
     cached_sidebar: SidebarSnapshot,
     cached_items: Vec<EntrySummary>,
-    custom_icon_cache: RefCell<HashMap<Uuid, Arc<Image>>>,
+    custom_icon_cache: RefCell<HashMap<(Uuid, u32, u32), Arc<RenderImage>>>,
     search_placeholder: String,
 
     // 1Password-style popovers: vertical app menu, sort menu, and item more-actions menu
@@ -753,15 +753,22 @@ impl VaultWorkspace {
         }
     }
 
-    fn custom_icon_image(&self, icon_uuid: Uuid) -> Option<Arc<Image>> {
-        if let Some(cached) = self.custom_icon_cache.borrow().get(&icon_uuid) {
+    fn custom_icon_image(
+        &self,
+        icon_uuid: Uuid,
+        size_px: f32,
+        scale_factor: f32,
+        dark: bool,
+    ) -> Option<Arc<RenderImage>> {
+        let tile_bg = custom_tile_bg_hex(dark);
+        let device_px = icon_device_px(size_px, scale_factor);
+        let key = (icon_uuid, tile_bg, device_px);
+        if let Some(cached) = self.custom_icon_cache.borrow().get(&key) {
             return Some(cached.clone());
         }
         let bytes = self.unlocked.vault.custom_icon_bytes(icon_uuid)?;
-        let img = gpui_image_from_kdbx_bytes(&bytes)?;
-        self.custom_icon_cache
-            .borrow_mut()
-            .insert(icon_uuid, img.clone());
+        let img = custom_render_image_from_kdbx_bytes(&bytes, tile_bg, device_px)?;
+        self.custom_icon_cache.borrow_mut().insert(key, img.clone());
         Some(img)
     }
 
@@ -769,10 +776,14 @@ impl VaultWorkspace {
         &self,
         icon: &EntryIcon,
         fallback_custom_id: Option<Uuid>,
-    ) -> Option<Arc<Image>> {
+        size_px: f32,
+        scale_factor: f32,
+        dark: bool,
+    ) -> Option<Arc<RenderImage>> {
         match icon {
-            EntryIcon::Custom(cid) => self.custom_icon_image(*cid),
-            EntryIcon::BuiltIn(_) => fallback_custom_id.and_then(|cid| self.custom_icon_image(cid)),
+            EntryIcon::Custom(cid) => self.custom_icon_image(*cid, size_px, scale_factor, dark),
+            EntryIcon::BuiltIn(_) => fallback_custom_id
+                .and_then(|cid| self.custom_icon_image(cid, size_px, scale_factor, dark)),
             EntryIcon::Placeholder => None,
         }
     }
@@ -796,7 +807,6 @@ impl VaultWorkspace {
                 id: id.to_string(),
                 kdbx_png,
             };
-            form.custom_preview_image = None;
         }
         self.show_icon_picker = false;
         cx.notify();
@@ -806,7 +816,6 @@ impl VaultWorkspace {
         self.note_activity();
         if let Some(form) = &mut self.editor {
             form.icon_choice = EntryIconChoice::Automatic;
-            form.custom_preview_image = None;
         }
         self.show_icon_picker = false;
         cx.notify();
@@ -837,10 +846,8 @@ impl VaultWorkspace {
                 .await;
             let _ = this.update(cx, |this, cx| match result {
                 Ok(png_bytes) => {
-                    let preview = gpui_image_from_kdbx_bytes(&png_bytes);
                     if let Some(form) = &mut this.editor {
                         form.icon_choice = EntryIconChoice::CustomPng(png_bytes);
-                        form.custom_preview_image = preview;
                     }
                     this.show_icon_picker = false;
                     cx.notify();
@@ -1029,7 +1036,6 @@ impl VaultWorkspace {
             original_explicit_builtin,
             original_custom_icon_id,
             icon_choice: EntryIconChoice::Unchanged,
-            custom_preview_image: None,
             _subscriptions: vec![sub_pw, sub_title, sub_url],
         });
         cx.notify();
@@ -1787,7 +1793,8 @@ impl VaultWorkspace {
                             uniform_list(
                                 "entry-uniform-list",
                                 item_count + 1,
-                                cx.processor(|this, range: Range<usize>, _window, cx| {
+                                cx.processor(|this, range: Range<usize>, window, cx| {
+                                    let scale_factor = window.scale_factor();
                                     let theme = cx.theme();
                                     let is_dark = theme.is_dark();
                                     let fg = theme.foreground;
@@ -1881,10 +1888,15 @@ impl VaultWorkspace {
                                                                 &item.icon,
                                                                 &item.title,
                                                                 avatar_sz,
+                                                                scale_factor,
                                                                 is_dark,
                                                                 is_selected,
                                                                 this.custom_image_for_entry_icon(
-                                                                    &item.icon, None,
+                                                                    &item.icon,
+                                                                    None,
+                                                                    avatar_sz,
+                                                                    scale_factor,
+                                                                    is_dark,
                                                                 ),
                                                             ))
                                                             .child(
@@ -2103,14 +2115,14 @@ impl VaultWorkspace {
             })
     }
 
-    fn render_right_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_right_pane(&self, scale_factor: f32, cx: &mut Context<Self>) -> impl IntoElement {
         if self.editor.is_some() {
-            return self.render_editor(cx).into_any_element();
+            return self.render_editor(scale_factor, cx).into_any_element();
         }
-        self.render_detail(cx).into_any_element()
+        self.render_detail(scale_factor, cx).into_any_element()
     }
 
-    fn render_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_editor(&self, scale_factor: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let form = self.editor.as_ref().expect("editor checked");
         let is_editing = form.editing_id.is_some();
@@ -2230,10 +2242,15 @@ impl VaultWorkspace {
             })
             .collect();
 
+        let is_dark = theme.is_dark();
         let (preview_icon, preview_custom_img) = match &form.icon_choice {
-            EntryIconChoice::CustomPng(_) => (
+            EntryIconChoice::CustomPng(bytes) => (
                 EntryIcon::Custom(Uuid::nil()),
-                form.custom_preview_image.clone(),
+                custom_render_image_from_kdbx_bytes(
+                    bytes,
+                    custom_tile_bg_hex(is_dark),
+                    icon_device_px(48.0, scale_factor),
+                ),
             ),
             EntryIconChoice::BuiltIn { id, .. } => (EntryIcon::BuiltIn(id.clone()), None),
             EntryIconChoice::Automatic => (
@@ -2258,11 +2275,16 @@ impl VaultWorkspace {
                     preview_has_pw,
                     &preview_custom_fields,
                 );
-                let img = self.custom_image_for_entry_icon(&resolved, form.original_custom_icon_id);
+                let img = self.custom_image_for_entry_icon(
+                    &resolved,
+                    form.original_custom_icon_id,
+                    48.0,
+                    scale_factor,
+                    is_dark,
+                );
                 (resolved, img)
             }
         };
-        let is_dark = theme.is_dark();
         let icon_badge_bg = if is_dark { rgb(0x2a2c33) } else { rgb(0xffffff) };
 
         div()
@@ -2358,6 +2380,7 @@ impl VaultWorkspace {
                                                     &preview_title
                                                 },
                                                 48.0,
+                                                scale_factor,
                                                 is_dark,
                                                 false,
                                                 preview_custom_img,
@@ -2514,7 +2537,7 @@ impl VaultWorkspace {
             )
     }
 
-    fn render_detail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_detail(&self, scale_factor: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let is_dark = theme.is_dark();
         let detail: Option<EntryDetail> = self
@@ -3046,11 +3069,15 @@ impl VaultWorkspace {
                                             &entry.icon,
                                             &entry.title,
                                             48.0,
+                                            scale_factor,
                                             is_dark,
                                             false,
                                             self.custom_image_for_entry_icon(
                                                 &entry.icon,
                                                 entry.custom_icon_id,
+                                                48.0,
+                                                scale_factor,
+                                                is_dark,
                                             ),
                                         ))
                                         .child(
@@ -4509,6 +4536,7 @@ impl VaultWorkspace {
     fn render_icon_picker_modal(
         &self,
         progress: f32,
+        scale_factor: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -4559,7 +4587,7 @@ impl VaultWorkspace {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_builtin_entry_icon(id, cx);
                         }))
-                        .child(render_builtin_entry_icon(spec, 42.0, is_dark, false))
+                        .child(render_builtin_entry_icon(spec, 42.0, scale_factor, is_dark, false))
                         .child(
                             div()
                                 .w_full()
@@ -4782,6 +4810,7 @@ impl Render for VaultWorkspace {
 
         let bg = cx.theme().background;
         let fg = cx.theme().foreground;
+        let scale_factor = window.scale_factor();
 
         // Smooth enter/exit Presence animations for Menus, Generator Modal, and Toast
         let menu_presence = Presence::new("app-menu-presence", self.show_menu)
@@ -4915,7 +4944,7 @@ impl Render for VaultWorkspace {
                                                 .child(
                                                     resizable_panel()
                                                         .size_range(px(340.0)..Pixels::MAX)
-                                                        .child(self.render_right_pane(cx)),
+                                                        .child(self.render_right_pane(scale_factor, cx)),
                                                 ),
                                         ),
                                     ),
@@ -4972,7 +5001,11 @@ impl Render for VaultWorkspace {
             })
             // Animated centered Entry Icon Picker modal overlay
             .when(icon_picker_presence.should_render(), |el| {
-                el.child(self.render_icon_picker_modal(icon_picker_presence.progress, cx))
+                el.child(self.render_icon_picker_modal(
+                    icon_picker_presence.progress,
+                    scale_factor,
+                    cx,
+                ))
             })
             // Animated bottom-right status toast
             .when(
