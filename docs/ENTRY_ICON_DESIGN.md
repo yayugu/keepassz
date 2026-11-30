@@ -2,7 +2,7 @@
 
 ## Icon Scope & Domain Terminology
 
-KeePassZ strictly separates four distinct icon domains so visual rules, asset pipelines, and code modules never collide:
+KeePassZ strictly separates four icon domains so visual rules, asset pipelines, and code modules never collide:
 
 | Domain Term | Module / Location | Scope |
 | :--- | :--- | :--- |
@@ -17,88 +17,104 @@ This specification governs **Entry Icons (`EntryIcon`)** only.
 
 ## 1. Visual Design Principles
 
-Entry Icons are purpose-built for **password manager lists (`28px` / `36px`) and detail heroes (`48px`)**, prioritizing instant glanceability and visual cohesion across Light and Dark themes.
+Entry Icons are designed for **password manager lists (`28px` / `36px`) and detail heroes (`48px`)**, prioritizing instant glanceability, faithful brand recognition, and visual comfort across Light and Dark themes.
 
 ### Core Rules
-1. **Strictly Flat**: No drop shadows, no gradients, no 3D/isometric shading, and no thin-stroke line art. Use bold filled silhouettes so icons remain unmistakable at `28px`.
+1. **Strictly Flat**: No drop shadows, no gradients, no 3D shading, and no thin-stroke line art. Bold filled shapes stay legible at `28px`.
 2. **Unified Geometry**:
-   - Logical canvas: `64×64` (`viewBox="0 0 64 64"`, declared `width="128" height="128"` for crisp 2× HiDPI rasterization).
-   - Corner radius: `24%` of rendered size (`(size * 0.24).clamp(6.0, 12.0)` — `15.36` in `64×64` space), matching KeePassZ's placeholder monograms.
-   - Optical glyph box: Centered within ~`54%–62%` of the tile (`34–40px` in `64×64` space), leaving ~`19%–23%` margin on each side. Visually balance circular, square, and tall shapes so all icons share the same perceived weight when stacked in a list.
-3. **Color Grammar (Vivid Entry Icons vs. Pastel Placeholders)**:
-   - **Pastel tones** are reserved exclusively for unmatched monogram/initials **Placeholder** avatars (`ui_helpers.rs`).
-   - **Built-in Service & Category Entry Icons** use **vivid, saturated backgrounds** so items stand out at a glance.
-   - **Default pattern**: Solid brand/category background + bold `#FFFFFF` filled glyph.
-   - **Pragmatic multi-color exceptions**: When a brand's multi-color mark is essential for instant recognition (e.g., Google, Microsoft, Slack, PayPal, Figma), use flat 2–4 brand colors on a neutral tile (still zero gradients/shadows).
-4. **Wordmark & Complex Logo Simplification**:
-   - Never cram wide horizontal wordmarks or intricate illustrations into a square tile.
-   - Extract the brand's compact square symbol, or abstract it into a bold monogram + iconic signature accent (e.g., Amazon → `a` + smile curve; Rakuten → `R` + tapered underline wedge).
-5. **Dynamic Theme & Selection Adaptation**:
-   - Each built-in Entry Icon stores **only its transparent glyph SVG**; the tile container (`background`, `border`, `corner radius`) is rendered dynamically by GPUI so every icon adapts cleanly to Light, Dark, and selected-row states with zero SVG duplication.
+   - Logical canvas: `64×64` (`viewBox="0 0 64 64"`, declared `width="128" height="128"`).
+   - Corner radius: `24%` of rendered size (`(size * 0.24).clamp(6.0, 12.0)`, `15.36` in `64×64` space), matching KeePassZ's placeholder monograms.
+   - Optical glyph box: Centered within ~`36–46px` (`56%–72%` of the tile, wider only for horizontal wordmarks), balanced visually across circular, square, and rectangular marks.
+3. **Color Grammar (Context-Driven Comfort)**:
+   - **Pastel tones** are reserved exclusively for unmatched monogram **Placeholder** avatars (`ui_helpers.rs`).
+   - **Single-occurrence Service Icons** use vivid, saturated brand fills + `#FFFFFF` glyph by default so entries pop at a glance.
+   - **Multi-color brand exceptions**: When a brand's multi-color palette is core to recognition (e.g., Google, Microsoft, Slack, eBay, Mercari, 価格.com, bitFlyer, Tokyo Gas), use flat brand colors on a `WhiteBase` tile (still zero gradients/shadows).
+   - **Repeated Category / Card Icons**: Rules serve visual comfort—icons that appear repeatedly in the same group (such as credit cards) should avoid noisy color clashes (e.g., calm `NeutralMonotone` for JCB, clean translucent Venn blend for Mastercard, crisp white `V` for Visa, faithful Blue Box for Amex).
+4. **Dynamic Theme Adaptation**:
+   - Built-in Entry Icons store **only transparent glyph SVGs**; tile background, border, and corner radius are applied dynamically per theme and selection state.
+   - When a `WhiteBase` or `NeutralMonotone` glyph contains dark ink that loses contrast on dark tiles, ship an optional `<id>-dark.svg` override (`dark_svg` in `ENTRY_ICON_CATALOG`).
 
-| Tile Type | Light Mode (`#ffffff`) | Dark Mode (`#1e1f22`) | Selected Teal Row |
+| Tile Tone (`TileTone`) | Light Mode (`#ffffff`) | Dark Mode (`#1e1f22`) | Selected Row |
 | :--- | :--- | :--- | :--- |
-| **Vivid Service / Category**<br>(Amazon, Rakuten, Dropbox, Card…) | Solid vivid hex (no border) | Vivid hex (~3–5% calmer where needed) + `rgba(255,255,255,0.12)` 1px inner border | Same tile + `rgba(255,255,255,0.28)` 1px inner ring |
-| **Dark / Black Service**<br>(GitHub, X, Apple, Notion, Uber…) | Rich charcoal-black (e.g. `#1F2328`) | Lifted charcoal `#2E323B` + `rgba(255,255,255,0.16)` 1px inner border | Same tile + `rgba(255,255,255,0.28)` 1px inner ring |
-| **White-Base Multi-Color**<br>(Google, Microsoft, Slack, Figma…) | `#FFFFFF` + `rgba(15,23,42,0.10)` 1px inner border | **Elevated charcoal `#2C2F38`** + `rgba(255,255,255,0.14)` 1px inner border | Same tile + `rgba(255,255,255,0.28)` 1px inner ring |
-
-6. **Visual QA Gate**:
-   - Every batch of new Entry Icons must be inspected on a HiDPI Light + Dark contact sheet at `48px`, `36px`, and `28px` alongside a teal selected row and pastel placeholder before merging.
+| **`Vivid`** (Amazon, Rakuten, Dropbox, Visa…) | Solid vivid brand hex (no border) | Vivid hex (slightly calmer where needed) + `rgba(255,255,255,0.12)` 1px border | Same + `rgba(255,255,255,0.28)` 1px ring |
+| **`DarkBrand`** (GitHub, X, Apple, Notion, Uber…) | Rich charcoal/black (e.g. `#1F2328`) | Lifted charcoal `#2E323B` + `rgba(255,255,255,0.16)` 1px border | Same + `rgba(255,255,255,0.28)` 1px ring |
+| **`WhiteBase`** (Google, Microsoft, Slack, Mercari, 価格.com…) | `#FFFFFF` + `rgba(15,23,42,0.10)` 1px border | Elevated charcoal `#2C2F38` + `rgba(255,255,255,0.14)` 1px border | Same + `rgba(255,255,255,0.28)` 1px ring |
+| **`NeutralMonotone`** (JCB…) | `#EEF1F5` + `rgba(15,23,42,0.09)` 1px border | `#2B2E36` + `rgba(255,255,255,0.14)` 1px border | Same + `rgba(255,255,255,0.28)` 1px ring |
 
 ---
 
-## 2. Scope & Domain-Matching Policy
+## 2. Asset Sourcing & SVG Authoring Pipeline
+
+### Authenticity First (Never Hand-Draw Brand Lettering)
+Human perception of typography is unforgiving—approximate hand-coded letter paths always look counterfeit. Every built-in Service Icon **must** come from an authentic source in strict priority order:
+
+1. **Simple Icons CC0** verbatim vector paths — strip redundant outer circle/square frames (e.g., `hatenabookmark`, `pixiv`, `telegram`, `linkedin`, `canva`, `booking`, `facebook`) and skip overly wide wordmarks when a compact official app mark exists (e.g., `zoom`, `nintendo`).
+2. **Official Brand SVGs / Wikimedia Commons `.svg`** verbatim paths — flatten any gradients to solid brand colors; prefer extracting exact letter/symbol subpaths over clipping boxes, and verify zero edge slicing.
+3. **High-Resolution Official App Icons (`1024×1024` PNG) → `potrace` Vector Trace** — for services whose square app mark has no public SVG (common for Japanese services like `e+`, `l-tike`, `yodobashi`, `biccamera`, `radiko`, `kakaku`). For multi-color logos (`価格.com`), trace each color layer on a shared coordinate canvas so layers align sub-pixel-exact.
+
+### Technical SVG Constraints
+- **No `<text>` elements**: `resvg` runs with an empty font database (`usvg::Options::default()`), so `<text>` silently renders blank. Every glyph must be pure `<path>` / geometric primitives.
+- **Unique `<clipPath>` / `<mask>` IDs**: Always scope IDs per icon (`kpz-<slug>-...`) so multiple SVGs never collide when combined into QA sheets or KDBX PNG exports.
+- **Skip overly intricate emblems**: If a service's only mark is a dense crest or illustration that turns muddy at `36px`, omit it rather than forcing a noisy icon—let KeePassZ's pastel Placeholder handle it cleanly.
+- **Visual QA Gate**: Always inspect new/modified icons on a HiDPI Light + Dark contact sheet before committing, verifying no clipped strokes, no box-in-box redundancy, and clean dark-mode contrast.
+
+### 1:1 Device-Pixel Rendering (GPUI)
+- GPUI's sprite atlas samples with bilinear filtering and **no mipmaps**; passing raw SVGs or oversized PNGs into `gpui::img()` causes severe downscaling aliasing.
+- Built-in Entry Icons are therefore rasterized via `resvg` + `tiny-skia` directly onto their opaque tile background at exact `device_px = (size_px * window.scale_factor()).round()` and cached as `Arc<RenderImage>` (keyed by `(id, bg_hex, dark, device_px)`).
+- KDBX4 custom PNGs are resized with `Lanczos3` to `device_px` and alpha-composited onto the tile background before upload.
+- KDBX4 PNG export (`rasterize_builtin_to_png`) clips every icon to the rounded tile (`rx="15.36"`) so full-bleed designs (`card-amex`, `ana`) export cleanly.
+
+---
+
+## 3. Scope & Domain-Matching Policy
 
 ### Login-Only Scope
-- Include only services where users **actually store login credentials** (exclude non-login reference sites, programming languages, and standalone icons for sub-services that strictly reuse a parent SSO like YouTube → Google).
-- Exclude federated / arbitrary multi-instance platforms (e.g., Mastodon, self-hosted Fediverse instances) so distinct instances remain visually distinguishable via their placeholder monograms.
+- Include only services where users **actually store login credentials** (exclude non-login sites, programming languages, and standalone icons for sub-services that strictly share a parent SSO like YouTube → Google).
+- Exclude federated / arbitrary multi-instance platforms (e.g., Mastodon) so instances remain distinguishable via their placeholder monograms.
 
 ### Conservative Domain Bundling
-Only map multiple domains to the same Service Icon when they represent **the exact same account / SSO identity** (or regional storefronts of one brand where separate visual icons add no clarity):
+Bundle multiple domains under one Service Icon **only** when they share the exact same account/SSO identity (or regional storefronts of one brand):
 
 - **Allowed bundling**:
-  - Regional storefronts of one brand: `amazon.co.jp`, `amazon.com`, `amazon.co.uk`, `amazon.de` → `amazon`
-  - Unified SSO platforms:
-    - `google.com`, `accounts.google.com`, `mail.google.com`, `drive.google.com`, `youtube.com` → `google`
-    - `apple.com`, `appleid.apple.com`, `icloud.com` → `apple`
-    - `microsoft.com`, `microsoftonline.com`, `live.com`, `outlook.com` → `microsoft`
-    - `docomo.ne.jp`, `ahamo.com` → `docomo` (dアカウント unified SSO)
-  - Brand/domain renames: `twitter.com` / `x.com` → `x`, `discord.com` / `discordapp.com` → `discord`
-- **Explicitly kept separate** (users frequently hold distinct accounts and need to tell them apart at a glance):
+  - Regional storefronts: `amazon.co.jp`, `amazon.com`, `amazon.co.uk`, `amazon.de`… → `amazon`
+  - Unified SSOs: Google/Gmail/YouTube (`google`), Apple/iCloud (`apple`), Microsoft/Live/Outlook/Office (`microsoft`), `docomo.ne.jp` + `ahamo.com` (`docomo`), `nulab.com` + `backlog.*` + `cacoo.com` (`nulab`), JR East online services (`jr-east`)
+  - Domain renames: `twitter.com` / `x.com` → `x`, `discord.com` / `discordapp.com` → `discord`
+- **Explicitly kept separate** (distinct accounts users must tell apart at a glance):
   - `amazon.*` (`amazon`) ≠ `*.aws.amazon.com` / `*.amazonaws.com` / `*.awsapps.com` (`aws`)
-  - `smbc.co.jp` (`smbc-bank`, 三井住友銀行) ≠ `smbc-card.com` (`smbc-card`, 三井住友カード / Vpass)
-  - `auone.jp` (`au`) ≠ `povo.jp` / `povo-order.au.com` (`povo`)
+  - `smbc.co.jp` (`smbc-bank`) ≠ `smbc-card.com` (`smbc-card`)
+  - `auone.jp` / `au.com` (`au`) ≠ `povo.jp` / `povo-order.au.com` (`povo`)
   - `softbank.jp` (`softbank`) ≠ `linemo.jp` (`linemo`)
-  - `sbisec.co.jp` (`sbi-sec`, SBI証券) ≠ `netbk.co.jp` (`sbi-netbank`, 住信SBIネット銀行)
-  - `rakuten.co.jp` (`rakuten`) — never silently bundled with `rakuten-bank.co.jp` or `rakuten-sec.co.jp`
+  - `netbk.co.jp` (`sbi-netbank`) ≠ `sbisec.co.jp` (`sbi-sec`)
+  - `jp-bank.japanpost.jp` (`jp-bank`) ≠ `japanpost.jp` (`japanpost`)
+  - `rakuten.co.jp` (`rakuten`) — never bundled with `rakuten-bank.co.jp` or `rakuten-card.co.jp`
   - `facebook.com` ≠ `instagram.com` ≠ `threads.net`
 
-Matching evaluates explicit host/subdomain rules first (e.g., `*.aws.amazon.com` before `amazon.com`), then exact registrable domain (`eTLD+1` via `psl`).
+Matching evaluates explicit host/subdomain overrides first (e.g., `*.aws.amazon.com`, `jp-bank.japanpost.jp`, `povo-order.au.com`), then exact registrable domain (`eTLD+1` via `psl`).
 
 ---
 
-## 3. Resolution Priority & Auto-Category Detection
+## 4. Resolution Priority & Auto-Category Detection
 
 For any vault entry, `EntryIcon` resolves in strict priority order:
 
-1. **Explicit Built-in Override (`entry.custom_data["keepassz.icon"]`)** — user explicitly chose a built-in Service or Category icon in KeePassZ (rendered dynamically with Light/Dark support).
-2. **KDBX4 Custom Icon (`entry.custom_icon()`)** — user-uploaded local image or existing KDBX4 custom icon (e.g., from KeePassXC / KeePassium).
-3. **Automatic Service Icon Match** — matched conservatively from the entry's URL host(s).
-4. **Automatic Category Icon** — applied *only* for non-standard-login items (regular unmatched website logins always fall through to step 5):
-   - **Credit Card Brands** (`card-visa`, `card-mastercard`, `card-jcb`, `card-amex`, fallback `card`): entry contains a card number field; brand inferred from BIN prefix (`4`, `51–55`/`2221–2720`, `3528–3589`, `34`/`37`).
-   - **Wi-Fi / Router** (`wifi`): local router URL (`tplinkwifi.net`, `speedwifi.home`, RFC1918 router host) or no public web URL with `Wi-Fi` / `SSID` in title or field names.
-   - **Server / SSH** (`server`): `ssh://`, `sftp://`, `rdp://`, `postgres://`, `mysql://`, `ftp://` scheme or bare IP host.
+1. **Explicit Built-in Override (`entry.custom_data["keepassz.icon"]`)** — user-selected built-in icon (dynamic Light/Dark rendering).
+2. **KDBX4 Custom Icon (`entry.custom_icon()`)** — user-uploaded image or existing KDBX4 icon (KeePassXC / KeePassium).
+3. **Automatic Service Icon Match** — conservatively matched from the entry's URL host.
+4. **Automatic Category Icon** — applied *only* to non-standard-login items (normal unmatched websites always fall through to step 5):
+   - **Credit Card Brands** (`card-visa`, `card-mastercard`, `card-jcb`, `card-amex`, fallback `card`): inferred from BIN prefix on card-number custom fields.
+   - **Wi-Fi / Router** (`wifi`): local router domains or no public URL with `Wi-Fi` / `SSID` in title or fields.
+   - **Server / SSH** (`server`): non-HTTP remote/DB URL schemes (`ssh://`, `rdp://`, `postgres://`…) or bare IP hosts.
    - **Secure Note** (`note`): no URL, no username, no password, no card number.
    - **Password Only** (`password`): has password, no URL, no username.
 5. **Pastel Monogram Placeholder** — deterministic initials avatar (`ui_helpers.rs`).
 
 ---
 
-## 4. Vault (`.kdbx`) Storage Model
+## 5. Vault (`.kdbx`) Storage Model
 
 | EntryIcon Source | Saved in `.kdbx`? | Details |
 | :--- | :---: | :--- |
 | **Auto-matched Service / Category** | **No** | Resolved dynamically at snapshot time. Zero vault bloat, zero sync churn, automatic Dark Mode & icon updates. |
-| **User local image upload** | **Yes** (`KDBX4 CustomIcons`) | Center-cropped/resized to `128×128` PNG, deduplicated by SHA-256 content hash against `db.custom_icons`. Syncs cleanly with KeePassium, KeePassDX, and KeePassXC. |
-| **User manually picks a built-in EntryIcon** | **Yes** (dual metadata) | Saves a lightweight `128×128` PNG into `KDBX4 CustomIcons` (for mobile/KeePassXC parity) **and** stores `custom_data["keepassz.icon"] = "<id>"` so KeePassZ renders the crisp Light/Dark-adaptive tile. |
-| **Reset to Automatic** | Clears both | Removes `keepassz.icon` and entry's `CustomIcon` reference; unreferenced orphan icons are pruned safely (preserving history references). |
+| **User local image upload** | **Yes** (`KDBX4 CustomIcons`) | Normalized to `128×128` PNG, SHA-256 deduplicated in `Meta/CustomIcons`. Syncs cleanly with KeePassium, KeePassDX, and KeePassXC. |
+| **User manually picks a built-in EntryIcon** | **Yes** (dual metadata) | Embeds a `128×128` rounded PNG in `KDBX4 CustomIcons` (cross-client parity) **and** stores `custom_data["keepassz.icon"] = "<id>"` so KeePassZ renders dynamically for Light/Dark. |
+| **Reset to Automatic** | Clears both | Removes `keepassz.icon` and `CustomIcon` reference; unreferenced orphan icons are pruned safely (preserving history references). |
