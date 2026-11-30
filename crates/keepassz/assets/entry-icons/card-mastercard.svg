@@ -1,18 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
-  <!-- Enpass-inspired monochrome Mastercard: solid white left circle + horizontally striped right circle -->
-  <defs>
-    <clipPath id="mc-right-clip">
-      <circle cx="40.5" cy="32.0" r="11.2"/>
-    </clipPath>
-  </defs>
-  <g fill="#FFFFFF">
-    <circle cx="23.5" cy="32.0" r="13.2"/>
-    <path fill-rule="evenodd" d="M 40.5 18.8 A 13.2 13.2 0 1 0 40.5 45.2 A 13.2 13.2 0 1 0 40.5 18.8 Z M 40.5 21.6 A 10.4 10.4 0 1 1 40.5 42.4 A 10.4 10.4 0 1 1 40.5 21.6 Z"/>
-    <g clip-path="url(#mc-right-clip)">
-      <rect x="27.0" y="22.8" width="26.0" height="2.4" rx="1.2"/>
-      <rect x="27.0" y="27.8" width="26.0" height="2.4" rx="1.2"/>
-      <rect x="27.0" y="32.8" width="26.0" height="2.4" rx="1.2"/>
-      <rect x="27.0" y="37.8" width="26.0" height="2.4" rx="1.2"/>
-    </g>
+  <!-- Modern Pentagram-inspired Venn blend on warm Mastercard Amber-Orange -->
+  <g>
+    <circle cx="24.2" cy="32.0" r="13.4" fill="#FFFFFF" fill-opacity="0.92"/>
+    <circle cx="39.8" cy="32.0" r="13.4" fill="#FFFFFF" fill-opacity="0.52"/>
+    <!-- Exact Venn intersection (A ∩ B) naturally glows crisp bright white -->
+    <path d="M 32.0 21.1 A 13.4 13.4 0 0 1 32.0 42.9 A 13.4 13.4 0 0 1 32.0 21.1 Z" fill="#FFFFFF" fill-opacity="0.45"/>
   </g>
 </svg>
