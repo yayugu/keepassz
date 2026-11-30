@@ -23,7 +23,7 @@ Entry Icons are designed for **password manager lists (`28px` / `36px`) and deta
 1. **Strictly Flat**: No drop shadows, no gradients, no 3D shading, and no thin-stroke line art. Bold filled shapes stay legible at `28px`.
 2. **Unified Geometry**:
    - Logical canvas: `64×64` (`viewBox="0 0 64 64"`, declared `width="128" height="128"`).
-   - Corner radius: `24%` of rendered size (`(size * 0.24).clamp(6.0, 12.0)`, `15.36` in `64×64` space), matching KeePassZ's placeholder monograms.
+   - Corner silhouette: Apple continuous-corner squircle (`CALayerCornerCurve.continuous` G2 cubic Bézier curve, corner radius ratio `23.5%`, extent `1.5287r`), unified across built-in icons, KDBX4 custom icons, placeholder monograms, and KDBX4 PNG exports.
    - Optical glyph box: Centered within ~`36–46px` (`56%–72%` of the tile, wider only for horizontal wordmarks), balanced visually across circular, square, and rectangular marks.
 3. **Color Grammar (Context-Driven Comfort)**:
    - **Pastel tones** are reserved exclusively for unmatched monogram **Placeholder** avatars (`ui_helpers.rs`).
@@ -58,11 +58,11 @@ Human perception of typography is unforgiving—approximate hand-coded letter pa
 - **Skip overly intricate emblems**: If a service's only mark is a dense crest or illustration that turns muddy at `36px`, omit it rather than forcing a noisy icon—let KeePassZ's pastel Placeholder handle it cleanly.
 - **Visual QA Gate**: Always inspect new/modified icons on a HiDPI Light + Dark contact sheet before committing, verifying no clipped strokes, no box-in-box redundancy, and clean dark-mode contrast.
 
-### 1:1 Device-Pixel Rendering (GPUI)
-- GPUI's sprite atlas samples with bilinear filtering and **no mipmaps**; passing raw SVGs or oversized PNGs into `gpui::img()` causes severe downscaling aliasing.
-- Built-in Entry Icons are therefore rasterized via `resvg` + `tiny-skia` directly onto their opaque tile background at exact `device_px = (size_px * window.scale_factor()).round()` and cached as `Arc<RenderImage>` (keyed by `(id, bg_hex, dark, device_px)`).
-- KDBX4 custom PNGs are resized with `Lanczos3` to `device_px` and alpha-composited onto the tile background before upload.
-- KDBX4 PNG export (`rasterize_builtin_to_png`) clips every icon to the rounded tile (`rx="15.36"`) so full-bleed designs (`card-amex`, `ana`) export cleanly.
+### 1:1 Device-Pixel Rendering & Continuous Squircle Masking (GPUI)
+- GPUI's sprite atlas samples with bilinear filtering and **no mipmaps**; passing raw SVGs or oversized PNGs into `gpui::img()` causes severe downscaling aliasing, and stacking `.bg().rounded()` + `img().rounded()` + `.border_1().rounded()` hardens corner antialiasing into visible jaggies.
+- Built-in Entry Icons are therefore rasterized via `resvg` + `tiny-skia` onto their opaque tile background at exact `device_px = (size_px * window.scale_factor()).round()`, stroked along the outer Apple squircle path for inset hairlines/selection rings, and masked in a single pass with a cached 4×4-supersampled Apple continuous-corner alpha mask (leaving edge RGB filled with the tile/border color to prevent subpixel dark halos). Cached as `Arc<RenderImage>` keyed by `(id, dark, selected, device_px, scale_tenths)`.
+- KDBX4 custom PNGs/SVGs pass through the same Lanczos3 / `resvg` + inset border + Apple squircle mask pipeline, and placeholder avatars (`ui_helpers::avatar_badge`) paint the exact same Apple squircle path via GPUI's vector path renderer (`window.paint_path`).
+- KDBX4 PNG export (`rasterize_builtin_to_png`) uses the same Apple squircle mask and inset border so full-bleed designs (`card-amex`, `ana`) export cleanly.
 
 ---
 

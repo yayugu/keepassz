@@ -2,10 +2,12 @@ use std::ops::Range;
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::{
-    HighlightStyle, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div, hsla,
-    px, rgb,
+    HighlightStyle, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, canvas, div,
+    hsla, px, rgb,
 };
 use keepassz_core::PasswordStrength;
+
+use crate::entry_icon::build_apple_squircle_gpui_path;
 
 /// Subtle, low-noise password strength indicator for detail views (muted label + tiny colored ring).
 /// Placed on the right side of the Password row (like 1Password) when not hovered.
@@ -244,7 +246,6 @@ fn avatar_badge_styled(title: &str, size_px: f32, selected: bool, dark: bool) ->
     } else {
         palette_for_title(title, dark)
     };
-    let radius = (size_px * 0.24).clamp(6.0, 12.0);
     let single_wide = initials.chars().count() == 1
         && initials.chars().next().is_some_and(is_wide_script);
     let font_px = if single_wide {
@@ -254,18 +255,37 @@ fn avatar_badge_styled(title: &str, size_px: f32, selected: bool, dark: bool) ->
     };
 
     div()
+        .relative()
         .flex()
         .items_center()
         .justify_center()
         .flex_shrink_0()
         .w(px(size_px))
         .h(px(size_px))
-        .rounded(px(radius))
-        .bg(bg)
-        .text_color(fg)
-        .text_size(px(font_px))
-        .font_semibold()
-        .child(SharedString::from(initials))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    if let Some(path) = build_apple_squircle_gpui_path(
+                        f32::from(bounds.origin.x),
+                        f32::from(bounds.origin.y),
+                        f32::from(bounds.size.width),
+                        f32::from(bounds.size.height),
+                    ) {
+                        window.paint_path(path, bg);
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .child(
+            div()
+                .text_color(fg)
+                .text_size(px(font_px))
+                .font_semibold()
+                .child(SharedString::from(initials)),
+        )
 }
 
 fn is_wide_script(ch: char) -> bool {
