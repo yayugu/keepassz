@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <!-- Bold flat Mercari geometric M ribbon -->
+  <g fill="#FFFFFF">
+    <path d="M 15.0 46.5 L 15.0 22.5 C 15.0 18.5, 19.5 16.3, 22.8 18.8 L 32.0 25.8 L 41.2 18.8 C 44.5 16.3, 49.0 18.5, 49.0 22.5 L 49.0 46.5 L 41.8 46.5 L 41.8 27.8 L 32.0 35.2 L 22.2 27.8 L 22.2 46.5 Z"/>
+  </g>
+</svg>

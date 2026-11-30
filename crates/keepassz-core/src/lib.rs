@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod config;
+pub mod entry_icon;
 pub mod error;
 pub mod passkey;
 pub mod password;
@@ -7,6 +8,11 @@ pub mod sync;
 pub mod vault;
 
 pub use config::AppConfig;
+pub use entry_icon::{
+    AUTO_CATEGORY_ICON_IDS, ENTRY_ICON_CUSTOM_DATA_KEY, EntryIcon, EntryIconChoice,
+    MAPPED_SERVICE_ICON_IDS, detect_card_brand_icon, detect_category_icon_id,
+    is_card_number_field, resolve_entry_icon, resolve_service_icon_id,
+};
 pub use error::{Result, VaultError};
 pub use password::{
     PassphraseOptions, PasswordOptions, PasswordStrength, estimate_strength, generate_passphrase,

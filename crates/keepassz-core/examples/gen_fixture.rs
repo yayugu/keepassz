@@ -147,6 +147,7 @@ fn main() {
                 tags,
                 favorite: i % 17 == 0,
                 group_id: Some(gid),
+                ..Default::default()
             })
             .expect("add fixture entry");
     }

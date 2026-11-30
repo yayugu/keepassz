@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <!-- Distinct Vpass / SMBC Card bold V + lime accent bar (centered vertically) -->
+  <g>
+    <polygon points="17.5,14.5 25.0,14.5 32.0,34.5 39.0,14.5 46.5,14.5 35.4,42.5 28.6,42.5" fill="#FFFFFF"/>
+    <rect x="20.0" y="45.8" width="24.0" height="4.2" rx="2.1" fill="#B7EB46"/>
+  </g>
+</svg>

@@ -3,6 +3,7 @@
 mod app_icon;
 mod brand_icon;
 mod browser;
+mod entry_icon;
 mod generator;
 mod os_auth;
 mod settings_view;
@@ -59,6 +60,7 @@ gpui_kit::assets::icon_assets!(
         CloudCheck,
         FingerprintPattern,
         CloudOff,
+        Image,
         KeyRound,
         Lock,
         Pencil,

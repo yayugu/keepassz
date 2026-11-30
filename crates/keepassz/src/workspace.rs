@@ -1,7 +1,9 @@
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, NaiveDateTime, Utc};
@@ -16,29 +18,34 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Pixels, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, Subscription, UniformListScrollHandle, Window, actions, div, hsla,
-    prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
+    FocusHandle, Focusable, Image, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, PathPromptOptions, Pixels, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
+    UniformListScrollHandle, Window, actions, div, hsla, prelude::FluentBuilder as _, px, relative,
+    rgb, uniform_list,
 };
 use keepassz_core::{
-    AppConfig, CustomField, EntryDetail, EntryDraft, EntrySummary, SidebarFilter, SidebarSnapshot,
-    SortDirection, SortField, SortSpec, SyncBackendConfig, SyncProfile, SyncState, build_backend,
-    estimate_strength, sync_vault,
+    AppConfig, CustomField, EntryDetail, EntryDraft, EntryIcon, EntryIconChoice, EntrySummary,
+    SidebarFilter, SidebarSnapshot, SortDirection, SortField, SortSpec, SyncBackendConfig,
+    SyncProfile, SyncState, build_backend, estimate_strength, resolve_entry_icon, sync_vault,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
 
 use crate::brand_icon::render_outline_padlock;
+use crate::entry_icon::{
+    ENTRY_ICON_CATALOG, EntryIconKind, gpui_image_from_kdbx_bytes, normalize_local_image_to_png,
+    rasterize_builtin_to_png, render_builtin_entry_icon, render_entry_icon,
+};
 use crate::generator::{GeneratorDrawer, GeneratorEvent};
 use crate::settings_view::SettingsSection;
 use crate::theme::{
     MONO_FONT_WEIGHT, detail_label_color, disambiguated_font_features, tabular_font_features,
 };
 use crate::ui_helpers::{
-    FieldFontTier, MASKED_SECRET_BULLETS, avatar_badge, avatar_badge_selected,
-    classify_custom_field_tier, format_card_number, is_card_number_field, password_highlights,
-    split_url_scheme, strength_badge, strength_indicator,
+    FieldFontTier, MASKED_SECRET_BULLETS, classify_custom_field_tier, format_card_number,
+    is_card_number_field, password_highlights, split_url_scheme, strength_badge,
+    strength_indicator,
 };
 use crate::unlock::UnlockedVault;
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
@@ -96,6 +103,10 @@ struct EditorForm {
     notes: Entity<TextareaState>,
     custom_fields: Vec<CustomFieldRow>,
     next_custom_row_id: u64,
+    original_explicit_builtin: Option<String>,
+    original_custom_icon_id: Option<Uuid>,
+    icon_choice: EntryIconChoice,
+    custom_preview_image: Option<Arc<Image>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -121,6 +132,7 @@ pub struct VaultWorkspace {
     // Cached snapshots so render() stays O(visible rows) even on 500+ entry vaults
     cached_sidebar: SidebarSnapshot,
     cached_items: Vec<EntrySummary>,
+    custom_icon_cache: RefCell<HashMap<Uuid, Arc<Image>>>,
     search_placeholder: String,
 
     // 1Password-style popovers: vertical app menu, sort menu, and item more-actions menu
@@ -130,6 +142,9 @@ pub struct VaultWorkspace {
     timestamps_expanded: bool,
 
     editor: Option<EditorForm>,
+    show_icon_picker: bool,
+    icon_picker_search: Entity<InputState>,
+    icon_picker_query: String,
     adding_group: bool,
     new_group_input: Entity<InputState>,
     generator: Entity<GeneratorDrawer>,
@@ -218,6 +233,17 @@ impl VaultWorkspace {
             }
         });
 
+        let icon_picker_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search services or categories...")
+        });
+        let sub_icon_search =
+            cx.subscribe_in(&icon_picker_search, window, |this, state, ev, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.icon_picker_query = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
+
         let generator = cx.new(|_| GeneratorDrawer::new(false));
         let sub_gen = cx.subscribe_in(&generator, window, |this, _, ev, window, cx| match ev {
             GeneratorEvent::Close => {
@@ -291,12 +317,16 @@ impl VaultWorkspace {
             revealed_custom_fields: HashSet::new(),
             cached_sidebar,
             cached_items,
+            custom_icon_cache: RefCell::new(HashMap::new()),
             search_placeholder: "Search in All Items...".to_string(),
             show_menu: false,
             show_sort_menu: false,
             show_item_menu: false,
             timestamps_expanded: false,
             editor: None,
+            show_icon_picker: false,
+            icon_picker_search,
+            icon_picker_query: String::new(),
             adding_group: false,
             new_group_input,
             generator,
@@ -311,7 +341,7 @@ impl VaultWorkspace {
             last_toast_text: String::new(),
             toast_generation: 0,
             clipboard_generation: 0,
-            _subscriptions: vec![sub_search, sub_group, sub_gen],
+            _subscriptions: vec![sub_search, sub_group, sub_icon_search, sub_gen],
         };
         if should_auto_sync {
             this.trigger_sync(cx);
@@ -723,9 +753,133 @@ impl VaultWorkspace {
         }
     }
 
+    fn custom_icon_image(&self, icon_uuid: Uuid) -> Option<Arc<Image>> {
+        if let Some(cached) = self.custom_icon_cache.borrow().get(&icon_uuid) {
+            return Some(cached.clone());
+        }
+        let bytes = self.unlocked.vault.custom_icon_bytes(icon_uuid)?;
+        let img = gpui_image_from_kdbx_bytes(&bytes)?;
+        self.custom_icon_cache
+            .borrow_mut()
+            .insert(icon_uuid, img.clone());
+        Some(img)
+    }
+
+    fn custom_image_for_entry_icon(
+        &self,
+        icon: &EntryIcon,
+        fallback_custom_id: Option<Uuid>,
+    ) -> Option<Arc<Image>> {
+        match icon {
+            EntryIcon::Custom(cid) => self.custom_icon_image(*cid),
+            EntryIcon::BuiltIn(_) => fallback_custom_id.and_then(|cid| self.custom_icon_image(cid)),
+            EntryIcon::Placeholder => None,
+        }
+    }
+
+    fn open_icon_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.icon_picker_query.clear();
+        self.icon_picker_search.update(cx, |s, cx| {
+            s.set_value(String::new(), window, cx);
+            s.focus(window, cx);
+        });
+        self.show_icon_picker = true;
+        cx.notify();
+    }
+
+    fn select_builtin_entry_icon(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.note_activity();
+        let kdbx_png = rasterize_builtin_to_png(id);
+        if let Some(form) = &mut self.editor {
+            form.icon_choice = EntryIconChoice::BuiltIn {
+                id: id.to_string(),
+                kdbx_png,
+            };
+            form.custom_preview_image = None;
+        }
+        self.show_icon_picker = false;
+        cx.notify();
+    }
+
+    fn reset_entry_icon_to_auto(&mut self, cx: &mut Context<Self>) {
+        self.note_activity();
+        if let Some(form) = &mut self.editor {
+            form.icon_choice = EntryIconChoice::Automatic;
+            form.custom_preview_image = None;
+        }
+        self.show_icon_picker = false;
+        cx.notify();
+    }
+
+    fn pick_local_entry_icon(&mut self, cx: &mut Context<Self>) {
+        self.note_activity();
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose Entry Icon Image (PNG, JPEG, WebP, SVG)".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes = std::fs::read(&path)
+                        .map_err(|e| format!("Could not read file: {e}"))?;
+                    normalize_local_image_to_png(&bytes)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(png_bytes) => {
+                    let preview = gpui_image_from_kdbx_bytes(&png_bytes);
+                    if let Some(form) = &mut this.editor {
+                        form.icon_choice = EntryIconChoice::CustomPng(png_bytes);
+                        form.custom_preview_image = preview;
+                    }
+                    this.show_icon_picker = false;
+                    cx.notify();
+                }
+                Err(msg) => {
+                    this.show_toast(msg, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn editor_has_manual_icon(&self) -> bool {
+        let Some(form) = &self.editor else {
+            return false;
+        };
+        match &form.icon_choice {
+            EntryIconChoice::Unchanged => {
+                form.original_explicit_builtin.is_some() || form.original_custom_icon_id.is_some()
+            }
+            EntryIconChoice::Automatic => false,
+            EntryIconChoice::BuiltIn { .. } | EntryIconChoice::CustomPng(_) => true,
+        }
+    }
+
+    fn editor_selected_builtin_id(&self) -> Option<&str> {
+        let form = self.editor.as_ref()?;
+        match &form.icon_choice {
+            EntryIconChoice::Unchanged => form.original_explicit_builtin.as_deref(),
+            EntryIconChoice::Automatic | EntryIconChoice::CustomPng(_) => None,
+            EntryIconChoice::BuiltIn { id, .. } => Some(id.as_str()),
+        }
+    }
+
     fn open_new_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
         self.show_menu = false;
+        self.show_icon_picker = false;
         let default_group = match &self.filter {
             SidebarFilter::Group(gid) => Some(*gid),
             _ => None,
@@ -736,6 +890,8 @@ impl VaultWorkspace {
                 group_id: default_group,
                 ..Default::default()
             },
+            None,
+            None,
             window,
             cx,
         );
@@ -744,10 +900,13 @@ impl VaultWorkspace {
     fn open_edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
         self.show_menu = false;
+        self.show_icon_picker = false;
         let Some(id) = self.selected_id else { return };
         let Ok(detail) = self.unlocked.vault.get_entry(id) else {
             return;
         };
+        let orig_builtin = detail.explicit_builtin_icon.clone();
+        let orig_custom = detail.custom_icon_id;
         let draft = EntryDraft {
             title: detail.title,
             username: detail.username,
@@ -759,14 +918,17 @@ impl VaultWorkspace {
             tags: detail.tags,
             favorite: detail.favorite,
             group_id: Some(detail.group_id),
+            ..Default::default()
         };
-        self.open_editor_with(Some(id), draft, window, cx);
+        self.open_editor_with(Some(id), draft, orig_builtin, orig_custom, window, cx);
     }
 
     fn open_editor_with(
         &mut self,
         editing_id: Option<Uuid>,
         draft: EntryDraft,
+        original_explicit_builtin: Option<String>,
+        original_custom_icon_id: Option<Uuid>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -837,6 +999,16 @@ impl VaultWorkspace {
                 cx.notify();
             }
         });
+        let sub_title = cx.subscribe_in(&title, window, |_, _, ev, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let sub_url = cx.subscribe_in(&url, window, |_, _, ev, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
 
         title.update(cx, |s, cx| s.focus(window, cx));
         self.generator.update(cx, |g, cx| g.set_can_apply(true, cx));
@@ -854,7 +1026,11 @@ impl VaultWorkspace {
             notes,
             custom_fields,
             next_custom_row_id,
-            _subscriptions: vec![sub_pw],
+            original_explicit_builtin,
+            original_custom_icon_id,
+            icon_choice: EntryIconChoice::Unchanged,
+            custom_preview_image: None,
+            _subscriptions: vec![sub_pw, sub_title, sub_url],
         });
         cx.notify();
     }
@@ -877,6 +1053,7 @@ impl VaultWorkspace {
 
     fn cancel_editor(&mut self, cx: &mut Context<Self>) {
         self.note_activity();
+        self.show_icon_picker = false;
         self.editor = None;
         self.generator
             .update(cx, |g, cx| g.set_can_apply(false, cx));
@@ -927,6 +1104,7 @@ impl VaultWorkspace {
             tags,
             favorite: form.favorite,
             group_id: form.group_id,
+            icon_choice: form.icon_choice.clone(),
         };
         let editing_id = form.editing_id;
 
@@ -940,6 +1118,7 @@ impl VaultWorkspace {
                 self.selected_id = Some(saved_id);
                 self.reveal_password = false;
                 self.revealed_custom_fields.clear();
+                self.show_icon_picker = false;
                 self.editor = None;
                 self.generator
                     .update(cx, |g, cx| g.set_can_apply(false, cx));
@@ -1698,20 +1877,16 @@ impl VaultWorkspace {
                                                                     cx.notify();
                                                                 },
                                                             ))
-                                                            .child(if is_selected {
-                                                                avatar_badge_selected(
-                                                                    &item.title,
-                                                                    avatar_sz,
-                                                                )
-                                                                .into_any_element()
-                                                            } else {
-                                                                avatar_badge(
-                                                                    &item.title,
-                                                                    avatar_sz,
-                                                                    is_dark,
-                                                                )
-                                                                .into_any_element()
-                                                            })
+                                                            .child(render_entry_icon(
+                                                                &item.icon,
+                                                                &item.title,
+                                                                avatar_sz,
+                                                                is_dark,
+                                                                is_selected,
+                                                                this.custom_image_for_entry_icon(
+                                                                    &item.icon, None,
+                                                                ),
+                                                            ))
                                                             .child(
                                                                 div()
                                                                     .flex()
@@ -2035,6 +2210,61 @@ impl VaultWorkspace {
             })
             .collect();
 
+        let preview_title = form.title.read(cx).value().to_string();
+        let preview_url = form.url.read(cx).value().to_string();
+        let preview_username = form.username.read(cx).value().to_string();
+        let preview_has_pw = !form.password.read(cx).value().is_empty();
+        let preview_custom_fields: Vec<CustomField> = form
+            .custom_fields
+            .iter()
+            .filter_map(|row| {
+                let name = row.name.read(cx).value().trim().to_string();
+                if name.is_empty() {
+                    return None;
+                }
+                Some(CustomField {
+                    name,
+                    value: row.value.read(cx).value().to_string(),
+                    protected: row.protected,
+                })
+            })
+            .collect();
+
+        let (preview_icon, preview_custom_img) = match &form.icon_choice {
+            EntryIconChoice::CustomPng(_) => (
+                EntryIcon::Custom(Uuid::nil()),
+                form.custom_preview_image.clone(),
+            ),
+            EntryIconChoice::BuiltIn { id, .. } => (EntryIcon::BuiltIn(id.clone()), None),
+            EntryIconChoice::Automatic => (
+                resolve_entry_icon(
+                    None,
+                    None,
+                    &preview_title,
+                    &preview_url,
+                    &preview_username,
+                    preview_has_pw,
+                    &preview_custom_fields,
+                ),
+                None,
+            ),
+            EntryIconChoice::Unchanged => {
+                let resolved = resolve_entry_icon(
+                    form.original_explicit_builtin.as_deref(),
+                    form.original_custom_icon_id,
+                    &preview_title,
+                    &preview_url,
+                    &preview_username,
+                    preview_has_pw,
+                    &preview_custom_fields,
+                );
+                let img = self.custom_image_for_entry_icon(&resolved, form.original_custom_icon_id);
+                (resolved, img)
+            }
+        };
+        let is_dark = theme.is_dark();
+        let icon_badge_bg = if is_dark { rgb(0x2a2c33) } else { rgb(0xffffff) };
+
         div()
             .flex()
             .flex_col()
@@ -2103,7 +2333,64 @@ impl VaultWorkspace {
                             .max_w(px(720.0))
                             .mx_auto()
                             .gap_3p5()
-                            .child(field_block("Title", Input::new(&form.title), cx))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_end()
+                                    .gap_3p5()
+                                    .w_full()
+                                    .child(
+                                        div()
+                                            .id("editor-icon-btn")
+                                            .relative()
+                                            .cursor_pointer()
+                                            .flex_shrink_0()
+                                            .rounded(px(12.0))
+                                            .hover(|s| s.opacity(0.90))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_icon_picker(window, cx);
+                                            }))
+                                            .child(render_entry_icon(
+                                                &preview_icon,
+                                                if preview_title.trim().is_empty() {
+                                                    "?"
+                                                } else {
+                                                    &preview_title
+                                                },
+                                                48.0,
+                                                is_dark,
+                                                false,
+                                                preview_custom_img,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .bottom(px(-4.0))
+                                                    .right(px(-4.0))
+                                                    .w(px(20.0))
+                                                    .h(px(20.0))
+                                                    .rounded_full()
+                                                    .bg(icon_badge_bg)
+                                                    .border_1()
+                                                    .border_color(theme.border)
+                                                    .shadow_xs()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(
+                                                        Icon::new(IconName::Pencil)
+                                                            .size(px(11.0))
+                                                            .text_color(theme.foreground),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(field_block("Title", Input::new(&form.title), cx)),
+                                    ),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -2755,7 +3042,17 @@ impl VaultWorkspace {
                                         .gap_3p5()
                                         .flex_1()
                                         .min_w_0()
-                                        .child(avatar_badge(&entry.title, 48.0, is_dark))
+                                        .child(render_entry_icon(
+                                            &entry.icon,
+                                            &entry.title,
+                                            48.0,
+                                            is_dark,
+                                            false,
+                                            self.custom_image_for_entry_icon(
+                                                &entry.icon,
+                                                entry.custom_icon_id,
+                                            ),
+                                        ))
                                         .child(
                                             div()
                                                 .flex_1()
@@ -4208,6 +4505,243 @@ impl VaultWorkspace {
             )
             .into_any_element()
     }
+
+    fn render_icon_picker_modal(
+        &self,
+        progress: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let is_dark = theme.is_dark();
+        let modal_bg = theme.popover;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted = theme.muted_foreground;
+        let hover_bg = theme.list_hover;
+        let primary = theme.primary;
+        let query_lower = self.icon_picker_query.trim().to_lowercase();
+        let selected_builtin = self.editor_selected_builtin_id().map(str::to_string);
+        let has_manual = self.editor_has_manual_icon();
+
+        let render_section = |heading: &'static str, kind: EntryIconKind| {
+            let matching: Vec<_> = ENTRY_ICON_CATALOG
+                .iter()
+                .filter(|s| s.kind == kind && s.matches_query(&query_lower))
+                .collect();
+            if matching.is_empty() {
+                return None;
+            }
+            let tiles: Vec<_> = matching
+                .into_iter()
+                .map(|spec| {
+                    let id = spec.id;
+                    let is_active = selected_builtin.as_deref() == Some(id);
+                    div()
+                        .id(SharedString::from(format!("pick-icon-{id}")))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_1()
+                        .w(px(74.0))
+                        .py_2()
+                        .px_1()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .border_1()
+                        .when(is_active, |el| {
+                            el.bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.20 } else { 0.12 }))
+                                .border_color(primary)
+                        })
+                        .when(!is_active, |el| {
+                            el.border_color(hsla(0.0, 0.0, 0.0, 0.0))
+                                .hover(move |s| s.bg(hover_bg))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_builtin_entry_icon(id, cx);
+                        }))
+                        .child(render_builtin_entry_icon(spec, 42.0, is_dark, false))
+                        .child(
+                            div()
+                                .w_full()
+                                .text_center()
+                                .text_size(px(10.5))
+                                .text_color(if is_active { fg } else { muted })
+                                .truncate()
+                                .child(SharedString::from(spec.label)),
+                        )
+                })
+                .collect();
+
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(muted)
+                            .child(heading),
+                    )
+                    .child(div().flex().flex_wrap().gap_1().children(tiles)),
+            )
+        };
+
+        let services_section = render_section("Services", EntryIconKind::Service);
+        let categories_section = render_section("Categories", EntryIconKind::Category);
+        let empty = services_section.is_none() && categories_section.is_none();
+
+        div()
+            .id("icon-picker-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .bg(hsla(0.0, 0.0, 0.0, 0.48 * progress))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.show_icon_picker = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("icon-picker-modal")
+                    .relative()
+                    .top(px(14.0 * (1.0 - progress)))
+                    .opacity(progress)
+                    .w_full()
+                    .max_w(px(520.0))
+                    .rounded_xl()
+                    .bg(modal_bg)
+                    .border_1()
+                    .border_color(border)
+                    .shadow_lg()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .flex()
+                    .flex_col()
+                    // Modal header
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_5()
+                            .pt_4()
+                            .pb_3()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(fg)
+                                    .child("Choose Entry Icon"),
+                            )
+                            .child(
+                                Button::new("icon-picker-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_icon_picker = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    // Search bar
+                    .child(
+                        div().px_5().pb_3().child(
+                            Input::new(&self.icon_picker_search)
+                                .small()
+                                .prefix(Icon::new(IconName::Search).size_4())
+                                .cleanable(true),
+                        ),
+                    )
+                    // Scrollable icon grid
+                    .child(
+                        div()
+                            .id("icon-picker-scroll")
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .px_5()
+                            .pb_4()
+                            .h(px(360.0))
+                            .overflow_y_scrollbar()
+                            .when_some(services_section, |el, s| el.child(s))
+                            .when_some(categories_section, |el, s| el.child(s))
+                            .when(empty, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .h(px(160.0))
+                                        .text_sm()
+                                        .text_color(muted)
+                                        .child("No matching icons"),
+                                )
+                            }),
+                    )
+                    // Footer actions
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_5()
+                            .py_3()
+                            .border_t_1()
+                            .border_color(border)
+                            .child(
+                                Button::new("icon-picker-upload")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Image)
+                                    .label("Upload Image…")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.pick_local_entry_icon(cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .when(has_manual, |el| {
+                                        el.child(
+                                            Button::new("icon-picker-reset")
+                                                .ghost()
+                                                .small()
+                                                .icon(IconName::RotateCcw)
+                                                .label("Reset to Auto")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.reset_entry_icon_to_auto(cx);
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new("icon-picker-done")
+                                            .secondary()
+                                            .small()
+                                            .label("Close")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.show_icon_picker = false;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    ),
+            )
+    }
 }
 
 fn format_local_ts(ts: NaiveDateTime) -> String {
@@ -4260,6 +4794,9 @@ impl Render for VaultWorkspace {
             .transition(Transition::new(Duration::from_millis(140)).easing(Easing::EaseOut))
             .sample(window, cx);
         let gen_presence = Presence::new("gen-modal-presence", self.show_generator)
+            .transition(Transition::new(Duration::from_millis(160)).easing(Easing::EaseOut))
+            .sample(window, cx);
+        let icon_picker_presence = Presence::new("icon-picker-presence", self.show_icon_picker)
             .transition(Transition::new(Duration::from_millis(160)).easing(Easing::EaseOut))
             .sample(window, cx);
         let toast_presence = Presence::new("toast-presence", self.status_toast.is_some())
@@ -4317,6 +4854,9 @@ impl Render for VaultWorkspace {
                     cx.notify();
                 } else if this.show_menu {
                     this.show_menu = false;
+                    cx.notify();
+                } else if this.show_icon_picker {
+                    this.show_icon_picker = false;
                     cx.notify();
                 } else if this.show_generator {
                     this.show_generator = false;
@@ -4429,6 +4969,10 @@ impl Render for VaultWorkspace {
                                 .child(self.generator.clone()),
                         ),
                 )
+            })
+            // Animated centered Entry Icon Picker modal overlay
+            .when(icon_picker_presence.should_render(), |el| {
+                el.child(self.render_icon_picker_modal(icon_picker_presence.progress, cx))
             })
             // Animated bottom-right status toast
             .when(
