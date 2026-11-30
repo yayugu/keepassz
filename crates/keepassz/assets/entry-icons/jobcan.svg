@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <!-- Two horizontal strokes on left -->
+  <rect x="14" y="17.5" width="17" height="6.2" rx="1.2" fill="#FFFFFF"/>
+  <rect x="14" y="28.2" width="17" height="6.2" rx="1.2" fill="#FFFFFF"/>
+  <!-- Dakuten (two dots top-right) -->
+  <rect x="36.5" y="16.5" width="5.5" height="6.2" rx="1.0" fill="#FFFFFF"/>
+  <rect x="44.5" y="16.5" width="5.5" height="6.2" rx="1.0" fill="#FFFFFF"/>
+  <!-- Sweeping J-curve stroke -->
+  <path fill="none" stroke="#FFFFFF" stroke-width="6.4" stroke-linecap="butt" d="
+    M43.2 25.5 V29.5 C43.2 39.5 35.8 46.2 25.0 46.2 H14.5
+  "/>
+</svg>

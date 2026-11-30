@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <path fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linejoin="round" d="
+    M32 10.5 L50.5 18 V31.5 C50.5 42.5 42.8 49.6 32 53.8 C21.2 49.6 13.5 42.5 13.5 31.5 V18 Z
+  "/>
+  <!-- Globe wire -->
+  <ellipse cx="32" cy="25.5" rx="9.5" ry="6.2" fill="none" stroke="#FFFFFF" stroke-width="2.1"/>
+  <ellipse cx="32" cy="25.5" rx="4.4" ry="6.2" fill="none" stroke="#FFFFFF" stroke-width="1.7"/>
+  <line x1="22.8" y1="25.5" x2="41.2" y2="25.5" stroke="#FFFFFF" stroke-width="1.8"/>
+  <!-- AC monogram below globe -->
+  <path fill="none" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" d="
+    M23.5 42.5 L27.3 34.8 L31.1 42.5
+    M40.3 36.2 A4.3 4.3 0 1 0 40.3 41.2
+  "/>
+</svg>

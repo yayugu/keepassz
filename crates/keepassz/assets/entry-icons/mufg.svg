@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <!-- Open ring (gap at bottom-right matching MUFG emblem) -->
+  <path fill="none" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round" d="
+    M47.8 41.5 A19.0 19.0 0 1 0 38.5 49.8
+  "/>
+  <!-- Bold geometric M inside ring -->
+  <path fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" d="
+    M22.5 39.5 V24.5 L32.0 34.5 L41.5 24.5 V39.5
+  "/>
+</svg>

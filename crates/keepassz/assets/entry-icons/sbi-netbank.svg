@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <!-- Iconic bold geometric 'N' (NEOBANK / Net Bank identity, distinct from SBI Securities) -->
+  <path fill="#FFFFFF" d="
+    M15.5 47.5 V16.5 H23.0 L40.5 37.0 V16.5 H48.5 V47.5 H41.0 L23.5 27.0 V47.5 Z
+  "/>
+  <!-- Subtle cyan-white accent triangle on top-right evoking NEOBANK fold -->
+  <polygon points="40.5,16.5 48.5,16.5 48.5,24.5" fill="#7CE0FF"/>
+</svg>

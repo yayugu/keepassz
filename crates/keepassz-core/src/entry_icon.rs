@@ -50,6 +50,7 @@ pub enum EntryIconChoice {
 /// All built-in Service icon IDs currently mapped by `resolve_service_icon_id`.
 /// Used by UI crate tests to guarantee every mapped ID has a rendered SVG asset.
 pub const MAPPED_SERVICE_ICON_IDS: &[&str] = &[
+    // Phase 1 Flagship (26)
     "github",
     "google",
     "apple",
@@ -76,6 +77,130 @@ pub const MAPPED_SERVICE_ICON_IDS: &[&str] = &[
     "paypay",
     "smbc-bank",
     "smbc-card",
+    // Batch 1: Tech, Dev, Cloud & SaaS (34)
+    "box",
+    "proton",
+    "nextcloud",
+    "firefox",
+    "bitwarden",
+    "gitlab",
+    "bitbucket",
+    "perplexity",
+    "openrouter",
+    "deepseek",
+    "vercel",
+    "netlify",
+    "heroku",
+    "oracle-cloud",
+    "vultr",
+    "docker",
+    "npm",
+    "jetbrains",
+    "atlassian",
+    "datadog",
+    "pagerduty",
+    "tailscale",
+    "figma",
+    "linear",
+    "zoom",
+    "adobe",
+    "canva",
+    "evernote",
+    "deepl",
+    "grammarly",
+    "docusign",
+    "zendesk",
+    "wordpress",
+    "indeed",
+    // Batch 2: JP Dev/Work, Social/Media, Entertainment (34)
+    "qiita",
+    "zenn",
+    "connpass",
+    "atcoder",
+    "nulab",
+    "smarthr",
+    "jobcan",
+    "freee",
+    "instagram",
+    "facebook",
+    "threads",
+    "linkedin",
+    "reddit",
+    "bluesky",
+    "telegram",
+    "note-jp",
+    "hatena",
+    "pixiv",
+    "ameba",
+    "skeb",
+    "nikkei",
+    "nhk",
+    "disney-plus",
+    "hulu",
+    "unext",
+    "abema",
+    "tver",
+    "radiko",
+    "niconico",
+    "twitch",
+    "soundcloud",
+    "dmm",
+    "steam",
+    "nintendo",
+    // Batch 3: Gaming, Tickets, Books, EC & Delivery (22)
+    "playstation",
+    "xbox",
+    "epicgames",
+    "ea",
+    "vrchat",
+    "pia",
+    "eplus",
+    "l-tike",
+    "bookwalker",
+    "zozotown",
+    "yodobashi",
+    "biccamera",
+    "uniqlo",
+    "muji",
+    "ikea",
+    "nitori",
+    "aliexpress",
+    "ebay",
+    "shein",
+    "yamato",
+    "japanpost",
+    "kakaku",
+    // Batch 4: Finance, JP Banks, Crypto, Travel, Telecom & Utilities (30)
+    "wise",
+    "revolut",
+    "moneyforward",
+    "sbi-netbank",
+    "sbi-sec",
+    "mufg",
+    "mizuho",
+    "jp-bank",
+    "saison",
+    "bitflyer",
+    "coincheck",
+    "binance",
+    "bitbank",
+    "ana",
+    "jal",
+    "jr-east",
+    "smart-ex",
+    "airbnb",
+    "booking",
+    "trip",
+    "jalan",
+    "uber",
+    "docomo",
+    "au",
+    "povo",
+    "softbank",
+    "linemo",
+    "iijmio",
+    "tepco",
+    "tokyo-gas",
 ];
 
 /// All auto-detected Category icon IDs returned by `detect_category_icon_id`.
@@ -235,10 +360,25 @@ pub fn resolve_service_icon_id(raw_url: &str) -> Option<&'static str> {
     {
         return Some("aws");
     }
+    // Conservative split: Japan Post Bank vs Japan Post postal service
+    if host_matches_suffix(&host, "jp-bank.japanpost.jp") {
+        return Some("jp-bank");
+    }
+    // Conservative split: povo order portal on au.com vs au account
+    if host_matches_suffix(&host, "povo-order.au.com") {
+        return Some("povo");
+    }
+    // Oracle Cloud (distinct from general oracle.com marketing)
+    if host_matches_suffix(&host, "cloud.oracle.com")
+        || host_matches_suffix(&host, "oraclecloud.com")
+    {
+        return Some("oracle-cloud");
+    }
 
     // 2. Exact registrable domain (eTLD+1) rules.
     let base = registrable_domain(&host);
     match base.as_str() {
+        // --- Phase 1 Flagship ---
         "github.com" => Some("github"),
         // Unified Google Account SSO
         "google.com" | "google.co.jp" | "youtube.com" | "gmail.com" => Some("google"),
@@ -273,6 +413,140 @@ pub fn resolve_service_icon_id(raw_url: &str) -> Option<&'static str> {
         // Conservative split: SMBC Bank vs SMBC Card (Vpass)
         "smbc.co.jp" => Some("smbc-bank"),
         "smbc-card.com" => Some("smbc-card"),
+
+        // --- Batch 1: Tech, Dev, Cloud & SaaS ---
+        "box.com" => Some("box"),
+        "proton.me" | "protonmail.com" => Some("proton"),
+        "nextcloud.com" => Some("nextcloud"),
+        "mozilla.org" | "firefox.com" => Some("firefox"),
+        "bitwarden.com" => Some("bitwarden"),
+        "gitlab.com" => Some("gitlab"),
+        "bitbucket.org" => Some("bitbucket"),
+        "perplexity.ai" => Some("perplexity"),
+        "openrouter.ai" => Some("openrouter"),
+        "deepseek.com" => Some("deepseek"),
+        "vercel.com" => Some("vercel"),
+        "netlify.com" => Some("netlify"),
+        "heroku.com" => Some("heroku"),
+        "vultr.com" => Some("vultr"),
+        "docker.com" => Some("docker"),
+        "npmjs.com" => Some("npm"),
+        "jetbrains.com" => Some("jetbrains"),
+        "atlassian.com" | "atlassian.net" => Some("atlassian"),
+        "datadoghq.com" | "datadoghq.eu" => Some("datadog"),
+        "pagerduty.com" => Some("pagerduty"),
+        "tailscale.com" => Some("tailscale"),
+        "figma.com" => Some("figma"),
+        "linear.app" => Some("linear"),
+        "zoom.us" | "zoom.com" => Some("zoom"),
+        "adobe.com" => Some("adobe"),
+        "canva.com" => Some("canva"),
+        "evernote.com" => Some("evernote"),
+        "deepl.com" => Some("deepl"),
+        "grammarly.com" => Some("grammarly"),
+        "docusign.com" | "docusign.net" => Some("docusign"),
+        "zendesk.com" => Some("zendesk"),
+        "wordpress.com" => Some("wordpress"),
+        "indeed.com" => Some("indeed"),
+
+        // --- Batch 2: JP Dev/Work, Social/Media & Entertainment ---
+        "qiita.com" => Some("qiita"),
+        "zenn.dev" => Some("zenn"),
+        "connpass.com" => Some("connpass"),
+        "atcoder.jp" => Some("atcoder"),
+        // Unified Nulab Account SSO (Backlog / Cacoo / Nulab)
+        "nulab.com" | "backlog.com" | "backlog.jp" | "cacoo.com" => Some("nulab"),
+        "smarthr.jp" => Some("smarthr"),
+        "jobcan.jp" | "jobcan.ne.jp" => Some("jobcan"),
+        "freee.co.jp" => Some("freee"),
+        "instagram.com" => Some("instagram"),
+        "facebook.com" | "meta.com" => Some("facebook"),
+        "threads.net" | "threads.com" => Some("threads"),
+        "linkedin.com" => Some("linkedin"),
+        "reddit.com" => Some("reddit"),
+        "bsky.app" => Some("bluesky"),
+        "telegram.org" | "t.me" => Some("telegram"),
+        "note.com" => Some("note-jp"),
+        "hatena.ne.jp" | "hatena.jp" => Some("hatena"),
+        "pixiv.net" => Some("pixiv"),
+        "ameba.jp" | "ameblo.jp" => Some("ameba"),
+        "skeb.jp" => Some("skeb"),
+        "nikkei.com" => Some("nikkei"),
+        "nhk.or.jp" => Some("nhk"),
+        "disneyplus.com" | "disney.go.com" => Some("disney-plus"),
+        "hulu.jp" | "hulu.com" | "happyon.jp" => Some("hulu"),
+        "unext.jp" => Some("unext"),
+        "abema.tv" => Some("abema"),
+        "tver.jp" => Some("tver"),
+        "radiko.jp" => Some("radiko"),
+        "nicovideo.jp" => Some("niconico"),
+        "twitch.tv" => Some("twitch"),
+        "soundcloud.com" => Some("soundcloud"),
+        "dmm.com" | "dmm.co.jp" => Some("dmm"),
+        "steampowered.com" | "steamcommunity.com" => Some("steam"),
+        "nintendo.com" | "nintendo.co.jp" => Some("nintendo"),
+
+        // --- Batch 3: Gaming, Tickets, Books, EC & Delivery ---
+        "playstation.com" | "sonyentertainmentnetwork.com" => Some("playstation"),
+        "xbox.com" => Some("xbox"),
+        "epicgames.com" => Some("epicgames"),
+        "ea.com" => Some("ea"),
+        "vrchat.com" => Some("vrchat"),
+        "pia.jp" => Some("pia"),
+        "eplus.jp" => Some("eplus"),
+        "l-tike.com" => Some("l-tike"),
+        "bookwalker.jp" => Some("bookwalker"),
+        "zozo.jp" => Some("zozotown"),
+        "yodobashi.com" => Some("yodobashi"),
+        "biccamera.com" => Some("biccamera"),
+        "uniqlo.com" => Some("uniqlo"),
+        "muji.com" | "muji.net" => Some("muji"),
+        "ikea.com" => Some("ikea"),
+        "nitori-net.jp" => Some("nitori"),
+        "aliexpress.com" => Some("aliexpress"),
+        "ebay.com" => Some("ebay"),
+        "shein.com" => Some("shein"),
+        "kuronekoyamato.co.jp" => Some("yamato"),
+        // Japan Post postal service (jp-bank.japanpost.jp matched above)
+        "japanpost.jp" => Some("japanpost"),
+        "kakaku.com" => Some("kakaku"),
+
+        // --- Batch 4: Finance, JP Banks, Crypto, Travel, Telecom & Utilities ---
+        "wise.com" => Some("wise"),
+        "revolut.com" => Some("revolut"),
+        "moneyforward.com" => Some("moneyforward"),
+        // Conservative split: Sumishin SBI Net Bank vs SBI Securities
+        "netbk.co.jp" => Some("sbi-netbank"),
+        "sbisec.co.jp" => Some("sbi-sec"),
+        "mufg.jp" => Some("mufg"),
+        "mizuhobank.co.jp" | "mizuho-fg.co.jp" => Some("mizuho"),
+        "saisoncard.co.jp" => Some("saison"),
+        "bitflyer.jp" | "bitflyer.com" => Some("bitflyer"),
+        "coincheck.com" => Some("coincheck"),
+        "binance.com" => Some("binance"),
+        "bitbank.cc" => Some("bitbank"),
+        "ana.co.jp" => Some("ana"),
+        "jal.co.jp" => Some("jal"),
+        // Unified JR East online ecosystem (Ekinet / JRE POINT / Suica)
+        "eki-net.com" | "jrepoint.jp" | "suicapoint.com" | "jreast.co.jp" => Some("jr-east"),
+        "jr-central.co.jp" | "smart-ex.jp" => Some("smart-ex"),
+        "airbnb.com" | "airbnb.jp" => Some("airbnb"),
+        "booking.com" => Some("booking"),
+        "trip.com" => Some("trip"),
+        "jalan.net" => Some("jalan"),
+        "uber.com" | "ubereats.com" => Some("uber"),
+        // Unified d-account SSO (docomo + ahamo)
+        "docomo.ne.jp" | "ahamo.com" => Some("docomo"),
+        // Conservative split: au vs povo (povo-order.au.com matched above)
+        "auone.jp" | "au.com" => Some("au"),
+        "povo.jp" => Some("povo"),
+        // Conservative split: SoftBank vs LINEMO
+        "softbank.jp" => Some("softbank"),
+        "linemo.jp" => Some("linemo"),
+        "iijmio.jp" => Some("iijmio"),
+        "tepco.co.jp" => Some("tepco"),
+        "tokyo-gas.co.jp" => Some("tokyo-gas"),
+
         _ => None,
     }
 }
@@ -443,6 +717,64 @@ mod tests {
         );
         // Federated instances stay unmatched (placeholder)
         assert_eq!(resolve_service_icon_id("https://mstdn.jp/"), None);
+        assert_eq!(resolve_service_icon_id("https://pawoo.net/"), None);
+        // Subdomain & conservative splits from Phase 2
+        assert_eq!(
+            resolve_service_icon_id("https://direct.jp-bank.japanpost.jp/"),
+            Some("jp-bank")
+        );
+        assert_eq!(
+            resolve_service_icon_id("https://login.post.japanpost.jp/"),
+            Some("japanpost")
+        );
+        assert_eq!(
+            resolve_service_icon_id("https://povo-order.au.com/"),
+            Some("povo")
+        );
+        assert_eq!(
+            resolve_service_icon_id("https://povo.jp/"),
+            Some("povo")
+        );
+        assert_eq!(
+            resolve_service_icon_id("https://connect.auone.jp/"),
+            Some("au")
+        );
+        assert_eq!(
+            resolve_service_icon_id("https://id.my.softbank.jp/"),
+            Some("softbank")
+        );
+        assert_eq!(
+            resolve_service_icon_id("https://care.linemo.jp/"),
+            Some("linemo")
+        );
+        assert_eq!(
+            resolve_service_icon_id("https://cfg.smt.docomo.ne.jp/"),
+            Some("docomo")
+        );
+        assert_eq!(
+            resolve_service_icon_id("https://ahamo.com/"),
+            Some("docomo")
+        );
+        assert_eq!(
+            resolve_service_icon_id("https://www.netbk.co.jp/"),
+            Some("sbi-netbank")
+        );
+        assert_eq!(
+            resolve_service_icon_id("https://site1.sbisec.co.jp/"),
+            Some("sbi-sec")
+        );
+        assert_eq!(
+            resolve_service_icon_id("https://cacoo.com/"),
+            Some("nulab")
+        );
+        assert_eq!(
+            resolve_service_icon_id("https://cloud.oracle.com/"),
+            Some("oracle-cloud")
+        );
+        assert_eq!(
+            resolve_service_icon_id("https://shinkansen2.jr-central.co.jp/"),
+            Some("smart-ex")
+        );
     }
 
     #[test]

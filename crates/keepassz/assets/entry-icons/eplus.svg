@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <g transform="rotate(-12 32 32)">
+    <!-- Bold chunky rounded 'e' -->
+    <path fill="none" stroke="#FFFFFF" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round" d="
+      M16.5 34.5 H36.0 C36.8 26.8 32.5 21.8 25.5 21.8 C18.0 21.8 13.5 27.6 13.5 35.2
+      C13.5 43.0 18.6 47.6 26.8 47.6 C31.0 47.6 34.2 46.2 36.2 44.0
+    "/>
+    <!-- Bold rounded '+' -->
+    <line x1="47.2" y1="19.5" x2="47.2" y2="33.5" stroke="#FFFFFF" stroke-width="4.8" stroke-linecap="round"/>
+    <line x1="40.2" y1="26.5" x2="54.2" y2="26.5" stroke="#FFFFFF" stroke-width="4.8" stroke-linecap="round"/>
+  </g>
+</svg>
