@@ -8,6 +8,57 @@ use crate::error::{Result, VaultError};
 use crate::sync::SyncProfile;
 use crate::vault::SortSpec;
 
+/// Persisted main-window geometry restored across restarts and tray reopens.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SavedWindowBounds {
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub maximized: bool,
+    /// Window origin in logical screen pixels (persisted and restored on Windows only;
+    /// Wayland compositors manage window placement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f32>,
+}
+
+/// Visual style of the system tray icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayIconStyle {
+    /// Branded teal padlock (default on Windows and Linux).
+    Color,
+    /// Single-tone silhouette padlock (default on macOS).
+    Monochrome,
+}
+
+impl Default for TrayIconStyle {
+    fn default() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::Monochrome
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self::Color
+        }
+    }
+}
+
+/// Light/dark variant used for the system tray icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayIconTheme {
+    /// Automatically follow the OS / taskbar light or dark theme (updates live).
+    #[default]
+    System,
+    /// Icon tuned for a light panel or taskbar.
+    Light,
+    /// Icon tuned for a dark panel or taskbar.
+    Dark,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -40,6 +91,15 @@ pub struct AppConfig {
     /// falls back to quitting when the desktop environment has no system tray host.
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    /// Visual style of the system tray icon (`color` or `monochrome`).
+    #[serde(default)]
+    pub tray_icon_style: TrayIconStyle,
+    /// Light/dark variant of the system tray icon (`system`, `light`, or `dark`).
+    #[serde(default)]
+    pub tray_icon_theme: TrayIconTheme,
+    /// Last saved main-window size, maximized state, and (on Windows) position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_bounds: Option<SavedWindowBounds>,
     /// Preferred item list sort field and direction.
     #[serde(default)]
     pub sort: SortSpec,
@@ -72,6 +132,9 @@ impl Default for AppConfig {
             browser_integration: true,
             quick_unlock: true,
             close_to_tray: true,
+            tray_icon_style: TrayIconStyle::default(),
+            tray_icon_theme: TrayIconTheme::default(),
+            window_bounds: None,
             sort: SortSpec::default(),
         }
     }
@@ -187,8 +250,31 @@ mod tests {
 
         let mut cfg = AppConfig::default();
         cfg.close_to_tray = false;
+        cfg.tray_icon_style = TrayIconStyle::Monochrome;
+        cfg.tray_icon_theme = TrayIconTheme::Dark;
+        cfg.window_bounds = Some(SavedWindowBounds {
+            width: 1360.0,
+            height: 820.0,
+            maximized: true,
+            x: Some(120.0),
+            y: Some(80.0),
+        });
         let json = serde_json::to_string(&cfg).expect("serialize config");
         let parsed: AppConfig = serde_json::from_str(&json).expect("deserialize config");
         assert!(!parsed.close_to_tray);
+        assert_eq!(parsed.tray_icon_style, TrayIconStyle::Monochrome);
+        assert_eq!(parsed.tray_icon_theme, TrayIconTheme::Dark);
+        assert_eq!(parsed.window_bounds, cfg.window_bounds);
+    }
+
+    #[test]
+    fn tray_icon_defaults_follow_platform() {
+        let legacy: AppConfig = serde_json::from_str("{}").expect("parse legacy config");
+        assert_eq!(legacy.tray_icon_theme, TrayIconTheme::System);
+        assert!(legacy.window_bounds.is_none());
+        #[cfg(target_os = "macos")]
+        assert_eq!(legacy.tray_icon_style, TrayIconStyle::Monochrome);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(legacy.tray_icon_style, TrayIconStyle::Color);
     }
 }

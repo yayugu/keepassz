@@ -26,8 +26,9 @@ use keepassz_core::browser::install::{self, default_proxy_path};
 use keepassz_core::browser::{BrowserAssociation, ManifestStatus, SupportedBrowser};
 use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, RemoteVaultFile,
-    SyncBackendConfig, SyncBackendKind, SyncProfile, SyncState, default_dropbox_app_key,
-    default_google_client_id, default_google_client_secret, run_dropbox_oauth, run_google_oauth,
+    SyncBackendConfig, SyncBackendKind, SyncProfile, SyncState, TrayIconStyle, TrayIconTheme,
+    default_dropbox_app_key, default_google_client_id, default_google_client_secret,
+    run_dropbox_oauth, run_google_oauth,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,10 @@ pub enum SettingsEvent {
     SetDarkMode(bool),
     SetCompactDensity(bool),
     SetCloseToTray(bool),
+    SetTrayIconAppearance {
+        style: TrayIconStyle,
+        theme: TrayIconTheme,
+    },
     SetSecurity {
         clipboard_clear_secs: u64,
         auto_lock_minutes: u64,
@@ -71,6 +76,8 @@ pub struct SettingsView {
     dark_mode: bool,
     compact_density: bool,
     close_to_tray: bool,
+    tray_icon_style: TrayIconStyle,
+    tray_icon_theme: TrayIconTheme,
     tray_available: bool,
     clipboard_clear_secs: u64,
     auto_lock_minutes: u64,
@@ -265,6 +272,8 @@ impl SettingsView {
             dark_mode: app_config.dark_mode,
             compact_density: app_config.compact_density,
             close_to_tray: app_config.close_to_tray,
+            tray_icon_style: app_config.tray_icon_style,
+            tray_icon_theme: app_config.tray_icon_theme,
             tray_available: false,
             clipboard_clear_secs: app_config.clipboard_clear_secs,
             auto_lock_minutes: app_config.auto_lock_minutes,
@@ -1707,6 +1716,8 @@ impl Render for SettingsView {
                                         let is_dark = self.dark_mode;
                                         let is_compact = self.compact_density;
                                         let close_to_tray = self.close_to_tray;
+                                        let tray_icon_style = self.tray_icon_style;
+                                        let tray_icon_theme = self.tray_icon_theme;
                                         let tray_available = self.tray_available;
                                         col.child(
                                             div()
@@ -1850,6 +1861,129 @@ impl Render for SettingsView {
                                                                     cx.emit(SettingsEvent::SetCloseToTray(*v));
                                                                     cx.notify();
                                                                 })),
+                                                        ),
+                                                )
+                                                .child(div().h(px(1.0)).w_full().bg(border))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_2p5()
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap_0p5()
+                                                                .child(
+                                                                    div()
+                                                                        .text_sm()
+                                                                        .font_medium()
+                                                                        .child("Tray icon"),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .text_color(muted_fg)
+                                                                        .child(
+                                                                            "Choose color or monochrome. System automatically follows your OS light and dark theme.",
+                                                                        ),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_wrap()
+                                                                .items_center()
+                                                                .gap_4()
+                                                                .child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap_1p5()
+                                                                        .child(
+                                                                            Button::new("tray-style-color")
+                                                                                .small()
+                                                                                .when(tray_icon_style == TrayIconStyle::Color, |b| b.primary())
+                                                                                .when(tray_icon_style != TrayIconStyle::Color, |b| b.outline())
+                                                                                .label("Color")
+                                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                                    this.tray_icon_style = TrayIconStyle::Color;
+                                                                                    cx.emit(SettingsEvent::SetTrayIconAppearance {
+                                                                                        style: this.tray_icon_style,
+                                                                                        theme: this.tray_icon_theme,
+                                                                                    });
+                                                                                    cx.notify();
+                                                                                })),
+                                                                        )
+                                                                        .child(
+                                                                            Button::new("tray-style-mono")
+                                                                                .small()
+                                                                                .when(tray_icon_style == TrayIconStyle::Monochrome, |b| b.primary())
+                                                                                .when(tray_icon_style != TrayIconStyle::Monochrome, |b| b.outline())
+                                                                                .label("Monochrome")
+                                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                                    this.tray_icon_style = TrayIconStyle::Monochrome;
+                                                                                    cx.emit(SettingsEvent::SetTrayIconAppearance {
+                                                                                        style: this.tray_icon_style,
+                                                                                        theme: this.tray_icon_theme,
+                                                                                    });
+                                                                                    cx.notify();
+                                                                                })),
+                                                                        ),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap_1p5()
+                                                                        .child(
+                                                                            Button::new("tray-theme-system")
+                                                                                .small()
+                                                                                .when(tray_icon_theme == TrayIconTheme::System, |b| b.primary())
+                                                                                .when(tray_icon_theme != TrayIconTheme::System, |b| b.outline())
+                                                                                .label("System")
+                                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                                    this.tray_icon_theme = TrayIconTheme::System;
+                                                                                    cx.emit(SettingsEvent::SetTrayIconAppearance {
+                                                                                        style: this.tray_icon_style,
+                                                                                        theme: this.tray_icon_theme,
+                                                                                    });
+                                                                                    cx.notify();
+                                                                                })),
+                                                                        )
+                                                                        .child(
+                                                                            Button::new("tray-theme-light")
+                                                                                .small()
+                                                                                .icon(IconName::Sun)
+                                                                                .when(tray_icon_theme == TrayIconTheme::Light, |b| b.primary())
+                                                                                .when(tray_icon_theme != TrayIconTheme::Light, |b| b.outline())
+                                                                                .label("Light")
+                                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                                    this.tray_icon_theme = TrayIconTheme::Light;
+                                                                                    cx.emit(SettingsEvent::SetTrayIconAppearance {
+                                                                                        style: this.tray_icon_style,
+                                                                                        theme: this.tray_icon_theme,
+                                                                                    });
+                                                                                    cx.notify();
+                                                                                })),
+                                                                        )
+                                                                        .child(
+                                                                            Button::new("tray-theme-dark")
+                                                                                .small()
+                                                                                .icon(IconName::Moon)
+                                                                                .when(tray_icon_theme == TrayIconTheme::Dark, |b| b.primary())
+                                                                                .when(tray_icon_theme != TrayIconTheme::Dark, |b| b.outline())
+                                                                                .label("Dark")
+                                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                                    this.tray_icon_theme = TrayIconTheme::Dark;
+                                                                                    cx.emit(SettingsEvent::SetTrayIconAppearance {
+                                                                                        style: this.tray_icon_style,
+                                                                                        theme: this.tray_icon_theme,
+                                                                                    });
+                                                                                    cx.notify();
+                                                                                })),
+                                                                        ),
+                                                                ),
                                                         ),
                                                 )
                                                 .when(!tray_available, |card| {

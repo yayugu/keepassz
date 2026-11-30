@@ -19,19 +19,21 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[cfg(any(windows, test))]
+use gpui_kit::Pixels;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AssetSource, Bounds, Context, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
     QuitMode, Render, SharedString, Styled as _, Subscription, Task, Window, WindowBounds,
     WindowId, WindowOptions, div, hsla, px, size,
 };
 use keepassz_auth::{AuthError, Availability, Purpose};
-use keepassz_core::AppConfig;
 use keepassz_core::browser::install;
 use keepassz_core::browser::protocol::{ACTION_DATABASE_LOCKED, ACTION_DATABASE_UNLOCKED, broadcast};
 use keepassz_core::browser::{BrowserServer, ErrorCode, HostResult};
 use keepassz_core::passkey::PasskeyError;
+use keepassz_core::{AppConfig, SavedWindowBounds, TrayIconStyle, TrayIconTheme};
 
 use crate::browser::{
     BrowserCall, BrowserPromptView, BrowserServerStatus, BrowserStep, PendingPasskey,
@@ -198,8 +200,9 @@ struct KeePassZApp {
 
     /// Currently visible main window, or `None` while minimized to the system tray.
     active_window: Option<ActiveWindow>,
-    /// Remembered logical window size across tray hide -> reopen.
-    last_window_size: Option<gpui_kit::Size<Pixels>>,
+    /// Whether `config.window_bounds` has unsaved edits pending debounce flush.
+    bounds_dirty: bool,
+    _bounds_save_task: Option<Task<()>>,
     quitting: bool,
 }
 
@@ -227,7 +230,8 @@ impl KeePassZApp {
             tray_available: false,
             _tray_task: None,
             active_window: None,
-            last_window_size: None,
+            bounds_dirty: false,
+            _bounds_save_task: None,
             quitting: false,
         };
 
@@ -256,7 +260,10 @@ impl KeePassZApp {
     }
 
     fn start_tray(&mut self, cx: &mut Context<Self>) {
-        let (tray, rx) = SystemTray::start();
+        let (tray, rx) = SystemTray::start(
+            self.config.tray_icon_style,
+            self.config.tray_icon_theme,
+        );
         self.tray = Some(tray);
         let app_handle = cx.entity().clone();
         self._tray_task = Some(cx.spawn(async move |this, cx| {
@@ -300,6 +307,38 @@ impl KeePassZApp {
         self.sync_quit_mode(cx);
     }
 
+    fn set_tray_icon_appearance(&mut self, style: TrayIconStyle, theme: TrayIconTheme) {
+        self.config.tray_icon_style = style;
+        self.config.tray_icon_theme = theme;
+        let _ = self.config.save();
+        if let Some(tray) = &self.tray {
+            tray.set_icon_appearance(style, theme);
+        }
+    }
+
+    fn note_window_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(next) = capture_window_bounds(window, self.config.window_bounds, cx) else {
+            return;
+        };
+        self.config.window_bounds = Some(next);
+        self.bounds_dirty = true;
+        // Debounce config writes while the user drags/resizes the window.
+        self._bounds_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |this, _| this.flush_window_bounds());
+        }));
+    }
+
+    fn flush_window_bounds(&mut self) {
+        if self.bounds_dirty {
+            self.bounds_dirty = false;
+            self._bounds_save_task = None;
+            let _ = self.config.save();
+        }
+    }
+
     fn on_window_closed(&mut self, window_id: WindowId, cx: &mut Context<Self>) {
         let closed = self
             .active_window
@@ -308,6 +347,7 @@ impl KeePassZApp {
         if !closed {
             return;
         }
+        self.flush_window_bounds();
         self.active_window = None;
         if let Some(ws) = &self.workspace {
             ws.update(cx, |w, cx| w.on_window_detached(cx));
@@ -328,6 +368,7 @@ impl KeePassZApp {
             return;
         }
         self.quitting = true;
+        self.flush_window_bounds();
         self.sync_quit_mode(cx);
         // Dropping `VaultWorkspace` flushes deferred `usage_dirty` updates to disk.
         self._workspace_sub = None;
@@ -738,16 +779,128 @@ fn present_next_browser_prompt(app: &Entity<KeePassZApp>, cx: &mut App) {
     });
 }
 
-fn open_main_window(app: Entity<KeePassZApp>, cx: &mut App) {
-    let win_size = app
-        .read(cx)
-        .last_window_size
-        .unwrap_or_else(|| size(px(1200.0), px(760.0)));
+const DEFAULT_WINDOW_WIDTH: f32 = 1200.0;
+const DEFAULT_WINDOW_HEIGHT: f32 = 760.0;
+const MIN_SAVED_WINDOW_WIDTH: f32 = 640.0;
+const MIN_SAVED_WINDOW_HEIGHT: f32 = 440.0;
+const MIN_RESTORED_WINDOW_WIDTH: f32 = 720.0;
+const MIN_RESTORED_WINDOW_HEIGHT: f32 = 500.0;
+const MAX_RESTORED_WINDOW_WIDTH: f32 = 3840.0;
+const MAX_RESTORED_WINDOW_HEIGHT: f32 = 2160.0;
+
+fn capture_window_bounds(
+    window: &Window,
+    prev: Option<SavedWindowBounds>,
+    cx: &App,
+) -> Option<SavedWindowBounds> {
+    if window.is_fullscreen() {
+        return None;
+    }
+
+    // Some Wayland compositors (e.g. Hyprland) set `xdg_toplevel::State::Maximized` on normal
+    // floating windows to suppress CSD shadows. Only treat the window as genuinely maximized
+    // when its live size actually fills most of its display; otherwise save `window.bounds()`.
+    let live = window.bounds();
+    let genuinely_maximized = window.is_maximized()
+        && window.display(cx).is_none_or(|d| {
+            let ds = d.bounds().size;
+            f32::from(live.size.width) >= f32::from(ds.width) * 0.9
+                && f32::from(live.size.height) >= f32::from(ds.height) * 0.85
+        });
+
+    let (rect, maximized) = if genuinely_maximized {
+        match window.window_bounds() {
+            WindowBounds::Maximized(b) => (b, true),
+            WindowBounds::Windowed(b) => (b, false),
+            WindowBounds::Fullscreen(_) => return None,
+        }
+    } else {
+        (live, false)
+    };
+
+    let width = f32::from(rect.size.width).round();
+    let height = f32::from(rect.size.height).round();
+    if width < MIN_SAVED_WINDOW_WIDTH || height < MIN_SAVED_WINDOW_HEIGHT {
+        return None;
+    }
+
+    #[cfg(windows)]
+    let (x, y) = (
+        Some(f32::from(rect.origin.x).round()),
+        Some(f32::from(rect.origin.y).round()),
+    );
+    #[cfg(not(windows))]
+    let (x, y) = (None, None);
+
+    let next = SavedWindowBounds {
+        width,
+        height,
+        maximized,
+        x,
+        y,
+    };
+    (Some(next) != prev).then_some(next)
+}
+
+#[cfg(any(windows, test))]
+fn rect_is_visible_on_displays(
+    rect: Bounds<Pixels>,
+    displays: &[Bounds<Pixels>],
+) -> bool {
+    const MIN_VISIBLE_W: f32 = 120.0;
+    const MIN_VISIBLE_H: f32 = 80.0;
+
+    let rx0 = f32::from(rect.origin.x);
+    let ry0 = f32::from(rect.origin.y);
+    let rx1 = rx0 + f32::from(rect.size.width);
+    let ry1 = ry0 + f32::from(rect.size.height);
+
+    displays.iter().any(|d| {
+        let dx0 = f32::from(d.origin.x);
+        let dy0 = f32::from(d.origin.y);
+        let dx1 = dx0 + f32::from(d.size.width);
+        let dy1 = dy0 + f32::from(d.size.height);
+        let overlap_w = rx1.min(dx1) - rx0.max(dx0);
+        let overlap_h = ry1.min(dy1) - ry0.max(dy0);
+        overlap_w >= MIN_VISIBLE_W && overlap_h >= MIN_VISIBLE_H
+    })
+}
+
+fn resolve_initial_window_bounds(saved: Option<SavedWindowBounds>, cx: &App) -> WindowBounds {
+    let win_size = match saved {
+        Some(b) => size(
+            px(b.width.clamp(MIN_RESTORED_WINDOW_WIDTH, MAX_RESTORED_WINDOW_WIDTH)),
+            px(b.height.clamp(MIN_RESTORED_WINDOW_HEIGHT, MAX_RESTORED_WINDOW_HEIGHT)),
+        ),
+        None => size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+    };
+
+    #[cfg(windows)]
+    let bounds = {
+        let saved_rect = saved.and_then(|b| Some(Bounds::new(gpui_kit::point(px(b.x?), px(b.y?)), win_size)));
+        let display_bounds: Vec<Bounds<Pixels>> = cx.displays().into_iter().map(|d| d.bounds()).collect();
+        match saved_rect {
+            Some(rect) if rect_is_visible_on_displays(rect, &display_bounds) => rect,
+            _ => Bounds::centered(None, win_size, cx),
+        }
+    };
+
+    #[cfg(not(windows))]
     let bounds = Bounds::centered(None, win_size, cx);
+
+    if saved.is_some_and(|b| b.maximized) {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    }
+}
+
+fn open_main_window(app: Entity<KeePassZApp>, cx: &mut App) {
+    let window_bounds = resolve_initial_window_bounds(app.read(cx).config.window_bounds, cx);
     let app_for_root = app.clone();
     let result = gpui_kit::open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
             titlebar: Some(window_chrome::titlebar_options()),
             window_decorations: window_chrome::window_decorations(),
             app_id: Some("org.keepassz.KeePassZ".into()),
@@ -800,12 +953,7 @@ impl KeePassZRoot {
                 app_icon::sync_window_icon(window);
             }),
             cx.observe_window_bounds(window, move |_, window, cx| {
-                if !window.is_maximized() && !window.is_fullscreen() {
-                    let vp = window.viewport_size();
-                    if f32::from(vp.width) >= 320.0 && f32::from(vp.height) >= 240.0 {
-                        app_for_bounds.update(cx, |app, _| app.last_window_size = Some(vp));
-                    }
-                }
+                app_for_bounds.update(cx, |app, cx| app.note_window_bounds(window, cx));
                 if window_chrome::INTEGRATED_CHROME {
                     cx.notify();
                 }
@@ -1193,6 +1341,10 @@ impl KeePassZRoot {
                 this.app
                     .update(cx, |app, cx| app.set_close_to_tray(*enabled, cx));
             }
+            SettingsEvent::SetTrayIconAppearance { style, theme } => {
+                this.app
+                    .update(cx, |app, _| app.set_tray_icon_appearance(*style, *theme));
+            }
             SettingsEvent::SetSecurity {
                 clipboard_clear_secs,
                 auto_lock_minutes,
@@ -1373,5 +1525,28 @@ impl Render for KeePassZRoot {
         }
 
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::point;
+
+    #[test]
+    fn visibility_check_rejects_disconnected_offscreen_monitors() {
+        let primary = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let displays = [primary];
+
+        let on_screen = Bounds::new(point(px(200.0), px(120.0)), size(px(1200.0), px(760.0)));
+        assert!(rect_is_visible_on_displays(on_screen, &displays));
+
+        // Window previously on a secondary monitor to the right that was unplugged.
+        let off_screen = Bounds::new(point(px(2100.0), px(100.0)), size(px(1200.0), px(760.0)));
+        assert!(!rect_is_visible_on_displays(off_screen, &displays));
+
+        // Barely grazing the right edge (< 120px visible) should also re-center.
+        let sliver = Bounds::new(point(px(1860.0), px(100.0)), size(px(1200.0), px(760.0)));
+        assert!(!rect_is_visible_on_displays(sliver, &displays));
     }
 }
