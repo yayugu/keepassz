@@ -845,6 +845,9 @@ const MIN_SAVED_WINDOW_HEIGHT: f32 = 440.0;
 const MIN_RESTORED_WINDOW_WIDTH: f32 =
     workspace::SIDEBAR_DEFAULT_WIDTH + workspace::LIST_PANE_MIN_WIDTH + workspace::DETAIL_PANE_MIN_WIDTH;
 const MIN_RESTORED_WINDOW_HEIGHT: f32 = 500.0;
+/// On Linux the restored size is the whole surface, including the 20px client-side shadow that
+/// `gpui-kit`'s `WindowBorder` draws on each side under CSD (GNOME), so leave room for it.
+const RESTORED_SHADOW_ALLOWANCE: f32 = if cfg!(target_os = "linux") { 40.0 } else { 0.0 };
 const MAX_RESTORED_WINDOW_WIDTH: f32 = 3840.0;
 const MAX_RESTORED_WINDOW_HEIGHT: f32 = 2160.0;
 
@@ -969,7 +972,10 @@ fn resolve_initial_window_bounds(
 /// Minimum restored window size `(width, height)` in OS logical pixels for a UI zoom, capped to
 /// 95% of the display when known.
 fn restored_window_minimum(zoom: f32, display: Option<(f32, f32)>) -> (f32, f32) {
-    let (mut w, mut h) = (MIN_RESTORED_WINDOW_WIDTH * zoom, MIN_RESTORED_WINDOW_HEIGHT * zoom);
+    let (mut w, mut h) = (
+        (MIN_RESTORED_WINDOW_WIDTH + RESTORED_SHADOW_ALLOWANCE) * zoom,
+        (MIN_RESTORED_WINDOW_HEIGHT + RESTORED_SHADOW_ALLOWANCE) * zoom,
+    );
     if let Some((dw, dh)) = display {
         w = w.min(dw * 0.95);
         h = h.min(dh * 0.95);
@@ -1633,9 +1639,13 @@ mod tests {
 
     #[test]
     fn restored_minimum_scales_with_zoom_and_fits_display() {
-        // 230 sidebar + 240 list + 300 detail at 100%.
-        assert_eq!(restored_window_minimum(1.0, None), (770.0, 500.0));
-        assert_eq!(restored_window_minimum(1.5, None), (1155.0, 750.0));
+        // 230 sidebar + 240 list + 300 detail at 100% (+ the Linux CSD shadow on both sides).
+        let a = RESTORED_SHADOW_ALLOWANCE;
+        assert_eq!(restored_window_minimum(1.0, None), (770.0 + a, 500.0 + a));
+        assert_eq!(
+            restored_window_minimum(1.5, None),
+            ((1155.0 + 1.5 * a).round(), (750.0 + 1.5 * a).round())
+        );
         // Never larger than 95% of the display.
         assert_eq!(
             restored_window_minimum(2.0, Some((1280.0, 720.0))),

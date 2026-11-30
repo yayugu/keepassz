@@ -2010,13 +2010,16 @@ impl VaultWorkspace {
     /// Centered scoped search bar flanked by native window drag regions, primary `+ New Item`
     /// action and window caption controls reserve on the right.
     fn render_content_top_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The bar spans the list + detail panes, but those panes keep their minimum widths and
-        // simply run off the right edge of a too-narrow window (like 1Password's detail pane).
-        // Clamp the bar to the visible width instead so search shrinks first and `New Item` and
-        // the caption controls reserve stay on screen rather than sliding under the controls.
+        // Rough visible width of the bar for the compact thresholds only. The viewport also counts
+        // client-side shadow insets, so this overestimates slightly; the bar's real width comes
+        // from its absolute placement (see `render`), where search shrinks to whatever is left.
         let visible_w = (f32::from(window.viewport_size().width) - self.sidebar_width(cx)).max(0.0);
         let compact = visible_w < 600.0;
-        let icon_only_new = visible_w < 440.0;
+        let icon_only_new = visible_w < 460.0;
+        let hide_new = visible_w < 250.0;
+        // Below this a squeezed search field is just a sliver of border, so drop it. The window
+        // is far below its usable size by then.
+        let hide_search = visible_w < 330.0;
         let theme = cx.theme();
         let radii = gpui_kit::component::window_corner_radii(window, cx);
         let search_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
@@ -2038,8 +2041,7 @@ impl VaultWorkspace {
             .flex()
             .items_center()
             .h(px(TOP_BAR_HEIGHT))
-            .flex_shrink_0()
-            .max_w(px(visible_w))
+            .w_full()
             .overflow_hidden()
             .pl_4()
             .when(!window_chrome::has_trailing_controls(window, cx), |el| {
@@ -2052,7 +2054,7 @@ impl VaultWorkspace {
             .child(window_chrome::with_window_drag(
                 div().flex_1().min_w(px(12.0)).h_full(),
             ))
-            .child(
+            .when(!hide_search, |bar| bar.child(
                 div()
                     .w(px(460.0))
                     .min_w(px(0.0))
@@ -2080,12 +2082,15 @@ impl VaultWorkspace {
                                 )
                             }),
                     ),
-            )
+            ))
             .child(window_chrome::with_window_drag(
                 div().flex_1().min_w(px(16.0)).h_full(),
             ))
-            .child(
-                div().flex_shrink_0().child(
+            // A near-zero shrink factor: search (basis 460px) absorbs the squeeze until it is gone,
+            // then this gives way (clipped) so the caption-controls reserve is never pushed under
+            // the controls in an extremely narrow / highly zoomed window.
+            .when(!hide_new, |bar| bar.child(
+                div().flex_shrink(0.001).min_w_0().overflow_hidden().child(
                     Button::new("toolbar-new-item")
                         .primary()
                         .small()
@@ -2101,7 +2106,7 @@ impl VaultWorkspace {
                             this.open_new_editor(window, cx);
                         })),
                 ),
-            )
+            ))
             .children(window_chrome::trailing_controls_reserve(window, cx))
     }
 
@@ -5379,7 +5384,9 @@ impl Render for VaultWorkspace {
                                     .flex_col()
                                     .size_full()
                                     .min_w_0()
-                                    .child(self.render_content_top_bar(window, cx))
+                                    // Placeholder for the top bar, which is overlaid at the
+                                    // workspace root (below) so it tracks the *visible* width.
+                                    .child(div().h(px(TOP_BAR_HEIGHT)).flex_shrink_0())
                                     .child(
                                         div().flex_1().min_h_0().min_w_0().child(
                                             h_resizable("workspace-inner")
@@ -5399,6 +5406,18 @@ impl Render for VaultWorkspace {
                                     ),
                             ),
                     ),
+            )
+            // Unified top bar over the list + detail panes. Those panes keep their minimum widths
+            // and simply run off the right edge of a too-narrow window (like 1Password's detail
+            // pane), so the bar is pinned to the workspace's visible edges instead of living inside
+            // them: search shrinks first and `New Item` / the caption-controls reserve stay put.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(self.sidebar_width(cx)))
+                    .right_0()
+                    .child(self.render_content_top_bar(window, cx)),
             )
             // Animated vertical three-dot app popover menu
             .when(menu_presence.should_render(), |el| {
