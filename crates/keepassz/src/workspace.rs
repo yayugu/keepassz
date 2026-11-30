@@ -34,9 +34,9 @@ use uuid::Uuid;
 
 use crate::brand_icon::render_outline_padlock;
 use crate::entry_icon::{
-    ENTRY_ICON_CATALOG, EntryIconKind, custom_render_image_from_kdbx_bytes, custom_tile_bg_hex,
-    icon_device_px, normalize_local_image_to_png, rasterize_builtin_to_png,
-    render_builtin_entry_icon, render_entry_icon,
+    ENTRY_ICON_CATALOG, EntryIconKind, custom_render_image_from_kdbx_bytes, icon_device_px,
+    normalize_local_image_to_png, rasterize_builtin_to_png, render_builtin_entry_icon,
+    render_entry_icon,
 };
 use crate::generator::{GeneratorDrawer, GeneratorEvent};
 use crate::settings_view::SettingsSection;
@@ -132,7 +132,7 @@ pub struct VaultWorkspace {
     // Cached snapshots so render() stays O(visible rows) even on 500+ entry vaults
     cached_sidebar: SidebarSnapshot,
     cached_items: Vec<EntrySummary>,
-    custom_icon_cache: RefCell<HashMap<(Uuid, u32, u32), Arc<RenderImage>>>,
+    custom_icon_cache: RefCell<HashMap<(Uuid, bool, bool, u32, u32), Arc<RenderImage>>>,
     search_placeholder: String,
 
     // 1Password-style popovers: vertical app menu, sort menu, and item more-actions menu
@@ -759,15 +759,22 @@ impl VaultWorkspace {
         size_px: f32,
         scale_factor: f32,
         dark: bool,
+        selected: bool,
     ) -> Option<Arc<RenderImage>> {
-        let tile_bg = custom_tile_bg_hex(dark);
         let device_px = icon_device_px(size_px, scale_factor);
-        let key = (icon_uuid, tile_bg, device_px);
+        let scale_tenths = (scale_factor.max(1.0) * 10.0).round() as u32;
+        let key = (icon_uuid, dark, selected, device_px, scale_tenths);
         if let Some(cached) = self.custom_icon_cache.borrow().get(&key) {
             return Some(cached.clone());
         }
         let bytes = self.unlocked.vault.custom_icon_bytes(icon_uuid)?;
-        let img = custom_render_image_from_kdbx_bytes(&bytes, tile_bg, device_px)?;
+        let img = custom_render_image_from_kdbx_bytes(
+            &bytes,
+            dark,
+            selected,
+            device_px,
+            scale_factor,
+        )?;
         self.custom_icon_cache.borrow_mut().insert(key, img.clone());
         Some(img)
     }
@@ -779,11 +786,14 @@ impl VaultWorkspace {
         size_px: f32,
         scale_factor: f32,
         dark: bool,
+        selected: bool,
     ) -> Option<Arc<RenderImage>> {
         match icon {
-            EntryIcon::Custom(cid) => self.custom_icon_image(*cid, size_px, scale_factor, dark),
+            EntryIcon::Custom(cid) => {
+                self.custom_icon_image(*cid, size_px, scale_factor, dark, selected)
+            }
             EntryIcon::BuiltIn(_) => fallback_custom_id
-                .and_then(|cid| self.custom_icon_image(cid, size_px, scale_factor, dark)),
+                .and_then(|cid| self.custom_icon_image(cid, size_px, scale_factor, dark, selected)),
             EntryIcon::Placeholder => None,
         }
     }
@@ -1897,6 +1907,7 @@ impl VaultWorkspace {
                                                                     avatar_sz,
                                                                     scale_factor,
                                                                     is_dark,
+                                                                    is_selected,
                                                                 ),
                                                             ))
                                                             .child(
@@ -2248,8 +2259,10 @@ impl VaultWorkspace {
                 EntryIcon::Custom(Uuid::nil()),
                 custom_render_image_from_kdbx_bytes(
                     bytes,
-                    custom_tile_bg_hex(is_dark),
+                    is_dark,
+                    false,
                     icon_device_px(48.0, scale_factor),
+                    scale_factor,
                 ),
             ),
             EntryIconChoice::BuiltIn { id, .. } => (EntryIcon::BuiltIn(id.clone()), None),
@@ -2281,6 +2294,7 @@ impl VaultWorkspace {
                     48.0,
                     scale_factor,
                     is_dark,
+                    false,
                 );
                 (resolved, img)
             }
@@ -3078,6 +3092,7 @@ impl VaultWorkspace {
                                                 48.0,
                                                 scale_factor,
                                                 is_dark,
+                                                false,
                                             ),
                                         ))
                                         .child(

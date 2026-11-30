@@ -12,8 +12,7 @@ use std::io::Cursor;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::{
-    AnyElement, Hsla, IntoElement as _, ParentElement as _, RenderImage, Styled as _, div, hsla,
-    img, px, rgb,
+    AnyElement, IntoElement as _, PathBuilder, RenderImage, Styled as _, div, img, point, px,
 };
 use image::imageops::FilterType;
 use image::{DynamicImage, Frame, GenericImageView as _, ImageBuffer, Rgba, RgbaImage};
@@ -64,39 +63,39 @@ impl EntryIconSpec {
             || self.keywords.to_lowercase().contains(query_lower)
     }
 
-    pub fn tile_hex_and_border(&self, dark: bool, selected: bool) -> (u32, Option<Hsla>) {
+    pub fn tile_hex_and_border_rgba(&self, dark: bool, selected: bool) -> (u32, Option<[u8; 4]>) {
         let (bg_hex, base_border) = match self.tone {
             TileTone::Vivid { light, dark: d } => {
                 if dark {
-                    (d, Some(hsla(0.0, 0.0, 1.0, 0.12)))
+                    (d, Some([255, 255, 255, 31]))
                 } else {
                     (light, None)
                 }
             }
             TileTone::DarkBrand { light, dark: d } => {
                 if dark {
-                    (d, Some(hsla(0.0, 0.0, 1.0, 0.16)))
+                    (d, Some([255, 255, 255, 41]))
                 } else {
                     (light, None)
                 }
             }
             TileTone::WhiteBase => {
                 if dark {
-                    (0x2C2F38, Some(hsla(0.0, 0.0, 1.0, 0.14)))
+                    (0x2C2F38, Some([255, 255, 255, 36]))
                 } else {
-                    (0xFFFFFF, Some(hsla(0.60, 0.45, 0.12, 0.10)))
+                    (0xFFFFFF, Some([17, 24, 44, 26]))
                 }
             }
             TileTone::NeutralMonotone => {
                 if dark {
-                    (0x2B2E36, Some(hsla(0.0, 0.0, 1.0, 0.14)))
+                    (0x2B2E36, Some([255, 255, 255, 36]))
                 } else {
-                    (0xEEF1F5, Some(hsla(0.60, 0.45, 0.12, 0.09)))
+                    (0xEEF1F5, Some([17, 24, 44, 23]))
                 }
             }
         };
         let border = if selected {
-            Some(hsla(0.0, 0.0, 1.0, 0.28))
+            Some([255, 255, 255, 71])
         } else {
             base_border
         };
@@ -111,13 +110,12 @@ impl EntryIconSpec {
         }
     }
 
-    fn light_bg_hex_string(&self) -> String {
-        let hex = match self.tone {
+    fn light_bg_hex(&self) -> u32 {
+        match self.tone {
             TileTone::Vivid { light, .. } | TileTone::DarkBrand { light, .. } => light,
             TileTone::WhiteBase => 0xFFFFFF,
             TileTone::NeutralMonotone => 0xEEF1F5,
-        };
-        format!("#{hex:06X}")
+        }
     }
 }
 
@@ -1699,12 +1697,208 @@ pub fn find_entry_icon(id: &str) -> Option<&'static EntryIconSpec> {
     ENTRY_ICON_CATALOG.iter().find(|s| s.id == id)
 }
 
+/// Apple `UIBezierPath` / `CALayerCornerCurve.continuous` normalized corner constants.
+/// Produces a G2-continuous squircle whose curvature ramps monotonically from 0 along each
+/// straight edge to ~1.053/r across the corner arc with zero curvature discontinuity.
+const APPLE_CORNER_RADIUS_RATIO: f32 = 0.235;
+const APPLE_CORNER_EXTENT: f32 = 1.528_664_83;
+const APPLE_C1_U: f32 = 1.088_493_23;
+const APPLE_C2_U: f32 = 0.868_406_89;
+const APPLE_P1_U: f32 = 0.669_934_27;
+const APPLE_P1_V: f32 = 0.065_496_00;
+const APPLE_C3_U: f32 = 0.384_096_06;
+const APPLE_C3_V: f32 = 0.159_822_66;
+
 pub fn entry_icon_radius(size_px: f32) -> f32 {
-    (size_px * 0.24).clamp(6.0, 12.0)
+    let max_r = size_px / (2.0 * APPLE_CORNER_EXTENT);
+    (size_px * APPLE_CORNER_RADIUS_RATIO).min(max_r)
 }
 
 pub fn icon_device_px(size_px: f32, scale_factor: f32) -> u32 {
     (size_px * scale_factor).round().clamp(16.0, 256.0) as u32
+}
+
+trait SquircleSink {
+    fn move_to(&mut self, x: f32, y: f32);
+    fn line_to(&mut self, x: f32, y: f32);
+    fn cubic_to(&mut self, c1x: f32, c1y: f32, c2x: f32, c2y: f32, tx: f32, ty: f32);
+}
+
+impl SquircleSink for tiny_skia::PathBuilder {
+    fn move_to(&mut self, x: f32, y: f32) {
+        tiny_skia::PathBuilder::move_to(self, x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        tiny_skia::PathBuilder::line_to(self, x, y);
+    }
+    fn cubic_to(&mut self, c1x: f32, c1y: f32, c2x: f32, c2y: f32, tx: f32, ty: f32) {
+        tiny_skia::PathBuilder::cubic_to(self, c1x, c1y, c2x, c2y, tx, ty);
+    }
+}
+
+impl SquircleSink for PathBuilder {
+    fn move_to(&mut self, x: f32, y: f32) {
+        PathBuilder::move_to(self, point(px(x), px(y)));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        PathBuilder::line_to(self, point(px(x), px(y)));
+    }
+    fn cubic_to(&mut self, c1x: f32, c1y: f32, c2x: f32, c2y: f32, tx: f32, ty: f32) {
+        // Note: GPUI's `cubic_bezier_to` takes `(to, ctrl1, ctrl2)`.
+        PathBuilder::cubic_bezier_to(
+            self,
+            point(px(tx), px(ty)),
+            point(px(c1x), px(c1y)),
+            point(px(c2x), px(c2y)),
+        );
+    }
+}
+
+/// Emit the 4 clockwise Apple continuous corners (12 cubic Bézier segments) for `[x0, x0+w] x [y0, y0+h]`.
+fn emit_apple_squircle<S: SquircleSink>(x0: f32, y0: f32, w: f32, h: f32, sink: &mut S) {
+    let x1 = x0 + w;
+    let y1 = y0 + h;
+    let r = entry_icon_radius(w.min(h));
+
+    let emit_corner = |first: bool, map: &dyn Fn(f32, f32) -> (f32, f32), sink: &mut S| {
+        let p = |u: f32, v: f32| map(u * r, v * r);
+        let (p0x, p0y) = p(APPLE_CORNER_EXTENT, 0.0);
+        if first {
+            sink.move_to(p0x, p0y);
+        } else {
+            sink.line_to(p0x, p0y);
+        }
+
+        // Segment 1: straight edge -> easing curve into corner arc (kappa 0 -> 1.053/r)
+        let (c1x, c1y) = p(APPLE_C1_U, 0.0);
+        let (c2x, c2y) = p(APPLE_C2_U, 0.0);
+        let (p1x, p1y) = p(APPLE_P1_U, APPLE_P1_V);
+        sink.cubic_to(c1x, c1y, c2x, c2y, p1x, p1y);
+
+        // Segment 2: constant-curvature corner arc (kappa ~ 1.053/r)
+        let (c3x, c3y) = p(APPLE_C3_U, APPLE_C3_V);
+        let (c4x, c4y) = p(APPLE_C3_V, APPLE_C3_U);
+        let (p2x, p2y) = p(APPLE_P1_V, APPLE_P1_U);
+        sink.cubic_to(c3x, c3y, c4x, c4y, p2x, p2y);
+
+        // Segment 3: corner arc -> easing curve back onto perpendicular edge (kappa 1.053/r -> 0)
+        let (c5x, c5y) = p(0.0, APPLE_C2_U);
+        let (c6x, c6y) = p(0.0, APPLE_C1_U);
+        let (p3x, p3y) = p(0.0, APPLE_CORNER_EXTENT);
+        sink.cubic_to(c5x, c5y, c6x, c6y, p3x, p3y);
+    };
+
+    // Top-right -> bottom-right -> bottom-left -> top-left (clockwise)
+    emit_corner(true, &|u, v| (x1 - u, y0 + v), sink);
+    emit_corner(false, &|u, v| (x1 - v, y1 - u), sink);
+    emit_corner(false, &|u, v| (x0 + u, y1 - v), sink);
+    emit_corner(false, &|u, v| (x0 + v, y0 + u), sink);
+}
+
+/// Build an Apple continuous-corner squircle `tiny_skia::Path` for a `size x size` canvas.
+fn build_apple_squircle_skia_path(size: f32) -> Option<tiny_skia::Path> {
+    let mut pb = tiny_skia::PathBuilder::new();
+    emit_apple_squircle(0.0, 0.0, size, size, &mut pb);
+    pb.close();
+    pb.finish()
+}
+
+/// Build an Apple continuous-corner squircle GPUI fill `Path` for placeholder avatars.
+pub fn build_apple_squircle_gpui_path(
+    x0: f32,
+    y0: f32,
+    w: f32,
+    h: f32,
+) -> Option<gpui_kit::Path> {
+    let mut pb = PathBuilder::fill();
+    emit_apple_squircle(x0, y0, w, h, &mut pb);
+    pb.close();
+    pb.build().ok()
+}
+
+/// Cached 4x4-supersampled Apple squircle alpha coverage mask (`device_px * device_px`).
+/// Rasterized once per unique `device_px` (typically 4 sizes per app session) for silky-smooth
+/// edges with zero aliasing or double-edge hardening.
+fn squircle_alpha_mask(device_px: u32) -> Option<Arc<Vec<u8>>> {
+    static MASK_CACHE: OnceLock<Mutex<HashMap<u32, Arc<Vec<u8>>>>> = OnceLock::new();
+    let cache = MASK_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(&device_px)
+    {
+        return Some(hit.clone());
+    }
+
+    const SS: u32 = 4;
+    let hi = device_px.checked_mul(SS)?;
+    let path = build_apple_squircle_skia_path(hi as f32)?;
+    let mut hi_pixmap = tiny_skia::Pixmap::new(hi, hi)?;
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color_rgba8(255, 255, 255, 255);
+    paint.anti_alias = true;
+    hi_pixmap.fill_path(
+        &path,
+        &paint,
+        tiny_skia::FillRule::Winding,
+        tiny_skia::Transform::identity(),
+        None,
+    );
+
+    let src = hi_pixmap.data();
+    let hi_stride = (hi * 4) as usize;
+    let mut mask = vec![0u8; (device_px * device_px) as usize];
+    for y in 0..device_px {
+        let sy_base = (y * SS) as usize;
+        for x in 0..device_px {
+            let sx_base = (x * SS) as usize;
+            let mut sum = 0u32;
+            for dy in 0..SS as usize {
+                let row = (sy_base + dy) * hi_stride;
+                for dx in 0..SS as usize {
+                    sum += src[row + (sx_base + dx) * 4 + 3] as u32;
+                }
+            }
+            mask[(y * device_px + x) as usize] = ((sum + 8) / 16) as u8;
+        }
+    }
+
+    let arc = Arc::new(mask);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(device_px, arc.clone());
+    }
+    Some(arc)
+}
+
+/// Paint an inset hairline border seamlessly along the Apple squircle boundary onto an opaque
+/// canvas. Because the stroke is centered on the outer squircle path at `2 * border_device_px`,
+/// the inner half forms an exact inset hairline while the outer half bleeds the exact border-tinted
+/// color past the mask edge — preventing any dark halo even under subpixel bilinear sampling.
+fn stroke_squircle_inner_border(
+    pixmap: &mut tiny_skia::Pixmap,
+    border_rgba: [u8; 4],
+    border_device_px: f32,
+) {
+    let Some(path) = build_apple_squircle_skia_path(pixmap.width() as f32) else {
+        return;
+    };
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color_rgba8(
+        border_rgba[0],
+        border_rgba[1],
+        border_rgba[2],
+        border_rgba[3],
+    );
+    paint.anti_alias = true;
+    let stroke = tiny_skia::Stroke {
+        width: (border_device_px * 2.0).max(1.0),
+        ..Default::default()
+    };
+    pixmap.stroke_path(
+        &path,
+        &paint,
+        &stroke,
+        tiny_skia::Transform::identity(),
+        None,
+    );
 }
 
 fn hex_to_rgb8(hex: u32) -> (u8, u8, u8) {
@@ -1715,39 +1909,55 @@ fn hex_to_rgb8(hex: u32) -> (u8, u8, u8) {
     )
 }
 
-/// Convert a solid-background premultiplied RGBA pixmap into GPUI's BGRA `RenderImage`.
-fn opaque_pixmap_to_render_image(pixmap: tiny_skia::Pixmap) -> Option<Arc<RenderImage>> {
+fn border_px_tenths(scale_factor: f32) -> u32 {
+    (scale_factor.max(1.0) * 10.0).round() as u32
+}
+
+/// Convert a solid-background opaque RGBA pixmap into a straight BGRA GPUI `RenderImage`
+/// masked by the 4x4-supersampled Apple squircle coverage mask.
+///
+/// RGB channels stay filled with the opaque tile/border color even in the transparent corners,
+/// so GPUI's `blend_color` produces a single crisp, halo-free antialiased edge without needing
+/// GPU corner-radius clipping or stacked border divs.
+fn squircle_pixmap_to_render_image(pixmap: tiny_skia::Pixmap) -> Option<Arc<RenderImage>> {
     let w = pixmap.width();
     let h = pixmap.height();
+    if w != h {
+        return None;
+    }
+    let mask = squircle_alpha_mask(w)?;
     let mut data = pixmap.take();
-    for px in data.chunks_exact_mut(4) {
-        // Alpha is 255 everywhere because the pixmap is filled with an opaque tile color first,
-        // so premultiplied RGBA -> straight BGRA is an exact R<->B channel swap with zero halo.
+    for (px, &alpha) in data.chunks_exact_mut(4).zip(mask.iter()) {
+        // Source pixmap is opaque (A=255), so RGB is already unpremultiplied;
+        // swap R<->B for GPUI BGRA and write the supersampled squircle coverage to A.
         px.swap(0, 2);
+        px[3] = alpha;
     }
     let buf = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(w, h, data)?;
     Some(Arc::new(RenderImage::new(vec![Frame::new(buf)])))
 }
 
-/// Rasterize a built-in EntryIcon directly onto its tile background at exact 1:1 device pixels
-/// (cached by `(id, bg_hex, device_px)`). Eliminates both GPUI no-mipmap downscaling aliasing
-/// and transparent-edge dark halos.
+/// Rasterize a built-in EntryIcon (opaque tile + glyph + optional inset border + Apple squircle
+/// alpha mask) at exact 1:1 device pixels. Cached by `(id, dark, selected, device_px, scale_tenths)`.
 fn builtin_render_image(
     spec: &'static EntryIconSpec,
-    bg_hex: u32,
     dark: bool,
+    selected: bool,
     device_px: u32,
+    scale_factor: f32,
 ) -> Option<Arc<RenderImage>> {
-    static CACHE: OnceLock<Mutex<HashMap<(&'static str, u32, bool, u32), Arc<RenderImage>>>> =
+    static CACHE: OnceLock<Mutex<HashMap<(&'static str, bool, bool, u32, u32), Arc<RenderImage>>>> =
         OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (spec.id, bg_hex, dark, device_px);
+    let scale_tenths = border_px_tenths(scale_factor);
+    let key = (spec.id, dark, selected, device_px, scale_tenths);
     if let Ok(guard) = cache.lock()
         && let Some(hit) = guard.get(&key)
     {
         return Some(hit.clone());
     }
 
+    let (bg_hex, border) = spec.tile_hex_and_border_rgba(dark, selected);
     let opts = resvg::usvg::Options::default();
     let tree = resvg::usvg::Tree::from_data(spec.glyph_bytes_for_theme(dark), &opts).ok()?;
     let mut pixmap = tiny_skia::Pixmap::new(device_px, device_px)?;
@@ -1758,31 +1968,49 @@ fn builtin_render_image(
     let sy = device_px as f32 / tree.size().height().max(1.0);
     resvg::render(&tree, tiny_skia::Transform::from_scale(sx, sy), &mut pixmap.as_mut());
 
-    let rendered = opaque_pixmap_to_render_image(pixmap)?;
+    if let Some(border_rgba) = border {
+        stroke_squircle_inner_border(&mut pixmap, border_rgba, scale_factor.max(1.0));
+    }
+
+    let rendered = squircle_pixmap_to_render_image(pixmap)?;
     if let Ok(mut guard) = cache.lock() {
         guard.insert(key, rendered.clone());
     }
     Some(rendered)
 }
 
+fn custom_border_rgba(dark: bool, selected: bool) -> [u8; 4] {
+    if selected {
+        [255, 255, 255, 71]
+    } else if dark {
+        [255, 255, 255, 36]
+    } else {
+        [17, 24, 44, 26]
+    }
+}
+
 /// Decode and Lanczos3-scale raw KDBX4 custom icon bytes into an exact `device_px x device_px`
-/// BGRA `RenderImage` composited cleanly onto `tile_bg_hex`.
+/// Apple-squircle BGRA `RenderImage` with an integrated inset border.
 pub fn custom_render_image_from_kdbx_bytes(
     bytes: &[u8],
-    tile_bg_hex: u32,
+    dark: bool,
+    selected: bool,
     device_px: u32,
+    scale_factor: f32,
 ) -> Option<Arc<RenderImage>> {
     if bytes.is_empty() {
         return None;
     }
 
+    let tile_bg_hex = custom_tile_bg_hex(dark);
+    let (br, bg, bb) = hex_to_rgb8(tile_bg_hex);
+    let mut pixmap = tiny_skia::Pixmap::new(device_px, device_px)?;
+    pixmap.fill(tiny_skia::Color::from_rgba8(br, bg, bb, 255));
+
     // Handle SVG custom icons directly at exact device pixels.
     if is_svg_bytes(bytes) {
         let opts = resvg::usvg::Options::default();
         let tree = resvg::usvg::Tree::from_data(bytes, &opts).ok()?;
-        let mut pixmap = tiny_skia::Pixmap::new(device_px, device_px)?;
-        let (r, g, b) = hex_to_rgb8(tile_bg_hex);
-        pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
         let w = tree.size().width().max(1.0);
         let h = tree.size().height().max(1.0);
         let scale = device_px as f32 / w.max(h);
@@ -1790,40 +2018,45 @@ pub fn custom_render_image_from_kdbx_bytes(
         let dy = (device_px as f32 - h * scale) * 0.5;
         let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(dx, dy);
         resvg::render(&tree, transform, &mut pixmap.as_mut());
-        return opaque_pixmap_to_render_image(pixmap);
-    }
-
-    let decoded = image::load_from_memory(bytes).ok()?;
-    let (w, h) = decoded.dimensions();
-    if w == 0 || h == 0 {
-        return None;
-    }
-    let resized = if w == device_px && h == device_px {
-        decoded.to_rgba8()
     } else {
-        decoded
-            .resize_exact(device_px, device_px, FilterType::Lanczos3)
-            .to_rgba8()
-    };
+        let decoded = image::load_from_memory(bytes).ok()?;
+        let (w, h) = decoded.dimensions();
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let resized = if w == device_px && h == device_px {
+            decoded.to_rgba8()
+        } else {
+            decoded
+                .resize_exact(device_px, device_px, FilterType::Lanczos3)
+                .to_rgba8()
+        };
 
-    let (br, bg, bb) = hex_to_rgb8(tile_bg_hex);
-    let mut bgra = RgbaImage::new(device_px, device_px);
-    for (x, y, px) in resized.enumerate_pixels() {
-        let a = px[3] as u32;
-        let inv = 255 - a;
-        let r = ((px[0] as u32 * a + br as u32 * inv + 127) / 255) as u8;
-        let g = ((px[1] as u32 * a + bg as u32 * inv + 127) / 255) as u8;
-        let b = ((px[2] as u32 * a + bb as u32 * inv + 127) / 255) as u8;
-        bgra.put_pixel(x, y, Rgba([b, g, r, 255]));
+        let dst = pixmap.data_mut();
+        for (dst_px, src_px) in dst.chunks_exact_mut(4).zip(resized.pixels()) {
+            let a = src_px[3] as u32;
+            let inv = 255 - a;
+            dst_px[0] = ((src_px[0] as u32 * a + br as u32 * inv + 127) / 255) as u8;
+            dst_px[1] = ((src_px[1] as u32 * a + bg as u32 * inv + 127) / 255) as u8;
+            dst_px[2] = ((src_px[2] as u32 * a + bb as u32 * inv + 127) / 255) as u8;
+            dst_px[3] = 255;
+        }
     }
-    Some(Arc::new(RenderImage::new(vec![Frame::new(bgra)])))
+
+    stroke_squircle_inner_border(
+        &mut pixmap,
+        custom_border_rgba(dark, selected),
+        scale_factor.max(1.0),
+    );
+    squircle_pixmap_to_render_image(pixmap)
 }
 
 pub fn custom_tile_bg_hex(dark: bool) -> u32 {
     if dark { 0x2C2F38 } else { 0xFFFFFF }
 }
 
-/// Render a curated built-in `EntryIconSpec` at exact 1:1 device pixels inside KeePassZ's rounded tile.
+/// Render a curated built-in `EntryIconSpec` at exact 1:1 device pixels with a single-pass
+/// supersampled Apple continuous-corner squircle mask (zero GPU corner-clipping aliasing).
 pub fn render_builtin_entry_icon(
     spec: &'static EntryIconSpec,
     size_px: f32,
@@ -1831,86 +2064,24 @@ pub fn render_builtin_entry_icon(
     dark: bool,
     selected: bool,
 ) -> AnyElement {
-    let (bg_hex, border) = spec.tile_hex_and_border(dark, selected);
-    let radius = entry_icon_radius(size_px);
     let device_px = icon_device_px(size_px, scale_factor);
-    let rendered = builtin_render_image(spec, bg_hex, dark, device_px);
-
-    let mut tile = div()
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(size_px))
-        .h(px(size_px))
-        .rounded(px(radius))
-        .bg(rgb(bg_hex))
-        .flex_shrink_0();
-
-    if let Some(render_img) = rendered {
-        tile = tile.child(
-            img(render_img)
-                .w(px(size_px))
-                .h(px(size_px))
-                .rounded(px(radius)),
-        );
+    if let Some(render_img) = builtin_render_image(spec, dark, selected, device_px, scale_factor) {
+        return img(render_img)
+            .w(px(size_px))
+            .h(px(size_px))
+            .flex_shrink_0()
+            .into_any_element();
     }
 
-    if let Some(border_color) = border {
-        tile = tile.child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(radius))
-                .border_1()
-                .border_color(border_color),
-        );
-    }
-
-    tile.into_any_element()
+    div().w(px(size_px)).h(px(size_px)).flex_shrink_0().into_any_element()
 }
 
-/// Render a pre-scaled KDBX4 custom `RenderImage` inside KeePassZ's rounded badge frame.
-pub fn render_custom_entry_icon(
-    image: Arc<RenderImage>,
-    size_px: f32,
-    dark: bool,
-    selected: bool,
-) -> AnyElement {
-    let radius = entry_icon_radius(size_px);
-    let border_color = if selected {
-        hsla(0.0, 0.0, 1.0, 0.28)
-    } else if dark {
-        hsla(0.0, 0.0, 1.0, 0.14)
-    } else {
-        hsla(0.60, 0.45, 0.12, 0.10)
-    };
-    let tile_bg = rgb(custom_tile_bg_hex(dark));
-
-    div()
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
+/// Render a pre-scaled KDBX4 custom `RenderImage` (already Apple-squircle-masked with its inset border).
+pub fn render_custom_entry_icon(image: Arc<RenderImage>, size_px: f32) -> AnyElement {
+    img(image)
         .w(px(size_px))
         .h(px(size_px))
-        .rounded(px(radius))
-        .bg(tile_bg)
         .flex_shrink_0()
-        .child(
-            img(image)
-                .w(px(size_px))
-                .h(px(size_px))
-                .rounded(px(radius)),
-        )
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(radius))
-                .border_1()
-                .border_color(border_color),
-        )
         .into_any_element()
 }
 
@@ -1930,12 +2101,12 @@ pub fn render_entry_icon(
                 return render_builtin_entry_icon(spec, size_px, scale_factor, dark, selected);
             }
             if let Some(img_arc) = custom_image {
-                return render_custom_entry_icon(img_arc, size_px, dark, selected);
+                return render_custom_entry_icon(img_arc, size_px);
             }
         }
         EntryIcon::Custom(_) => {
             if let Some(img_arc) = custom_image {
-                return render_custom_entry_icon(img_arc, size_px, dark, selected);
+                return render_custom_entry_icon(img_arc, size_px);
             }
         }
         EntryIcon::Placeholder => {}
@@ -1955,31 +2126,36 @@ fn is_svg_bytes(bytes: &[u8]) -> bool {
     head.contains("<svg")
 }
 
-/// Rasterize a curated built-in `EntryIcon` (Light-mode rounded tile + glyph) to a 128x128 PNG
-/// suitable for embedding in KDBX4 `Meta/CustomIcons` (cross-client parity with KeePassium,
+/// Rasterize a curated built-in `EntryIcon` (Light-mode Apple squircle tile + glyph) to a 128x128
+/// PNG suitable for embedding in KDBX4 `Meta/CustomIcons` (cross-client parity with KeePassium,
 /// KeePassDX, and KeePassXC).
 pub fn rasterize_builtin_to_png(id: &str) -> Option<Vec<u8>> {
     let spec = find_entry_icon(id)?;
-    let glyph_str = std::str::from_utf8(spec.svg_bytes).ok()?;
-    let inner_start = glyph_str.find('>')? + 1;
-    let inner_end = glyph_str.rfind("</svg>")?;
-    let glyph_inner = &glyph_str[inner_start..inner_end];
-
-    let bg = spec.light_bg_hex_string();
-    let border = if matches!(spec.tone, TileTone::WhiteBase | TileTone::NeutralMonotone) {
-        r#"<rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.86" fill="none" stroke="rgba(15,23,42,0.12)" stroke-width="1.5"/>"#
-    } else {
-        ""
-    };
-    let full_svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="{s}" height="{s}"><defs><clipPath id="kpz-tile-clip"><rect x="0" y="0" width="64" height="64" rx="15.36"/></clipPath></defs><g clip-path="url(#kpz-tile-clip)"><rect x="0" y="0" width="64" height="64" fill="{bg}"/>{glyph_inner}</g>{border}</svg>"#,
-        s = KDBX_ICON_SIZE
-    );
-
     let opts = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_str(&full_svg, &opts).ok()?;
+    let tree = resvg::usvg::Tree::from_data(spec.svg_bytes, &opts).ok()?;
+
     let mut pixmap = tiny_skia::Pixmap::new(KDBX_ICON_SIZE, KDBX_ICON_SIZE)?;
-    resvg::render(&tree, tiny_skia::Transform::identity(), &mut pixmap.as_mut());
+    let (r, g, b) = hex_to_rgb8(spec.light_bg_hex());
+    pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
+
+    let sx = KDBX_ICON_SIZE as f32 / tree.size().width().max(1.0);
+    let sy = KDBX_ICON_SIZE as f32 / tree.size().height().max(1.0);
+    resvg::render(&tree, tiny_skia::Transform::from_scale(sx, sy), &mut pixmap.as_mut());
+
+    if matches!(spec.tone, TileTone::WhiteBase | TileTone::NeutralMonotone) {
+        stroke_squircle_inner_border(&mut pixmap, [15, 23, 42, 31], 3.0);
+    }
+
+    // Apply the Apple squircle alpha mask as premultiplied RGBA for `tiny_skia::Pixmap::encode_png`.
+    let mask = squircle_alpha_mask(KDBX_ICON_SIZE)?;
+    for (px, &alpha) in pixmap.data_mut().chunks_exact_mut(4).zip(mask.iter()) {
+        let a = alpha as u32;
+        px[0] = ((px[0] as u32 * a + 127) / 255) as u8;
+        px[1] = ((px[1] as u32 * a + 127) / 255) as u8;
+        px[2] = ((px[2] as u32 * a + 127) / 255) as u8;
+        px[3] = alpha;
+    }
+
     pixmap.encode_png().ok()
 }
 
@@ -2105,14 +2281,31 @@ mod tests {
             );
             let decoded = image::load_from_memory(&png).unwrap();
             assert_eq!(decoded.dimensions(), (KDBX_ICON_SIZE, KDBX_ICON_SIZE));
+            let decoded_rgba = decoded.to_rgba8();
+            assert_eq!(
+                decoded_rgba.get_pixel(0, 0)[3],
+                0,
+                "`{}` PNG corner should be transparent outside squircle",
+                spec.id
+            );
+            assert_eq!(
+                decoded_rgba.get_pixel(KDBX_ICON_SIZE / 2, KDBX_ICON_SIZE / 2)[3],
+                255,
+                "`{}` PNG center should be opaque",
+                spec.id
+            );
 
             // Also verify exact 1:1 device-pixel RenderImage for 36px@2x (72px) in both Light & Dark
             for dark in [false, true] {
-                let (bg_hex, _) = spec.tile_hex_and_border(dark, false);
-                let ri = builtin_render_image(spec, bg_hex, dark, 72)
+                let ri = builtin_render_image(spec, dark, false, 72, 2.0)
                     .unwrap_or_else(|| panic!("failed to build RenderImage for `{}`", spec.id));
                 assert_eq!(ri.size(0).width.0, 72);
                 assert_eq!(ri.size(0).height.0, 72);
+                let bytes = ri.as_bytes(0).unwrap();
+                // Corner pixel is transparent (A=0) outside the Apple squircle, center is opaque (A=255)
+                assert_eq!(bytes[3], 0);
+                let center_idx = ((36 * 72 + 36) * 4) as usize;
+                assert_eq!(bytes[center_idx + 3], 255);
             }
         }
     }
