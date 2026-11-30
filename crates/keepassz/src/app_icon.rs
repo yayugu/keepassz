@@ -21,6 +21,13 @@ pub fn sync_window_icon(window: &Window) {
 #[cfg(not(windows))]
 pub fn sync_window_icon(_window: &Window) {}
 
+/// Embedded Win32 icon resource ID matching the current Windows taskbar theme (used by the
+/// Windows system tray backend as well as the window icon).
+#[cfg(windows)]
+pub fn taskbar_icon_resource_id() -> u16 {
+    win_impl::taskbar_icon_resource_id(None)
+}
+
 #[cfg(windows)]
 mod win_impl {
     use std::ffi::c_void;
@@ -42,16 +49,19 @@ mod win_impl {
     const ICON_RES_LIGHT: u16 = 1;
     const ICON_RES_DARK: u16 = 2;
 
+    pub fn taskbar_icon_resource_id(window: Option<&Window>) -> u16 {
+        if is_windows_taskbar_dark(window) {
+            ICON_RES_DARK
+        } else {
+            ICON_RES_LIGHT
+        }
+    }
+
     pub fn sync_window_icon(window: &Window) {
         let Some(hwnd) = window_hwnd(window) else {
             return;
         };
-        let dark_taskbar = is_windows_taskbar_dark(window);
-        let res_id = if dark_taskbar {
-            ICON_RES_DARK
-        } else {
-            ICON_RES_LIGHT
-        };
+        let res_id = taskbar_icon_resource_id(Some(window));
 
         unsafe {
             let Ok(module) = GetModuleHandleW(None) else {
@@ -107,7 +117,7 @@ mod win_impl {
     ///
     /// On Windows 11, taskbar color is controlled by `SystemUsesLightTheme` (independent of
     /// `AppsUseLightTheme` in Custom color mode). Falls back to GPUI's `window.appearance()`.
-    fn is_windows_taskbar_dark(window: &Window) -> bool {
+    fn is_windows_taskbar_dark(window: Option<&Window>) -> bool {
         #[cfg(debug_assertions)]
         if let Ok(override_theme) = std::env::var("KEEPASSZ_ICON_THEME") {
             match override_theme.trim().to_ascii_lowercase().as_str() {
@@ -120,10 +130,12 @@ mod win_impl {
         if let Some(uses_light) = read_system_uses_light_theme() {
             return uses_light == 0;
         }
-        matches!(
-            window.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        )
+        window.is_some_and(|window| {
+            matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            )
+        })
     }
 
     fn read_system_uses_light_theme() -> Option<u32> {

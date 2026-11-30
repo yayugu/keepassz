@@ -43,6 +43,7 @@ pub enum SettingsEvent {
     Close,
     SetDarkMode(bool),
     SetCompactDensity(bool),
+    SetCloseToTray(bool),
     SetSecurity {
         clipboard_clear_secs: u64,
         auto_lock_minutes: u64,
@@ -69,6 +70,8 @@ pub struct SettingsView {
     section: SettingsSection,
     dark_mode: bool,
     compact_density: bool,
+    close_to_tray: bool,
+    tray_available: bool,
     clipboard_clear_secs: u64,
     auto_lock_minutes: u64,
 
@@ -261,6 +264,8 @@ impl SettingsView {
             section: initial_section,
             dark_mode: app_config.dark_mode,
             compact_density: app_config.compact_density,
+            close_to_tray: app_config.close_to_tray,
+            tray_available: false,
             clipboard_clear_secs: app_config.clipboard_clear_secs,
             auto_lock_minutes: app_config.auto_lock_minutes,
             sync_kind,
@@ -406,6 +411,13 @@ impl SettingsView {
         // Starting the server (re)installs manifests for detected browsers.
         self.browser_rows = browser_manifest_rows();
         cx.notify();
+    }
+
+    pub fn set_tray_available(&mut self, available: bool, cx: &mut Context<Self>) {
+        if self.tray_available != available {
+            self.tray_available = available;
+            cx.notify();
+        }
     }
 
     pub fn set_browser_associations(
@@ -1372,8 +1384,8 @@ impl Render for SettingsView {
         let nav_general = self.nav_item(
             "set-nav-general",
             SettingsSection::General,
-            "Appearance",
-            IconName::Palette,
+            "General",
+            IconName::Settings,
             hsla(0.92, 0.72, 0.56, 0.18),
             hsla(0.92, 0.78, 0.62, 1.0),
             cx,
@@ -1690,21 +1702,23 @@ impl Render for SettingsView {
                                     .w_full()
                                     .max_w(px(640.0))
                                     .gap_5()
-                                    // APPEARANCE SECTION
+                                    // GENERAL SECTION
                                     .when(self.section == SettingsSection::General, |col| {
                                         let is_dark = self.dark_mode;
                                         let is_compact = self.compact_density;
+                                        let close_to_tray = self.close_to_tray;
+                                        let tray_available = self.tray_available;
                                         col.child(
                                             div()
                                                 .flex()
                                                 .flex_col()
                                                 .gap_1()
-                                                .child(div().text_lg().font_semibold().child("Appearance"))
+                                                .child(div().text_lg().font_semibold().child("General"))
                                                 .child(
                                                     div()
                                                         .text_xs()
                                                         .text_color(muted_fg)
-                                                        .child("Customize theme colors and item list density."),
+                                                        .child("Customize appearance, list density, and system tray behavior."),
                                                 ),
                                         )
                                         .child(
@@ -1790,6 +1804,64 @@ impl Render for SettingsView {
                                                                 })),
                                                         ),
                                                 ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_3()
+                                                .p_4()
+                                                .rounded_xl()
+                                                .bg(secondary)
+                                                .border_1()
+                                                .border_color(border)
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap_4()
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap_0p5()
+                                                                .min_w_0()
+                                                                .child(
+                                                                    div()
+                                                                        .text_sm()
+                                                                        .font_medium()
+                                                                        .child("Keep running in system tray"),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .text_color(muted_fg)
+                                                                        .child(
+                                                                            "Closing the window leaves KeePassZ in the system tray so browser integration and sync stay active. Turn off to quit when the window closes.",
+                                                                        ),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            Switch::new("close-to-tray-toggle")
+                                                                .checked(close_to_tray)
+                                                                .on_click(cx.listener(|this, v: &bool, _, cx| {
+                                                                    this.close_to_tray = *v;
+                                                                    cx.emit(SettingsEvent::SetCloseToTray(*v));
+                                                                    cx.notify();
+                                                                })),
+                                                        ),
+                                                )
+                                                .when(!tray_available, |card| {
+                                                    card.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(muted_fg)
+                                                            .child(
+                                                                "No system tray was detected on this desktop. Closing the window will quit KeePassZ until a system tray is available.",
+                                                            ),
+                                                    )
+                                                }),
                                         )
                                     })
                                     // SYNC SECTION

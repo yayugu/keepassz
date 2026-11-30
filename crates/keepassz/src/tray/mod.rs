@@ -1,0 +1,90 @@
+//! Cross-platform system tray integration.
+//!
+//! - **Linux**: Pure-Rust `org.kde.StatusNotifierItem` (SNI) over D-Bus via `ksni` (no GTK /
+//!   `libappindicator` dependency). Detects whether an SNI watcher/host is present so desktops
+//!   without a tray (e.g. stock GNOME without AppIndicator) safely fall back to quitting on close.
+//! - **Windows**: Native Win32 `Shell_NotifyIconW` on a dedicated hidden message window thread,
+//!   handling left-click activation, right-click context menu (`Open KeePassZ` / `Quit KeePassZ`),
+//!   `TaskbarCreated` recovery after Explorer restarts, and live light/dark taskbar icon updates.
+//! - **Other platforms (macOS, etc.)**: No-op stub (`available = false`).
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(target_os = "linux")]
+use linux as platform;
+#[cfg(not(any(target_os = "linux", windows)))]
+use stub as platform;
+#[cfg(windows)]
+use windows as platform;
+
+/// Events emitted by the platform system tray to the GPUI application loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayEvent {
+    /// Primary click on the tray icon or "Open KeePassZ" menu item.
+    Activate,
+    /// "Quit KeePassZ" menu item.
+    Quit,
+    /// System tray host availability changed at runtime.
+    AvailabilityChanged(bool),
+}
+
+/// Active system tray controller. Dropping it removes/unregisters the tray icon.
+pub struct SystemTray {
+    inner: Option<platform::PlatformTray>,
+}
+
+impl SystemTray {
+    /// Start the platform system tray asynchronously (never blocks the UI thread).
+    ///
+    /// Availability starts as `false` and flips via [`TrayEvent::AvailabilityChanged`] once
+    /// the platform backend registers with the OS tray host.
+    pub fn start() -> (Self, async_channel::Receiver<TrayEvent>) {
+        let (tx, rx) = async_channel::unbounded();
+
+        #[cfg(debug_assertions)]
+        if let Ok(mock) = std::env::var("KEEPASSZ_TRAY_MOCK")
+            && matches!(
+                mock.trim().to_ascii_lowercase().as_str(),
+                "off" | "none" | "unavailable" | "0" | "false"
+            )
+        {
+            let _ = tx.try_send(TrayEvent::AvailabilityChanged(false));
+            return (Self { inner: None }, rx);
+        }
+
+        let inner = platform::PlatformTray::start(tx);
+        (Self { inner: Some(inner) }, rx)
+    }
+
+    /// Unregister and remove the tray icon cleanly before exiting.
+    pub fn shutdown(&mut self) {
+        if let Some(mut inner) = self.inner.take() {
+            inner.shutdown();
+        }
+    }
+}
+
+impl Drop for SystemTray {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+mod stub {
+    use super::TrayEvent;
+
+    pub struct PlatformTray;
+
+    impl PlatformTray {
+        pub fn start(tx: async_channel::Sender<TrayEvent>) -> Self {
+            let _ = tx.try_send(TrayEvent::AvailabilityChanged(false));
+            Self
+        }
+
+        pub fn shutdown(&mut self) {}
+    }
+}

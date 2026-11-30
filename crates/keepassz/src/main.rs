@@ -8,6 +8,7 @@ mod generator;
 mod os_auth;
 mod settings_view;
 mod theme;
+mod tray;
 mod ui_helpers;
 mod unlock;
 mod window_chrome;
@@ -20,29 +21,30 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AppContext as _, AssetSource, Bounds, Context, Entity, Focusable as _, IntoElement, KeyBinding,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
-    InteractiveElement as _, MouseButton, Task, WindowBounds, WindowOptions, div, hsla, px, size,
+    AnyWindowHandle, App, AppContext as _, AssetSource, Bounds, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels,
+    QuitMode, Render, SharedString, Styled as _, Subscription, Task, Window, WindowBounds,
+    WindowId, WindowOptions, div, hsla, px, size,
 };
+use keepassz_auth::{AuthError, Availability, Purpose};
 use keepassz_core::AppConfig;
-use keepassz_core::browser::protocol::{ACTION_DATABASE_LOCKED, ACTION_DATABASE_UNLOCKED, broadcast};
 use keepassz_core::browser::install;
+use keepassz_core::browser::protocol::{ACTION_DATABASE_LOCKED, ACTION_DATABASE_UNLOCKED, broadcast};
 use keepassz_core::browser::{BrowserServer, ErrorCode, HostResult};
 use keepassz_core::passkey::PasskeyError;
-use keepassz_auth::{AuthError, Availability, Purpose};
 
 use crate::browser::{
     BrowserCall, BrowserPromptView, BrowserServerStatus, BrowserStep, PendingPasskey,
     PendingPrompt, PromptCancel, PromptConfirm, PromptDecision, PromptKind, PromptSelectNext,
     PromptSelectPrev, passkey_error,
 };
-
 use crate::settings_view::{SettingsEvent, SettingsSection, SettingsView};
 use crate::theme::{apply_keepassz_theme, register_bundled_fonts};
+use crate::tray::{SystemTray, TrayEvent};
 use crate::unlock::{QuickUnlockTicket, UnlockEvent, UnlockView, UnlockedVault};
 use crate::workspace::{
-    CancelEdit, CloseSettings, FocusSearch, LockVault, NewItem, OpenSettings, SaveItem, SelectNext,
-    SelectPrev, SyncNow, ToggleGenerator, VaultWorkspace, WorkspaceEvent,
+    CancelEdit, CloseSettings, FocusSearch, LockVault, NewItem, OpenSettings, QuitApp, SaveItem,
+    SelectNext, SelectPrev, SyncNow, ToggleGenerator, VaultWorkspace, WorkspaceEvent,
 };
 
 gpui_kit::assets::icon_assets!(
@@ -58,11 +60,12 @@ gpui_kit::assets::icon_assets!(
         Clock,
         Cloud,
         CloudCheck,
-        FingerprintPattern,
         CloudOff,
+        FingerprintPattern,
         Image,
         KeyRound,
         Lock,
+        LogOut,
         Pencil,
         Plug,
         Puzzle,
@@ -109,6 +112,7 @@ fn main() {
             gpui_kit::init(cx);
             register_bundled_fonts(cx);
             cx.bind_keys([
+                KeyBinding::new("ctrl-q", QuitApp, None),
                 KeyBinding::new("ctrl-f", FocusSearch, Some("KeePassZWorkspace")),
                 KeyBinding::new("ctrl-k", FocusSearch, Some("KeePassZWorkspace")),
                 KeyBinding::new("ctrl-n", NewItem, Some("KeePassZWorkspace")),
@@ -130,21 +134,28 @@ fn main() {
             let config = AppConfig::load();
             apply_keepassz_theme(config.dark_mode, None, cx);
 
-            let bounds = Bounds::centered(None, size(px(1200.0), px(760.0)), cx);
-            let initial_path = initial_vault_path.clone();
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(window_chrome::titlebar_options()),
-                    window_decorations: window_chrome::window_decorations(),
-                    app_id: Some("org.keepassz.KeePassZ".into()),
-                    ..Default::default()
-                },
-                cx,
-                move |window, cx| cx.new(|cx| KeePassZRoot::new(initial_path, config, window, cx)),
-            )
-            .expect("failed to open KeePassZ window");
+            let app = cx.new(|cx| KeePassZApp::new(initial_vault_path.clone(), config, cx));
+
+            let app_on_close = app.clone();
+            cx.on_window_closed(move |cx, window_id| {
+                app_on_close.update(cx, |app, cx| app.on_window_closed(window_id, cx));
+            })
+            .detach();
+
+            let app_on_quit = app.clone();
+            cx.on_app_quit(move |cx| {
+                app_on_quit.update(cx, |app, cx| app.shutdown_for_quit(cx));
+                async {}
+            })
+            .detach();
+
+            open_main_window(app, cx);
         });
+}
+
+struct ActiveWindow {
+    handle: AnyWindowHandle,
+    root: Entity<KeePassZRoot>,
 }
 
 struct ActivePrompt {
@@ -153,25 +164,25 @@ struct ActivePrompt {
     _sub: Subscription,
 }
 
-enum Screen {
-    Locked(Entity<UnlockView>),
-    Unlocked(Entity<VaultWorkspace>),
-}
-
-struct KeePassZRoot {
+/// Application-wide state that persists while the window is closed into the system tray.
+///
+/// Owns the unlocked [`VaultWorkspace`] (so auto-lock, periodic sync, and browser integration
+/// keep running in the background), the KeePassXC-Browser IPC server, the Quick Unlock sealed
+/// ticket, and the platform [`SystemTray`].
+struct KeePassZApp {
     config: AppConfig,
+    /// Pending CLI vault path consumed on the very first unlock screen.
+    pending_initial_path: Option<PathBuf>,
     last_vault_path: Option<PathBuf>,
-    screen: Screen,
-    _screen_sub: Subscription,
-    settings: Option<Entity<SettingsView>>,
-    _settings_sub: Option<Subscription>,
-    /// Active unlock reveal animation: `(lock_view, started_at, sweep_duration_secs)`.
-    unlock_reveal: Option<(Entity<UnlockView>, Instant, f32)>,
+    first_window_opened: bool,
 
-    // KeePassXC-Browser integration (IPC server + prompts shown above every screen)
+    /// Currently unlocked vault workspace (survives window close -> tray -> reopen).
+    workspace: Option<Entity<VaultWorkspace>>,
+    _workspace_sub: Option<Subscription>,
+
+    // KeePassXC-Browser integration (IPC server + pending prompts)
     browser_server: Option<BrowserServer>,
     browser_status: BrowserServerStatus,
-    browser_prompt: Option<ActivePrompt>,
     browser_queue: VecDeque<PendingPrompt>,
     _browser_task: Option<Task<()>>,
 
@@ -179,66 +190,166 @@ struct KeePassZRoot {
     auth_availability: Option<Availability>,
     /// Sealed credentials of the vault locked last, for Quick Unlock (memory only).
     quick_unlock: Option<QuickUnlockTicket>,
-    /// Window activation / bounds subscriptions for integrated window chrome state.
-    _window_subs: Vec<Subscription>,
+
+    // Platform system tray
+    tray: Option<SystemTray>,
+    tray_available: bool,
+    _tray_task: Option<Task<()>>,
+
+    /// Currently visible main window, or `None` while minimized to the system tray.
+    active_window: Option<ActiveWindow>,
+    /// Remembered logical window size across tray hide -> reopen.
+    last_window_size: Option<gpui_kit::Size<Pixels>>,
+    quitting: bool,
 }
 
-impl KeePassZRoot {
-    fn new(
-        initial_path: Option<PathBuf>,
-        config: AppConfig,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+impl KeePassZApp {
+    fn new(initial_path: Option<PathBuf>, config: AppConfig, cx: &mut Context<Self>) -> Self {
         let last_vault_path = initial_path
             .clone()
             .or_else(|| config.recent_vaults.first().cloned());
-        let (screen, sub) = Self::build_unlock_screen(initial_path, true, &config, window, cx);
         let browser_enabled = config.browser_integration;
-        app_icon::sync_window_icon(window);
-        let mut _window_subs = vec![window.observe_window_appearance(|window, _| {
-            app_icon::sync_window_icon(window);
-        })];
-        if window_chrome::INTEGRATED_CHROME {
-            _window_subs.push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
-            _window_subs.push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
-            #[cfg(target_os = "linux")]
-            _window_subs.push(cx.observe_button_layout_changed(window, |_, _, cx| cx.notify()));
-        }
+
         let mut this = Self {
             config,
+            pending_initial_path: initial_path,
             last_vault_path,
-            screen,
-            _screen_sub: sub,
-            settings: None,
-            _settings_sub: None,
-            unlock_reveal: None,
+            first_window_opened: false,
+            workspace: None,
+            _workspace_sub: None,
             browser_server: None,
             browser_status: BrowserServerStatus::Disabled,
-            browser_prompt: None,
             browser_queue: VecDeque::new(),
             _browser_task: None,
             auth_availability: None,
             quick_unlock: None,
-            _window_subs,
+            tray: None,
+            tray_available: false,
+            _tray_task: None,
+            active_window: None,
+            last_window_size: None,
+            quitting: false,
         };
+
+        this.sync_quit_mode(cx);
+        this.start_tray(cx);
         if browser_enabled {
-            this.start_browser(window, cx);
+            this.start_browser(cx);
         }
-        this.probe_os_auth(window, cx);
+        this.probe_os_auth(cx);
         this
+    }
+
+    // ----------------------------------------------------------------- system tray & lifecycle
+
+    fn should_keep_running_in_tray(&self) -> bool {
+        !self.quitting && self.config.close_to_tray && self.tray_available
+    }
+
+    fn sync_quit_mode(&self, cx: &mut App) {
+        let mode = if self.should_keep_running_in_tray() {
+            QuitMode::Explicit
+        } else {
+            QuitMode::LastWindowClosed
+        };
+        cx.set_quit_mode(mode);
+    }
+
+    fn start_tray(&mut self, cx: &mut Context<Self>) {
+        let (tray, rx) = SystemTray::start();
+        self.tray = Some(tray);
+        let app_handle = cx.entity().clone();
+        self._tray_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(event) = rx.recv().await {
+                match event {
+                    TrayEvent::Activate => {
+                        let app = app_handle.clone();
+                        cx.update(|cx| show_or_activate_window(&app, cx));
+                    }
+                    TrayEvent::Quit => {
+                        let _ = this.update(cx, |this, cx| this.request_quit(cx));
+                        break;
+                    }
+                    TrayEvent::AvailabilityChanged(available) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.set_tray_available(available, cx);
+                        });
+                    }
+                }
+            }
+        }));
+    }
+
+    fn set_tray_available(&mut self, available: bool, cx: &mut Context<Self>) {
+        if self.tray_available == available {
+            return;
+        }
+        self.tray_available = available;
+        self.sync_quit_mode(cx);
+        if let Some(win) = &self.active_window {
+            let root = win.root.clone();
+            cx.defer(move |cx| {
+                root.update(cx, |r, cx| r.push_tray_availability(available, cx));
+            });
+        }
+    }
+
+    fn set_close_to_tray(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.config.close_to_tray = enabled;
+        let _ = self.config.save();
+        self.sync_quit_mode(cx);
+    }
+
+    fn on_window_closed(&mut self, window_id: WindowId, cx: &mut Context<Self>) {
+        let closed = self
+            .active_window
+            .as_ref()
+            .is_some_and(|w| w.handle.window_id() == window_id);
+        if !closed {
+            return;
+        }
+        self.active_window = None;
+        if let Some(ws) = &self.workspace {
+            ws.update(cx, |w, cx| w.on_window_detached(cx));
+        }
+        // Any queued prompts waiting for the window that the user just closed are cancelled.
+        while let Some(pending) = self.browser_queue.pop_front() {
+            pending.answer(Err(ErrorCode::ActionCancelledOrDenied));
+        }
+    }
+
+    fn request_quit(&mut self, cx: &mut Context<Self>) {
+        self.shutdown_for_quit(cx);
+        cx.quit();
+    }
+
+    fn shutdown_for_quit(&mut self, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        self.quitting = true;
+        self.sync_quit_mode(cx);
+        // Dropping `VaultWorkspace` flushes deferred `usage_dirty` updates to disk.
+        self._workspace_sub = None;
+        self.workspace = None;
+        self.quick_unlock = None;
+        self.stop_browser(cx);
+        if let Some(mut tray) = self.tray.take() {
+            tray.shutdown();
+        }
+        self._tray_task = None;
     }
 
     // ----------------------------------------------------------------- OS authentication
 
     /// (Re-)check whether system authentication can be used (polkit policy installed, Touch ID
     /// enrolled, ...). Cheap; done at startup and when Settings → Security opens.
-    fn probe_os_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
+    fn probe_os_auth(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
             let availability = os_auth::availability().await;
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update(cx, |this, cx| {
                 this.auth_availability = Some(availability);
-                this.push_auth_state(cx);
+                this.push_auth_state_to_window(cx);
             });
         })
         .detach();
@@ -248,30 +359,28 @@ impl KeePassZRoot {
         self.auth_availability.as_ref().and_then(Availability::method)
     }
 
-    fn push_auth_state(&mut self, cx: &mut Context<Self>) {
-        let availability = self.auth_availability.clone();
-        if let Some(settings) = &self.settings {
-            let a = availability.clone();
-            settings.update(cx, |s, cx| s.set_auth_availability(a, cx));
-        }
-        self.offer_quick_unlock(cx);
-        cx.notify();
-    }
-
-    /// Hand the Quick Unlock ticket to the lock screen when it can be used.
-    fn offer_quick_unlock(&mut self, cx: &mut Context<Self>) {
-        let offer = match (self.config.quick_unlock, self.os_auth_method()) {
+    fn quick_unlock_offer(&self) -> Option<(QuickUnlockTicket, keepassz_auth::Method)> {
+        match (self.config.quick_unlock, self.os_auth_method()) {
             (true, Some(method)) => self.quick_unlock.clone().map(|t| (t, method)),
             _ => None,
-        };
-        if let Screen::Locked(view) = &self.screen {
-            view.update(cx, |v, cx| v.set_quick_unlock(offer, cx));
         }
+    }
+
+    fn push_auth_state_to_window(&self, cx: &mut Context<Self>) {
+        let Some(win) = &self.active_window else {
+            return;
+        };
+        let root = win.root.clone();
+        let availability = self.auth_availability.clone();
+        let offer = self.quick_unlock_offer();
+        cx.defer(move |cx| {
+            root.update(cx, |r, cx| r.push_auth_state(availability, offer, cx));
+        });
     }
 
     // ----------------------------------------------------------------- browser integration
 
-    fn start_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_browser(&mut self, cx: &mut Context<Self>) {
         if self.browser_server.is_some() {
             return;
         }
@@ -287,10 +396,10 @@ impl KeePassZRoot {
                 }
                 self.browser_status = BrowserServerStatus::Listening(server.path().to_path_buf());
                 self.browser_server = Some(server);
-                self._browser_task = Some(cx.spawn_in(window, async move |this, cx| {
+                self._browser_task = Some(cx.spawn(async move |this, cx| {
                     while let Ok(call) = rx.recv().await {
-                        let handled = this.update_in(cx, |this, window, cx| {
-                            this.on_browser_call(call, window, cx);
+                        let handled = this.update(cx, |this, cx| {
+                            this.on_browser_call(call, cx);
                         });
                         if handled.is_err() {
                             break;
@@ -302,7 +411,7 @@ impl KeePassZRoot {
                 self.browser_status = BrowserServerStatus::Error(msg);
             }
         }
-        self.push_browser_status(cx);
+        self.push_browser_status_to_window(cx);
     }
 
     fn stop_browser(&mut self, cx: &mut Context<Self>) {
@@ -310,18 +419,31 @@ impl KeePassZRoot {
             server.stop();
         }
         self._browser_task = None;
-        self.browser_prompt = None;
-        self.browser_queue.clear();
+        while let Some(pending) = self.browser_queue.pop_front() {
+            pending.answer(Err(ErrorCode::ActionCancelledOrDenied));
+        }
         self.browser_status = BrowserServerStatus::Disabled;
-        self.push_browser_status(cx);
-        cx.notify();
+        if let Some(win) = &self.active_window {
+            let root = win.root.clone();
+            let status = self.browser_status.clone();
+            cx.defer(move |cx| {
+                root.update(cx, |r, cx| {
+                    r.clear_browser_prompt(cx);
+                    r.push_browser_status(status, cx);
+                });
+            });
+        }
     }
 
-    fn push_browser_status(&self, cx: &mut Context<Self>) {
-        if let Some(settings) = &self.settings {
-            let status = self.browser_status.clone();
-            settings.update(cx, |s, cx| s.set_browser_status(status, cx));
-        }
+    fn push_browser_status_to_window(&self, cx: &mut Context<Self>) {
+        let Some(win) = &self.active_window else {
+            return;
+        };
+        let root = win.root.clone();
+        let status = self.browser_status.clone();
+        cx.defer(move |cx| {
+            root.update(cx, |r, cx| r.push_browser_status(status, cx));
+        });
     }
 
     fn browser_broadcast(&self, action: &str) {
@@ -330,22 +452,22 @@ impl KeePassZRoot {
         }
     }
 
-    fn on_browser_call(&mut self, call: BrowserCall, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_browser_call(&mut self, call: BrowserCall, cx: &mut Context<Self>) {
         let BrowserCall {
             request,
             ctx,
             reply,
         } = call;
-        let Screen::Unlocked(ws) = &self.screen else {
+        let Some(ws) = self.workspace.clone() else {
             if ctx.trigger_unlock {
-                window.activate_window();
+                let app = cx.entity().clone();
+                cx.defer(move |cx| show_or_activate_window(&app, cx));
             }
             let _ = reply.send(Err(ErrorCode::DatabaseNotOpened));
             return;
         };
-        let ws = ws.clone();
         let step = ws.update(cx, |w, cx| w.browser_request(request, &ctx, cx));
-        self.handle_step(step, vec![reply], window, cx);
+        self.handle_step(step, vec![reply], cx);
     }
 
     /// Route the next step of a browser request: reply, queue a prompt, or verify the user.
@@ -353,7 +475,6 @@ impl KeePassZRoot {
         &mut self,
         step: BrowserStep,
         replies: Vec<std::sync::mpsc::Sender<HostResult>>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match step {
@@ -362,8 +483,8 @@ impl KeePassZRoot {
                     let _ = reply.send(result.clone());
                 }
             }
-            BrowserStep::Prompt(kind) => self.enqueue_prompt(kind, replies, window, cx),
-            BrowserStep::Verify(pending) => self.verify_user(pending, replies, window, cx),
+            BrowserStep::Prompt(kind) => self.enqueue_prompt(kind, replies, cx),
+            BrowserStep::Verify(pending) => self.verify_user(pending, replies, cx),
         }
     }
 
@@ -371,13 +492,11 @@ impl KeePassZRoot {
         &mut self,
         kind: PromptKind,
         replies: Vec<std::sync::mpsc::Sender<HostResult>>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.browser_queue.push_back(PendingPrompt { kind, replies });
-        if self.browser_prompt.is_none() {
-            self.show_next_prompt(window, cx);
-        }
+        let app = cx.entity().clone();
+        cx.defer(move |cx| present_next_browser_prompt(&app, cx));
     }
 
     /// Passkey user verification: OS authentication when available (fingerprint, Touch ID,
@@ -387,17 +506,16 @@ impl KeePassZRoot {
         &mut self,
         pending: PendingPasskey,
         replies: Vec<std::sync::mpsc::Sender<HostResult>>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Screen::Unlocked(ws) = &self.screen else {
+        let Some(ws) = self.workspace.clone() else {
             for reply in replies {
                 let _ = reply.send(Err(ErrorCode::DatabaseNotOpened));
             }
             return;
         };
         let Some(method) = self.os_auth_method() else {
-            self.enqueue_prompt(PromptKind::VerifyPassword { pending }, replies, window, cx);
+            self.enqueue_prompt(PromptKind::VerifyPassword { pending }, replies, cx);
             return;
         };
         let ws_id = ws.entity_id();
@@ -405,25 +523,27 @@ impl KeePassZRoot {
             w.show_toast(format!("Verify with {} to continue", method.label()), cx);
         });
         let reason = pending.reason();
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let result = os_auth::authenticate(Purpose::VerifyUser, reason).await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update(cx, |this, cx| {
                 // The vault may have been locked while the OS dialog was open.
-                let ws = match &this.screen {
-                    Screen::Unlocked(ws) if ws.entity_id() == ws_id => ws.clone(),
-                    _ => {
-                        for reply in &replies {
-                            let _ = reply.send(passkey_error(PasskeyError::RequestCanceled));
-                        }
-                        return;
+                let Some(ws) = this
+                    .workspace
+                    .as_ref()
+                    .filter(|w| w.entity_id() == ws_id)
+                    .cloned()
+                else {
+                    for reply in &replies {
+                        let _ = reply.send(passkey_error(PasskeyError::RequestCanceled));
                     }
+                    return;
                 };
                 match result {
                     Ok(()) => {
                         let step = ws.update(cx, |w, cx| {
                             BrowserStep::Done(w.browser_passkey_finish(pending, true, cx))
                         });
-                        this.handle_step(step, replies, window, cx);
+                        this.handle_step(step, replies, cx);
                     }
                     Err(AuthError::Cancelled | AuthError::Denied) => {
                         ws.update(cx, |w, cx| w.show_toast("Passkey request cancelled", cx));
@@ -433,12 +553,7 @@ impl KeePassZRoot {
                     }
                     Err(err) => {
                         eprintln!("keepassz: system authentication unavailable: {err}");
-                        this.enqueue_prompt(
-                            PromptKind::VerifyPassword { pending },
-                            replies,
-                            window,
-                            cx,
-                        );
+                        this.enqueue_prompt(PromptKind::VerifyPassword { pending }, replies, cx);
                     }
                 }
             });
@@ -446,104 +561,131 @@ impl KeePassZRoot {
         .detach();
     }
 
-    fn show_next_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pending) = self.browser_queue.pop_front() else {
-            return;
-        };
-        let vault_name = match &self.screen {
-            Screen::Unlocked(ws) => ws.read(cx).vault_name(),
-            Screen::Locked(_) => {
-                pending.answer(Err(ErrorCode::DatabaseNotOpened));
-                return;
-            }
-        };
-        let kind = pending.kind.clone();
-        let view = cx.new(|cx| BrowserPromptView::new(kind, vault_name, window, cx));
-        let sub = cx.subscribe_in(&view, window, |this, _, decision: &PromptDecision, window, cx| {
-            this.resolve_prompt(decision.clone(), window, cx);
-        });
-        self.browser_prompt = Some(ActivePrompt {
-            view,
-            pending,
-            _sub: sub,
-        });
-        window.activate_window();
-        cx.notify();
-    }
+    // ----------------------------------------------------------------- vault unlock / lock
 
-    fn resolve_prompt(&mut self, decision: PromptDecision, window: &mut Window, cx: &mut Context<Self>) {
-        // A wrong master password keeps the verification prompt open.
-        if let (Some(active), PromptDecision::Password(pw), Screen::Unlocked(ws)) =
-            (&self.browser_prompt, &decision, &self.screen)
-            && !ws.read(cx).verify_master_password(pw)
-        {
-            active
-                .view
-                .update(cx, |v, cx| v.show_error("Incorrect master password.", window, cx));
-            return;
-        }
-        let Some(active) = self.browser_prompt.take() else {
-            return;
-        };
-        let PendingPrompt { kind, replies } = active.pending;
-        let step = match &self.screen {
-            Screen::Unlocked(ws) => ws.update(cx, |w, cx| w.browser_resolve(kind, decision, cx)),
-            Screen::Locked(_) => BrowserStep::Done(Err(ErrorCode::DatabaseNotOpened)),
-        };
-        self.handle_step(step, replies, window, cx);
-        if self.browser_prompt.is_some() {
-            // handle_step queued and showed a follow-up prompt.
-        } else if self.browser_queue.is_empty() {
-            match (&self.settings, &self.screen) {
-                (Some(settings), _) => {
-                    let fh = settings.read(cx).focus_handle(cx);
-                    window.focus(&fh, cx);
-                }
-                (None, Screen::Unlocked(ws)) => {
-                    let fh = ws.read(cx).focus_handle(cx);
-                    window.focus(&fh, cx);
-                }
-                _ => {}
-            }
-        } else {
-            self.show_next_prompt(window, cx);
-        }
-        cx.notify();
-    }
-
-    fn build_unlock_screen(
-        initial_path: Option<PathBuf>,
-        cold_launch: bool,
-        config: &AppConfig,
+    fn enter_workspace(
+        &mut self,
+        mut unlocked: UnlockedVault,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Screen, Subscription) {
-        let view = cx.new(|cx| UnlockView::new(initial_path, cold_launch, config, window, cx));
-        let sub = cx.subscribe_in(&view, window, |this, view, ev, window, cx| match ev {
-            UnlockEvent::Unlocked => {
-                let unlocked = view.update(cx, |v, _| v.take_unlocked());
-                if let Some(unlocked) = unlocked {
-                    this.enter_workspace(unlocked, window, cx);
+    ) -> (Entity<VaultWorkspace>, Option<u64>) {
+        self.last_vault_path = Some(unlocked.path.clone());
+        self.config.remember_vault(unlocked.path.clone());
+        if let Some(initial_profile) = unlocked.initial_sync_profile.take() {
+            self.config.set_sync_profile(&unlocked.path, initial_profile);
+        }
+        let _ = self.config.save();
+
+        let reveal_sweep_ms = unlocked.reveal_sweep_ms.take();
+        let sync_profile = self.config.get_sync_profile(&unlocked.path).cloned();
+        let ws = cx.new(|cx| VaultWorkspace::new(unlocked, &self.config, sync_profile, window, cx));
+
+        // App-level subscription (not window-bound) so auto-lock, browser lock, and background
+        // sync updates continue working while the window is closed into the system tray.
+        let sub = cx.subscribe(&ws, |this, ws, ev, cx| match ev {
+            WorkspaceEvent::Lock => {
+                this.lock_vault(cx);
+            }
+            WorkspaceEvent::Quit => {
+                this.request_quit(cx);
+            }
+            WorkspaceEvent::ToggleTheme => {
+                let dark = !this.config.dark_mode;
+                this.config.dark_mode = dark;
+                let _ = this.config.save();
+                if let Some(win) = &this.active_window {
+                    let handle = win.handle;
+                    let root = win.root.clone();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            apply_keepassz_theme(dark, Some(window), cx);
+                        });
+                        root.update(cx, |r, cx| r.push_dark_mode(dark, cx));
+                    });
+                } else {
+                    apply_keepassz_theme(dark, None, cx);
                 }
             }
-            UnlockEvent::QuickUnlockInvalid => {
-                // The master password changed (or the keyfile moved): require it again.
-                this.quick_unlock = None;
-                this.offer_quick_unlock(cx);
+            WorkspaceEvent::OpenSettings(section) => {
+                let section = *section;
+                if let Some(win) = &this.active_window {
+                    let handle = win.handle;
+                    let root = win.root.clone();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            root.update(cx, |r, cx| r.open_settings(section, window, cx));
+                        });
+                    });
+                }
             }
-            UnlockEvent::OAuthAppUpdated {
-                dropbox_app_key,
-                google_client_id,
-                google_client_secret,
-            } => {
-                this.save_oauth_app_settings(
-                    dropbox_app_key,
-                    google_client_id,
-                    google_client_secret,
-                );
+            WorkspaceEvent::SyncProfileChanged => {
+                let (path, profile) = ws.read(cx).sync_profile_snapshot();
+                match profile {
+                    Some(p) => this.config.set_sync_profile(&path, p),
+                    None => this.config.remove_sync_profile(&path),
+                }
+                let _ = this.config.save();
+            }
+            WorkspaceEvent::BrowserAssociationsChanged => {
+                if let Some(win) = &this.active_window {
+                    let root = win.root.clone();
+                    let assoc = ws.read(cx).browser_associations();
+                    cx.defer(move |cx| {
+                        root.update(cx, |r, cx| r.push_browser_associations(assoc, cx));
+                    });
+                }
+            }
+            WorkspaceEvent::SyncStatusChanged => {
+                if let Some(win) = &this.active_window {
+                    let root = win.root.clone();
+                    let (configured, syncing, state, err) = ws.read(cx).sync_status_snapshot();
+                    cx.defer(move |cx| {
+                        root.update(cx, |r, cx| {
+                            r.push_sync_status(configured, syncing, state, err, cx);
+                        });
+                    });
+                }
+            }
+            WorkspaceEvent::SortChanged(sort) => {
+                this.config.sort = *sort;
+                let _ = this.config.save();
             }
         });
-        (Screen::Locked(view), sub)
+
+        self.workspace = Some(ws.clone());
+        self._workspace_sub = Some(sub);
+        self.browser_broadcast(ACTION_DATABASE_UNLOCKED);
+        (ws, reveal_sweep_ms)
+    }
+
+    fn lock_vault(&mut self, cx: &mut Context<Self>) {
+        // Flush deferred KDBX usage_count/last_access updates locally in the background without
+        // blocking the lock transition or triggering cloud sync.
+        if let Some(ws) = &self.workspace {
+            ws.update(cx, |w, cx| w.flush_usage_in_background(cx));
+        }
+        // Keep the master password sealed in memory for Quick Unlock (never written to disk).
+        self.quick_unlock = match (&self.workspace, self.config.quick_unlock, self.os_auth_method()) {
+            (Some(ws), true, Some(_)) => ws.read(cx).quick_unlock_ticket(),
+            (Some(_), _, _) => None,
+            (None, _, _) => self.quick_unlock.take(),
+        };
+        // Dropping pending prompts answers their browser requests with "cancelled".
+        self.browser_queue.clear();
+        // Dropping `VaultWorkspace` releases the decrypted Vault from memory.
+        self._workspace_sub = None;
+        self.workspace = None;
+        self.browser_broadcast(ACTION_DATABASE_LOCKED);
+
+        if let Some(win) = &self.active_window {
+            let handle = win.handle;
+            let root = win.root.clone();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    root.update(cx, |r, cx| r.on_vault_locked(window, cx));
+                });
+            });
+        }
     }
 
     fn save_oauth_app_settings(
@@ -563,197 +705,225 @@ impl KeePassZRoot {
         }
         let _ = self.config.save();
     }
+}
 
-    fn set_dark_mode(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.config.dark_mode = dark;
-        apply_keepassz_theme(dark, Some(window), cx);
-        if let Some(settings) = &self.settings {
-            settings.update(cx, |s, cx| s.set_dark_mode_indicator(dark, cx));
-        }
-        let _ = self.config.save();
-        cx.notify();
+/// Open the main window if closed to the system tray, or activate/focus it if already open.
+fn show_or_activate_window(app: &Entity<KeePassZApp>, cx: &mut App) {
+    if app.read(cx).quitting {
+        return;
     }
+    if let Some(handle) = app.read(cx).active_window.as_ref().map(|w| w.handle) {
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
+    open_main_window(app.clone(), cx);
+}
 
-    fn open_settings(
-        &mut self,
-        section: SettingsSection,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Screen::Unlocked(ws) = &self.screen else {
-            return;
-        };
-        let ws = ws.clone();
-        let (_, profile) = ws.read(cx).sync_profile_snapshot();
-        let default_file_name = ws.read(cx).default_file_name();
-        let (configured, syncing, state, err) = ws.read(cx).sync_status_snapshot();
+/// Ensure the window is visible and present the next queued browser prompt (if none is active).
+fn present_next_browser_prompt(app: &Entity<KeePassZApp>, cx: &mut App) {
+    if app.read(cx).quitting {
+        return;
+    }
+    show_or_activate_window(app, cx);
+    let Some((handle, root)) = app
+        .read(cx)
+        .active_window
+        .as_ref()
+        .map(|w| (w.handle, w.root.clone()))
+    else {
+        return;
+    };
+    let _ = handle.update(cx, |_, window, cx| {
+        root.update(cx, |r, cx| r.maybe_show_next_prompt(window, cx));
+    });
+}
 
-        let associations = ws.read(cx).browser_associations();
-        let browser_status = self.browser_status.clone();
-        let view = cx.new(|cx| {
-            let mut sv = SettingsView::new(
-                section,
-                profile.as_ref(),
-                &self.config,
-                &default_file_name,
+fn open_main_window(app: Entity<KeePassZApp>, cx: &mut App) {
+    let win_size = app
+        .read(cx)
+        .last_window_size
+        .unwrap_or_else(|| size(px(1200.0), px(760.0)));
+    let bounds = Bounds::centered(None, win_size, cx);
+    let app_for_root = app.clone();
+    let result = gpui_kit::open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(window_chrome::titlebar_options()),
+            window_decorations: window_chrome::window_decorations(),
+            app_id: Some("org.keepassz.KeePassZ".into()),
+            ..Default::default()
+        },
+        cx,
+        move |window, cx| cx.new(|cx| KeePassZRoot::new(app_for_root, window, cx)),
+    );
+    match result {
+        Ok((handle, root)) => {
+            app.update(cx, |app, _| {
+                app.active_window = Some(ActiveWindow {
+                    handle,
+                    root: root.clone(),
+                });
+            });
+            let _ = handle.update(cx, |_, window, cx| {
+                window.activate_window();
+                root.update(cx, |r, cx| r.maybe_show_next_prompt(window, cx));
+            });
+        }
+        Err(err) => {
+            eprintln!("keepassz: failed to open window: {err}");
+        }
+    }
+}
+
+/// Per-window root view attached to the active GPUI [`Window`].
+struct KeePassZRoot {
+    app: Entity<KeePassZApp>,
+    unlock_view: Option<Entity<UnlockView>>,
+    _unlock_sub: Option<Subscription>,
+    settings: Option<Entity<SettingsView>>,
+    _settings_sub: Option<Subscription>,
+    /// Active unlock reveal animation: `(lock_view, started_at, sweep_duration_secs)`.
+    unlock_reveal: Option<(Entity<UnlockView>, Instant, f32)>,
+    /// Active KeePassXC-Browser modal prompt shown above every screen.
+    browser_prompt: Option<ActivePrompt>,
+    /// Window appearance / activation / bounds subscriptions.
+    _window_subs: Vec<Subscription>,
+}
+
+impl KeePassZRoot {
+    fn new(app: Entity<KeePassZApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        app_icon::sync_window_icon(window);
+
+        let app_for_bounds = app.clone();
+        let mut _window_subs = vec![
+            window.observe_window_appearance(|window, _| {
+                app_icon::sync_window_icon(window);
+            }),
+            cx.observe_window_bounds(window, move |_, window, cx| {
+                if !window.is_maximized() && !window.is_fullscreen() {
+                    let vp = window.viewport_size();
+                    if f32::from(vp.width) >= 320.0 && f32::from(vp.height) >= 240.0 {
+                        app_for_bounds.update(cx, |app, _| app.last_window_size = Some(vp));
+                    }
+                }
+                if window_chrome::INTEGRATED_CHROME {
+                    cx.notify();
+                }
+            }),
+        ];
+        if window_chrome::INTEGRATED_CHROME {
+            _window_subs.push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
+            #[cfg(target_os = "linux")]
+            _window_subs.push(cx.observe_button_layout_changed(window, |_, _, cx| cx.notify()));
+        }
+
+        let (workspace, cold_launch, initial_path, config, quick_unlock_offer) =
+            app.update(cx, |app, _| {
+                let cold = !app.first_window_opened;
+                app.first_window_opened = true;
+                let path = app
+                    .pending_initial_path
+                    .take()
+                    .or_else(|| app.last_vault_path.clone());
+                (
+                    app.workspace.clone(),
+                    cold,
+                    path,
+                    app.config.clone(),
+                    app.quick_unlock_offer(),
+                )
+            });
+
+        let (unlock_view, _unlock_sub) = if let Some(ws) = workspace {
+            ws.update(cx, |w, cx| w.rebind_window(window, cx));
+            (None, None)
+        } else {
+            let (view, sub) = Self::build_unlock_screen(
+                initial_path,
+                cold_launch,
+                &config,
+                quick_unlock_offer,
                 window,
                 cx,
             );
-            sv.set_sync_status(configured, syncing, state, err, cx);
-            sv.set_browser_status(browser_status, cx);
-            sv.set_browser_associations(associations, cx);
-            sv.set_auth_availability(self.auth_availability.clone(), cx);
-            sv
-        });
-        if section == SettingsSection::Security || self.os_auth_method().is_none() {
-            self.probe_os_auth(window, cx);
-        }
+            (Some(view), Some(sub))
+        };
 
-        let sub = cx.subscribe_in(&view, window, move |this, sv, ev, window, cx| match ev {
-            SettingsEvent::Close => {
-                this.settings = None;
-                this._settings_sub = None;
-                if let Screen::Unlocked(w) = &this.screen {
-                    let fh = w.read(cx).focus_handle(cx);
-                    window.focus(&fh, cx);
-                }
-                cx.notify();
-            }
-            SettingsEvent::SetDarkMode(dark) => {
-                this.set_dark_mode(*dark, window, cx);
-            }
-            SettingsEvent::SetCompactDensity(compact) => {
-                this.config.compact_density = *compact;
-                let _ = this.config.save();
-                let clip = this.config.clipboard_clear_secs;
-                let lock = this.config.auto_lock_minutes;
-                ws.update(cx, |w, cx| w.apply_preferences(*compact, clip, lock, cx));
-            }
-            SettingsEvent::SetSecurity {
-                clipboard_clear_secs,
-                auto_lock_minutes,
-            } => {
-                this.config.clipboard_clear_secs = *clipboard_clear_secs;
-                this.config.auto_lock_minutes = *auto_lock_minutes;
-                let _ = this.config.save();
-                let compact = this.config.compact_density;
-                ws.update(cx, |w, cx| {
-                    w.apply_preferences(compact, *clipboard_clear_secs, *auto_lock_minutes, cx);
-                });
-            }
-            SettingsEvent::SaveSync { sync_now } => {
-                if let Some(profile) = sv.update(cx, |s, _| s.take_profile()) {
-                    ws.update(cx, |w, cx| w.apply_sync_profile(profile, *sync_now, cx));
+        Self {
+            app,
+            unlock_view,
+            _unlock_sub,
+            settings: None,
+            _settings_sub: None,
+            unlock_reveal: None,
+            browser_prompt: None,
+            _window_subs,
+        }
+    }
+
+    fn build_unlock_screen(
+        initial_path: Option<PathBuf>,
+        cold_launch: bool,
+        config: &AppConfig,
+        quick_unlock_offer: Option<(QuickUnlockTicket, keepassz_auth::Method)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<UnlockView>, Subscription) {
+        let view = cx.new(|cx| {
+            let mut v = UnlockView::new(initial_path, cold_launch, config, window, cx);
+            v.set_quick_unlock(quick_unlock_offer, cx);
+            v
+        });
+        let sub = cx.subscribe_in(&view, window, |this, view, ev, window, cx| match ev {
+            UnlockEvent::Unlocked => {
+                let unlocked = view.update(cx, |v, _| v.take_unlocked());
+                if let Some(unlocked) = unlocked {
+                    this.on_unlocked(unlocked, window, cx);
                 }
             }
-            SettingsEvent::DisconnectSync => {
-                ws.update(cx, |w, cx| w.disconnect_sync(cx));
+            UnlockEvent::QuickUnlockInvalid => {
+                // The master password changed (or the keyfile moved): require it again.
+                this.app.update(cx, |app, _| app.quick_unlock = None);
+                if let Some(v) = &this.unlock_view {
+                    v.update(cx, |v, cx| v.set_quick_unlock(None, cx));
+                }
             }
-            SettingsEvent::OAuthAppUpdated {
+            UnlockEvent::OAuthAppUpdated {
                 dropbox_app_key,
                 google_client_id,
                 google_client_secret,
             } => {
-                this.save_oauth_app_settings(
-                    dropbox_app_key,
-                    google_client_id,
-                    google_client_secret,
-                );
-            }
-            SettingsEvent::SetBrowserIntegration(enabled) => {
-                this.config.browser_integration = *enabled;
-                let _ = this.config.save();
-                if *enabled {
-                    this.start_browser(window, cx);
-                } else {
-                    this.stop_browser(cx);
-                }
-            }
-            SettingsEvent::SetQuickUnlock(enabled) => {
-                this.config.quick_unlock = *enabled;
-                let _ = this.config.save();
-                if !*enabled {
-                    this.quick_unlock = None;
-                }
-            }
-            SettingsEvent::RefreshOsAuth => {
-                this.probe_os_auth(window, cx);
-            }
-            SettingsEvent::RemoveBrowserAssociation(id) => {
-                ws.update(cx, |w, cx| w.remove_browser_association(id, cx));
-                let assoc = ws.read(cx).browser_associations();
-                sv.update(cx, |s, cx| s.set_browser_associations(assoc, cx));
+                this.app.update(cx, |app, _| {
+                    app.save_oauth_app_settings(
+                        dropbox_app_key,
+                        google_client_id,
+                        google_client_secret,
+                    );
+                });
             }
         });
-
-        self.settings = Some(view);
-        self._settings_sub = Some(sub);
-        cx.notify();
+        (view, sub)
     }
 
-    fn enter_workspace(
+    fn on_unlocked(
         &mut self,
-        mut unlocked: UnlockedVault,
+        unlocked: UnlockedVault,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.last_vault_path = Some(unlocked.path.clone());
-        self.config.remember_vault(unlocked.path.clone());
-        if let Some(initial_profile) = unlocked.initial_sync_profile.take() {
-            self.config.set_sync_profile(&unlocked.path, initial_profile);
-        }
-        let _ = self.config.save();
+        let (ws, reveal_sweep_ms) = self
+            .app
+            .update(cx, |app, cx| app.enter_workspace(unlocked, window, cx));
 
-        let reveal_sweep_ms = unlocked.reveal_sweep_ms.take();
-        let sync_profile = self.config.get_sync_profile(&unlocked.path).cloned();
-        let ws = cx.new(|cx| VaultWorkspace::new(unlocked, &self.config, sync_profile, window, cx));
-        let sub = cx.subscribe_in(&ws, window, |this, ws, ev, window, cx| match ev {
-            WorkspaceEvent::Lock => {
-                this.lock_vault(window, cx);
-            }
-            WorkspaceEvent::ToggleTheme => {
-                this.set_dark_mode(!this.config.dark_mode, window, cx);
-            }
-            WorkspaceEvent::OpenSettings(section) => {
-                this.open_settings(*section, window, cx);
-            }
-            WorkspaceEvent::SyncProfileChanged => {
-                let (path, profile) = ws.read(cx).sync_profile_snapshot();
-                match profile {
-                    Some(p) => this.config.set_sync_profile(&path, p),
-                    None => this.config.remove_sync_profile(&path),
-                }
-                let _ = this.config.save();
-            }
-            WorkspaceEvent::BrowserAssociationsChanged => {
-                if let Some(settings) = &this.settings {
-                    let assoc = ws.read(cx).browser_associations();
-                    settings.update(cx, |s, cx| s.set_browser_associations(assoc, cx));
-                }
-            }
-            WorkspaceEvent::SyncStatusChanged => {
-                if let Some(settings) = &this.settings {
-                    let (configured, syncing, state, err) = ws.read(cx).sync_status_snapshot();
-                    settings.update(cx, |s, cx| {
-                        s.set_sync_status(configured, syncing, state, err, cx);
-                    });
-                }
-            }
-            WorkspaceEvent::SortChanged(sort) => {
-                this.config.sort = *sort;
-                let _ = this.config.save();
-            }
-        });
-        let prev_lock = match (&self.screen, reveal_sweep_ms) {
-            (Screen::Locked(view), Some(ms)) => Some((view.clone(), ms)),
+        let prev_lock = match (self.unlock_view.take(), reveal_sweep_ms) {
+            (Some(view), Some(ms)) => Some((view, ms)),
             _ => None,
         };
+        self._unlock_sub = None;
         self.settings = None;
         self._settings_sub = None;
-        self.screen = Screen::Unlocked(ws.clone());
-        self._screen_sub = sub;
         self.unlock_reveal = prev_lock.map(|(v, ms)| (v, Instant::now(), ms as f32 / 1000.0));
-        self.browser_broadcast(ACTION_DATABASE_UNLOCKED);
+
         let reveal_ms = reveal_sweep_ms.map(|ms| ms + 15).unwrap_or(0);
         cx.spawn_in(window, async move |this, cx| {
             if reveal_ms > 0 {
@@ -772,37 +942,329 @@ impl KeePassZRoot {
         cx.notify();
     }
 
-    fn lock_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Flush deferred KDBX usage_count/last_access updates locally in the background without
-        // blocking the lock transition or triggering cloud sync.
-        if let Screen::Unlocked(ws) = &self.screen {
-            ws.update(cx, |w, cx| w.flush_usage_in_background(cx));
-        }
-        // Keep the master password sealed in memory for Quick Unlock (never written to disk).
-        self.quick_unlock = match (&self.screen, self.config.quick_unlock, self.os_auth_method()) {
-            (Screen::Unlocked(ws), true, Some(_)) => ws.read(cx).quick_unlock_ticket(),
-            (Screen::Unlocked(_), _, _) => None,
-            (Screen::Locked(_), _, _) => self.quick_unlock.take(),
-        };
+    fn on_vault_locked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self._settings_sub = None;
         self.unlock_reveal = None;
-        // Dropping pending prompts answers their browser requests with "cancelled".
         self.browser_prompt = None;
-        self.browser_queue.clear();
-        let (screen, sub) = Self::build_unlock_screen(
-            self.last_vault_path.clone(),
-            false,
-            &self.config,
-            window,
-            cx,
-        );
-        // Replacing `self.screen` drops the `VaultWorkspace` entity and releases the decrypted Vault.
-        self.screen = screen;
-        self._screen_sub = sub;
-        self.offer_quick_unlock(cx);
-        self.browser_broadcast(ACTION_DATABASE_LOCKED);
+        let (last_path, config, offer) = {
+            let app = self.app.read(cx);
+            (
+                app.last_vault_path.clone(),
+                app.config.clone(),
+                app.quick_unlock_offer(),
+            )
+        };
+        let (view, sub) = Self::build_unlock_screen(last_path, false, &config, offer, window, cx);
+        self.unlock_view = Some(view);
+        self._unlock_sub = Some(sub);
         cx.notify();
+    }
+
+    // ----------------------------------------------------------------- state pushes from KeePassZApp
+
+    fn push_auth_state(
+        &mut self,
+        availability: Option<Availability>,
+        offer: Option<(QuickUnlockTicket, keepassz_auth::Method)>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |s, cx| s.set_auth_availability(availability, cx));
+        }
+        if let Some(view) = &self.unlock_view {
+            view.update(cx, |v, cx| v.set_quick_unlock(offer, cx));
+        }
+        cx.notify();
+    }
+
+    fn push_browser_status(&mut self, status: BrowserServerStatus, cx: &mut Context<Self>) {
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |s, cx| s.set_browser_status(status, cx));
+        }
+    }
+
+    fn push_browser_associations(
+        &mut self,
+        assoc: Vec<keepassz_core::browser::BrowserAssociation>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |s, cx| s.set_browser_associations(assoc, cx));
+        }
+    }
+
+    fn push_sync_status(
+        &mut self,
+        configured: bool,
+        syncing: bool,
+        state: Option<keepassz_core::SyncState>,
+        err: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |s, cx| {
+                s.set_sync_status(configured, syncing, state, err, cx);
+            });
+        }
+    }
+
+    fn push_dark_mode(&mut self, dark: bool, cx: &mut Context<Self>) {
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |s, cx| s.set_dark_mode_indicator(dark, cx));
+        }
+        cx.notify();
+    }
+
+    fn push_tray_availability(&mut self, available: bool, cx: &mut Context<Self>) {
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |s, cx| s.set_tray_available(available, cx));
+        }
+    }
+
+    fn clear_browser_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.browser_prompt.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    // ----------------------------------------------------------------- browser prompts
+
+    fn maybe_show_next_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.browser_prompt.is_some() {
+            return;
+        }
+        let pending = self.app.update(cx, |app, _| app.browser_queue.pop_front());
+        let Some(pending) = pending else {
+            return;
+        };
+        let vault_name = match self.app.read(cx).workspace.as_ref() {
+            Some(ws) => ws.read(cx).vault_name(),
+            None => {
+                pending.answer(Err(ErrorCode::DatabaseNotOpened));
+                return;
+            }
+        };
+        let kind = pending.kind.clone();
+        let view = cx.new(|cx| BrowserPromptView::new(kind, vault_name, window, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, decision: &PromptDecision, window, cx| {
+            this.resolve_prompt(decision.clone(), window, cx);
+        });
+        self.browser_prompt = Some(ActivePrompt {
+            view,
+            pending,
+            _sub: sub,
+        });
+        window.activate_window();
+        cx.notify();
+    }
+
+    fn resolve_prompt(
+        &mut self,
+        decision: PromptDecision,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.app.read(cx).workspace.clone();
+        // A wrong master password keeps the verification prompt open.
+        if let (Some(active), PromptDecision::Password(pw), Some(ws)) =
+            (&self.browser_prompt, &decision, &workspace)
+            && !ws.read(cx).verify_master_password(pw)
+        {
+            active
+                .view
+                .update(cx, |v, cx| v.show_error("Incorrect master password.", window, cx));
+            return;
+        }
+        let Some(active) = self.browser_prompt.take() else {
+            return;
+        };
+        let PendingPrompt { kind, replies } = active.pending;
+        let step = match &workspace {
+            Some(ws) => ws.update(cx, |w, cx| w.browser_resolve(kind, decision, cx)),
+            None => BrowserStep::Done(Err(ErrorCode::DatabaseNotOpened)),
+        };
+        self.app
+            .update(cx, |app, cx| app.handle_step(step, replies, cx));
+
+        let queue_empty = self.app.read(cx).browser_queue.is_empty();
+        if self.browser_prompt.is_some() {
+            // A follow-up prompt is already visible.
+        } else if !queue_empty {
+            self.maybe_show_next_prompt(window, cx);
+        } else {
+            match (&self.settings, self.app.read(cx).workspace.as_ref()) {
+                (Some(settings), _) => {
+                    let fh = settings.read(cx).focus_handle(cx);
+                    window.focus(&fh, cx);
+                }
+                (None, Some(ws)) => {
+                    let fh = ws.read(cx).focus_handle(cx);
+                    window.focus(&fh, cx);
+                }
+                _ => {}
+            }
+        }
+        cx.notify();
+    }
+
+    // ----------------------------------------------------------------- settings
+
+    fn set_dark_mode(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, _| {
+            app.config.dark_mode = dark;
+            let _ = app.config.save();
+        });
+        apply_keepassz_theme(dark, Some(window), cx);
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |s, cx| s.set_dark_mode_indicator(dark, cx));
+        }
+        cx.notify();
+    }
+
+    fn open_settings(
+        &mut self,
+        section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self.app.read(cx).workspace.clone() else {
+            return;
+        };
+        let (_, profile) = ws.read(cx).sync_profile_snapshot();
+        let default_file_name = ws.read(cx).default_file_name();
+        let (configured, syncing, state, err) = ws.read(cx).sync_status_snapshot();
+        let associations = ws.read(cx).browser_associations();
+
+        let (config, browser_status, auth_availability, tray_available, needs_auth_probe) = {
+            let app = self.app.read(cx);
+            (
+                app.config.clone(),
+                app.browser_status.clone(),
+                app.auth_availability.clone(),
+                app.tray_available,
+                section == SettingsSection::Security || app.os_auth_method().is_none(),
+            )
+        };
+
+        let view = cx.new(|cx| {
+            let mut sv = SettingsView::new(
+                section,
+                profile.as_ref(),
+                &config,
+                &default_file_name,
+                window,
+                cx,
+            );
+            sv.set_sync_status(configured, syncing, state, err, cx);
+            sv.set_browser_status(browser_status, cx);
+            sv.set_browser_associations(associations, cx);
+            sv.set_auth_availability(auth_availability, cx);
+            sv.set_tray_available(tray_available, cx);
+            sv
+        });
+
+        if needs_auth_probe {
+            self.app.update(cx, |app, cx| app.probe_os_auth(cx));
+        }
+
+        let sub = cx.subscribe_in(&view, window, move |this, sv, ev, window, cx| match ev {
+            SettingsEvent::Close => {
+                this.settings = None;
+                this._settings_sub = None;
+                if let Some(w) = this.app.read(cx).workspace.as_ref() {
+                    let fh = w.read(cx).focus_handle(cx);
+                    window.focus(&fh, cx);
+                }
+                cx.notify();
+            }
+            SettingsEvent::SetDarkMode(dark) => {
+                this.set_dark_mode(*dark, window, cx);
+            }
+            SettingsEvent::SetCompactDensity(compact) => {
+                let (clip, lock) = this.app.update(cx, |app, _| {
+                    app.config.compact_density = *compact;
+                    let _ = app.config.save();
+                    (app.config.clipboard_clear_secs, app.config.auto_lock_minutes)
+                });
+                ws.update(cx, |w, cx| w.apply_preferences(*compact, clip, lock, cx));
+            }
+            SettingsEvent::SetCloseToTray(enabled) => {
+                this.app
+                    .update(cx, |app, cx| app.set_close_to_tray(*enabled, cx));
+            }
+            SettingsEvent::SetSecurity {
+                clipboard_clear_secs,
+                auto_lock_minutes,
+            } => {
+                let compact = this.app.update(cx, |app, _| {
+                    app.config.clipboard_clear_secs = *clipboard_clear_secs;
+                    app.config.auto_lock_minutes = *auto_lock_minutes;
+                    let _ = app.config.save();
+                    app.config.compact_density
+                });
+                ws.update(cx, |w, cx| {
+                    w.apply_preferences(compact, *clipboard_clear_secs, *auto_lock_minutes, cx);
+                });
+            }
+            SettingsEvent::SaveSync { sync_now } => {
+                if let Some(profile) = sv.update(cx, |s, _| s.take_profile()) {
+                    ws.update(cx, |w, cx| w.apply_sync_profile(profile, *sync_now, cx));
+                }
+            }
+            SettingsEvent::DisconnectSync => {
+                ws.update(cx, |w, cx| w.disconnect_sync(cx));
+            }
+            SettingsEvent::OAuthAppUpdated {
+                dropbox_app_key,
+                google_client_id,
+                google_client_secret,
+            } => {
+                this.app.update(cx, |app, _| {
+                    app.save_oauth_app_settings(
+                        dropbox_app_key,
+                        google_client_id,
+                        google_client_secret,
+                    );
+                });
+            }
+            SettingsEvent::SetBrowserIntegration(enabled) => {
+                this.app.update(cx, |app, cx| {
+                    app.config.browser_integration = *enabled;
+                    let _ = app.config.save();
+                    if *enabled {
+                        app.start_browser(cx);
+                    } else {
+                        app.stop_browser(cx);
+                    }
+                });
+            }
+            SettingsEvent::SetQuickUnlock(enabled) => {
+                this.app.update(cx, |app, _| {
+                    app.config.quick_unlock = *enabled;
+                    let _ = app.config.save();
+                    if !*enabled {
+                        app.quick_unlock = None;
+                    }
+                });
+            }
+            SettingsEvent::RefreshOsAuth => {
+                this.app.update(cx, |app, cx| app.probe_os_auth(cx));
+            }
+            SettingsEvent::RemoveBrowserAssociation(id) => {
+                ws.update(cx, |w, cx| w.remove_browser_association(id, cx));
+                let assoc = ws.read(cx).browser_associations();
+                sv.update(cx, |s, cx| s.set_browser_associations(assoc, cx));
+            }
+        });
+
+        self.settings = Some(view);
+        self._settings_sub = Some(sub);
+        cx.notify();
+    }
+
+    fn request_quit(&mut self, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| app.request_quit(cx));
     }
 }
 
@@ -820,10 +1282,12 @@ fn sweep_out_curve(t: f32) -> f32 {
 
 impl Render for KeePassZRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let base = match (&self.settings, &self.screen) {
-            (Some(settings), _) => settings.clone().into_any_element(),
-            (None, Screen::Locked(view)) => view.clone().into_any_element(),
-            (None, Screen::Unlocked(ws)) => ws.clone().into_any_element(),
+        let workspace = self.app.read(cx).workspace.clone();
+        let base = match (&self.settings, &workspace, &self.unlock_view) {
+            (Some(settings), _, _) => settings.clone().into_any_element(),
+            (None, Some(ws), _) => ws.clone().into_any_element(),
+            (None, None, Some(view)) => view.clone().into_any_element(),
+            (None, None, None) => div().size_full().into_any_element(),
         };
 
         let radii = gpui_kit::component::window_corner_radii(window, cx);
@@ -836,6 +1300,9 @@ impl Render for KeePassZRoot {
             .rounded_tr(radii.top_right)
             .rounded_bl(radii.bottom_left)
             .rounded_br(radii.bottom_right)
+            .on_action(cx.listener(|this, _: &QuitApp, _, cx| {
+                this.request_quit(cx);
+            }))
             .child(base);
 
         // KeePassXC-Browser prompt above every screen (workspace or settings)

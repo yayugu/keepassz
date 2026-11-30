@@ -36,6 +36,10 @@ pub struct AppConfig {
     /// takes effect when system authentication is available.
     #[serde(default = "default_true")]
     pub quick_unlock: bool,
+    /// Keep KeePassZ running in the system tray when the window is closed. On by default;
+    /// falls back to quitting when the desktop environment has no system tray host.
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
     /// Preferred item list sort field and direction.
     #[serde(default)]
     pub sort: SortSpec,
@@ -67,6 +71,7 @@ impl Default for AppConfig {
             oauth_google_client_secret: String::new(),
             browser_integration: true,
             quick_unlock: true,
+            close_to_tray: true,
             sort: SortSpec::default(),
         }
     }
@@ -166,5 +171,24 @@ impl AppConfig {
         let key = Self::vault_key(vault_path);
         self.sync_profiles.remove(&key);
         self.sync_profiles.remove(&vault_path.display().to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_to_tray_defaults_to_true_and_round_trips() {
+        assert!(AppConfig::default().close_to_tray);
+
+        let legacy: AppConfig = serde_json::from_str("{}").expect("parse legacy config");
+        assert!(legacy.close_to_tray);
+
+        let mut cfg = AppConfig::default();
+        cfg.close_to_tray = false;
+        let json = serde_json::to_string(&cfg).expect("serialize config");
+        let parsed: AppConfig = serde_json::from_str(&json).expect("deserialize config");
+        assert!(!parsed.close_to_tray);
     }
 }
