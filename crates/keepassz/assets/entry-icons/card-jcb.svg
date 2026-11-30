@@ -1,11 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
-  <!-- Pure white flat JCB iconic 3-emblem silhouette (no text, signature diagonal rounded corners) -->
-  <g fill="#FFFFFF">
-    <!-- Left emblem -->
-    <path d="M 18.5 16.5 L 23.2 16.5 L 23.2 41.0 C 23.2 44.6, 20.3 47.5, 16.7 47.5 L 12.0 47.5 L 12.0 23.0 C 12.0 19.4, 14.9 16.5, 18.5 16.5 Z"/>
-    <!-- Center emblem -->
-    <path d="M 32.4 16.5 L 37.1 16.5 L 37.1 41.0 C 37.1 44.6, 34.2 47.5, 30.6 47.5 L 25.9 47.5 L 25.9 23.0 C 25.9 19.4, 28.8 16.5, 32.4 16.5 Z"/>
-    <!-- Right emblem -->
-    <path d="M 46.3 16.5 L 51.0 16.5 L 51.0 41.0 C 51.0 44.6, 48.1 47.5, 44.5 47.5 L 39.8 47.5 L 39.8 23.0 C 39.8 19.4, 42.7 16.5, 46.3 16.5 Z"/>
+  <!-- Clean textless JCB 3-shield emblem (Blue / Red / Green, vibrant in both Light & Dark) -->
+  <g>
+    <path fill="#1B65C2" d="M 18.2 19.0 L 23.6 19.0 L 23.6 38.6 C 23.6 42.1, 20.7 45.0, 17.2 45.0 L 11.8 45.0 L 11.8 25.4 C 11.8 21.9, 14.7 19.0, 18.2 19.0 Z"/>
+    <path fill="#D91430" d="M 32.0 19.0 L 37.4 19.0 L 37.4 38.6 C 37.4 42.1, 34.5 45.0, 31.0 45.0 L 25.6 45.0 L 25.6 25.4 C 25.6 21.9, 28.5 19.0, 32.0 19.0 Z"/>
+    <path fill="#0A8A4B" d="M 45.8 19.0 L 51.2 19.0 L 51.2 38.6 C 51.2 42.1, 48.3 45.0, 44.8 45.0 L 39.4 45.0 L 39.4 25.4 C 39.4 21.9, 42.3 19.0, 45.8 19.0 Z"/>
   </g>
 </svg>
