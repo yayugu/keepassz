@@ -365,10 +365,7 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "メルカリ",
         "mercari shopping flea market",
         EntryIconKind::Service,
-        TileTone::Vivid {
-            light: 0xFF0211,
-            dark: 0xE61B27
-        }
+        TileTone::WhiteBase
     ),
     entry_icon!(
         "paypay",
@@ -770,16 +767,6 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         TileTone::Vivid {
             light: 0xC82900,
             dark: 0xC82900
-        }
-    ),
-    entry_icon!(
-        "atcoder",
-        "AtCoder",
-        "competitive programming contest アットコーダー",
-        EntryIconKind::Service,
-        TileTone::DarkBrand {
-            light: 0x1C1E24,
-            dark: 0x2E323B
         }
     ),
     entry_icon!(
@@ -1293,10 +1280,8 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "価格.com",
         "kakaku price review shopping カカクコム",
         EntryIconKind::Service,
-        TileTone::Vivid {
-            light: 0x0B2485,
-            dark: 0x1A379E
-        }
+        TileTone::WhiteBase,
+        dark_svg: "kakaku-dark.svg"
     ),
     // --- Batch 4: Finance, JP Banks, Crypto, Travel, Telecom & Utilities ---
     entry_icon!(
@@ -1384,10 +1369,7 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "セゾンカード",
         "saison netanswer credit card クレジットカード",
         EntryIconKind::Service,
-        TileTone::Vivid {
-            light: 0x003893,
-            dark: 0x0A46A3
-        }
+        TileTone::WhiteBase
     ),
     entry_icon!(
         "bitflyer",

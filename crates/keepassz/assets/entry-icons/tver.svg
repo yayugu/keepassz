@@ -1,15 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
-  <!-- Bold T -->
-  <path fill="#FFFFFF" d="M9.5 19.5 H25.5 V23.6 H19.8 V42.5 H15.2 V23.6 H9.5 Z"/>
-  <!-- Bold V -->
-  <path fill="#FFFFFF" d="M23.5 19.5 H28.4 L32.8 35.8 L37.2 19.5 H42.1 L35.2 42.5 H30.4 Z"/>
-  <!-- Rounded lowercase 'e' -->
-  <path fill="none" stroke="#FFFFFF" stroke-width="2.9" stroke-linecap="round" d="
-    M38.8 38.2 H46.2 C46.2 35.2 44.5 33.4 42.3 33.4 C39.9 33.4 38.4 35.3 38.4 38.1
-    C38.4 41.0 40.0 42.7 42.7 42.7 C44.2 42.7 45.3 42.2 46.1 41.4
-  "/>
-  <!-- Rounded lowercase 'r' -->
-  <path fill="none" stroke="#FFFFFF" stroke-width="2.9" stroke-linecap="round" d="
-    M49.8 42.5 V34.0 M49.8 36.8 C50.5 34.4 52.2 33.5 54.4 34.0
-  "/>
+  
+  <g transform="translate(9.914 20.250) scale(0.44259)">
+<g fill="#FFFFFF">
+<g>
+	<g>
+		<linearGradient id="SVGID_1_" gradientUnits="userSpaceOnUse" x1="3.7367" y1="-6.0415" x2="39.8334" y2="49.5425">
+			<stop offset="1.539158e-07" style="stop-color:#00FFFF" />
+			<stop offset="0.43" style="stop-color:#00B4DC" />
+			<stop offset="0.5122" style="stop-color:#009FD3" />
+			<stop offset="0.6799" style="stop-color:#007AC2" />
+			<stop offset="0.8151" style="stop-color:#0062B8" />
+			<stop offset="0.9" style="stop-color:#005AB4" />
+		</linearGradient>
+		<path d="M35.5,0.3v10.1H22.9v40.3H12.9V10.3H0.3V0.3H35.5z" fill="#FFFFFF" />
+		<linearGradient id="SVGID_2_" gradientUnits="userSpaceOnUse" x1="42.4086" y1="-7.4483" x2="78.5057" y2="48.1363">
+			<stop offset="1.539158e-07" style="stop-color:#00FFFF" />
+			<stop offset="0.43" style="stop-color:#00B4DC" />
+			<stop offset="0.5122" style="stop-color:#009FD3" />
+			<stop offset="0.6799" style="stop-color:#007AC2" />
+			<stop offset="0.8151" style="stop-color:#0062B8" />
+			<stop offset="0.9" style="stop-color:#005AB4" />
+		</linearGradient>
+		<polygon points="52.4,50.6 29.8,0.3 40.5,0.3 52.4,26.8 64.3,0.3 75.1,0.3   " fill="#FFFFFF" />
+	</g>
+	<path d="M74.2,46.9c-5,3.4-8.1-0.3-7.7-3.5c5.5,2.6,12.7-0.9,12.7-7c0-4.8-3.5-9.2-9.9-8.3c-5.7,0.9-8.4,7.6-8.4,14.8   c0,5.2,3.2,9.7,8.9,9.9c5.3,0.2,10.5-2.9,9.9-5.8C79.5,45.4,77.4,44.8,74.2,46.9z M69.6,39.7c-1.2,0-2.5-1-2.5-2.5   c0-2,1.1-4.5,3.6-4.5c1.7,0,2.7,1.6,2.7,3.8C73.5,38.5,72.2,39.7,69.6,39.7z" fill="#FFFFFF" />
+	<path d="M91.9,30c-2.1,0.1-3.9,1.1-4.6,2.5c0.1-1.7,0.3-5-2.2-4.8c-2.1,0.1-3.4,1.1-3.3,3.2c0.2,4.5,0.5,8.8,0.6,15.4   c0,1.5-0.2,3-0.3,3.5c-0.1,1.8,1.1,2.8,3.2,2.8c1.9,0,3.2-1,2.9-2.8c-0.6-3.2-0.9-6.1-0.4-9.6c0.5-3.5,1.7-5,3.2-5.3   c1.9-0.4,3.7,0.5,4.6,1.8c0.7,1,2.1,1.6,3.3,0.4c1.1-1.2,0.6-2.5,0-3.4C97.6,31.5,95.2,29.8,91.9,30z" fill="#FFFFFF" />
+</g>
+
+</g>
+  </g>
 </svg>
