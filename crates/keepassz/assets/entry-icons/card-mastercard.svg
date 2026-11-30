@@ -1,8 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
-  <!-- Flat overlapping Mastercard circles + orange lens intersection -->
-  <g>
-    <circle cx="24.5" cy="32.0" r="13.5" fill="#EB001B"/>
-    <circle cx="39.5" cy="32.0" r="13.5" fill="#F79E1B"/>
-    <path fill="#FF5F00" d="M 32.0 20.8 A 13.5 13.5 0 0 1 32.0 43.2 A 13.5 13.5 0 0 1 32.0 20.8 Z"/>
+  <!-- Pure white flat interlocking Mastercard circles with classic center lens cutout -->
+  <g fill="#FFFFFF">
+    <!-- Left solid circle minus right-circle gap -->
+    <path d="M 24.0 18.0 A 14.0 14.0 0 1 0 24.0 46.0 A 14.0 14.0 0 0 0 32.0 43.5 A 14.0 14.0 0 0 1 32.0 20.5 A 14.0 14.0 0 0 0 24.0 18.0 Z"/>
+    <!-- Right solid circle minus left-circle overlap (drawn as crisp ring + interlocked lens bars) -->
+    <path fill-rule="evenodd" d="M 40.0 18.0 A 14.0 14.0 0 1 0 40.0 46.0 A 14.0 14.0 0 1 0 40.0 18.0 Z M 40.0 22.8 A 9.2 9.2 0 1 1 40.0 41.2 A 9.2 9.2 0 1 1 40.0 22.8 Z"/>
   </g>
 </svg>

@@ -1,5 +1,6 @@
 //! Password entry visual badges (`EntryIcon`):
 //! - Curated flat Service Icons & Category Icons (see `docs/ENTRY_ICON_DESIGN.md`)
+//! - Exact 1:1 device-pixel rasterization (`RenderImage`) to avoid no-mipmap GPU downscaling aliasing
 //! - KDBX4 `CustomIcon` PNG rendering & normalization (128x128 PNG)
 //! - Fallback to KeePassZ's pastel monogram placeholder (`ui_helpers::avatar_badge`)
 //!
@@ -8,14 +9,14 @@
 
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::{
-    AnyElement, Hsla, Image, ImageFormat, IntoElement as _, ObjectFit, ParentElement as _,
-    Styled as _, StyledImage as _, div, hsla, img, px, rgb,
+    AnyElement, Hsla, IntoElement as _, ParentElement as _, RenderImage, Styled as _, div, hsla,
+    img, px, rgb,
 };
 use image::imageops::FilterType;
-use image::{DynamicImage, GenericImageView as _, RgbaImage};
+use image::{DynamicImage, Frame, GenericImageView as _, ImageBuffer, Rgba, RgbaImage};
 use keepassz_core::EntryIcon;
 
 use crate::ui_helpers::{avatar_badge, avatar_badge_selected};
@@ -60,7 +61,7 @@ impl EntryIconSpec {
             || self.keywords.to_lowercase().contains(query_lower)
     }
 
-    pub fn tile_colors(&self, dark: bool, selected: bool) -> (Hsla, Option<Hsla>) {
+    pub fn tile_hex_and_border(&self, dark: bool, selected: bool) -> (u32, Option<Hsla>) {
         let (bg_hex, base_border) = match self.tone {
             TileTone::Vivid { light, dark: d } => {
                 if dark {
@@ -89,7 +90,7 @@ impl EntryIconSpec {
         } else {
             base_border
         };
-        (rgb(bg_hex).into(), border)
+        (bg_hex, border)
     }
 
     fn light_bg_hex_string(&self) -> String {
@@ -384,9 +385,9 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "Mastercard",
         "credit card payment マスターカード クレジットカード",
         EntryIconKind::Category,
-        TileTone::DarkBrand {
-            light: 0x1F2328,
-            dark: 0x2E323B
+        TileTone::Vivid {
+            light: 0xE62A1B,
+            dark: 0xDE2E20
         }
     ),
     entry_icon!(
@@ -394,7 +395,10 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "JCB",
         "credit card payment クレジットカード",
         EntryIconKind::Category,
-        TileTone::WhiteBase
+        TileTone::Vivid {
+            light: 0x007940,
+            dark: 0x078248
+        }
     ),
     entry_icon!(
         "card-amex",
@@ -492,35 +496,141 @@ pub fn find_entry_icon(id: &str) -> Option<&'static EntryIconSpec> {
     ENTRY_ICON_CATALOG.iter().find(|s| s.id == id)
 }
 
-fn builtin_glyph_image(id: &'static str) -> Option<Arc<Image>> {
-    static CACHE: OnceLock<HashMap<&'static str, Arc<Image>>> = OnceLock::new();
-    let map = CACHE.get_or_init(|| {
-        let mut m = HashMap::with_capacity(ENTRY_ICON_CATALOG.len());
-        for spec in ENTRY_ICON_CATALOG {
-            m.insert(
-                spec.id,
-                Arc::new(Image::from_bytes(ImageFormat::Svg, spec.svg_bytes.to_vec())),
-            );
-        }
-        m
-    });
-    map.get(id).cloned()
-}
-
 pub fn entry_icon_radius(size_px: f32) -> f32 {
     (size_px * 0.24).clamp(6.0, 12.0)
 }
 
-/// Render a curated built-in `EntryIconSpec` inside KeePassZ's dynamic rounded tile.
+pub fn icon_device_px(size_px: f32, scale_factor: f32) -> u32 {
+    (size_px * scale_factor).round().clamp(16.0, 256.0) as u32
+}
+
+fn hex_to_rgb8(hex: u32) -> (u8, u8, u8) {
+    (
+        ((hex >> 16) & 0xFF) as u8,
+        ((hex >> 8) & 0xFF) as u8,
+        (hex & 0xFF) as u8,
+    )
+}
+
+/// Convert a solid-background premultiplied RGBA pixmap into GPUI's BGRA `RenderImage`.
+fn opaque_pixmap_to_render_image(pixmap: tiny_skia::Pixmap) -> Option<Arc<RenderImage>> {
+    let w = pixmap.width();
+    let h = pixmap.height();
+    let mut data = pixmap.take();
+    for px in data.chunks_exact_mut(4) {
+        // Alpha is 255 everywhere because the pixmap is filled with an opaque tile color first,
+        // so premultiplied RGBA -> straight BGRA is an exact R<->B channel swap with zero halo.
+        px.swap(0, 2);
+    }
+    let buf = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(w, h, data)?;
+    Some(Arc::new(RenderImage::new(vec![Frame::new(buf)])))
+}
+
+/// Rasterize a built-in EntryIcon directly onto its tile background at exact 1:1 device pixels
+/// (cached by `(id, bg_hex, device_px)`). Eliminates both GPUI no-mipmap downscaling aliasing
+/// and transparent-edge dark halos.
+fn builtin_render_image(
+    spec: &'static EntryIconSpec,
+    bg_hex: u32,
+    device_px: u32,
+) -> Option<Arc<RenderImage>> {
+    static CACHE: OnceLock<Mutex<HashMap<(&'static str, u32, u32), Arc<RenderImage>>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (spec.id, bg_hex, device_px);
+    if let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(&key)
+    {
+        return Some(hit.clone());
+    }
+
+    let opts = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(spec.svg_bytes, &opts).ok()?;
+    let mut pixmap = tiny_skia::Pixmap::new(device_px, device_px)?;
+    let (r, g, b) = hex_to_rgb8(bg_hex);
+    pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
+
+    let sx = device_px as f32 / tree.size().width().max(1.0);
+    let sy = device_px as f32 / tree.size().height().max(1.0);
+    resvg::render(&tree, tiny_skia::Transform::from_scale(sx, sy), &mut pixmap.as_mut());
+
+    let rendered = opaque_pixmap_to_render_image(pixmap)?;
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, rendered.clone());
+    }
+    Some(rendered)
+}
+
+/// Decode and Lanczos3-scale raw KDBX4 custom icon bytes into an exact `device_px x device_px`
+/// BGRA `RenderImage` composited cleanly onto `tile_bg_hex`.
+pub fn custom_render_image_from_kdbx_bytes(
+    bytes: &[u8],
+    tile_bg_hex: u32,
+    device_px: u32,
+) -> Option<Arc<RenderImage>> {
+    if bytes.is_empty() {
+        return None;
+    }
+
+    // Handle SVG custom icons directly at exact device pixels.
+    if is_svg_bytes(bytes) {
+        let opts = resvg::usvg::Options::default();
+        let tree = resvg::usvg::Tree::from_data(bytes, &opts).ok()?;
+        let mut pixmap = tiny_skia::Pixmap::new(device_px, device_px)?;
+        let (r, g, b) = hex_to_rgb8(tile_bg_hex);
+        pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
+        let w = tree.size().width().max(1.0);
+        let h = tree.size().height().max(1.0);
+        let scale = device_px as f32 / w.max(h);
+        let dx = (device_px as f32 - w * scale) * 0.5;
+        let dy = (device_px as f32 - h * scale) * 0.5;
+        let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(dx, dy);
+        resvg::render(&tree, transform, &mut pixmap.as_mut());
+        return opaque_pixmap_to_render_image(pixmap);
+    }
+
+    let decoded = image::load_from_memory(bytes).ok()?;
+    let (w, h) = decoded.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let resized = if w == device_px && h == device_px {
+        decoded.to_rgba8()
+    } else {
+        decoded
+            .resize_exact(device_px, device_px, FilterType::Lanczos3)
+            .to_rgba8()
+    };
+
+    let (br, bg, bb) = hex_to_rgb8(tile_bg_hex);
+    let mut bgra = RgbaImage::new(device_px, device_px);
+    for (x, y, px) in resized.enumerate_pixels() {
+        let a = px[3] as u32;
+        let inv = 255 - a;
+        let r = ((px[0] as u32 * a + br as u32 * inv + 127) / 255) as u8;
+        let g = ((px[1] as u32 * a + bg as u32 * inv + 127) / 255) as u8;
+        let b = ((px[2] as u32 * a + bb as u32 * inv + 127) / 255) as u8;
+        bgra.put_pixel(x, y, Rgba([b, g, r, 255]));
+    }
+    Some(Arc::new(RenderImage::new(vec![Frame::new(bgra)])))
+}
+
+pub fn custom_tile_bg_hex(dark: bool) -> u32 {
+    if dark { 0x2C2F38 } else { 0xFFFFFF }
+}
+
+/// Render a curated built-in `EntryIconSpec` at exact 1:1 device pixels inside KeePassZ's rounded tile.
 pub fn render_builtin_entry_icon(
     spec: &'static EntryIconSpec,
     size_px: f32,
+    scale_factor: f32,
     dark: bool,
     selected: bool,
 ) -> AnyElement {
-    let (bg, border) = spec.tile_colors(dark, selected);
+    let (bg_hex, border) = spec.tile_hex_and_border(dark, selected);
     let radius = entry_icon_radius(size_px);
-    let glyph = builtin_glyph_image(spec.id);
+    let device_px = icon_device_px(size_px, scale_factor);
+    let rendered = builtin_render_image(spec, bg_hex, device_px);
 
     let mut tile = div()
         .relative()
@@ -530,16 +640,15 @@ pub fn render_builtin_entry_icon(
         .w(px(size_px))
         .h(px(size_px))
         .rounded(px(radius))
-        .bg(bg)
-        .overflow_hidden()
+        .bg(rgb(bg_hex))
         .flex_shrink_0();
 
-    if let Some(img_arc) = glyph {
+    if let Some(render_img) = rendered {
         tile = tile.child(
-            img(img_arc)
+            img(render_img)
                 .w(px(size_px))
                 .h(px(size_px))
-                .object_fit(ObjectFit::Contain),
+                .rounded(px(radius)),
         );
     }
 
@@ -557,9 +666,9 @@ pub fn render_builtin_entry_icon(
     tile.into_any_element()
 }
 
-/// Render a user-uploaded / KDBX4 custom PNG image inside KeePassZ's rounded badge frame.
+/// Render a pre-scaled KDBX4 custom `RenderImage` inside KeePassZ's rounded badge frame.
 pub fn render_custom_entry_icon(
-    image: Arc<Image>,
+    image: Arc<RenderImage>,
     size_px: f32,
     dark: bool,
     selected: bool,
@@ -572,11 +681,7 @@ pub fn render_custom_entry_icon(
     } else {
         hsla(0.60, 0.45, 0.12, 0.10)
     };
-    let tile_bg = if dark {
-        rgb(0x2C2F38)
-    } else {
-        rgb(0xFFFFFF)
-    };
+    let tile_bg = rgb(custom_tile_bg_hex(dark));
 
     div()
         .relative()
@@ -587,13 +692,12 @@ pub fn render_custom_entry_icon(
         .h(px(size_px))
         .rounded(px(radius))
         .bg(tile_bg)
-        .overflow_hidden()
         .flex_shrink_0()
         .child(
             img(image)
                 .w(px(size_px))
                 .h(px(size_px))
-                .object_fit(ObjectFit::Cover),
+                .rounded(px(radius)),
         )
         .child(
             div()
@@ -611,16 +715,16 @@ pub fn render_entry_icon(
     icon: &EntryIcon,
     title: &str,
     size_px: f32,
+    scale_factor: f32,
     dark: bool,
     selected: bool,
-    custom_image: Option<Arc<Image>>,
+    custom_image: Option<Arc<RenderImage>>,
 ) -> AnyElement {
     match icon {
         EntryIcon::BuiltIn(id) => {
             if let Some(spec) = find_entry_icon(id) {
-                return render_builtin_entry_icon(spec, size_px, dark, selected);
+                return render_builtin_entry_icon(spec, size_px, scale_factor, dark, selected);
             }
-            // Unknown built-in ID (e.g. saved by a newer version): fall back to KDBX4 custom PNG if present.
             if let Some(img_arc) = custom_image {
                 return render_custom_entry_icon(img_arc, size_px, dark, selected);
             }
@@ -640,39 +744,11 @@ pub fn render_entry_icon(
     }
 }
 
-/// Wrap raw KDBX4 custom icon bytes into a GPUI `Image` (PNG/JPEG/WebP/ICO/GIF/BMP/SVG).
-pub fn gpui_image_from_kdbx_bytes(bytes: &[u8]) -> Option<Arc<Image>> {
-    if bytes.is_empty() {
-        return None;
-    }
-    let format = detect_image_format(bytes)?;
-    Some(Arc::new(Image::from_bytes(format, bytes.to_vec())))
-}
-
-fn detect_image_format(bytes: &[u8]) -> Option<ImageFormat> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some(ImageFormat::Png);
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Some(ImageFormat::Jpeg);
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some(ImageFormat::Webp);
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Some(ImageFormat::Gif);
-    }
-    if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
-        return Some(ImageFormat::Ico);
-    }
-    if bytes.starts_with(b"BM") {
-        return Some(ImageFormat::Bmp);
-    }
-    let head = std::str::from_utf8(&bytes[..bytes.len().min(256)]).ok()?;
-    if head.contains("<svg") {
-        return Some(ImageFormat::Svg);
-    }
-    None
+fn is_svg_bytes(bytes: &[u8]) -> bool {
+    let Ok(head) = std::str::from_utf8(&bytes[..bytes.len().min(256)]) else {
+        return false;
+    };
+    head.contains("<svg")
 }
 
 /// Rasterize a curated built-in `EntryIcon` (Light-mode rounded tile + glyph) to a 128x128 PNG
@@ -704,9 +780,6 @@ pub fn rasterize_builtin_to_png(id: &str) -> Option<Vec<u8>> {
 }
 
 /// Decode and normalize a user-selected local image file into a crisp 128x128 PNG for KDBX4 storage.
-///
-/// - Transparent logos are fit-contained inside 128x128 with transparent padding so edges are not clipped.
-/// - Opaque photos/icons are center-cropped to square and Lanczos3-resized to 128x128.
 pub fn normalize_local_image_to_png(raw_bytes: &[u8]) -> Result<Vec<u8>, String> {
     if raw_bytes.is_empty() {
         return Err("Selected file is empty.".into());
@@ -715,8 +788,7 @@ pub fn normalize_local_image_to_png(raw_bytes: &[u8]) -> Result<Vec<u8>, String>
         return Err("Image file is too large (max 10 MB).".into());
     }
 
-    // Handle SVG files cleanly via resvg (disallowing external resource fetches by default).
-    if detect_image_format(raw_bytes) == Some(ImageFormat::Svg) {
+    if is_svg_bytes(raw_bytes) {
         let svg_text =
             std::str::from_utf8(raw_bytes).map_err(|_| "SVG file is not valid UTF-8.".to_string())?;
         let opts = resvg::usvg::Options::default();
@@ -761,7 +833,6 @@ pub fn normalize_local_image_to_png(raw_bytes: &[u8]) -> Result<Vec<u8>, String>
     let has_transparent_edge = has_border_transparency(&rgba);
 
     let final_rgba: RgbaImage = if has_transparent_edge {
-        // Fit-contain transparent logos with subtle padding so marks don't get sliced.
         let inner = (KDBX_ICON_SIZE as f32 * 0.88).round() as u32;
         let resized = DynamicImage::ImageRgba8(rgba)
             .resize(inner, inner, FilterType::Lanczos3)
@@ -772,7 +843,6 @@ pub fn normalize_local_image_to_png(raw_bytes: &[u8]) -> Result<Vec<u8>, String>
         image::imageops::overlay(&mut canvas, &resized, ox as i64, oy as i64);
         canvas
     } else {
-        // Center-crop opaque photos/tiles to square and downscale smoothly.
         let side = w.min(h);
         let cx = (w - side) / 2;
         let cy = (h - side) / 2;
@@ -820,7 +890,7 @@ mod tests {
     }
 
     #[test]
-    fn every_builtin_icon_rasterizes_to_valid_png() {
+    fn every_builtin_icon_rasterizes_to_valid_png_and_device_render_image() {
         for spec in ENTRY_ICON_CATALOG {
             let png = rasterize_builtin_to_png(spec.id)
                 .unwrap_or_else(|| panic!("failed to rasterize `{}`", spec.id));
@@ -831,12 +901,18 @@ mod tests {
             );
             let decoded = image::load_from_memory(&png).unwrap();
             assert_eq!(decoded.dimensions(), (KDBX_ICON_SIZE, KDBX_ICON_SIZE));
+
+            // Also verify exact 1:1 device-pixel RenderImage for 36px@2x (72px)
+            let (bg_hex, _) = spec.tile_hex_and_border(false, false);
+            let ri = builtin_render_image(spec, bg_hex, 72)
+                .unwrap_or_else(|| panic!("failed to build RenderImage for `{}`", spec.id));
+            assert_eq!(ri.size(0).width.0, 72);
+            assert_eq!(ri.size(0).height.0, 72);
         }
     }
 
     #[test]
     fn normalizes_opaque_and_transparent_images_to_128px_png() {
-        // Non-square opaque image -> center-cropped 128x128
         let mut opaque = RgbaImage::new(300, 150);
         for p in opaque.pixels_mut() {
             *p = image::Rgba([20, 120, 220, 255]);
@@ -850,7 +926,6 @@ mod tests {
         assert_eq!(dec.dimensions(), (128, 128));
         assert_eq!(dec.to_rgba8().get_pixel(0, 0)[3], 255);
 
-        // Transparent non-square logo -> contained inside 128x128 with transparent corners
         let mut trans = RgbaImage::new(200, 100);
         for y in 20..80 {
             for x in 20..180 {
