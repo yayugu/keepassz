@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <!-- Iconic flat 5-color Figma geometric mark -->
+  <g>
+    <path fill="#F24E1E" d="M 26.0 13.0 L 32.0 13.0 L 32.0 25.7 L 26.0 25.7 A 6.35 6.35 0 0 1 26.0 13.0 Z"/>
+    <path fill="#FF7262" d="M 32.0 13.0 L 38.0 13.0 A 6.35 6.35 0 0 1 38.0 25.7 L 32.0 25.7 Z"/>
+    <path fill="#A259FF" d="M 26.0 25.7 L 32.0 25.7 L 32.0 38.3 L 26.0 38.3 A 6.35 6.35 0 0 1 26.0 25.7 Z"/>
+    <circle fill="#1ABCFE" cx="38.35" cy="32.0" r="6.35"/>
+    <path fill="#0ACF83" d="M 26.0 38.3 L 32.0 38.3 L 32.0 44.65 A 6.35 6.35 0 1 1 26.0 38.3 Z"/>
+  </g>
+</svg>

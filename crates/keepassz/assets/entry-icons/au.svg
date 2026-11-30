@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <g transform="translate(32 32) skewX(-14) translate(-32 -32)" fill="none" stroke="#FFFFFF" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round">
+    <!-- 'a' bowl + stem -->
+    <path d="M29.2 25.5 C27.2 23.2 24.4 22.4 21.4 22.8 C16.0 23.5 13.0 27.6 13.0 33.2 C13.0 38.6 16.4 41.8 21.0 41.8 C24.6 41.8 27.4 39.8 29.2 36.8 M29.5 23.2 V39.2 C29.5 40.8 30.6 41.6 32.0 41.4"/>
+    <!-- 'u' -->
+    <path d="M36.8 23.2 V35.2 C36.8 39.4 39.4 41.8 43.2 41.8 C46.8 41.8 49.4 39.4 50.8 36.2 M51.2 23.2 V39.2 C51.2 40.8 52.2 41.6 53.5 41.4"/>
+  </g>
+</svg>

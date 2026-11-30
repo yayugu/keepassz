@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <g fill="#1D68E8">
+    <!-- Top row: 3 squares -->
+    <rect x="13.5" y="13.5" width="11.0" height="11.0" rx="2.0"/>
+    <rect x="26.5" y="13.5" width="11.0" height="11.0" rx="2.0"/>
+    <rect x="39.5" y="13.5" width="11.0" height="11.0" rx="2.0"/>
+    <!-- Middle row left square -->
+    <rect x="13.5" y="26.5" width="11.0" height="11.0" rx="2.0"/>
+    <!-- Bottom row left square -->
+    <rect x="13.5" y="39.5" width="11.0" height="11.0" rx="2.0"/>
+  </g>
+  <!-- Signature bitFlyer orange circle -->
+  <circle cx="32.0" cy="32.0" r="5.6" fill="#FF6B00"/>
+</svg>

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <rect x="13" y="13" width="38" height="38" rx="11.5" fill="none" stroke="#FFFFFF" stroke-width="4.6"/>
+  <!-- Top hook of S -->
+  <path fill="none" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round" d="
+    M38.2 26.8 A6.2 6.2 0 1 0 32 32
+  "/>
+  <!-- Bottom hook of S -->
+  <path fill="none" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round" d="
+    M25.8 37.2 A6.2 6.2 0 1 0 32 32
+  "/>
+</svg>

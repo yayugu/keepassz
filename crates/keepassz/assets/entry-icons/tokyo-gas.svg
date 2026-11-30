@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <!-- Geometric asymmetric T in Tokyo Gas Blue -->
+  <path fill="#00468C" d="M13.5 14.5 H50.5 V27.5 H38.2 V40.0 H25.8 V27.5 H13.5 Z"/>
+  <!-- Iconic Tokyo Gas Crimson square at bottom-right -->
+  <rect x="38.2" y="39.8" width="12.3" height="12.3" fill="#E60033"/>
+</svg>

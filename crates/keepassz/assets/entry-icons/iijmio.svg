@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <g fill="#FFFFFF">
+    <!-- Bold IIJ top -->
+    <rect x="15.0" y="16.0" width="5.2" height="16.5" rx="0.8"/>
+    <rect x="24.2" y="16.0" width="5.2" height="16.5" rx="0.8"/>
+    <path d="M39.6 16.0 H44.8 V27.4 C44.8 31.2 42.2 33.2 37.8 33.2 C35.8 33.2 34.2 32.8 33.0 32.2 V28.4 C34.2 28.9 35.4 29.2 36.8 29.2 C38.8 29.2 39.6 28.2 39.6 26.4 Z"/>
+  </g>
+  <!-- Clean rounded 'mio' below -->
+  <g fill="none" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+    <!-- m -->
+    <path d="M16.5 47.0 V39.5 M16.5 41.4 C16.5 39.0 21.2 39.0 21.2 41.4 V47.0 M21.2 41.4 C21.2 39.0 25.9 39.0 25.9 41.4 V47.0"/>
+    <!-- i -->
+    <line x1="31.2" y1="39.8" x2="31.2" y2="47.0"/>
+    <circle cx="31.2" cy="36.2" r="1.4" fill="#FFFFFF" stroke="none"/>
+    <!-- o -->
+    <circle cx="40.8" cy="43.3" r="3.9"/>
+  </g>
+</svg>

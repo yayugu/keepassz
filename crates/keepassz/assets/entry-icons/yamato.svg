@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <!-- Clean iconic silhouette of mother black cat carrying kitten in mouth -->
+  <g fill="#1A1A1A">
+    <!-- Mother cat head + ears -->
+    <path d="M24.2 19.5 L26.5 14.5 L30.2 18.2 H35.0 L38.2 14.5 L40.0 19.8 C41.2 21.8 41.2 24.5 40.0 26.8 L48.2 26.8 C52.2 26.8 54.4 29.8 54.0 34.4 L53.2 46.5 H48.8 L49.0 36.2 H44.2 L44.2 46.5 H39.8 L39.8 36.8 H31.2 L29.2 46.5 H24.8 L26.8 35.2 C24.4 33.4 23.0 30.2 23.2 26.5 C23.3 23.8 23.6 21.4 24.2 19.5 Z"/>
+    <!-- Tail curving up-right -->
+    <path fill="none" stroke="#1A1A1A" stroke-width="3.2" stroke-linecap="round" d="M51.5 29.5 C55.5 26.0 55.8 20.5 52.0 18.0"/>
+    <!-- Kitten carried by mother cat on left -->
+    <path d="M14.2 27.5 L15.8 24.2 L18.2 26.5 H21.6 L23.6 24.5 L24.6 28.0 C25.0 30.8 24.5 34.2 23.2 36.8 L22.0 43.2 H18.8 L19.2 37.5 H16.5 L15.5 43.2 H12.4 L13.8 35.0 C12.8 33.0 13.0 29.8 14.2 27.5 Z"/>
+    <!-- Bright yellow eyes for instant Kuroneko charm -->
+    <circle cx="29.0" cy="22.4" r="1.4" fill="#F5C400"/>
+    <circle cx="35.2" cy="22.4" r="1.4" fill="#F5C400"/>
+    <circle cx="17.2" cy="30.0" r="1.0" fill="#F5C400"/>
+    <circle cx="21.0" cy="30.0" r="1.0" fill="#F5C400"/>
+  </g>
+</svg>

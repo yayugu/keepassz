@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <!-- Bold T -->
+  <path fill="#FFFFFF" d="M9.5 19.5 H25.5 V23.6 H19.8 V42.5 H15.2 V23.6 H9.5 Z"/>
+  <!-- Bold V -->
+  <path fill="#FFFFFF" d="M23.5 19.5 H28.4 L32.8 35.8 L37.2 19.5 H42.1 L35.2 42.5 H30.4 Z"/>
+  <!-- Rounded lowercase 'e' -->
+  <path fill="none" stroke="#FFFFFF" stroke-width="2.9" stroke-linecap="round" d="
+    M38.8 38.2 H46.2 C46.2 35.2 44.5 33.4 42.3 33.4 C39.9 33.4 38.4 35.3 38.4 38.1
+    C38.4 41.0 40.0 42.7 42.7 42.7 C44.2 42.7 45.3 42.2 46.1 41.4
+  "/>
+  <!-- Rounded lowercase 'r' -->
+  <path fill="none" stroke="#FFFFFF" stroke-width="2.9" stroke-linecap="round" d="
+    M49.8 42.5 V34.0 M49.8 36.8 C50.5 34.4 52.2 33.5 54.4 34.0
+  "/>
+</svg>

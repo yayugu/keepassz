@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <!-- Clean rounded passbook outline + bold 〒 inside so it's both 〒 AND unmistakably Bank -->
+  <rect x="11.5" y="13.5" width="41.0" height="37.0" rx="6.0" fill="none" stroke="#FFFFFF" stroke-width="3.6"/>
+  <g fill="#FFFFFF">
+    <rect x="20.5" y="21.5" width="23.0" height="4.2" rx="0.7"/>
+    <rect x="20.5" y="28.6" width="23.0" height="4.2" rx="0.7"/>
+    <rect x="29.9" y="30.8" width="4.2" height="13.0" rx="0.7"/>
+  </g>
+</svg>
