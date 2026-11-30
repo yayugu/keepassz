@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
+use keepassz_core::{DEFAULT_UI_ZOOM_PERCENT, UI_ZOOM_STEPS};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
@@ -43,6 +44,8 @@ pub enum SettingsSection {
 pub enum SettingsEvent {
     Close,
     SetDarkMode(bool),
+    /// UI zoom in percent (one of `UI_ZOOM_STEPS`).
+    SetUiZoom(u32),
     SetCompactDensity(bool),
     SetCloseToTray(bool),
     SetTrayIconAppearance {
@@ -74,6 +77,7 @@ pub struct SettingsView {
     focus_handle: FocusHandle,
     section: SettingsSection,
     dark_mode: bool,
+    ui_zoom_percent: u32,
     compact_density: bool,
     close_to_tray: bool,
     tray_icon_style: TrayIconStyle,
@@ -270,6 +274,7 @@ impl SettingsView {
             focus_handle,
             section: initial_section,
             dark_mode: app_config.dark_mode,
+            ui_zoom_percent: keepassz_core::normalize_ui_zoom_percent(app_config.ui_zoom_percent),
             compact_density: app_config.compact_density,
             close_to_tray: app_config.close_to_tray,
             tray_icon_style: app_config.tray_icon_style,
@@ -958,6 +963,24 @@ impl SettingsView {
     pub fn set_dark_mode_indicator(&mut self, dark: bool, cx: &mut Context<Self>) {
         self.dark_mode = dark;
         cx.notify();
+    }
+
+    pub fn set_ui_zoom_indicator(&mut self, percent: u32, cx: &mut Context<Self>) {
+        self.ui_zoom_percent = percent;
+        cx.notify();
+    }
+
+    fn step_ui_zoom(&mut self, zoom_in: bool, cx: &mut Context<Self>) {
+        let next = keepassz_core::step_ui_zoom_percent(self.ui_zoom_percent, zoom_in);
+        self.set_ui_zoom(next, cx);
+    }
+
+    fn set_ui_zoom(&mut self, percent: u32, cx: &mut Context<Self>) {
+        if percent != self.ui_zoom_percent {
+            self.ui_zoom_percent = percent;
+            cx.emit(SettingsEvent::SetUiZoom(percent));
+            cx.notify();
+        }
     }
 
     pub fn take_profile(&mut self) -> Option<SyncProfile> {
@@ -1715,6 +1738,12 @@ impl Render for SettingsView {
                                     .when(self.section == SettingsSection::General, |col| {
                                         let is_dark = self.dark_mode;
                                         let is_compact = self.compact_density;
+                                        let zoom_percent = self.ui_zoom_percent;
+                                        let zoom_hint = if cfg!(target_os = "macos") {
+                                            "Scale the whole interface. Shortcuts: ⌘+ / ⌘− / ⌘0"
+                                        } else {
+                                            "Scale the whole interface. Shortcuts: Ctrl+ / Ctrl− / Ctrl+0"
+                                        };
                                         let close_to_tray = self.close_to_tray;
                                         let tray_icon_style = self.tray_icon_style;
                                         let tray_icon_theme = self.tray_icon_theme;
@@ -1771,6 +1800,78 @@ impl Render for SettingsView {
                                                                     this.dark_mode = true;
                                                                     cx.emit(SettingsEvent::SetDarkMode(true));
                                                                     cx.notify();
+                                                                })),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_3()
+                                                .p_4()
+                                                .rounded_xl()
+                                                .bg(secondary)
+                                                .border_1()
+                                                .border_color(border)
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_0p5()
+                                                        .child(div().text_sm().font_medium().child("Zoom"))
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(muted_fg)
+                                                                .child(zoom_hint),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            Button::new("zoom-out-btn")
+                                                                .small()
+                                                                .outline()
+                                                                .icon(IconName::Minus)
+                                                                .tooltip("Zoom Out")
+                                                                .disabled(zoom_percent <= UI_ZOOM_STEPS[0])
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.step_ui_zoom(false, cx);
+                                                                })),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .w(px(56.0))
+                                                                .text_center()
+                                                                .text_sm()
+                                                                .font_medium()
+                                                                .child(format!("{zoom_percent}%")),
+                                                        )
+                                                        .child(
+                                                            Button::new("zoom-in-btn")
+                                                                .small()
+                                                                .outline()
+                                                                .icon(IconName::Plus)
+                                                                .tooltip("Zoom In")
+                                                                .disabled(
+                                                                    zoom_percent >= UI_ZOOM_STEPS[UI_ZOOM_STEPS.len() - 1],
+                                                                )
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.step_ui_zoom(true, cx);
+                                                                })),
+                                                        )
+                                                        .child(
+                                                            Button::new("zoom-reset-btn")
+                                                                .small()
+                                                                .ghost()
+                                                                .label("Reset")
+                                                                .disabled(zoom_percent == DEFAULT_UI_ZOOM_PERCENT)
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.set_ui_zoom(DEFAULT_UI_ZOOM_PERCENT, cx);
                                                                 })),
                                                         ),
                                                 ),

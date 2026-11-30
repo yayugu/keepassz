@@ -103,6 +103,42 @@ pub struct AppConfig {
     /// Preferred item list sort field and direction.
     #[serde(default)]
     pub sort: SortSpec,
+    /// UI zoom in percent (`Ctrl` + `+` / `-` / `0`), one of [`UI_ZOOM_STEPS`].
+    #[serde(default = "default_ui_zoom_percent")]
+    pub ui_zoom_percent: u32,
+}
+
+/// Zoom levels offered by the zoom shortcuts and the Settings stepper, in percent.
+pub const UI_ZOOM_STEPS: [u32; 9] = [75, 80, 90, 100, 110, 125, 150, 175, 200];
+pub const DEFAULT_UI_ZOOM_PERCENT: u32 = 100;
+
+fn default_ui_zoom_percent() -> u32 {
+    DEFAULT_UI_ZOOM_PERCENT
+}
+
+/// Clamps a (possibly hand-edited) zoom percentage into the supported range.
+pub fn normalize_ui_zoom_percent(percent: u32) -> u32 {
+    percent.clamp(UI_ZOOM_STEPS[0], UI_ZOOM_STEPS[UI_ZOOM_STEPS.len() - 1])
+}
+
+/// The next zoom step above (`zoom_in`) or below the current percentage, staying put at the ends.
+/// A value between steps (e.g. hand-edited `95`) moves to the nearest step in that direction.
+pub fn step_ui_zoom_percent(current: u32, zoom_in: bool) -> u32 {
+    let current = normalize_ui_zoom_percent(current);
+    if zoom_in {
+        UI_ZOOM_STEPS
+            .iter()
+            .copied()
+            .find(|&s| s > current)
+            .unwrap_or(current)
+    } else {
+        UI_ZOOM_STEPS
+            .iter()
+            .rev()
+            .copied()
+            .find(|&s| s < current)
+            .unwrap_or(current)
+    }
 }
 
 fn default_true() -> bool {
@@ -136,11 +172,17 @@ impl Default for AppConfig {
             tray_icon_theme: TrayIconTheme::default(),
             window_bounds: None,
             sort: SortSpec::default(),
+            ui_zoom_percent: DEFAULT_UI_ZOOM_PERCENT,
         }
     }
 }
 
 impl AppConfig {
+    /// UI zoom factor (`1.0` = 100%).
+    pub fn ui_zoom(&self) -> f32 {
+        normalize_ui_zoom_percent(self.ui_zoom_percent) as f32 / 100.0
+    }
+
     pub fn default_path() -> Option<PathBuf> {
         #[cfg(windows)]
         {
@@ -239,6 +281,23 @@ impl AppConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ui_zoom_steps_and_clamping() {
+        use super::{normalize_ui_zoom_percent, step_ui_zoom_percent};
+        assert_eq!(step_ui_zoom_percent(100, true), 110);
+        assert_eq!(step_ui_zoom_percent(100, false), 90);
+        assert_eq!(step_ui_zoom_percent(200, true), 200);
+        assert_eq!(step_ui_zoom_percent(75, false), 75);
+        // Off-step values (hand-edited config) snap to the next step in that direction.
+        assert_eq!(step_ui_zoom_percent(95, true), 100);
+        assert_eq!(step_ui_zoom_percent(95, false), 90);
+        assert_eq!(normalize_ui_zoom_percent(10), 75);
+        assert_eq!(normalize_ui_zoom_percent(900), 200);
+        let cfg: super::AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(cfg.ui_zoom_percent, 100);
+        assert_eq!(cfg.ui_zoom(), 1.0);
+    }
+
     use super::*;
 
     #[test]

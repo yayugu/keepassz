@@ -17,7 +17,7 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
+    Animation, AnimationExt as _, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, PathPromptOptions, Pixels, Render, RenderImage, ScrollStrategy,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
@@ -72,6 +72,9 @@ actions!(
         CancelEdit,
         SelectPrev,
         SelectNext,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
     ]
 );
 
@@ -107,6 +110,16 @@ const ACTIVATION_SYNC_COOLDOWN: Duration = Duration::from_secs(60);
 /// After a failed background sync (e.g. network still down right after resume), retry soon
 /// and only surface the error in the status line if the retry fails too.
 const BACKGROUND_SYNC_RETRY: Duration = Duration::from_secs(30);
+
+// Three-pane layout widths in window-local logical pixels (they scale with the UI zoom).
+// The detail-pane minimum matches 1Password's (~300px before its header actions truncate).
+pub const SIDEBAR_DEFAULT_WIDTH: f32 = 230.0;
+pub const SIDEBAR_MIN_WIDTH: f32 = 180.0;
+const SIDEBAR_MAX_WIDTH: f32 = 340.0;
+const LIST_PANE_DEFAULT_WIDTH: f32 = 340.0;
+pub const LIST_PANE_MIN_WIDTH: f32 = 240.0;
+const LIST_PANE_MAX_WIDTH: f32 = 560.0;
+pub const DETAIL_PANE_MIN_WIDTH: f32 = 300.0;
 
 struct CustomFieldRow {
     row_id: u64,
@@ -224,6 +237,18 @@ impl Focusable for VaultWorkspace {
 }
 
 impl VaultWorkspace {
+    /// Current sidebar width (the outer split's first panel), falling back to the default before
+    /// the first layout pass.
+    fn sidebar_width(&self, cx: &App) -> f32 {
+        self.outer_resizable
+            .read(cx)
+            .sizes()
+            .first()
+            .map(|p| f32::from(*p))
+            .filter(|w| *w > 0.0)
+            .unwrap_or(SIDEBAR_DEFAULT_WIDTH)
+    }
+
     pub fn new(
         unlocked: UnlockedVault,
         app_config: &AppConfig,
@@ -1985,10 +2010,17 @@ impl VaultWorkspace {
     /// Centered scoped search bar flanked by native window drag regions, primary `+ New Item`
     /// action and window caption controls reserve on the right.
     fn render_content_top_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The bar spans the list + detail panes, but those panes keep their minimum widths and
+        // simply run off the right edge of a too-narrow window (like 1Password's detail pane).
+        // Clamp the bar to the visible width instead so search shrinks first and `New Item` and
+        // the caption controls reserve stay on screen rather than sliding under the controls.
+        let visible_w = (f32::from(window.viewport_size().width) - self.sidebar_width(cx)).max(0.0);
+        let compact = visible_w < 600.0;
+        let icon_only_new = visible_w < 440.0;
         let theme = cx.theme();
         let radii = gpui_kit::component::window_corner_radii(window, cx);
         let search_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
-        let show_shortcut_hint = self.query.is_empty() && !search_focused;
+        let show_shortcut_hint = self.query.is_empty() && !search_focused && !compact;
         let shortcut_label = if cfg!(target_os = "macos") {
             "⌘K"
         } else {
@@ -2007,6 +2039,8 @@ impl VaultWorkspace {
             .items_center()
             .h(px(TOP_BAR_HEIGHT))
             .flex_shrink_0()
+            .max_w(px(visible_w))
+            .overflow_hidden()
             .pl_4()
             .when(!window_chrome::has_trailing_controls(window, cx), |el| {
                 el.pr_4()
@@ -2021,9 +2055,10 @@ impl VaultWorkspace {
             .child(
                 div()
                     .w(px(460.0))
-                    .min_w(px(200.0))
+                    .min_w(px(0.0))
                     .max_w(px(540.0))
                     .flex_shrink(1.0)
+                    .overflow_hidden()
                     .child(
                         Input::new(&self.search_input)
                             .cleanable(true)
@@ -2055,7 +2090,13 @@ impl VaultWorkspace {
                         .primary()
                         .small()
                         .icon(IconName::Plus)
-                        .label("New Item")
+                        .map(|b| {
+                            if icon_only_new {
+                                b.tooltip("New Item")
+                            } else {
+                                b.label("New Item")
+                            }
+                        })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_new_editor(window, cx);
                         })),
@@ -3448,12 +3489,17 @@ impl VaultWorkspace {
                         .flex_col()
                         .w_full()
                         .gap_5()
-                        // Entry Title Hero + uniform icon-only actions (19.5px, vertically centered, up to 2 lines)
+                        // Entry Title Hero + uniform icon-only actions (19.5px, vertically centered, up to 2 lines).
+                        // In a narrow detail pane the actions wrap onto their own right-aligned row
+                        // above the title (1Password-style) instead of squeezing the title until it
+                        // breaks mid-word: wrap-reverse puts the wrapped line on top, and the title
+                        // block's zero basis + min width decides when that happens.
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap_reverse()
                                 .items_center()
-                                .justify_between()
+                                .justify_end()
                                 .gap_3()
                                 .w_full()
                                 .min_w_0()
@@ -3463,7 +3509,8 @@ impl VaultWorkspace {
                                         .items_center()
                                         .gap_3p5()
                                         .flex_1()
-                                        .min_w_0()
+                                        .flex_basis(px(0.0))
+                                        .min_w(px(220.0))
                                         .child(render_entry_icon(
                                             &entry.icon,
                                             &entry.title,
@@ -4652,14 +4699,7 @@ impl VaultWorkspace {
             theme.primary
         };
 
-        let sidebar_w = self
-            .outer_resizable
-            .read(cx)
-            .sizes()
-            .first()
-            .map(|p| f32::from(*p))
-            .filter(|w| *w > 0.0)
-            .unwrap_or(230.0);
+        let sidebar_w = self.sidebar_width(cx);
         let list_w = self
             .inner_resizable
             .read(cx)
@@ -4667,7 +4707,7 @@ impl VaultWorkspace {
             .first()
             .map(|p| f32::from(*p))
             .filter(|w| *w > 0.0)
-            .unwrap_or(340.0);
+            .unwrap_or(LIST_PANE_DEFAULT_WIDTH);
 
         let menu_w = 220.0_f32;
         // Right-align the popover with the floating sort button at the right edge of the middle pane.
@@ -5325,14 +5365,14 @@ impl Render for VaultWorkspace {
                     .with_state(&self.outer_resizable)
                     .child(
                         resizable_panel()
-                            .size(px(230.0))
-                            .size_range(px(180.0)..px(340.0))
+                            .size(px(SIDEBAR_DEFAULT_WIDTH))
+                            .size_range(px(SIDEBAR_MIN_WIDTH)..px(SIDEBAR_MAX_WIDTH))
                             .fixed()
                             .child(self.render_sidebar(window, cx)),
                     )
                     .child(
                         resizable_panel()
-                            .size_range(px(580.0)..Pixels::MAX)
+                            .size_range(px(LIST_PANE_MIN_WIDTH + DETAIL_PANE_MIN_WIDTH)..Pixels::MAX)
                             .child(
                                 div()
                                     .flex()
@@ -5346,13 +5386,13 @@ impl Render for VaultWorkspace {
                                                 .with_state(&self.inner_resizable)
                                                 .child(
                                                     resizable_panel()
-                                                        .size(px(340.0))
-                                                        .size_range(px(240.0)..px(560.0))
+                                                        .size(px(LIST_PANE_DEFAULT_WIDTH))
+                                                        .size_range(px(LIST_PANE_MIN_WIDTH)..px(LIST_PANE_MAX_WIDTH))
                                                         .child(self.render_item_list(cx)),
                                                 )
                                                 .child(
                                                     resizable_panel()
-                                                        .size_range(px(340.0)..Pixels::MAX)
+                                                        .size_range(px(DETAIL_PANE_MIN_WIDTH)..Pixels::MAX)
                                                         .child(self.render_right_pane(scale_factor, cx)),
                                                 ),
                                         ),
