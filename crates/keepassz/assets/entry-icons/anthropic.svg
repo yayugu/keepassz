@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <!-- Crisp airy 12-spoke Claude starburst (distinct from daisy/flower) -->
+  <g fill="#FFFFFF" transform="translate(32, 32)">
+    <polygon points="-1.1,-4.2 1.1,-4.2 2.2,-19.5 -2.2,-19.5" transform="rotate(0)"/>
+    <polygon points="-1.1,-4.2 1.1,-4.2 1.8,-17.5 -1.8,-17.5" transform="rotate(30)"/>
+    <polygon points="-1.1,-4.2 1.1,-4.2 2.2,-19.2 -2.2,-19.2" transform="rotate(62)"/>
+    <polygon points="-1.1,-4.2 1.1,-4.2 1.9,-18.0 -1.9,-18.0" transform="rotate(92)"/>
+    <polygon points="-1.1,-4.2 1.1,-4.2 2.2,-19.5 -2.2,-19.5" transform="rotate(122)"/>
+    <polygon points="-1.1,-4.2 1.1,-4.2 1.8,-17.2 -1.8,-17.2" transform="rotate(152)"/>
+    <polygon points="-1.1,-4.2 1.1,-4.2 2.2,-19.5 -2.2,-19.5" transform="rotate(180)"/>
+    <polygon points="-1.1,-4.2 1.1,-4.2 1.8,-17.5 -1.8,-17.5" transform="rotate(210)"/>
+    <polygon points="-1.1,-4.2 1.1,-4.2 2.2,-19.2 -2.2,-19.2" transform="rotate(242)"/>
+    <polygon points="-1.1,-4.2 1.1,-4.2 1.9,-18.0 -1.9,-18.0" transform="rotate(272)"/>
+    <polygon points="-1.1,-4.2 1.1,-4.2 2.2,-19.5 -2.2,-19.5" transform="rotate(302)"/>
+    <polygon points="-1.1,-4.2 1.1,-4.2 1.8,-17.2 -1.8,-17.2" transform="rotate(332)"/>
+    <circle cx="0" cy="0" r="4.6"/>
+  </g>
+</svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <!-- Bold filled award/certificate ribbon seal -->
+  <g fill="#FFFFFF">
+    <path fill-rule="evenodd" d="M 32.0 13.0 A 13.5 13.5 0 1 0 32.0 40.0 A 13.5 13.5 0 1 0 32.0 13.0 Z M 32.0 20.0 A 6.5 6.5 0 1 1 32.0 33.0 A 6.5 6.5 0 1 1 32.0 20.0 Z"/>
+    <polygon points="22.5,38.0 29.5,41.5 26.5,51.5 22.8,47.8 18.2,49.5"/>
+    <polygon points="41.5,38.0 34.5,41.5 37.5,51.5 41.2,47.8 45.8,49.5"/>
+  </g>
+</svg>

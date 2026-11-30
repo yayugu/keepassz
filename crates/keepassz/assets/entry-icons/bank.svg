@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <!-- Bold filled classical bank building -->
+  <g fill="#FFFFFF">
+    <polygon points="32.0,13.5 51.0,23.5 51.0,27.0 13.0,27.0 13.0,23.5"/>
+    <rect x="17.5" y="29.5" width="5.5" height="13.0" rx="1.2"/>
+    <rect x="29.25" y="29.5" width="5.5" height="13.0" rx="1.2"/>
+    <rect x="41.0" y="29.5" width="5.5" height="13.0" rx="1.2"/>
+    <rect x="13.0" y="44.5" width="38.0" height="5.0" rx="2.0"/>
+  </g>
+</svg>

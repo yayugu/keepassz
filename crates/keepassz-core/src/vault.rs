@@ -6,11 +6,18 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDateTime;
 use keepass::DatabaseKey;
 use keepass::config::DatabaseVersion;
-use keepass::db::{CustomDataItem, CustomDataValue, Database, GroupId, GroupRef, Times, Value, fields};
+use keepass::db::{
+    CustomDataItem, CustomDataValue, CustomIconId, Database, EntryRef, GroupId, GroupRef, Icon,
+    Times, Value, fields,
+};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
+use crate::entry_icon::{
+    ENTRY_ICON_CUSTOM_DATA_KEY, EntryIcon, EntryIconChoice, resolve_entry_icon,
+};
 use crate::error::{Result, VaultError};
 use crate::passkey::is_passkey_field;
 
@@ -187,6 +194,7 @@ pub struct EntrySummary {
     pub in_archive: bool,
     pub in_trash: bool,
     pub has_totp: bool,
+    pub icon: EntryIcon,
     pub created: Option<NaiveDateTime>,
     pub last_modified: Option<NaiveDateTime>,
     pub last_access: Option<NaiveDateTime>,
@@ -206,6 +214,7 @@ pub struct EntryDraft {
     pub tags: Vec<String>,
     pub favorite: bool,
     pub group_id: Option<Uuid>,
+    pub icon_choice: EntryIconChoice,
 }
 
 /// Current TOTP code snapshot.
@@ -235,6 +244,11 @@ pub struct EntryDetail {
     pub in_trash: bool,
     pub group_id: Uuid,
     pub group_name: String,
+    pub icon: EntryIcon,
+    /// Explicit built-in `EntryIcon` override stored in `custom_data["keepassz.icon"]`, if any.
+    pub explicit_builtin_icon: Option<String>,
+    /// KDBX4 `CustomIcon` UUID attached to this entry, if any.
+    pub custom_icon_id: Option<Uuid>,
     pub created: Option<NaiveDateTime>,
     pub last_modified: Option<NaiveDateTime>,
     /// Intermediate historical modification timestamps (newest-first, deduplicated against
@@ -242,6 +256,13 @@ pub struct EntryDetail {
     pub history_timestamps: Vec<NaiveDateTime>,
     /// Passkey stored in this entry (KeePassXC `KPEX_PASSKEY_*` fields), if any.
     pub passkey: Option<PasskeySummary>,
+}
+
+impl EntryDetail {
+    /// True when the entry has an explicit user-chosen icon (built-in override or KDBX4 custom icon).
+    pub fn has_manual_icon(&self) -> bool {
+        self.explicit_builtin_icon.is_some() || self.custom_icon_id.is_some()
+    }
 }
 
 /// Display info for an entry's passkey (the private key never leaves the vault).
@@ -555,16 +576,20 @@ impl Vault {
             .map(GroupId::from_uuid)
             .unwrap_or_else(|| self.db.root().id());
         let now = Times::now();
-        let mut group = self
-            .db
-            .group_mut(target_group_id)
-            .ok_or_else(|| VaultError::GroupNotFound(target_group_id.uuid()))?;
-        let mut entry = group.add_entry();
-        apply_draft_fields(&mut entry, &draft);
-        entry.times.creation = Some(now);
-        entry.times.last_modification = Some(now);
-        entry.times.last_access = Some(now);
-        Ok(entry.id().uuid())
+        let entry_uuid = {
+            let mut group = self
+                .db
+                .group_mut(target_group_id)
+                .ok_or_else(|| VaultError::GroupNotFound(target_group_id.uuid()))?;
+            let mut entry = group.add_entry();
+            apply_draft_fields(&mut entry, &draft, now);
+            entry.times.creation = Some(now);
+            entry.times.last_modification = Some(now);
+            entry.times.last_access = Some(now);
+            entry.id().uuid()
+        };
+        apply_kdbx_custom_icon(&mut self.db, entry_uuid, &draft.icon_choice)?;
+        Ok(entry_uuid)
     }
 
     /// Update an existing entry while recording its prior version in KDBX history.
@@ -575,9 +600,10 @@ impl Vault {
             .entry_mut(id.into())
             .ok_or(VaultError::EntryNotFound(id))?;
         entry.track_changes().edit(|e| {
-            apply_draft_fields(e, &draft);
+            apply_draft_fields(e, &draft, now);
             e.times.last_modification = Some(now);
         });
+        apply_kdbx_custom_icon(&mut self.db, id, &draft.icon_choice)?;
         if let Some(target_gid) = draft.group_id {
             let current_parent = self
                 .db
@@ -594,6 +620,19 @@ impl Vault {
             }
         }
         Ok(())
+    }
+
+    /// Retrieve raw image bytes (typically PNG) for a KDBX4 `CustomIcon` stored in the vault.
+    pub fn custom_icon_bytes(&self, icon_uuid: Uuid) -> Option<Vec<u8>> {
+        self.db
+            .iter_all_custom_icons()
+            .find(|ci| ci.id().uuid() == icon_uuid)
+            .map(|ci| ci.data.clone())
+    }
+
+    /// Number of KDBX4 `CustomIcons` currently stored in `Meta/CustomIcons`.
+    pub fn custom_icon_count(&self) -> usize {
+        self.db.num_custom_icons()
     }
 
     /// Toggle whether an entry is marked as Favorite.
@@ -1049,14 +1088,29 @@ impl Vault {
         history_timestamps.sort_unstable_by(|a, b| b.cmp(a));
         history_timestamps.dedup();
 
+        let title = entry.get(fields::TITLE).unwrap_or_default().to_string();
+        let username = entry.get(fields::USERNAME).unwrap_or_default().to_string();
+        let password_str = entry.get(fields::PASSWORD).unwrap_or_default().to_string();
+        let url = entry.get(fields::URL).unwrap_or_default().to_string();
+        let explicit_builtin_icon = custom_data_str(&entry.custom_data, ENTRY_ICON_CUSTOM_DATA_KEY)
+            .filter(|s| !s.trim().is_empty());
+        let custom_icon_id = entry.custom_icon().map(|ci| ci.id().uuid());
+        let icon = resolve_entry_icon(
+            explicit_builtin_icon.as_deref(),
+            custom_icon_id,
+            &title,
+            &url,
+            &username,
+            !password_str.is_empty(),
+            &custom_fields,
+        );
+
         Ok(EntryDetail {
             id: entry.id().uuid(),
-            title: entry.get(fields::TITLE).unwrap_or_default().to_string(),
-            username: entry.get(fields::USERNAME).unwrap_or_default().to_string(),
-            password: SecretString::from(
-                entry.get(fields::PASSWORD).unwrap_or_default().to_string(),
-            ),
-            url: entry.get(fields::URL).unwrap_or_default().to_string(),
+            title,
+            username,
+            password: SecretString::from(password_str),
+            url,
             totp_uri,
             totp,
             notes: entry.get(fields::NOTES).unwrap_or_default().to_string(),
@@ -1067,6 +1121,9 @@ impl Vault {
             in_trash: self.is_entry_in_trash(id),
             group_id: parent.id().uuid(),
             group_name: parent.name.clone(),
+            icon,
+            explicit_builtin_icon,
+            custom_icon_id,
             created,
             last_modified,
             history_timestamps,
@@ -1158,7 +1215,7 @@ fn is_standard_field(key: &str) -> bool {
     )
 }
 
-fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft) {
+fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: NaiveDateTime) {
     entry.set_unprotected(fields::TITLE, draft.title.trim());
     if draft.username.trim().is_empty() {
         entry.fields.remove(fields::USERNAME);
@@ -1217,6 +1274,122 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft) {
         clean_tags.push(FAVORITE_TAG.to_string());
     }
     entry.tags = clean_tags;
+
+    match &draft.icon_choice {
+        EntryIconChoice::Unchanged => {}
+        EntryIconChoice::Automatic | EntryIconChoice::CustomPng(_) => {
+            entry.custom_data.remove(ENTRY_ICON_CUSTOM_DATA_KEY);
+        }
+        EntryIconChoice::BuiltIn { id, .. } => {
+            entry.custom_data.insert(
+                ENTRY_ICON_CUSTOM_DATA_KEY.to_string(),
+                CustomDataItem {
+                    value: Some(CustomDataValue::String(id.clone())),
+                    last_modification_time: Some(now),
+                },
+            );
+        }
+    }
+}
+
+fn find_matching_custom_icon(db: &Database, png_bytes: &[u8]) -> Option<CustomIconId> {
+    let target_hash = Sha256::digest(png_bytes);
+    db.iter_all_custom_icons()
+        .find(|ci| Sha256::digest(&ci.data) == target_hash)
+        .map(|ci| ci.id())
+}
+
+fn prune_unused_custom_icons(db: &mut Database) {
+    let unused: Vec<CustomIconId> = db
+        .iter_all_custom_icons()
+        .filter(|ci| ci.entries(true).next().is_none() && ci.groups().next().is_none())
+        .map(|ci| ci.id())
+        .collect();
+    for cid in unused {
+        if let Some(ci) = db.custom_icon_mut(cid) {
+            ci.remove();
+        }
+    }
+}
+
+fn apply_kdbx_custom_icon(db: &mut Database, id: Uuid, choice: &EntryIconChoice) -> Result<()> {
+    match choice {
+        EntryIconChoice::Unchanged => return Ok(()),
+        EntryIconChoice::Automatic => {
+            let mut entry = db.entry_mut(id.into()).ok_or(VaultError::EntryNotFound(id))?;
+            if matches!(entry.icon(), Some(Icon::Custom(_))) {
+                entry.set_icon_none();
+            }
+        }
+        EntryIconChoice::BuiltIn { kdbx_png: None, .. } => {
+            let mut entry = db.entry_mut(id.into()).ok_or(VaultError::EntryNotFound(id))?;
+            if matches!(entry.icon(), Some(Icon::Custom(_))) {
+                entry.set_icon_none();
+            }
+        }
+        EntryIconChoice::BuiltIn {
+            id: icon_name,
+            kdbx_png: Some(png_bytes),
+        } => {
+            let existing = find_matching_custom_icon(db, png_bytes);
+            let mut entry = db.entry_mut(id.into()).ok_or(VaultError::EntryNotFound(id))?;
+            if let Some(cid) = existing {
+                let _ = entry.set_icon_custom(cid);
+            } else {
+                let mut ci = entry.set_icon_custom_new(png_bytes.clone());
+                ci.name = Some(format!("{icon_name}.png"));
+            }
+        }
+        EntryIconChoice::CustomPng(png_bytes) => {
+            let existing = find_matching_custom_icon(db, png_bytes);
+            let mut entry = db.entry_mut(id.into()).ok_or(VaultError::EntryNotFound(id))?;
+            if let Some(cid) = existing {
+                let _ = entry.set_icon_custom(cid);
+            } else {
+                entry.set_icon_custom_new(png_bytes.clone());
+            }
+        }
+    }
+    prune_unused_custom_icons(db);
+    Ok(())
+}
+
+fn entry_icon_for_ref(
+    entry: &EntryRef<'_>,
+    title: &str,
+    url: &str,
+    username: &str,
+) -> EntryIcon {
+    let explicit_builtin = custom_data_str(&entry.custom_data, ENTRY_ICON_CUSTOM_DATA_KEY)
+        .filter(|s| !s.trim().is_empty());
+    let custom_icon_id = entry.custom_icon().map(|ci| ci.id().uuid());
+    let has_password = !entry.get(fields::PASSWORD).unwrap_or_default().is_empty();
+    let custom_fields: Vec<CustomField> = entry
+        .fields
+        .iter()
+        .filter(|(k, _)| !is_standard_field(k) && !is_passkey_field(k))
+        .map(|(k, v)| match v {
+            Value::Unprotected(s) => CustomField {
+                name: k.clone(),
+                value: s.clone(),
+                protected: false,
+            },
+            Value::Protected(sec) => CustomField {
+                name: k.clone(),
+                value: sec.expose_secret().clone(),
+                protected: true,
+            },
+        })
+        .collect();
+    resolve_entry_icon(
+        explicit_builtin.as_deref(),
+        custom_icon_id,
+        title,
+        url,
+        username,
+        has_password,
+        &custom_fields,
+    )
 }
 
 fn format_db_version(version: &DatabaseVersion) -> String {
@@ -1365,6 +1538,8 @@ fn collect_entries(
                     .unwrap_or_default()
             };
 
+            let icon = entry_icon_for_ref(&entry, &title, &url, &username);
+
             out.push(EntrySummary {
                 id: entry.id().uuid(),
                 title,
@@ -1378,6 +1553,7 @@ fn collect_entries(
                 in_archive,
                 in_trash,
                 has_totp: entry.get(fields::OTP).is_some(),
+                icon,
                 created: entry.times.creation,
                 last_modified: entry.times.last_modification,
                 last_access: entry.times.last_access,
@@ -1567,6 +1743,7 @@ mod tests {
                 tags: vec!["dev".into()],
                 favorite: true,
                 group_id: Some(work_gid),
+                ..Default::default()
             })
             .unwrap();
 
@@ -1603,6 +1780,7 @@ mod tests {
                     tags: vec!["dev".into(), "oss".into()],
                     favorite: true,
                     group_id: Some(work_gid),
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1867,5 +2045,109 @@ mod tests {
         assert_eq!(detail.last_modified, Some(t3));
         // Intermediate edits only (t0 == created and t3 == last_modified are excluded), newest-first.
         assert_eq!(detail.history_timestamps, vec![t2, t1]);
+    }
+
+    #[test]
+    fn entry_icon_custom_and_builtin_kdbx4_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("icons.kdbx");
+        let pw = SecretString::from("pw123".to_string());
+
+        let mut vault = Vault::new("Icons");
+        let fake_png = vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4];
+
+        // 1. Auto-matched entry writes zero CustomIcons into the vault.
+        let id_auto = vault
+            .add_entry(EntryDraft {
+                title: "GitHub".into(),
+                url: "https://github.com/yayugu".into(),
+                username: "yayugu".into(),
+                password: "secret".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(vault.custom_icon_count(), 0);
+        assert_eq!(
+            vault.get_entry(id_auto).unwrap().icon,
+            EntryIcon::BuiltIn("github".into())
+        );
+
+        // 2. Two entries sharing identical CustomPng bytes deduplicate to 1 CustomIcon.
+        let id_custom_a = vault
+            .add_entry(EntryDraft {
+                title: "Custom A".into(),
+                icon_choice: EntryIconChoice::CustomPng(fake_png.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let id_custom_b = vault
+            .add_entry(EntryDraft {
+                title: "Custom B".into(),
+                icon_choice: EntryIconChoice::CustomPng(fake_png.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(vault.custom_icon_count(), 1);
+        let cid_a = vault.get_entry(id_custom_a).unwrap().custom_icon_id.unwrap();
+        let cid_b = vault.get_entry(id_custom_b).unwrap().custom_icon_id.unwrap();
+        assert_eq!(cid_a, cid_b);
+
+        // 3. Explicit BuiltIn choice with KDBX PNG sets both keepassz.icon and CustomIcon.
+        let builtin_png = vec![0x89, b'P', b'N', b'G', 9, 9, 9, 9];
+        let id_manual_builtin = vault
+            .add_entry(EntryDraft {
+                title: "Office Wi-Fi".into(),
+                icon_choice: EntryIconChoice::BuiltIn {
+                    id: "wifi".into(),
+                    kdbx_png: Some(builtin_png.clone()),
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(vault.custom_icon_count(), 2);
+
+        // Save & reload KDBX4 from disk.
+        vault.save_file(&path, &pw, None).unwrap();
+        let mut reopened = Vault::open_file(&path, &pw, None).unwrap();
+        assert_eq!(reopened.custom_icon_count(), 2);
+
+        let d_custom = reopened.get_entry(id_custom_a).unwrap();
+        assert_eq!(d_custom.icon, EntryIcon::Custom(cid_a));
+        assert_eq!(reopened.custom_icon_bytes(cid_a), Some(fake_png));
+
+        let d_manual = reopened.get_entry(id_manual_builtin).unwrap();
+        assert_eq!(d_manual.icon, EntryIcon::BuiltIn("wifi".into()));
+        assert_eq!(d_manual.explicit_builtin_icon.as_deref(), Some("wifi"));
+        assert!(d_manual.custom_icon_id.is_some());
+
+        // 4. Editing other fields with EntryIconChoice::Unchanged preserves custom icon.
+        reopened
+            .update_entry(
+                id_custom_a,
+                EntryDraft {
+                    title: "Custom A Renamed".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            reopened.get_entry(id_custom_a).unwrap().icon,
+            EntryIcon::Custom(cid_a)
+        );
+
+        // 5. Resetting manual builtin to Automatic clears both keepassz.icon and CustomIcon.
+        reopened
+            .update_entry(
+                id_manual_builtin,
+                EntryDraft {
+                    title: "Office Wi-Fi".into(),
+                    icon_choice: EntryIconChoice::Automatic,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let d_reset = reopened.get_entry(id_manual_builtin).unwrap();
+        assert!(!d_reset.has_manual_icon());
+        assert_eq!(d_reset.icon, EntryIcon::BuiltIn("wifi".into())); // auto-detected from title
     }
 }

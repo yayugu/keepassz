@@ -55,26 +55,7 @@ pub enum FieldFontTier {
 /// Determine whether a custom field represents a payment card number suitable for 1Password-style
 /// partial middle masking (`4532 •••• •••• 3333`) instead of opaque full masking.
 pub fn is_card_number_field(name: &str, value: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.is_empty()
-        || !trimmed
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == ' ' || c == '-')
-    {
-        return false;
-    }
-    let digit_count = trimmed.chars().filter(char::is_ascii_digit).count();
-    if !(13..=19).contains(&digit_count) {
-        return false;
-    }
-    let lower = name.to_ascii_lowercase();
-    lower.contains("card")
-        || lower.contains("number")
-        || lower == "cc"
-        || lower.starts_with("cc ")
-        || lower.ends_with(" cc")
-        || name.contains("カード")
-        || name.contains("番号")
+    keepassz_core::is_card_number_field(name, value)
 }
 
 /// Format a payment card number for display:

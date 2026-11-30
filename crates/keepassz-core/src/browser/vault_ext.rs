@@ -488,6 +488,7 @@ impl Vault {
             tags: detail.tags,
             favorite: detail.favorite,
             group_id: None,
+            ..Default::default()
         };
         self.update_entry(id, draft)
     }
