@@ -112,11 +112,10 @@ pub const MAPPED_SERVICE_ICON_IDS: &[&str] = &[
     "zendesk",
     "wordpress",
     "indeed",
-    // Batch 2: JP Dev/Work, Social/Media, Entertainment (34)
+    // Batch 2: JP Dev/Work, Social/Media, Entertainment (33)
     "qiita",
     "zenn",
     "connpass",
-    "atcoder",
     "nulab",
     "smarthr",
     "jobcan",
@@ -453,7 +452,6 @@ pub fn resolve_service_icon_id(raw_url: &str) -> Option<&'static str> {
         "qiita.com" => Some("qiita"),
         "zenn.dev" => Some("zenn"),
         "connpass.com" => Some("connpass"),
-        "atcoder.jp" => Some("atcoder"),
         // Unified Nulab Account SSO (Backlog / Cacoo / Nulab)
         "nulab.com" | "backlog.com" | "backlog.jp" | "cacoo.com" => Some("nulab"),
         "smarthr.jp" => Some("smarthr"),
