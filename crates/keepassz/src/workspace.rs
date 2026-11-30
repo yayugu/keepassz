@@ -84,6 +84,28 @@ pub enum WorkspaceEvent {
     SortChanged(SortSpec),
 }
 
+/// Why a cloud sync runs. Only user-visible triggers report their outcome with a toast;
+/// background syncs (unlock, window activation, periodic pull) just flip the sidebar status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SyncTrigger {
+    /// Unlock, window activation, periodic timer, or a retry after a failed background sync.
+    Background,
+    /// Push after a local save.
+    AfterSave,
+    /// Explicit "Sync Now" (menu / shortcut) or a freshly saved sync configuration.
+    Manual,
+}
+
+/// Periodic pull while the vault is unlocked. A no-change sync is a single metadata request
+/// (`stat`), so this mostly costs one tiny HTTP round-trip per interval.
+const BACKGROUND_SYNC_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// Re-activating the window pulls again only if the last sync is at least this old, so
+/// alt-tabbing back and forth does not hammer the backend.
+const ACTIVATION_SYNC_COOLDOWN: Duration = Duration::from_secs(60);
+/// After a failed background sync (e.g. network still down right after resume), retry soon
+/// and only surface the error in the status line if the retry fails too.
+const BACKGROUND_SYNC_RETRY: Duration = Duration::from_secs(30);
+
 struct CustomFieldRow {
     row_id: u64,
     name: Entity<InputState>,
@@ -156,9 +178,19 @@ pub struct VaultWorkspace {
     /// Pending usage_count / last_access updates deferred until next save, lock, or exit.
     usage_dirty: bool,
 
+    /// Toast of the newest save deferred while a save or sync was in flight.
+    pending_save_toast: Option<String>,
+
     sync_profile: Option<SyncProfile>,
     syncing: bool,
     sync_error: Option<String>,
+    /// Sync requested while a save/sync was running; runs once the current one finishes.
+    sync_pending: Option<SyncTrigger>,
+    /// Wall-clock time of the last finished sync attempt (success or failure). Wall-clock on
+    /// purpose: `Instant` stops during suspend, but a laptop waking up should pull right away.
+    last_sync_attempt: Option<std::time::SystemTime>,
+    /// Consecutive failed background syncs (reset by any success).
+    background_sync_failures: u32,
     status_toast: Option<String>,
     last_toast_text: String,
     toast_generation: u64,
@@ -277,6 +309,7 @@ impl VaultWorkspace {
                             cx.emit(WorkspaceEvent::Lock);
                             return;
                         }
+                        this.maybe_periodic_sync(cx);
                         let has_totp = this
                             .selected_id
                             .and_then(|id| this.unlocked.vault.get_entry(id).ok())
@@ -293,6 +326,13 @@ impl VaultWorkspace {
             }
         })
         .detach();
+
+        // Pull remote changes when the user comes back to the window.
+        let sub_activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.request_background_sync(ACTIVATION_SYNC_COOLDOWN, cx);
+            }
+        });
 
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
@@ -334,17 +374,21 @@ impl VaultWorkspace {
             saving: false,
             save_pending: false,
             usage_dirty: false,
+            pending_save_toast: None,
             sync_profile,
             syncing: false,
             sync_error: None,
+            sync_pending: None,
+            last_sync_attempt: None,
+            background_sync_failures: 0,
             status_toast: None,
             last_toast_text: String::new(),
             toast_generation: 0,
             clipboard_generation: 0,
-            _subscriptions: vec![sub_search, sub_group, sub_icon_search, sub_gen],
+            _subscriptions: vec![sub_search, sub_group, sub_icon_search, sub_gen, sub_activation],
         };
         if should_auto_sync {
-            this.trigger_sync(cx);
+            this.start_sync(SyncTrigger::Background, cx);
         }
         this
     }
@@ -511,19 +555,75 @@ impl VaultWorkspace {
         }
     }
 
+    /// User-initiated "Sync Now" (menu, shortcut, or after saving sync settings).
     pub fn trigger_sync(&mut self, cx: &mut Context<Self>) {
         self.note_activity();
         self.show_menu = false;
-        if self.syncing {
-            return;
-        }
-        let Some(profile) = self.sync_profile.clone() else {
+        if self.sync_profile.is_none() {
             cx.emit(WorkspaceEvent::OpenSettings(SettingsSection::Sync));
             return;
+        }
+        self.start_sync(SyncTrigger::Manual, cx);
+    }
+
+    fn background_sync_enabled(&self) -> bool {
+        self.sync_profile.as_ref().is_some_and(|p| p.auto_sync)
+    }
+
+    /// Passive pull (window activation): runs only if the last attempt is older than `min_age`.
+    fn request_background_sync(&mut self, min_age: Duration, cx: &mut Context<Self>) {
+        if !self.background_sync_enabled() || self.background_sync_blocked() {
+            return;
+        }
+        if self.last_sync_attempt.is_some_and(|t| {
+            t.elapsed().is_ok_and(|age| age < min_age)
+        }) {
+            return;
+        }
+        self.start_sync(SyncTrigger::Background, cx);
+    }
+
+    /// Called every second from the workspace timer: periodic pull, plus a quick retry after a
+    /// failed background sync. Wall-clock based, so it fires right after resume from suspend.
+    fn maybe_periodic_sync(&mut self, cx: &mut Context<Self>) {
+        if !self.background_sync_enabled() || self.background_sync_blocked() {
+            return;
+        }
+        let due = if self.background_sync_failures > 0 {
+            BACKGROUND_SYNC_RETRY
+        } else {
+            BACKGROUND_SYNC_INTERVAL
         };
+        // Never synced yet (auto-sync just enabled) counts as due. A clock set backwards makes
+        // `elapsed()` fail; treat that as due too rather than stalling until it catches up.
+        if self
+            .last_sync_attempt
+            .is_none_or(|last| last.elapsed().map_or(true, |age| age >= due))
+        {
+            self.start_sync(SyncTrigger::Background, cx);
+        }
+    }
+
+    /// Background syncs wait while anything could race with replacing the in-memory vault:
+    /// an in-flight sync/save, or an open editor (its form was seeded from the current entry).
+    fn background_sync_blocked(&self) -> bool {
+        self.syncing || self.saving || self.save_pending || self.editor.is_some()
+    }
+
+    fn start_sync(&mut self, trigger: SyncTrigger, cx: &mut Context<Self>) {
+        let Some(profile) = self.sync_profile.clone() else {
+            return;
+        };
+        // Saves and syncs both rewrite the local .kdbx; never run them concurrently.
+        if self.syncing || self.saving {
+            self.sync_pending = self.sync_pending.max(Some(trigger));
+            return;
+        }
 
         self.syncing = true;
-        self.sync_error = None;
+        if trigger != SyncTrigger::Background {
+            self.sync_error = None;
+        }
         cx.emit(WorkspaceEvent::SyncStatusChanged);
         cx.notify();
 
@@ -549,49 +649,105 @@ impl VaultWorkspace {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                this.syncing = false;
-                match result {
-                    Ok(res) => {
-                        let summary = res.outcome.summary();
-                        if let Some(updated_vault) = res.updated_vault {
-                            this.unlocked.vault = updated_vault;
-                            this.refresh_all_caches();
-                        }
-                        if let Some(prof) = &mut this.sync_profile {
-                            prof.state = res.state.clone();
-                            if let Some(fresh_token) = res.refreshed_access_token {
-                                match &mut prof.backend {
-                                    SyncBackendConfig::Dropbox { access_token, .. }
-                                    | SyncBackendConfig::GoogleDrive { access_token, .. } => {
-                                        *access_token = fresh_token;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                        this.sync_error = None;
-                        cx.emit(WorkspaceEvent::SyncProfileChanged);
-                        cx.emit(WorkspaceEvent::SyncStatusChanged);
-                        this.show_toast(format!("Sync: {summary}"), cx);
-                    }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        this.sync_error = Some(msg.clone());
-                        cx.emit(WorkspaceEvent::SyncStatusChanged);
-                        this.show_toast(format!("Sync error: {msg}"), cx);
-                    }
-                }
-                cx.notify();
+                this.finish_sync(trigger, result, cx);
             });
         })
         .detach();
     }
 
+    fn finish_sync(
+        &mut self,
+        trigger: SyncTrigger,
+        result: Result<keepassz_core::SyncResult, keepassz_core::SyncError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.syncing = false;
+        self.last_sync_attempt = Some(std::time::SystemTime::now());
+        match result {
+            Ok(res) => {
+                let summary = res.outcome.summary();
+                let token_refreshed = res.refreshed_access_token.is_some();
+                if let Some(mut updated_vault) = res.updated_vault {
+                    if self.save_pending {
+                        // The user edited while the sync ran (their save was deferred): keep
+                        // those edits by merging them on top of the freshly pulled vault; the
+                        // deferred save below then writes and pushes the merged result.
+                        if let Err(err) = updated_vault.merge_from(&self.unlocked.vault) {
+                            self.show_toast(format!("Sync merge failed: {err}"), cx);
+                        }
+                    }
+                    self.unlocked.vault = updated_vault;
+                    self.refresh_all_caches();
+                }
+                let mut state_changed = token_refreshed;
+                if let Some(prof) = &mut self.sync_profile {
+                    state_changed |= prof.state.last_local_sha256 != res.state.last_local_sha256
+                        || prof.state.last_remote_rev != res.state.last_remote_rev;
+                    prof.state = res.state;
+                    if let Some(fresh_token) = res.refreshed_access_token {
+                        match &mut prof.backend {
+                            SyncBackendConfig::Dropbox { access_token, .. }
+                            | SyncBackendConfig::GoogleDrive { access_token, .. } => {
+                                *access_token = fresh_token;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                self.sync_error = None;
+                self.background_sync_failures = 0;
+                // Quiet periodic no-op syncs should not rewrite the config file every few minutes.
+                if state_changed || trigger != SyncTrigger::Background {
+                    cx.emit(WorkspaceEvent::SyncProfileChanged);
+                }
+                cx.emit(WorkspaceEvent::SyncStatusChanged);
+                if trigger != SyncTrigger::Background {
+                    self.show_toast(format!("Sync: {summary}"), cx);
+                }
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                if trigger == SyncTrigger::Background {
+                    // Stay quiet on the first failure (e.g. network not up yet after resume);
+                    // the timer retries soon and only a repeated failure shows "Sync error".
+                    self.background_sync_failures += 1;
+                    if self.background_sync_failures >= 2 {
+                        self.sync_error = Some(msg);
+                    }
+                } else {
+                    self.sync_error = Some(msg.clone());
+                    self.show_toast(format!("Sync error: {msg}"), cx);
+                }
+                cx.emit(WorkspaceEvent::SyncStatusChanged);
+            }
+        }
+
+        if self.save_pending {
+            // The deferred save triggers a follow-up push itself (auto-sync).
+            self.save_pending = false;
+            let toast = self.pending_save_toast.take();
+            self.persist_vault(toast, cx);
+        }
+        if let Some(next) = self.sync_pending.take() {
+            if self.saving {
+                self.sync_pending = Some(next);
+            } else {
+                self.start_sync(next, cx);
+            }
+        }
+        cx.notify();
+    }
+
     fn persist_vault(&mut self, done_toast: Option<String>, cx: &mut Context<Self>) {
         self.note_activity();
         self.refresh_all_caches();
-        if self.saving {
+        // A save racing a sync could be overwritten by a pulled file (or vice versa): defer it
+        // until the in-flight save/sync finishes (`finish_sync` merges edits into a pull).
+        if self.saving || self.syncing {
             self.save_pending = true;
+            if done_toast.is_some() {
+                self.pending_save_toast = done_toast;
+            }
             cx.notify();
             return;
         }
@@ -629,23 +785,31 @@ impl VaultWorkspace {
                         };
                         if this.save_pending {
                             this.save_pending = false;
+                            let toast = this.pending_save_toast.take().or(toast);
                             this.persist_vault(toast, cx);
                             return;
                         }
                         if let Some(msg) = toast {
                             this.show_toast(msg, cx);
                         }
-                        if this.sync_profile.as_ref().is_some_and(|p| p.auto_sync) {
-                            this.trigger_sync(cx);
+                        let after_save = this
+                            .background_sync_enabled()
+                            .then_some(SyncTrigger::AfterSave);
+                        if let Some(trigger) = this.sync_pending.take().max(after_save) {
+                            this.start_sync(trigger, cx);
                         }
                     }
                     Err(err) => {
                         if this.save_pending {
                             this.save_pending = false;
-                            this.persist_vault(done_toast, cx);
+                            let toast = this.pending_save_toast.take().or(done_toast);
+                            this.persist_vault(toast, cx);
                             return;
                         }
                         this.show_toast(format!("Save failed: {err}"), cx);
+                        if let Some(trigger) = this.sync_pending.take() {
+                            this.start_sync(trigger, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -1199,17 +1363,22 @@ impl VaultWorkspace {
         cx.notify();
     }
 
+    /// Sidebar subtitle: the backend label stays put ("Dropbox • …") and only the state after
+    /// the bullet changes while saving / syncing, so background syncs don't make it jump.
     fn sync_status_label(&self) -> (String, bool) {
+        let Some(prof) = &self.sync_profile else {
+            let label = if self.saving { "Local vault • Saving..." } else { "Local vault" };
+            return (label.to_string(), false);
+        };
+        let backend = prof.backend.kind().label();
         if self.saving {
-            ("Saving...".to_string(), false)
+            (format!("{backend} • Saving..."), false)
         } else if self.syncing {
-            ("Syncing...".to_string(), false)
+            (format!("{backend} • Syncing..."), false)
         } else if self.sync_error.is_some() {
-            ("Sync error".to_string(), true)
-        } else if let Some(prof) = &self.sync_profile {
-            (format!("{} • Synced", prof.backend.kind().label()), false)
+            (format!("{backend} • Sync error"), true)
         } else {
-            ("Local vault".to_string(), false)
+            (format!("{backend} • Synced"), false)
         }
     }
 
