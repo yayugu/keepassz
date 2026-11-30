@@ -66,6 +66,7 @@ actions!(
         OpenSettings,
         CloseSettings,
         LockVault,
+        QuitApp,
         SaveItem,
         SyncNow,
         CancelEdit,
@@ -76,6 +77,7 @@ actions!(
 
 pub enum WorkspaceEvent {
     Lock,
+    Quit,
     ToggleTheme,
     OpenSettings(SettingsSection),
     SyncProfileChanged,
@@ -391,6 +393,220 @@ impl VaultWorkspace {
             this.start_sync(SyncTrigger::Background, cx);
         }
         this
+    }
+
+    /// Release per-window GPU textures and subscriptions when the window is closed into the tray.
+    pub fn on_window_detached(&mut self, cx: &mut Context<Self>) {
+        self.custom_icon_cache.borrow_mut().clear();
+        self.show_menu = false;
+        self.show_sort_menu = false;
+        self.show_item_menu = false;
+        self.show_icon_picker = false;
+        self.adding_group = false;
+        self._subscriptions.clear();
+        if let Some(form) = &mut self.editor {
+            form._subscriptions.clear();
+        }
+        cx.notify();
+    }
+
+    /// Rebind window-scoped inputs and observers when the window is reopened from the system tray.
+    pub fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.custom_icon_cache.borrow_mut().clear();
+        self.note_activity();
+
+        let search_placeholder = self.search_placeholder.clone();
+        let search_query = self.query.clone();
+        self.search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(search_placeholder)
+                .default_value(search_query)
+        });
+        let sub_search =
+            cx.subscribe_in(&self.search_input, window, |this, state, ev, _, cx| match ev {
+                InputEvent::Change => {
+                    this.note_activity();
+                    this.query = state.read(cx).value().to_string();
+                    this.refresh_items_cache();
+                    cx.notify();
+                }
+                InputEvent::Focus | InputEvent::Blur => {
+                    cx.notify();
+                }
+                _ => {}
+            });
+
+        self.new_group_input = cx.new(|cx| InputState::new(window, cx).placeholder("New group name"));
+        let sub_group = cx.subscribe_in(&self.new_group_input, window, |this, _, ev, window, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.confirm_add_group(window, cx);
+            }
+        });
+
+        let icon_picker_query = self.icon_picker_query.clone();
+        self.icon_picker_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search services or categories...")
+                .default_value(icon_picker_query)
+        });
+        let sub_icon_search =
+            cx.subscribe_in(&self.icon_picker_search, window, |this, state, ev, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.icon_picker_query = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
+
+        let sub_gen = cx.subscribe_in(&self.generator, window, |this, _, ev, window, cx| match ev {
+            GeneratorEvent::Close => {
+                this.show_generator = false;
+                cx.notify();
+            }
+            GeneratorEvent::Copy(pw) => {
+                this.copy_secret("Generated password", pw.clone(), true, cx);
+            }
+            GeneratorEvent::UsePassword(pw) => {
+                if let Some(form) = &this.editor {
+                    form.password
+                        .update(cx, |s, cx| s.set_value(pw.clone(), window, cx));
+                    this.show_generator = false;
+                    this.show_toast("Applied generated password", cx);
+                    cx.notify();
+                }
+            }
+        });
+
+        let sub_activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.request_background_sync(ACTIVATION_SYNC_COOLDOWN, cx);
+            }
+        });
+
+        self._subscriptions = vec![
+            sub_search,
+            sub_group,
+            sub_icon_search,
+            sub_gen,
+            sub_activation,
+        ];
+
+        // Preserve any active entry editor draft across tray hide -> reopen.
+        if let Some(old) = self.editor.take() {
+            let title_val = old.title.read(cx).value().to_string();
+            let username_val = old.username.read(cx).value().to_string();
+            let password_val = old.password.read(cx).value().to_string();
+            let totp_val = old.totp.read(cx).value().to_string();
+            let url_val = old.url.read(cx).value().to_string();
+            let tags_val = old.tags.read(cx).value().to_string();
+            let notes_val = old.notes.read(cx).value().to_string();
+            let cf_vals: Vec<(u64, String, String, bool)> = old
+                .custom_fields
+                .iter()
+                .map(|row| {
+                    (
+                        row.row_id,
+                        row.name.read(cx).value().to_string(),
+                        row.value.read(cx).value().to_string(),
+                        row.protected,
+                    )
+                })
+                .collect();
+
+            let title = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("e.g. GitHub, JCB Card")
+                    .default_value(title_val)
+            });
+            let username = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("user@example.com")
+                    .default_value(username_val)
+            });
+            let password = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder("Password")
+                    .default_value(password_val)
+            });
+            let totp = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Base32 secret or otpauth://totp/...")
+                    .default_value(totp_val)
+            });
+            let url = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("https://example.com")
+                    .default_value(url_val)
+            });
+            let tags = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("work, dev, finance")
+                    .default_value(tags_val)
+            });
+            let notes = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(3, 8)
+                    .placeholder("Additional notes...")
+                    .default_value(notes_val)
+            });
+            let custom_fields = cf_vals
+                .into_iter()
+                .map(|(row_id, name_val, value_val, protected)| CustomFieldRow {
+                    row_id,
+                    name: cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("Field name")
+                            .default_value(name_val)
+                    }),
+                    value: cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .masked(protected)
+                            .placeholder("Value")
+                            .default_value(value_val)
+                    }),
+                    protected,
+                })
+                .collect();
+
+            let sub_pw = cx.subscribe_in(&password, window, |_, _, ev, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            let sub_title = cx.subscribe_in(&title, window, |_, _, ev, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            let sub_url = cx.subscribe_in(&url, window, |_, _, ev, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+
+            self.editor = Some(EditorForm {
+                editing_id: old.editing_id,
+                favorite: old.favorite,
+                group_id: old.group_id,
+                title,
+                username,
+                password,
+                totp,
+                url,
+                tags,
+                notes,
+                custom_fields,
+                next_custom_row_id: old.next_custom_row_id,
+                original_explicit_builtin: old.original_explicit_builtin,
+                original_custom_icon_id: old.original_custom_icon_id,
+                icon_choice: old.icon_choice,
+                _subscriptions: vec![sub_pw, sub_title, sub_url],
+            });
+        }
+
+        window.focus(&self.focus_handle, cx);
+        self.request_background_sync(ACTIVATION_SYNC_COOLDOWN, cx);
+        cx.notify();
     }
 
     pub fn note_activity(&mut self) {
@@ -4368,6 +4584,14 @@ impl VaultWorkspace {
             |_, _, cx| cx.emit(WorkspaceEvent::Lock),
             cx,
         );
+        let m_quit = self.menu_item(
+            "menu-quit",
+            IconName::LogOut,
+            "Quit KeePassZ",
+            Some("Ctrl+Q"),
+            |_, _, cx| cx.emit(WorkspaceEvent::Quit),
+            cx,
+        );
 
         let slide_y = -8.0 * (1.0 - progress);
 
@@ -4410,7 +4634,8 @@ impl VaultWorkspace {
                     .child(m_settings)
                     .child(m_theme)
                     .child(div().h(px(1.0)).my_1().bg(border))
-                    .child(m_lock),
+                    .child(m_lock)
+                    .child(m_quit),
             )
     }
 

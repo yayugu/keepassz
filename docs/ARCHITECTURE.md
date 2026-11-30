@@ -14,7 +14,8 @@ This document describes the architecture, design guidelines, KDBX4 interoperabil
   - First-run setup uses a separate multi-step wizard starting with a clear choice (`Create a new vault` vs `I already have a vault` → local or cloud source).
   - After a master-password unlock, the lock screen offers `Unlock with Fingerprint` / `Touch ID` / `Windows Hello` (button, or `Enter` in the empty password field). The OS prompt is never opened automatically.
   - Non-blocking background KDF decryption runs the padlock's mechanical unlock sequence immediately (stiction, spring-release pop with body recoil, metallic stopper micro-bounce, and 3D right-leg swing — snapping back physically on error); once open, the intact lock screen sweeps briskly upward over the live workspace without overlapping the rotation.
-- **Dedicated Settings View**: Full-page categorized settings (Appearance, Sync, Browser, Security, About) rather than cramped drawers.
+- **Dedicated Settings View**: Full-page categorized settings (General, Sync, Browser, Security, About) rather than cramped drawers.
+- **System Tray Residency**: On Linux (`ksni` StatusNotifierItem over D-Bus, no GTK dependency) and Windows (`Shell_NotifyIconW` on a dedicated hidden message window), KeePassZ stays running in the system tray by default when the window is closed (`close_to_tray`, toggleable in Settings → General) so browser integration, periodic sync, and idle auto-lock continue working in the background. Clicking the tray icon reopens or activates the window; right-click offers `Open KeePassZ` / `Quit KeePassZ` (also `Ctrl+Q` / `⋮ → Quit KeePassZ`). When a Linux desktop has no StatusNotifierWatcher host (e.g. stock GNOME without AppIndicator), closing the window safely falls back to quitting.
 - **Browser prompts (rare by design)**: an associated browser is trusted, so filling, saving/updating logins (already confirmed in the extension's banner), creating groups, and passkeys never ask. Only connecting a new browser, the extension-UI-less delete request, the passkey account chooser (several passkeys for one site; `Up`/`Down`), and master-password verification (UV-required passkeys without OS authentication) show a modal above every screen (workspace or Settings), answered with `Enter` / `Escape`.
 - **Keyboard-first ergonomics**: Instant search (`Ctrl+F` / `Ctrl+K`), new item (`Ctrl+N`), password generator modal (`Ctrl+G`), settings (`Ctrl+,`), lock (`Ctrl+L`), save (`Ctrl+S`), sync (`Ctrl+Shift+S`), list navigation (`Up`/`Down`), dismiss (`Escape`).
 - Avoid exposing raw KDBX internals (XML paths, cryptic technical dialogs) while preserving full KDBX4 fidelity underneath.
@@ -43,7 +44,8 @@ keepassz/
     │                           # (macOS), Windows Hello; SealedSecret for Quick Unlock
     │                           # (examples/auth_probe.rs: manual check on a machine)
     └── keepassz/               # Desktop GUI application built with gpui-kit
-        ├── src/main.rs         # Window setup, keybindings, ExtraIcons, padlock unlock reveal
+        ├── src/main.rs         # App lifecycle (KeePassZApp), window reopen, keybindings, ExtraIcons, unlock reveal
+        ├── src/tray/           # System tray residency: Linux SNI (`ksni`), Windows `Shell_NotifyIconW`, stub fallback
         ├── src/brand_icon.rs   # Purpose-built padlock brand mark variants (hero, sidebar, outline)
         ├── src/window_chrome.rs# Integrated Windows frameless titlebar drag regions & caption controls
         ├── src/theme.rs        # Charcoal Dark & crisp Light themes with teal accent (ThemeTokens synced)
