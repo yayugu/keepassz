@@ -1,22 +1,58 @@
-//! Linux system tray backend using pure-Rust `ksni` (StatusNotifierItem over D-Bus).
+//! Linux system tray backend using pure-Rust `ksni` (StatusNotifierItem over D-Bus)
+//! with live `org.freedesktop.portal.Settings` `color-scheme` tracking.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use futures_util::StreamExt as _;
+use keepassz_core::{TrayIconStyle, TrayIconTheme};
 use ksni::blocking::{Handle, TrayMethods as _};
 use ksni::menu::{MenuItem, StandardItem};
 use ksni::{Category, Icon, OfflineReason, Status, ToolTip, Tray};
+use zbus::message::Type as MessageType;
+use zbus::zvariant::Value;
+use zbus::{Connection, MatchRule, MessageStream};
 
 use super::TrayEvent;
+use super::icon;
 
-/// Canonical KeePassZ Linux icon (high contrast on both dark and light panels).
-const TRAY_ICON_SVG: &[u8] = include_bytes!("../../../../data/icons/src/keepassz-light.svg");
+const PORTAL_BUS: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const PORTAL_SETTINGS_IFACE: &str = "org.freedesktop.portal.Settings";
+const APPEARANCE_NAMESPACE: &str = "org.freedesktop.appearance";
+const COLOR_SCHEME_KEY: &str = "color-scheme";
 
 struct KeePassZTray {
     tx: async_channel::Sender<TrayEvent>,
+    style: TrayIconStyle,
+    theme: TrayIconTheme,
+    os_dark: bool,
     icons: Vec<Icon>,
     available: Arc<AtomicBool>,
+}
+
+impl KeePassZTray {
+    fn rebuild_icons(&mut self) {
+        self.icons = build_ksni_icons(self.style, self.theme, self.os_dark);
+    }
+
+    fn set_appearance(&mut self, style: TrayIconStyle, theme: TrayIconTheme) {
+        if self.style != style || self.theme != theme {
+            self.style = style;
+            self.theme = theme;
+            self.rebuild_icons();
+        }
+    }
+
+    fn set_os_dark(&mut self, os_dark: bool) {
+        if self.os_dark != os_dark {
+            self.os_dark = os_dark;
+            if self.theme == TrayIconTheme::System {
+                self.rebuild_icons();
+            }
+        }
+    }
 }
 
 impl Tray for KeePassZTray {
@@ -96,30 +132,51 @@ impl Tray for KeePassZTray {
     }
 }
 
-struct SharedHandle {
+struct SharedState {
     handle: Option<Handle<KeePassZTray>>,
+    style: TrayIconStyle,
+    theme: TrayIconTheme,
     shutdown_requested: bool,
 }
 
 pub struct PlatformTray {
-    shared: Arc<Mutex<SharedHandle>>,
+    shared: Arc<Mutex<SharedState>>,
+    shutdown_flag: Arc<AtomicBool>,
 }
 
 impl PlatformTray {
-    pub fn start(tx: async_channel::Sender<TrayEvent>) -> Self {
-        let shared = Arc::new(Mutex::new(SharedHandle {
+    pub fn start(
+        style: TrayIconStyle,
+        theme: TrayIconTheme,
+        tx: async_channel::Sender<TrayEvent>,
+    ) -> Self {
+        let shared = Arc::new(Mutex::new(SharedState {
             handle: None,
+            style,
+            theme,
             shutdown_requested: false,
         }));
+        let shutdown_flag = Arc::new(AtomicBool::new(false));
         let shared_bg = Arc::clone(&shared);
+        let shutdown_bg = Arc::clone(&shutdown_flag);
 
         std::thread::Builder::new()
             .name("keepassz-tray-init".into())
             .spawn(move || {
-                let icons = rasterize_tray_icons();
+                // Default to dark panel when the desktop does not declare a color-scheme
+                // preference (most Linux top bars / panels default dark).
+                let os_dark = read_portal_color_scheme_dark().unwrap_or(true);
+                let (cur_style, cur_theme) = {
+                    let guard = shared_bg.lock().expect("tray mutex poisoned");
+                    (guard.style, guard.theme)
+                };
+                let icons = build_ksni_icons(cur_style, cur_theme, os_dark);
                 let available = Arc::new(AtomicBool::new(true));
                 let tray = KeePassZTray {
                     tx: tx.clone(),
+                    style: cur_style,
+                    theme: cur_theme,
+                    os_dark,
                     icons,
                     available: Arc::clone(&available),
                 };
@@ -132,24 +189,26 @@ impl PlatformTray {
                     .spawn()
                 {
                     Ok(handle) => {
-                        let should_shutdown_now = {
+                        let (should_shutdown_now, latest) = {
                             let mut guard = shared_bg.lock().expect("tray mutex poisoned");
                             if guard.shutdown_requested {
-                                true
+                                (true, (guard.style, guard.theme))
                             } else {
                                 guard.handle = Some(handle.clone());
-                                false
+                                (false, (guard.style, guard.theme))
                             }
                         };
                         if should_shutdown_now {
                             handle.shutdown().wait();
                             return;
                         }
-                        // If `watcher_offline` was not triggered during spawn, a StatusNotifierWatcher
-                        // is online and hosting our icon.
+                        if latest != (cur_style, cur_theme) {
+                            handle.update(|t| t.set_appearance(latest.0, latest.1));
+                        }
                         if available.load(Ordering::SeqCst) {
                             let _ = tx.try_send(TrayEvent::AvailabilityChanged(true));
                         }
+                        spawn_portal_theme_watcher(handle, shutdown_bg);
                     }
                     Err(err) => {
                         eprintln!("keepassz: system tray unavailable: {err}");
@@ -160,10 +219,32 @@ impl PlatformTray {
             })
             .ok();
 
-        Self { shared }
+        Self {
+            shared,
+            shutdown_flag,
+        }
+    }
+
+    pub fn set_icon_appearance(&self, style: TrayIconStyle, theme: TrayIconTheme) {
+        let handle = {
+            let mut guard = self.shared.lock().expect("tray mutex poisoned");
+            guard.style = style;
+            guard.theme = theme;
+            guard.handle.clone()
+        };
+        if let Some(handle) = handle {
+            // Update off the GPUI thread so D-Bus I/O never stalls rendering.
+            std::thread::Builder::new()
+                .name("keepassz-tray-icon".into())
+                .spawn(move || {
+                    handle.update(|t| t.set_appearance(style, theme));
+                })
+                .ok();
+        }
     }
 
     pub fn shutdown(&mut self) {
+        self.shutdown_flag.store(true, Ordering::SeqCst);
         let handle = {
             let mut guard = self.shared.lock().expect("tray mutex poisoned");
             guard.shutdown_requested = true;
@@ -175,38 +256,91 @@ impl PlatformTray {
     }
 }
 
-/// Rasterize the bundled KeePassZ padlock SVG into ARGB32 (network byte order) SNI pixmaps.
-fn rasterize_tray_icons() -> Vec<Icon> {
-    let Ok(tree) = resvg::usvg::Tree::from_data(TRAY_ICON_SVG, &resvg::usvg::Options::default())
-    else {
-        return Vec::new();
-    };
-    let src_size = tree.size();
-    let mut icons = Vec::with_capacity(2);
-    for side in [24u32, 48u32] {
-        let Some(mut pixmap) = tiny_skia::Pixmap::new(side, side) else {
-            continue;
-        };
-        let scale = (side as f32 / src_size.width()).min(side as f32 / src_size.height());
-        let tx = (side as f32 - src_size.width() * scale) * 0.5;
-        let ty = (side as f32 - src_size.height() * scale) * 0.5;
-        let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(tx, ty);
-        resvg::render(&tree, transform, &mut pixmap.as_mut());
+fn build_ksni_icons(style: TrayIconStyle, theme: TrayIconTheme, os_dark: bool) -> Vec<Icon> {
+    icon::render_argb32_variants(style, theme, os_dark)
+        .into_iter()
+        .map(|(width, height, data)| Icon {
+            width,
+            height,
+            data,
+        })
+        .collect()
+}
 
-        // SNI `IconPixmap` uses big-endian non-premultiplied ARGB32 (`[A, R, G, B]`).
-        let mut argb = Vec::with_capacity((side * side * 4) as usize);
-        for px in pixmap.pixels() {
-            let c = px.demultiply();
-            argb.push(c.alpha());
-            argb.push(c.red());
-            argb.push(c.green());
-            argb.push(c.blue());
-        }
-        icons.push(Icon {
-            width: side as i32,
-            height: side as i32,
-            data: argb,
-        });
+/// Parse Freedesktop `color-scheme` (`1` = prefer dark, `2` = prefer light, `0` = no preference)
+/// out of either a direct `Value::U32` or a nested `Value::Value(...)` variant.
+fn parse_color_scheme_dark(mut value: &Value<'_>) -> Option<bool> {
+    while let Value::Value(inner) = value {
+        value = inner;
     }
-    icons
+    match value {
+        Value::U32(1) => Some(true),
+        Value::U32(2) => Some(false),
+        _ => None,
+    }
+}
+
+/// Read the current Freedesktop portal `color-scheme` setting once at startup.
+fn read_portal_color_scheme_dark() -> Option<bool> {
+    async_io::block_on(async {
+        let conn = Connection::session().await.ok()?;
+        let reply = conn
+            .call_method(
+                Some(PORTAL_BUS),
+                PORTAL_PATH,
+                Some(PORTAL_SETTINGS_IFACE),
+                "Read",
+                &(APPEARANCE_NAMESPACE, COLOR_SCHEME_KEY),
+            )
+            .await
+            .ok()?;
+        let val: zbus::zvariant::OwnedValue = reply.body().deserialize().ok()?;
+        parse_color_scheme_dark(&Value::from(val))
+    })
+}
+
+/// Watch `org.freedesktop.portal.Settings::SettingChanged` in the background so scheduled or
+/// manual OS light/dark theme switches update the tray icon immediately (even when closed to tray).
+fn spawn_portal_theme_watcher(handle: Handle<KeePassZTray>, shutdown: Arc<AtomicBool>) {
+    std::thread::Builder::new()
+        .name("keepassz-portal-theme".into())
+        .spawn(move || {
+            async_io::block_on(async move {
+                let Ok(conn) = Connection::session().await else {
+                    return;
+                };
+                let Ok(rule) = MatchRule::builder()
+                    .msg_type(MessageType::Signal)
+                    .interface(PORTAL_SETTINGS_IFACE)
+                    .and_then(|b| b.member("SettingChanged"))
+                    .map(|b| b.build())
+                else {
+                    return;
+                };
+                let Ok(mut stream) = MessageStream::for_match_rule(rule, &conn, Some(16)).await
+                else {
+                    return;
+                };
+                while let Some(item) = stream.next().await {
+                    if shutdown.load(Ordering::SeqCst) || handle.is_closed() {
+                        break;
+                    }
+                    let Ok(msg) = item else {
+                        continue;
+                    };
+                    let Ok((ns, key, val)): Result<(String, String, zbus::zvariant::OwnedValue), _> =
+                        msg.body().deserialize()
+                    else {
+                        continue;
+                    };
+                    if ns == APPEARANCE_NAMESPACE
+                        && key == COLOR_SCHEME_KEY
+                        && let Some(dark) = parse_color_scheme_dark(&Value::from(val))
+                    {
+                        handle.update(|t| t.set_os_dark(dark));
+                    }
+                }
+            });
+        })
+        .ok();
 }

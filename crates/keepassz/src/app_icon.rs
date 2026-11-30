@@ -21,11 +21,16 @@ pub fn sync_window_icon(window: &Window) {
 #[cfg(not(windows))]
 pub fn sync_window_icon(_window: &Window) {}
 
-/// Embedded Win32 icon resource ID matching the current Windows taskbar theme (used by the
-/// Windows system tray backend as well as the window icon).
+/// Embedded Win32 icon resource IDs (`1` = light taskbar, `2` = dark taskbar; defined in `build.rs`).
 #[cfg(windows)]
-pub fn taskbar_icon_resource_id() -> u16 {
-    win_impl::taskbar_icon_resource_id(None)
+pub const ICON_RES_LIGHT: u16 = 1;
+#[cfg(windows)]
+pub const ICON_RES_DARK: u16 = 2;
+
+/// Detect whether the Windows taskbar currently uses Dark mode (`SystemUsesLightTheme == 0`).
+#[cfg(windows)]
+pub fn is_taskbar_dark() -> bool {
+    win_impl::is_windows_taskbar_dark(None)
 }
 
 #[cfg(windows)]
@@ -45,9 +50,7 @@ mod win_impl {
     };
     use windows::core::{PCWSTR, w};
 
-    /// Embedded Win32 icon resource IDs (defined in `crates/keepassz/build.rs`).
-    const ICON_RES_LIGHT: u16 = 1;
-    const ICON_RES_DARK: u16 = 2;
+    use super::{ICON_RES_DARK, ICON_RES_LIGHT};
 
     pub fn taskbar_icon_resource_id(window: Option<&Window>) -> u16 {
         if is_windows_taskbar_dark(window) {
@@ -117,7 +120,7 @@ mod win_impl {
     ///
     /// On Windows 11, taskbar color is controlled by `SystemUsesLightTheme` (independent of
     /// `AppsUseLightTheme` in Custom color mode). Falls back to GPUI's `window.appearance()`.
-    fn is_windows_taskbar_dark(window: Option<&Window>) -> bool {
+    pub(super) fn is_windows_taskbar_dark(window: Option<&Window>) -> bool {
         #[cfg(debug_assertions)]
         if let Ok(override_theme) = std::env::var("KEEPASSZ_ICON_THEME") {
             match override_theme.trim().to_ascii_lowercase().as_str() {

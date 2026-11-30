@@ -4,14 +4,15 @@
 //! - Left-clicking the tray icon immediately emits [`TrayEvent::Activate`].
 //! - Right-clicking shows a native context menu (`Open KeePassZ` / `Quit KeePassZ`).
 //! - `TaskbarCreated` restores the tray icon automatically if `explorer.exe` restarts.
-//! - `WM_SETTINGCHANGE` refreshes the embedded light/dark taskbar icon live.
+//! - `WM_SETTINGCHANGE` refreshes the Color or Monochrome light/dark icon live.
 
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use keepassz_core::{TrayIconStyle, TrayIconTheme};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
@@ -19,23 +20,26 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CREATESTRUCTW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetSystemMetrics,
-    GetWindowLongPtrW, HICON, IMAGE_ICON, LR_SHARED, LoadImageW, MF_SEPARATOR, MF_STRING, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
-    SM_CYSMICON, SetForegroundWindow, SetMenuDefaultItem, SetWindowLongPtrW, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-    WM_APP, WM_CONTEXTMENU, WM_CREATE, WM_DESTROY, WM_LBUTTONUP, WM_NCCREATE, WM_NULL,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    AppendMenuW, CREATESTRUCTW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
+    DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
+    GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HICON, IMAGE_ICON,
+    LR_DEFAULTCOLOR, LR_SHARED, LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
+    SetForegroundWindow, SetMenuDefaultItem, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP,
+    WM_CONTEXTMENU, WM_CREATE, WM_DESTROY, WM_LBUTTONUP, WM_NCCREATE, WM_NULL, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
 
 use super::TrayEvent;
+use super::icon;
 use crate::app_icon;
 
 const TRAY_ICON_ID: u32 = 1;
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_TRAY_SHUTDOWN: u32 = WM_APP + 2;
+const WM_TRAY_UPDATE_ICON: u32 = WM_APP + 3;
 
 const CMD_OPEN: usize = 1001;
 const CMD_QUIT: usize = 1002;
@@ -44,26 +48,54 @@ const WINDOW_CLASS_NAME: PCWSTR = w!("KeePassZTrayMessageWindow");
 
 struct TrayWindowState {
     tx: async_channel::Sender<TrayEvent>,
+    appearance: Arc<Mutex<(TrayIconStyle, TrayIconTheme)>>,
     taskbar_created_msg: u32,
     icon_added: bool,
+    /// Dynamic `HICON` created via `CreateIconFromResourceEx` (for Monochrome mode); must be
+    /// freed with `DestroyIcon` after replacing or removing from the tray.
+    owned_hicon: Option<HICON>,
 }
 
 pub struct PlatformTray {
     hwnd_raw: Arc<AtomicIsize>,
+    appearance: Arc<Mutex<(TrayIconStyle, TrayIconTheme)>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl PlatformTray {
-    pub fn start(tx: async_channel::Sender<TrayEvent>) -> Self {
+    pub fn start(
+        style: TrayIconStyle,
+        theme: TrayIconTheme,
+        tx: async_channel::Sender<TrayEvent>,
+    ) -> Self {
         let hwnd_raw = Arc::new(AtomicIsize::new(0));
+        let appearance = Arc::new(Mutex::new((style, theme)));
         let hwnd_bg = Arc::clone(&hwnd_raw);
+        let appearance_bg = Arc::clone(&appearance);
 
         let thread = std::thread::Builder::new()
             .name("keepassz-win-tray".into())
-            .spawn(move || run_tray_loop(tx, hwnd_bg))
+            .spawn(move || run_tray_loop(tx, hwnd_bg, appearance_bg))
             .ok();
 
-        Self { hwnd_raw, thread }
+        Self {
+            hwnd_raw,
+            appearance,
+            thread,
+        }
+    }
+
+    pub fn set_icon_appearance(&self, style: TrayIconStyle, theme: TrayIconTheme) {
+        if let Ok(mut guard) = self.appearance.lock() {
+            *guard = (style, theme);
+        }
+        let raw = self.hwnd_raw.load(Ordering::SeqCst);
+        if raw != 0 {
+            let hwnd = HWND(raw as *mut c_void);
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_TRAY_UPDATE_ICON, WPARAM(0), LPARAM(0));
+            }
+        }
     }
 
     pub fn shutdown(&mut self) {
@@ -80,7 +112,11 @@ impl PlatformTray {
     }
 }
 
-fn run_tray_loop(tx: async_channel::Sender<TrayEvent>, hwnd_slot: Arc<AtomicIsize>) {
+fn run_tray_loop(
+    tx: async_channel::Sender<TrayEvent>,
+    hwnd_slot: Arc<AtomicIsize>,
+    appearance: Arc<Mutex<(TrayIconStyle, TrayIconTheme)>>,
+) {
     unsafe {
         let Ok(module) = GetModuleHandleW(None) else {
             let _ = tx.try_send(TrayEvent::AvailabilityChanged(false));
@@ -99,8 +135,10 @@ fn run_tray_loop(tx: async_channel::Sender<TrayEvent>, hwnd_slot: Arc<AtomicIsiz
         let taskbar_created_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
         let state = Box::new(TrayWindowState {
             tx: tx.clone(),
+            appearance,
             taskbar_created_msg,
             icon_added: false,
+            owned_hicon: None,
         });
         let state_ptr = Box::into_raw(state);
 
@@ -157,7 +195,7 @@ unsafe extern "system" fn tray_wnd_proc(
         let state = &mut *ptr;
 
         if msg == WM_CREATE {
-            state.icon_added = add_or_update_tray_icon(hwnd, false);
+            state.icon_added = add_or_update_tray_icon(hwnd, state, false);
             let _ = state
                 .tx
                 .try_send(TrayEvent::AvailabilityChanged(state.icon_added));
@@ -165,7 +203,7 @@ unsafe extern "system" fn tray_wnd_proc(
         }
 
         if state.taskbar_created_msg != 0 && msg == state.taskbar_created_msg {
-            state.icon_added = add_or_update_tray_icon(hwnd, false);
+            state.icon_added = add_or_update_tray_icon(hwnd, state, false);
             let _ = state
                 .tx
                 .try_send(TrayEvent::AvailabilityChanged(state.icon_added));
@@ -186,9 +224,9 @@ unsafe extern "system" fn tray_wnd_proc(
                 }
                 LRESULT(0)
             }
-            WM_SETTINGCHANGE => {
+            WM_SETTINGCHANGE | WM_TRAY_UPDATE_ICON => {
                 if state.icon_added {
-                    let _ = add_or_update_tray_icon(hwnd, true);
+                    let _ = add_or_update_tray_icon(hwnd, state, true);
                 }
                 LRESULT(0)
             }
@@ -197,6 +235,9 @@ unsafe extern "system" fn tray_wnd_proc(
                     remove_tray_icon(hwnd);
                     state.icon_added = false;
                 }
+                if let Some(old) = state.owned_hicon.take() {
+                    let _ = DestroyIcon(old);
+                }
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
@@ -204,6 +245,9 @@ unsafe extern "system" fn tray_wnd_proc(
                 if state.icon_added {
                     remove_tray_icon(hwnd);
                     state.icon_added = false;
+                }
+                if let Some(old) = state.owned_hicon.take() {
+                    let _ = DestroyIcon(old);
                 }
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 drop(Box::from_raw(ptr));
@@ -215,21 +259,40 @@ unsafe extern "system" fn tray_wnd_proc(
     }
 }
 
-unsafe fn add_or_update_tray_icon(hwnd: HWND, modify: bool) -> bool {
+unsafe fn add_or_update_tray_icon(
+    hwnd: HWND,
+    state: &mut TrayWindowState,
+    modify: bool,
+) -> bool {
     unsafe {
+        let (style, theme) = state
+            .appearance
+            .lock()
+            .map(|g| *g)
+            .unwrap_or((TrayIconStyle::Color, TrayIconTheme::System));
+        let (hicon, new_owned) = load_tray_icon(style, theme);
+
         let mut nid = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
             uID: TRAY_ICON_ID,
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
             uCallbackMessage: WM_TRAY_CALLBACK,
-            hIcon: load_tray_icon(),
+            hIcon: hicon,
             ..Default::default()
         };
         write_wide_tip(&mut nid.szTip, "KeePassZ");
 
         let message = if modify { NIM_MODIFY } else { NIM_ADD };
-        Shell_NotifyIconW(message, &nid).as_bool()
+        let ok = Shell_NotifyIconW(message, &nid).as_bool();
+
+        // Free any previous dynamically created monochrome HICON after Shell_NotifyIconW has
+        // switched to the new handle.
+        if let Some(old) = state.owned_hicon.take() {
+            let _ = DestroyIcon(old);
+        }
+        state.owned_hicon = new_owned;
+        ok
     }
 }
 
@@ -284,18 +347,43 @@ unsafe fn show_context_menu(hwnd: HWND, tx: &async_channel::Sender<TrayEvent>) {
     }
 }
 
-unsafe fn load_tray_icon() -> HICON {
+/// Load the tray `HICON` matching `(style, theme)` and the live Windows taskbar theme.
+///
+/// Returns `(hicon, owned_hicon)` where `owned_hicon` is `Some(hicon)` if the caller must later
+/// call `DestroyIcon`.
+unsafe fn load_tray_icon(
+    style: TrayIconStyle,
+    theme: TrayIconTheme,
+) -> (HICON, Option<HICON>) {
     unsafe {
-        let Ok(module) = GetModuleHandleW(None) else {
-            return HICON::default();
-        };
-        let res_id = app_icon::taskbar_icon_resource_id();
-        let res_name = PCWSTR(usize::from(res_id) as *const u16);
+        let os_dark = app_icon::is_taskbar_dark();
+        let for_dark_panel = icon::resolve_for_dark_panel(theme, os_dark);
         let cx = GetSystemMetrics(SM_CXSMICON).max(16);
         let cy = GetSystemMetrics(SM_CYSMICON).max(16);
-        LoadImageW(Some(module.into()), res_name, IMAGE_ICON, cx, cy, LR_SHARED)
+
+        if style == TrayIconStyle::Monochrome {
+            let side = cx.max(cy) as u32;
+            if let Some(png) = icon::render_png(style, theme, os_dark, side)
+                && let Ok(hicon) =
+                    CreateIconFromResourceEx(&png, true, 0x00030000, cx, cy, LR_DEFAULTCOLOR)
+            {
+                return (hicon, Some(hicon));
+            }
+        }
+
+        let Ok(module) = GetModuleHandleW(None) else {
+            return (HICON::default(), None);
+        };
+        let res_id = if for_dark_panel {
+            app_icon::ICON_RES_DARK
+        } else {
+            app_icon::ICON_RES_LIGHT
+        };
+        let res_name = PCWSTR(usize::from(res_id) as *const u16);
+        let hicon = LoadImageW(Some(module.into()), res_name, IMAGE_ICON, cx, cy, LR_SHARED)
             .map(|h| HICON(h.0))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        (hicon, None)
     }
 }
 

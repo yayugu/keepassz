@@ -4061,7 +4061,9 @@ name = "keepassz"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "async-io",
  "chrono",
+ "futures-util",
  "gpui-kit",
  "image",
  "keepassz-auth",
@@ -4074,6 +4076,7 @@ dependencies = [
  "tiny-skia",
  "uuid",
  "windows 0.62.2",
+ "zbus 5.19.0",
 ]
 
 [[package]]

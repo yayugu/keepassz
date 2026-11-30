@@ -1,17 +1,23 @@
 //! Cross-platform system tray integration.
 //!
 //! - **Linux**: Pure-Rust `org.kde.StatusNotifierItem` (SNI) over D-Bus via `ksni` (no GTK /
-//!   `libappindicator` dependency). Detects whether an SNI watcher/host is present so desktops
-//!   without a tray (e.g. stock GNOME without AppIndicator) safely fall back to quitting on close.
+//!   `libappindicator` dependency). Watches `org.freedesktop.portal.Settings` `color-scheme` so
+//!   `TrayIconTheme::System` updates live even while the window is closed in the tray, and detects
+//!   whether an SNI watcher/host is present so desktops without a tray (e.g. stock GNOME without
+//!   AppIndicator) safely fall back to quitting on close.
 //! - **Windows**: Native Win32 `Shell_NotifyIconW` on a dedicated hidden message window thread,
 //!   handling left-click activation, right-click context menu (`Open KeePassZ` / `Quit KeePassZ`),
-//!   `TaskbarCreated` recovery after Explorer restarts, and live light/dark taskbar icon updates.
+//!   `TaskbarCreated` recovery after Explorer restarts, and live Color/Monochrome + Light/Dark
+//!   taskbar icon updates on `WM_SETTINGCHANGE`.
 //! - **Other platforms (macOS, etc.)**: No-op stub (`available = false`).
 
+pub mod icon;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
 mod windows;
+
+use keepassz_core::{TrayIconStyle, TrayIconTheme};
 
 #[cfg(target_os = "linux")]
 use linux as platform;
@@ -41,7 +47,10 @@ impl SystemTray {
     ///
     /// Availability starts as `false` and flips via [`TrayEvent::AvailabilityChanged`] once
     /// the platform backend registers with the OS tray host.
-    pub fn start() -> (Self, async_channel::Receiver<TrayEvent>) {
+    pub fn start(
+        style: TrayIconStyle,
+        theme: TrayIconTheme,
+    ) -> (Self, async_channel::Receiver<TrayEvent>) {
         let (tx, rx) = async_channel::unbounded();
 
         #[cfg(debug_assertions)]
@@ -55,8 +64,15 @@ impl SystemTray {
             return (Self { inner: None }, rx);
         }
 
-        let inner = platform::PlatformTray::start(tx);
+        let inner = platform::PlatformTray::start(style, theme, tx);
         (Self { inner: Some(inner) }, rx)
+    }
+
+    /// Update the tray icon style and light/dark theme live.
+    pub fn set_icon_appearance(&self, style: TrayIconStyle, theme: TrayIconTheme) {
+        if let Some(inner) = &self.inner {
+            inner.set_icon_appearance(style, theme);
+        }
     }
 
     /// Unregister and remove the tray icon cleanly before exiting.
@@ -75,15 +91,23 @@ impl Drop for SystemTray {
 
 #[cfg(not(any(target_os = "linux", windows)))]
 mod stub {
+    use keepassz_core::{TrayIconStyle, TrayIconTheme};
+
     use super::TrayEvent;
 
     pub struct PlatformTray;
 
     impl PlatformTray {
-        pub fn start(tx: async_channel::Sender<TrayEvent>) -> Self {
+        pub fn start(
+            _style: TrayIconStyle,
+            _theme: TrayIconTheme,
+            tx: async_channel::Sender<TrayEvent>,
+        ) -> Self {
             let _ = tx.try_send(TrayEvent::AvailabilityChanged(false));
             Self
         }
+
+        pub fn set_icon_appearance(&self, _style: TrayIconStyle, _theme: TrayIconTheme) {}
 
         pub fn shutdown(&mut self) {}
     }
