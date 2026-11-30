@@ -2234,7 +2234,7 @@ impl Render for SettingsView {
                                                 })
                                                 .child(
                                                     Checkbox::new("set-auto-sync")
-                                                        .label("Automatically sync on unlock and after saving changes")
+                                                        .label("Automatically sync in the background (on unlock, on focus, every few minutes, and after saving)")
                                                         .checked(self.auto_sync)
                                                         .on_change(cx.listener(|this, v, _, cx| {
                                                             this.auto_sync = *v;
