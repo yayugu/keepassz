@@ -2751,7 +2751,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre"
 version = "0.3.14"
-source = "git+https://github.com/yayugu/gpui-pre.git?branch=keepassz-baseline-fix#cb9e7f86e2251aefd77d230786502a0469792502"
+source = "git+https://github.com/yayugu/gpui-pre.git?branch=keepassz-baseline-fix#dfcba5dbae177a5fb64354baafb1d662b48f6540"
 dependencies = [
  "accesskit",
  "anyhow",

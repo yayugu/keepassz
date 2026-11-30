@@ -33,7 +33,10 @@ use keepassz_core::browser::install;
 use keepassz_core::browser::protocol::{ACTION_DATABASE_LOCKED, ACTION_DATABASE_UNLOCKED, broadcast};
 use keepassz_core::browser::{BrowserServer, ErrorCode, HostResult};
 use keepassz_core::passkey::PasskeyError;
-use keepassz_core::{AppConfig, SavedWindowBounds, TrayIconStyle, TrayIconTheme};
+use keepassz_core::{
+    AppConfig, DEFAULT_UI_ZOOM_PERCENT, SavedWindowBounds, TrayIconStyle, TrayIconTheme,
+    normalize_ui_zoom_percent, step_ui_zoom_percent,
+};
 
 use crate::browser::{
     BrowserCall, BrowserPromptView, BrowserServerStatus, BrowserStep, PendingPasskey,
@@ -46,7 +49,8 @@ use crate::tray::{SystemTray, TrayEvent};
 use crate::unlock::{QuickUnlockTicket, UnlockEvent, UnlockView, UnlockedVault};
 use crate::workspace::{
     CancelEdit, CloseSettings, FocusSearch, LockVault, NewItem, OpenSettings, QuitApp, SaveItem,
-    SelectNext, SelectPrev, SyncNow, ToggleGenerator, VaultWorkspace, WorkspaceEvent,
+    SelectNext, SelectPrev, SyncNow, ToggleGenerator, VaultWorkspace, WorkspaceEvent, ZoomIn,
+    ZoomOut, ZoomReset,
 };
 
 gpui_kit::assets::icon_assets!(
@@ -131,12 +135,30 @@ fn main() {
                 KeyBinding::new("escape", PromptCancel, Some("KeePassZBrowserPrompt")),
                 KeyBinding::new("up", PromptSelectPrev, Some("KeePassZBrowserPrompt")),
                 KeyBinding::new("down", PromptSelectNext, Some("KeePassZBrowserPrompt")),
+                // UI zoom (browser-style). `=`/`+` both zoom in so it works with and without Shift.
+                KeyBinding::new("ctrl-=", ZoomIn, None),
+                KeyBinding::new("ctrl-+", ZoomIn, None),
+                KeyBinding::new("ctrl-shift-=", ZoomIn, None),
+                KeyBinding::new("ctrl-shift-+", ZoomIn, None),
+                KeyBinding::new("ctrl--", ZoomOut, None),
+                KeyBinding::new("ctrl-0", ZoomReset, None),
             ]);
 
             let config = AppConfig::load();
             apply_keepassz_theme(config.dark_mode, None, cx);
 
             let app = cx.new(|cx| KeePassZApp::new(initial_vault_path.clone(), config, cx));
+
+            // Zoom shortcuts work on every screen even when nothing has focus, so handle them as
+            // global actions. They are dispatched while the window is mid-update, hence the defer.
+            {
+                let a = app.clone();
+                cx.on_action(move |_: &ZoomIn, cx| defer_ui_zoom_step(&a, Some(true), cx));
+                let a = app.clone();
+                cx.on_action(move |_: &ZoomOut, cx| defer_ui_zoom_step(&a, Some(false), cx));
+                let a = app.clone();
+                cx.on_action(move |_: &ZoomReset, cx| defer_ui_zoom_step(&a, None, cx));
+            }
 
             let app_on_close = app.clone();
             cx.on_window_closed(move |cx, window_id| {
@@ -779,11 +801,49 @@ fn present_next_browser_prompt(app: &Entity<KeePassZApp>, cx: &mut App) {
     });
 }
 
+/// Zoom in (`Some(true)`), out (`Some(false)`) or reset (`None`). Actions are dispatched while
+/// the window is mid-update, so the window change is deferred until it is released.
+fn defer_ui_zoom_step(app: &Entity<KeePassZApp>, zoom_in: Option<bool>, cx: &mut App) {
+    let app = app.clone();
+    cx.defer(move |cx| {
+        let current = app.read(cx).config.ui_zoom_percent;
+        let next = match zoom_in {
+            Some(zoom_in) => step_ui_zoom_percent(current, zoom_in),
+            None => DEFAULT_UI_ZOOM_PERCENT,
+        };
+        set_ui_zoom_in_active_window(&app, next, cx);
+    });
+}
+
+/// Persists a new UI zoom and applies it to the open main window (and its Settings stepper).
+fn set_ui_zoom_in_active_window(app: &Entity<KeePassZApp>, percent: u32, cx: &mut App) {
+    let percent = normalize_ui_zoom_percent(percent);
+    let target = app.update(cx, |app, _| {
+        if app.config.ui_zoom_percent != percent {
+            app.config.ui_zoom_percent = percent;
+            let _ = app.config.save();
+        }
+        app.active_window.as_ref().map(|w| (w.handle, w.root.clone()))
+    });
+    if let Some((handle, root)) = target {
+        // `set_zoom` notifies window-bounds observers, which update `KeePassZRoot`, so it must
+        // run outside any `root.update` (callers defer here from event/action handlers).
+        let _ = handle.update(cx, |_, window, cx| {
+            window.set_zoom(percent as f32 / 100.0, cx);
+            root.update(cx, |r, cx| r.ui_zoom_changed(percent, cx));
+        });
+    }
+}
+
 const DEFAULT_WINDOW_WIDTH: f32 = 1200.0;
 const DEFAULT_WINDOW_HEIGHT: f32 = 760.0;
 const MIN_SAVED_WINDOW_WIDTH: f32 = 640.0;
 const MIN_SAVED_WINDOW_HEIGHT: f32 = 440.0;
-const MIN_RESTORED_WINDOW_WIDTH: f32 = 720.0;
+/// Startup / restore guard in *unzoomed* window pixels; scaled by the UI zoom. The width fits
+/// the three panes at their minimums with the default sidebar width (the window is never
+/// constrained at the OS level, so this only protects the initial size).
+const MIN_RESTORED_WINDOW_WIDTH: f32 =
+    workspace::SIDEBAR_DEFAULT_WIDTH + workspace::LIST_PANE_MIN_WIDTH + workspace::DETAIL_PANE_MIN_WIDTH;
 const MIN_RESTORED_WINDOW_HEIGHT: f32 = 500.0;
 const MAX_RESTORED_WINDOW_WIDTH: f32 = 3840.0;
 const MAX_RESTORED_WINDOW_HEIGHT: f32 = 2160.0;
@@ -866,13 +926,24 @@ fn rect_is_visible_on_displays(
     })
 }
 
-fn resolve_initial_window_bounds(saved: Option<SavedWindowBounds>, cx: &App) -> WindowBounds {
+fn resolve_initial_window_bounds(
+    saved: Option<SavedWindowBounds>,
+    zoom: f32,
+    cx: &App,
+) -> WindowBounds {
+    // Saved sizes are in OS logical pixels; the minimum layout grows with the UI zoom. Never
+    // demand more than (most of) the display though, or a large zoom could open off-screen.
+    let display = cx.primary_display().map(|d| d.bounds().size);
+    let (min_w, min_h) = restored_window_minimum(zoom, display.map(|s| (f32::from(s.width), f32::from(s.height))));
     let win_size = match saved {
         Some(b) => size(
-            px(b.width.clamp(MIN_RESTORED_WINDOW_WIDTH, MAX_RESTORED_WINDOW_WIDTH)),
-            px(b.height.clamp(MIN_RESTORED_WINDOW_HEIGHT, MAX_RESTORED_WINDOW_HEIGHT)),
+            px(b.width.clamp(min_w, MAX_RESTORED_WINDOW_WIDTH.max(min_w))),
+            px(b.height.clamp(min_h, MAX_RESTORED_WINDOW_HEIGHT.max(min_h))),
         ),
-        None => size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+        None => size(
+            px(DEFAULT_WINDOW_WIDTH.max(min_w)),
+            px(DEFAULT_WINDOW_HEIGHT.max(min_h)),
+        ),
     };
 
     #[cfg(windows)]
@@ -895,8 +966,20 @@ fn resolve_initial_window_bounds(saved: Option<SavedWindowBounds>, cx: &App) -> 
     }
 }
 
+/// Minimum restored window size `(width, height)` in OS logical pixels for a UI zoom, capped to
+/// 95% of the display when known.
+fn restored_window_minimum(zoom: f32, display: Option<(f32, f32)>) -> (f32, f32) {
+    let (mut w, mut h) = (MIN_RESTORED_WINDOW_WIDTH * zoom, MIN_RESTORED_WINDOW_HEIGHT * zoom);
+    if let Some((dw, dh)) = display {
+        w = w.min(dw * 0.95);
+        h = h.min(dh * 0.95);
+    }
+    (w.round(), h.round())
+}
+
 fn open_main_window(app: Entity<KeePassZApp>, cx: &mut App) {
-    let window_bounds = resolve_initial_window_bounds(app.read(cx).config.window_bounds, cx);
+    let config = &app.read(cx).config;
+    let window_bounds = resolve_initial_window_bounds(config.window_bounds, config.ui_zoom(), cx);
     let app_for_root = app.clone();
     let result = gpui_kit::open_window(
         WindowOptions {
@@ -946,6 +1029,10 @@ struct KeePassZRoot {
 impl KeePassZRoot {
     fn new(app: Entity<KeePassZApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         app_icon::sync_window_icon(window);
+        // Apply the persisted UI zoom before the first frame (and before the bounds observer
+        // below exists, since changing the zoom notifies bounds observers).
+        let zoom = app.read(cx).config.ui_zoom();
+        window.set_zoom(zoom, cx);
 
         let app_for_bounds = app.clone();
         let mut _window_subs = vec![
@@ -1258,6 +1345,13 @@ impl KeePassZRoot {
 
     // ----------------------------------------------------------------- settings
 
+    fn ui_zoom_changed(&mut self, percent: u32, cx: &mut Context<Self>) {
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |s, cx| s.set_ui_zoom_indicator(percent, cx));
+        }
+        cx.notify();
+    }
+
     fn set_dark_mode(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.app.update(cx, |app, _| {
             app.config.dark_mode = dark;
@@ -1328,6 +1422,10 @@ impl KeePassZRoot {
             }
             SettingsEvent::SetDarkMode(dark) => {
                 this.set_dark_mode(*dark, window, cx);
+            }
+            SettingsEvent::SetUiZoom(percent) => {
+                let (app, percent) = (this.app.clone(), *percent);
+                cx.defer(move |cx| set_ui_zoom_in_active_window(&app, percent, cx));
             }
             SettingsEvent::SetCompactDensity(compact) => {
                 let (clip, lock) = this.app.update(cx, |app, _| {
@@ -1532,6 +1630,18 @@ impl Render for KeePassZRoot {
 mod tests {
     use super::*;
     use gpui_kit::point;
+
+    #[test]
+    fn restored_minimum_scales_with_zoom_and_fits_display() {
+        // 230 sidebar + 240 list + 300 detail at 100%.
+        assert_eq!(restored_window_minimum(1.0, None), (770.0, 500.0));
+        assert_eq!(restored_window_minimum(1.5, None), (1155.0, 750.0));
+        // Never larger than 95% of the display.
+        assert_eq!(
+            restored_window_minimum(2.0, Some((1280.0, 720.0))),
+            (1216.0, 684.0)
+        );
+    }
 
     #[test]
     fn visibility_check_rejects_disconnected_offscreen_monitors() {
