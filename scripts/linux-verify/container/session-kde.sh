@@ -143,7 +143,15 @@ if [ -n "$KACT" ]; then
     WAYLAND_DISPLAY="$DE_WAYLAND" DISPLAY="$DE_XDISPLAY" "$KACT" >/tmp/kpz-logs/kactivitymanagerd.log 2>&1 &
 fi
 WAYLAND_DISPLAY="$DE_WAYLAND" DISPLAY="$DE_XDISPLAY" kded6 >/tmp/kpz-logs/kded6.log 2>&1 &
-sleep 0.8
+for _ in $(seq 1 30); do
+    if qdbus6 org.kde.kded6 /kded >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.1
+done
+# Load the StatusNotifierWatcher kded6 module explicitly (normally triggered by plasma-session)
+# so Plasma's system tray panel applet hosts SNI tray icons inside the container.
+qdbus6 org.kde.kded6 /kded loadModule statusnotifierwatcher >/dev/null 2>&1 || true
 
 # Rebuild KDE application menu cache so newly installed .desktop entries appear in Kickoff
 kbuildsycoca6 --noincremental >/tmp/kpz-logs/sycoca.log 2>&1 || true
