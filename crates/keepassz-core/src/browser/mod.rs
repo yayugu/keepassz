@@ -20,7 +20,9 @@ pub mod protocol;
 pub mod server;
 mod vault_ext;
 
-pub use install::{ManifestStatus, SupportedBrowser};
+pub use install::{
+    BrowserSlot, BrowserSlotState, ManifestStatus, ManifestSyncPolicy, SupportedBrowser,
+};
 pub use protocol::{COMPAT_VERSION, ErrorCode};
 #[cfg(any(unix, windows))]
 pub use server::BrowserServer;

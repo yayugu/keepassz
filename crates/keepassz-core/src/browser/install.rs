@@ -40,10 +40,189 @@ pub enum ManifestStatus {
     KeePassZ {
         path: String,
     },
-    /// Owned by another app (usually KeePassXC's `keepassxc-proxy`).
+    /// Owned by another app (usually KeePassXC Desktop app's `keepassxc-proxy`).
     Other {
         path: String,
     },
+}
+
+/// One independent native-messaging manifest location (file or registry key) on the current OS.
+///
+/// On Windows, Google Chrome, Brave, and Vivaldi all share Chrome's HKCU `NativeMessagingHosts`
+/// registry key, so they are represented as a single `"chrome"` slot instead of three separate rows
+/// that mutate together. On Linux and macOS each browser has its own manifest directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrowserSlot {
+    /// Stable slot ID persisted in `AppConfig` (e.g. `"chrome"`, `"chromium"`, `"firefox"`).
+    pub id: &'static str,
+    /// Representative browser used to read, install, and uninstall this slot's manifest.
+    pub primary: SupportedBrowser,
+    /// All supported browsers sharing this manifest slot on the current platform.
+    pub browsers: &'static [SupportedBrowser],
+}
+
+#[cfg(windows)]
+pub const BROWSER_SLOTS: &[BrowserSlot] = &[
+    BrowserSlot {
+        id: "chrome",
+        primary: SupportedBrowser::Chrome,
+        browsers: &[
+            SupportedBrowser::Chrome,
+            SupportedBrowser::Brave,
+            SupportedBrowser::Vivaldi,
+        ],
+    },
+    BrowserSlot {
+        id: "chromium",
+        primary: SupportedBrowser::Chromium,
+        browsers: &[SupportedBrowser::Chromium],
+    },
+    BrowserSlot {
+        id: "edge",
+        primary: SupportedBrowser::Edge,
+        browsers: &[SupportedBrowser::Edge],
+    },
+    BrowserSlot {
+        id: "firefox",
+        primary: SupportedBrowser::Firefox,
+        browsers: &[SupportedBrowser::Firefox],
+    },
+    BrowserSlot {
+        id: "librewolf",
+        primary: SupportedBrowser::LibreWolf,
+        browsers: &[SupportedBrowser::LibreWolf],
+    },
+];
+
+#[cfg(not(windows))]
+pub const BROWSER_SLOTS: &[BrowserSlot] = &[
+    BrowserSlot {
+        id: "chromium",
+        primary: SupportedBrowser::Chromium,
+        browsers: &[SupportedBrowser::Chromium],
+    },
+    BrowserSlot {
+        id: "chrome",
+        primary: SupportedBrowser::Chrome,
+        browsers: &[SupportedBrowser::Chrome],
+    },
+    BrowserSlot {
+        id: "brave",
+        primary: SupportedBrowser::Brave,
+        browsers: &[SupportedBrowser::Brave],
+    },
+    BrowserSlot {
+        id: "vivaldi",
+        primary: SupportedBrowser::Vivaldi,
+        browsers: &[SupportedBrowser::Vivaldi],
+    },
+    BrowserSlot {
+        id: "edge",
+        primary: SupportedBrowser::Edge,
+        browsers: &[SupportedBrowser::Edge],
+    },
+    BrowserSlot {
+        id: "firefox",
+        primary: SupportedBrowser::Firefox,
+        browsers: &[SupportedBrowser::Firefox],
+    },
+    BrowserSlot {
+        id: "librewolf",
+        primary: SupportedBrowser::LibreWolf,
+        browsers: &[SupportedBrowser::LibreWolf],
+    },
+];
+
+/// Snapshot of a [`BrowserSlot`]'s detected browsers and current native-messaging registration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserSlotState {
+    pub slot: &'static BrowserSlot,
+    pub detected: Vec<SupportedBrowser>,
+    pub status: ManifestStatus,
+    pub has_backup: bool,
+}
+
+impl BrowserSlotState {
+    pub fn is_detected(&self) -> bool {
+        !self.detected.is_empty()
+    }
+
+    pub fn is_shared_group(&self) -> bool {
+        self.slot.browsers.len() > 1
+    }
+
+    pub fn is_keepassz(&self) -> bool {
+        matches!(self.status, ManifestStatus::KeePassZ { .. })
+    }
+
+    pub fn is_other(&self) -> bool {
+        matches!(self.status, ManifestStatus::Other { .. })
+    }
+
+    pub fn is_keepassxc(&self) -> bool {
+        matches!(
+            &self.status,
+            ManifestStatus::Other { path } if path.to_ascii_lowercase().contains("keepassxc")
+        )
+    }
+
+    /// Human-readable label for this slot. For shared slots (Windows Chrome/Brave/Vivaldi),
+    /// lists the detected browsers in the group, or all three when none were detected.
+    pub fn display_label(&self) -> String {
+        if !self.is_shared_group() {
+            return self.slot.primary.label().to_string();
+        }
+        let names: Vec<&str> = if self.detected.is_empty() {
+            self.slot.browsers.iter().map(|b| b.label()).collect()
+        } else {
+            self.detected.iter().map(|b| b.label()).collect()
+        };
+        names.join(", ")
+    }
+
+    /// Optional note explaining why multiple browsers share one setting on this platform.
+    pub fn shared_hint(&self) -> Option<&'static str> {
+        if self.is_shared_group() {
+            Some("Chrome, Brave & Vivaldi share one Windows setting")
+        } else {
+            None
+        }
+    }
+}
+
+pub fn browser_slots() -> &'static [BrowserSlot] {
+    BROWSER_SLOTS
+}
+
+pub fn slot_by_id(id: &str) -> Option<&'static BrowserSlot> {
+    BROWSER_SLOTS.iter().find(|s| s.id == id)
+}
+
+pub fn slot_for_browser(browser: SupportedBrowser) -> &'static BrowserSlot {
+    BROWSER_SLOTS
+        .iter()
+        .find(|s| s.browsers.contains(&browser))
+        .expect("every SupportedBrowser belongs to a BrowserSlot")
+}
+
+pub fn browser_slot_states() -> Vec<BrowserSlotState> {
+    BROWSER_SLOTS
+        .iter()
+        .map(|slot| {
+            let detected = slot
+                .browsers
+                .iter()
+                .copied()
+                .filter(|b| b.is_detected())
+                .collect();
+            BrowserSlotState {
+                slot,
+                detected,
+                status: manifest_status(slot.primary),
+                has_backup: has_backup(slot.primary),
+            }
+        })
+        .collect()
 }
 
 /// `$KEEPASSZ_BROWSER_HOME` overrides `$HOME` for manifest locations (used by tests and the
@@ -225,8 +404,60 @@ impl SupportedBrowser {
     }
 
     pub fn is_detected(self) -> bool {
-        self.profile_root().is_some_and(|p| p.is_dir())
+        #[cfg(windows)]
+        {
+            self.profile_root().is_some_and(|p| p.is_dir())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if matches!(self, SupportedBrowser::Firefox) {
+                let fx = home()
+                    .map(|h| {
+                        h.join("Library")
+                            .join("Application Support")
+                            .join("Firefox")
+                    })
+                    .is_some_and(|p| p.is_dir());
+                return fx
+                    || self
+                        .profile_root()
+                        .is_some_and(|p| dir_has_non_manifest_entry(&p, "NativeMessagingHosts"));
+            }
+            self.profile_root()
+                .is_some_and(|p| dir_has_non_manifest_entry(&p, "NativeMessagingHosts"))
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            match self {
+                // Firefox 147+ moved profiles to `$XDG_CONFIG_HOME/mozilla/firefox` while still
+                // reading native-messaging manifests from `~/.mozilla/native-messaging-hosts/`.
+                SupportedBrowser::Firefox => {
+                    home().is_some_and(|h| h.join(".mozilla").join("firefox").is_dir())
+                        || config_home().is_some_and(|c| c.join("mozilla").join("firefox").is_dir())
+                }
+                SupportedBrowser::LibreWolf => {
+                    home().is_some_and(|h| {
+                        dir_has_non_manifest_entry(&h.join(".librewolf"), "native-messaging-hosts")
+                    }) || config_home().is_some_and(|c| c.join("librewolf").is_dir())
+                }
+                // Ignore stub directories that contain *only* `NativeMessagingHosts/` created by
+                // other password managers (e.g. 1Password, Omarchy) for browsers not installed.
+                _ => self
+                    .profile_root()
+                    .is_some_and(|p| dir_has_non_manifest_entry(&p, "NativeMessagingHosts")),
+            }
+        }
     }
+}
+
+#[cfg(not(windows))]
+fn dir_has_non_manifest_entry(dir: &Path, manifest_subdir: &str) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .any(|e| e.file_name() != std::ffi::OsStr::new(manifest_subdir))
 }
 
 /// Default proxy location: next to the running `keepassz` executable.
@@ -525,33 +756,85 @@ pub fn install(browser: SupportedBrowser, proxy_path: &Path) -> io::Result<PathB
     }
 }
 
-/// What [`ensure_manifests`] did for one browser.
+/// Returns `true` if a backed-up foreign manifest (usually KeePassXC Desktop app) is saved for
+/// this browser and would be restored by [`uninstall`].
+pub fn has_backup(browser: SupportedBrowser) -> bool {
+    #[cfg(windows)]
+    {
+        win_reg::read_value(&win_reg::subkey_for(browser), WIN_BACKUP_VALUE).is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        browser
+            .manifest_path()
+            .is_some_and(|p| backup_path(&p).exists())
+    }
+}
+
+/// Policy controlling how [`sync_manifests`] reconciles browser slots on startup and while running.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ManifestSyncPolicy<'a> {
+    /// Slot IDs the user enabled (or KeePassZ previously set up cleanly).
+    pub enabled_slots: &'a [String],
+    /// Slot IDs the user explicitly turned off; never auto-installed or restored.
+    pub disabled_slots: &'a [String],
+    /// When `true`, any slot in `enabled_slots` that was overwritten by another app (e.g.
+    /// KeePassXC Desktop app writing its own manifests at startup) is automatically restored to
+    /// `keepassz-proxy`. Unclaimed foreign slots are never overwritten.
+    pub auto_restore: bool,
+}
+
+/// What [`sync_manifests`] / [`ensure_manifests`] did for one browser slot.
 #[derive(Debug)]
 pub enum EnsureOutcome {
     Installed,
     Updated,
+    /// An enabled slot had been overwritten by another app and was restored to KeePassZ.
+    Restored,
     Failed(io::Error),
 }
 
-/// Make every detected browser reach `proxy_path`: install missing manifests and repoint
-/// KeePassZ manifests that reference another proxy location. Manifests owned by other apps
-/// (KeePassXC) are left alone; replacing them is an explicit user action.
-pub fn ensure_manifests(proxy_path: &Path) -> Vec<(SupportedBrowser, EnsureOutcome)> {
+/// Reconcile every [`BrowserSlot`] against `proxy_path` according to `policy`:
+///
+/// - `disabled_slots` are never touched.
+/// - Detected (or explicitly enabled) slots with no manifest get `keepassz-proxy`.
+/// - Existing KeePassZ manifests pointing at another proxy location are repointed.
+/// - Foreign manifests (e.g. KeePassXC Desktop app) are left alone unless the slot is in
+///   `enabled_slots` **and** `policy.auto_restore` is `true`.
+pub fn sync_manifests(
+    proxy_path: &Path,
+    policy: ManifestSyncPolicy<'_>,
+) -> Vec<(&'static BrowserSlot, EnsureOutcome)> {
     let wanted = proxy_path.display().to_string();
     let mut out = Vec::new();
-    for browser in SupportedBrowser::ALL {
-        let outcome = match manifest_status(browser) {
-            ManifestStatus::NotInstalled if browser.is_detected() => {
-                install(browser, proxy_path).map(|_| EnsureOutcome::Installed)
+    for slot in BROWSER_SLOTS {
+        let is_disabled = policy.disabled_slots.iter().any(|s| s == slot.id);
+        if is_disabled {
+            continue;
+        }
+        let is_enabled = policy.enabled_slots.iter().any(|s| s == slot.id);
+        let is_detected = slot.browsers.iter().any(|b| b.is_detected());
+        let outcome = match manifest_status(slot.primary) {
+            ManifestStatus::NotInstalled if is_enabled || is_detected => {
+                install(slot.primary, proxy_path).map(|_| EnsureOutcome::Installed)
             }
             ManifestStatus::KeePassZ { path } if path != wanted => {
-                install(browser, proxy_path).map(|_| EnsureOutcome::Updated)
+                install(slot.primary, proxy_path).map(|_| EnsureOutcome::Updated)
+            }
+            ManifestStatus::Other { .. } if is_enabled && policy.auto_restore => {
+                install(slot.primary, proxy_path).map(|_| EnsureOutcome::Restored)
             }
             _ => continue,
         };
-        out.push((browser, outcome.unwrap_or_else(EnsureOutcome::Failed)));
+        out.push((slot, outcome.unwrap_or_else(EnsureOutcome::Failed)));
     }
     out
+}
+
+/// Convenience wrapper for [`sync_manifests`] with default policy (install missing detected slots,
+/// repoint stale KeePassZ manifests, never touch foreign manifests).
+pub fn ensure_manifests(proxy_path: &Path) -> Vec<(&'static BrowserSlot, EnsureOutcome)> {
+    sync_manifests(proxy_path, ManifestSyncPolicy::default())
 }
 
 /// Remove our manifest (never touches a foreign one) and restore a backed-up manifest.
@@ -591,6 +874,9 @@ pub fn uninstall(browser: SupportedBrowser) -> io::Result<()> {
 #[cfg(all(test, unix, not(target_os = "macos")))]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn manifest_shapes() {
@@ -611,50 +897,141 @@ mod tests {
 
     #[test]
     fn ensure_install_takeover_and_uninstall() {
-        // Serialized with other env-mutating tests by using a unique override per test.
+        let _guard = ENV_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let cfg = dir.path().join("cfg");
-        fs::create_dir_all(home.join(".mozilla")).unwrap();
+        // Firefox 147+ XDG profile dir (manifest still lives in ~/.mozilla/native-messaging-hosts).
+        fs::create_dir_all(cfg.join("mozilla/firefox")).unwrap();
+        // Chromium with a real profile entry plus a KeePassXC manifest.
+        fs::create_dir_all(cfg.join("chromium/Default")).unwrap();
         fs::create_dir_all(cfg.join("chromium/NativeMessagingHosts")).unwrap();
         let kpxc = cfg.join("chromium/NativeMessagingHosts/org.keepassxc.keepassxc_browser.json");
         fs::write(&kpxc, r#"{"path":"/usr/bin/keepassxc-proxy"}"#).unwrap();
-        // SAFETY: test-only environment override; no other test in this crate reads these.
+        // Stub Google Chrome dir created by another app (only NativeMessagingHosts): must NOT be detected.
+        fs::create_dir_all(cfg.join("google-chrome/NativeMessagingHosts")).unwrap();
+        // SAFETY: serialized by ENV_LOCK; test-only environment override.
         unsafe {
             std::env::set_var("KEEPASSZ_BROWSER_HOME", &home);
             std::env::set_var("XDG_CONFIG_HOME", &cfg);
         }
+        assert!(SupportedBrowser::Firefox.is_detected());
+        assert!(SupportedBrowser::Chromium.is_detected());
+        assert!(!SupportedBrowser::Chrome.is_detected());
+
         let proxy = Path::new("/opt/a/keepassz-proxy");
         let done = ensure_manifests(proxy);
-        // Firefox installed; Chromium (KeePassXC-owned) untouched
+        // Firefox installed; Chromium (KeePassXC-owned) untouched; stub Chrome untouched
         assert!(
             done.iter()
-                .any(|(b, o)| *b == SupportedBrowser::Firefox
-                    && matches!(o, EnsureOutcome::Installed))
+                .any(|(s, o)| s.id == "firefox" && matches!(o, EnsureOutcome::Installed))
         );
         assert!(matches!(
             manifest_status(SupportedBrowser::Chromium),
             ManifestStatus::Other { .. }
         ));
+        assert_eq!(
+            manifest_status(SupportedBrowser::Chrome),
+            ManifestStatus::NotInstalled
+        );
         // Moving the app repoints our manifests
         let done = ensure_manifests(Path::new("/opt/b/keepassz-proxy"));
         assert!(
-            done.iter().any(
-                |(b, o)| *b == SupportedBrowser::Firefox && matches!(o, EnsureOutcome::Updated)
-            )
+            done.iter()
+                .any(|(s, o)| s.id == "firefox" && matches!(o, EnsureOutcome::Updated))
         );
         // Explicit takeover backs up KeePassXC's manifest; uninstall restores it
+        assert!(!has_backup(SupportedBrowser::Chromium));
         install(SupportedBrowser::Chromium, proxy).unwrap();
+        assert!(has_backup(SupportedBrowser::Chromium));
         assert!(matches!(
             manifest_status(SupportedBrowser::Chromium),
             ManifestStatus::KeePassZ { .. }
         ));
         uninstall(SupportedBrowser::Chromium).unwrap();
+        assert!(!has_backup(SupportedBrowser::Chromium));
         assert!(
             fs::read_to_string(&kpxc)
                 .unwrap()
                 .contains("keepassxc-proxy")
         );
+        unsafe {
+            std::env::remove_var("KEEPASSZ_BROWSER_HOME");
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
+    }
+
+    #[test]
+    fn sync_policy_respects_disabled_and_auto_restores_enabled() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let cfg = dir.path().join("cfg");
+        fs::create_dir_all(home.join(".mozilla/firefox")).unwrap();
+        fs::create_dir_all(cfg.join("chromium/Default")).unwrap();
+        fs::create_dir_all(cfg.join("chromium/NativeMessagingHosts")).unwrap();
+        let kpxc = cfg.join("chromium/NativeMessagingHosts/org.keepassxc.keepassxc_browser.json");
+        fs::write(&kpxc, r#"{"path":"/usr/bin/keepassxc-proxy"}"#).unwrap();
+
+        unsafe {
+            std::env::set_var("KEEPASSZ_BROWSER_HOME", &home);
+            std::env::set_var("XDG_CONFIG_HOME", &cfg);
+        }
+
+        let proxy = Path::new("/opt/kpz/keepassz-proxy");
+
+        // Disabled Firefox stays uninstalled; unclaimed Chromium stays KeePassXC even with auto_restore=true.
+        let disabled = vec!["firefox".to_string()];
+        let done = sync_manifests(
+            proxy,
+            ManifestSyncPolicy {
+                enabled_slots: &[],
+                disabled_slots: &disabled,
+                auto_restore: true,
+            },
+        );
+        assert!(done.is_empty());
+        assert_eq!(
+            manifest_status(SupportedBrowser::Firefox),
+            ManifestStatus::NotInstalled
+        );
+        assert!(matches!(
+            manifest_status(SupportedBrowser::Chromium),
+            ManifestStatus::Other { .. }
+        ));
+
+        // Once Chromium is in enabled_slots:
+        // - auto_restore=false leaves KeePassXC alone
+        let enabled = vec!["chromium".to_string()];
+        let done = sync_manifests(
+            proxy,
+            ManifestSyncPolicy {
+                enabled_slots: &enabled,
+                disabled_slots: &disabled,
+                auto_restore: false,
+            },
+        );
+        assert!(done.is_empty());
+
+        // - auto_restore=true restores KeePassZ (and keeps the KeePassXC backup!)
+        let done = sync_manifests(
+            proxy,
+            ManifestSyncPolicy {
+                enabled_slots: &enabled,
+                disabled_slots: &disabled,
+                auto_restore: true,
+            },
+        );
+        assert!(
+            done.iter()
+                .any(|(s, o)| s.id == "chromium" && matches!(o, EnsureOutcome::Restored))
+        );
+        assert!(matches!(
+            manifest_status(SupportedBrowser::Chromium),
+            ManifestStatus::KeePassZ { .. }
+        ));
+        assert!(has_backup(SupportedBrowser::Chromium));
+
         unsafe {
             std::env::remove_var("KEEPASSZ_BROWSER_HOME");
             std::env::remove_var("XDG_CONFIG_HOME");
@@ -708,8 +1085,7 @@ mod win_tests {
         let done = ensure_manifests(proxy_a);
         assert!(
             done.iter()
-                .any(|(b, o)| *b == SupportedBrowser::Firefox
-                    && matches!(o, EnsureOutcome::Installed))
+                .any(|(s, o)| s.id == "firefox" && matches!(o, EnsureOutcome::Installed))
         );
         assert!(matches!(
             manifest_status(SupportedBrowser::Chrome),
@@ -720,9 +1096,8 @@ mod win_tests {
         let proxy_b = Path::new(r"C:\keepassz\b\keepassz-proxy.exe");
         let done = ensure_manifests(proxy_b);
         assert!(
-            done.iter().any(
-                |(b, o)| *b == SupportedBrowser::Firefox && matches!(o, EnsureOutcome::Updated)
-            )
+            done.iter()
+                .any(|(s, o)| s.id == "firefox" && matches!(o, EnsureOutcome::Updated))
         );
 
         // Explicit takeover backs up KeePassXC's registry pointer; uninstall restores it.
