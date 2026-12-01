@@ -235,7 +235,11 @@ impl DropboxBackend {
                     .map_err(|e| SyncError::Protocol(e.to_string()))?;
             }
 
-            found.sort_by(|a, b| a.path_or_id.to_lowercase().cmp(&b.path_or_id.to_lowercase()));
+            found.sort_by(|a, b| {
+                a.path_or_id
+                    .to_lowercase()
+                    .cmp(&b.path_or_id.to_lowercase())
+            });
             Ok(found)
         })
     }
@@ -376,9 +380,7 @@ impl SyncBackend for DropboxBackend {
                 if text.contains("conflict") {
                     return Err(SyncError::Conflict);
                 }
-                return Err(SyncError::Protocol(format!(
-                    "Dropbox upload error: {text}"
-                )));
+                return Err(SyncError::Protocol(format!("Dropbox upload error: {text}")));
             }
             if !(200..=299).contains(&status) {
                 return Err(SyncError::Protocol(format!(

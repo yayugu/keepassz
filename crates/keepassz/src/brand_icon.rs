@@ -481,13 +481,8 @@ pub fn render_hero_padlock(
                     // Exposed dark shackle socket on the top edge once the left leg pulls free
                     let socket_vis = ((pose.lift - 6.0) / 8.0).clamp(0.0, 1.0);
                     if socket_vis > 0.01
-                        && let Some(p) = fill_ellipse(
-                            ox + 37.0 * s,
-                            body_y + 1.8 * s,
-                            8.6 * s,
-                            2.4 * s,
-                            20,
-                        )
+                        && let Some(p) =
+                            fill_ellipse(ox + 37.0 * s, body_y + 1.8 * s, 8.6 * s, 2.4 * s, 20)
                     {
                         window.paint_path(
                             p,
@@ -504,7 +499,10 @@ pub fn render_hero_padlock(
                     if mark_size >= 40.0 {
                         let mut hl = PathBuilder::stroke(px(1.0));
                         hl.move_to(point(px(body_x + body_r * 0.85), px(body_y + 0.75)));
-                        hl.line_to(point(px(body_x + body_w - body_r * 0.85), px(body_y + 0.75)));
+                        hl.line_to(point(
+                            px(body_x + body_w - body_r * 0.85),
+                            px(body_y + 0.75),
+                        ));
                         if let Ok(p) = hl.build() {
                             window.paint_path(
                                 p,

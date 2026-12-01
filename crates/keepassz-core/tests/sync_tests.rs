@@ -208,9 +208,7 @@ fn webdav_backend_sync_and_412_conflict_merge() {
 
     let base = spawn_test_server(move |req| {
         // Verify Basic auth header is sent
-        if req.headers.get("authorization").map(String::as_str)
-            != Some("Basic dXNlcjpzZWNyZXQ=")
-        {
+        if req.headers.get("authorization").map(String::as_str) != Some("Basic dXNlcjpzZWNyZXQ=") {
             return (401, vec![], b"unauthorized".to_vec());
         }
         let mut st = store_srv.lock().unwrap();
@@ -367,15 +365,9 @@ fn dropbox_backend_sync_lifecycle() {
     let vault = Vault::new("Dropbox Vault");
     vault.save_file(&local_path, &pw, None).unwrap();
 
-    let backend = DropboxBackend::with_endpoints(
-        "/Apps/KeePassZ/dbx.kdbx",
-        "dbx_tok",
-        "",
-        "",
-        &base,
-        &base,
-    )
-    .unwrap();
+    let backend =
+        DropboxBackend::with_endpoints("/Apps/KeePassZ/dbx.kdbx", "dbx_tok", "", "", &base, &base)
+            .unwrap();
 
     let r1 = sync_vault(&local_path, &pw, None, &backend, &SyncState::default()).unwrap();
     assert_eq!(r1.outcome, SyncOutcome::Uploaded);
@@ -412,7 +404,9 @@ fn google_drive_backend_sync_lifecycle() {
             return (
                 200,
                 vec![],
-                serde_json::json!({ "files": files }).to_string().into_bytes(),
+                serde_json::json!({ "files": files })
+                    .to_string()
+                    .into_bytes(),
             );
         }
         if req.method == "GET" && req.path.starts_with("/drive/v3/files/file123") {
@@ -585,7 +579,9 @@ fn dropbox_auto_refreshes_expired_token_and_lists_kdbx_files() {
     let dir = tempfile::tempdir().unwrap();
     let local_path = dir.path().join("Personal.kdbx");
     let pw = master_pw();
-    Vault::new("Personal").save_file(&local_path, &pw, None).unwrap();
+    Vault::new("Personal")
+        .save_file(&local_path, &pw, None)
+        .unwrap();
 
     // Start with an expired access token + valid refresh token!
     let backend = DropboxBackend::with_endpoints(

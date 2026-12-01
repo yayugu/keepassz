@@ -151,7 +151,11 @@ impl SyncBackend for SftpBackend {
         }
 
         if sftp
-            .rename(tmp_path, target, Some(RenameFlags::OVERWRITE | RenameFlags::ATOMIC))
+            .rename(
+                tmp_path,
+                target,
+                Some(RenameFlags::OVERWRITE | RenameFlags::ATOMIC),
+            )
             .is_err()
         {
             // Fallback for older SFTP servers without atomic overwrite rename.

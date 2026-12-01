@@ -209,7 +209,12 @@ impl AppConfig {
             std::env::var("HOME")
                 .ok()
                 .filter(|h| !h.is_empty())
-                .map(|h| PathBuf::from(h).join(".config").join("keepassz").join("config.json"))
+                .map(|h| {
+                    PathBuf::from(h)
+                        .join(".config")
+                        .join("keepassz")
+                        .join("config.json")
+                })
         }
     }
 

@@ -19,17 +19,17 @@ use std::cell::Cell;
 #[cfg(target_os = "linux")]
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon, window_corner_radii};
-#[cfg(target_os = "linux")]
-use gpui_kit::{Decorations, MouseButton, MouseMoveEvent, WindowButtonLayout};
 #[cfg(any(target_os = "linux", test))]
 use gpui_kit::WindowControls;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon, window_corner_radii};
 use gpui_kit::{
     AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement as _, Pixels,
     StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window, WindowButton,
     WindowControlArea, WindowDecorations, div, hsla, px, rgb,
 };
+#[cfg(target_os = "linux")]
+use gpui_kit::{Decorations, MouseButton, MouseMoveEvent, WindowButtonLayout};
 
 /// Shared height of the top header bar across Workspace, Unlock/Setup, and Settings screens.
 pub const TOP_BAR_HEIGHT: f32 = 52.0;
@@ -304,92 +304,90 @@ pub fn render_window_controls(window: &Window, cx: &App) -> Vec<AnyElement> {
     let close_active_bg: Hsla = rgb(0xb2271a).into();
     let close_hover_fg: Hsla = rgb(0xffffff).into();
 
-    let make_button = move |side: &'static str,
-                            btn: WindowButton,
-                            round_tl: Pixels,
-                            round_tr: Pixels| {
-        let (id, icon, area, hover_bg, active_bg, hover_fg) = match btn {
-            WindowButton::Minimize => (
-                if side == "left" {
-                    "win-ctrl-left-min"
-                } else {
-                    "win-ctrl-min"
-                },
-                IconName::WindowMinimize,
-                WindowControlArea::Min,
-                neutral_hover_bg,
-                neutral_active_bg,
-                fg_hover,
-            ),
-            WindowButton::Maximize => (
-                if side == "left" {
-                    "win-ctrl-left-max"
-                } else {
-                    "win-ctrl-max"
-                },
-                if is_maximized {
-                    IconName::WindowRestore
-                } else {
-                    IconName::WindowMaximize
-                },
-                WindowControlArea::Max,
-                neutral_hover_bg,
-                neutral_active_bg,
-                fg_hover,
-            ),
-            WindowButton::Close => (
-                if side == "left" {
-                    "win-ctrl-left-close"
-                } else {
-                    "win-ctrl-close"
-                },
-                IconName::WindowClose,
-                WindowControlArea::Close,
-                close_hover_bg,
-                close_active_bg,
-                close_hover_fg,
-            ),
-        };
+    let make_button =
+        move |side: &'static str, btn: WindowButton, round_tl: Pixels, round_tr: Pixels| {
+            let (id, icon, area, hover_bg, active_bg, hover_fg) = match btn {
+                WindowButton::Minimize => (
+                    if side == "left" {
+                        "win-ctrl-left-min"
+                    } else {
+                        "win-ctrl-min"
+                    },
+                    IconName::WindowMinimize,
+                    WindowControlArea::Min,
+                    neutral_hover_bg,
+                    neutral_active_bg,
+                    fg_hover,
+                ),
+                WindowButton::Maximize => (
+                    if side == "left" {
+                        "win-ctrl-left-max"
+                    } else {
+                        "win-ctrl-max"
+                    },
+                    if is_maximized {
+                        IconName::WindowRestore
+                    } else {
+                        IconName::WindowMaximize
+                    },
+                    WindowControlArea::Max,
+                    neutral_hover_bg,
+                    neutral_active_bg,
+                    fg_hover,
+                ),
+                WindowButton::Close => (
+                    if side == "left" {
+                        "win-ctrl-left-close"
+                    } else {
+                        "win-ctrl-close"
+                    },
+                    IconName::WindowClose,
+                    WindowControlArea::Close,
+                    close_hover_bg,
+                    close_active_bg,
+                    close_hover_fg,
+                ),
+            };
 
-        let el = div()
-            .id(id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(CONTROL_BUTTON_WIDTH))
-            .h_full()
-            .flex_shrink_0()
-            .rounded_tl(round_tl)
-            .rounded_tr(round_tr)
-            .text_color(fg)
-            .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-            .active(move |s| s.bg(active_bg).text_color(hover_fg));
+            let el = div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(CONTROL_BUTTON_WIDTH))
+                .h_full()
+                .flex_shrink_0()
+                .rounded_tl(round_tl)
+                .rounded_tr(round_tr)
+                .text_color(fg)
+                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .active(move |s| s.bg(active_bg).text_color(hover_fg));
 
-        #[cfg(target_os = "windows")]
-        let el = el.window_control_area(area);
+            #[cfg(target_os = "windows")]
+            let el = el.window_control_area(area);
 
-        #[cfg(target_os = "linux")]
-        let el = {
+            #[cfg(target_os = "linux")]
+            let el = {
+                let _ = area;
+                el.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    match btn {
+                        WindowButton::Minimize => window.minimize_window(),
+                        WindowButton::Maximize => window.zoom_window(),
+                        WindowButton::Close => window.remove_window(),
+                    }
+                })
+            };
+
+            #[cfg(not(any(target_os = "windows", target_os = "linux")))]
             let _ = area;
-            el.on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                match btn {
-                    WindowButton::Minimize => window.minimize_window(),
-                    WindowButton::Maximize => window.zoom_window(),
-                    WindowButton::Close => window.remove_window(),
-                }
-            })
+
+            el.child(Icon::new(icon).size(px(15.0)))
         };
-
-        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-        let _ = area;
-
-        el.child(Icon::new(icon).size(px(15.0)))
-    };
 
     let mut strips = Vec::with_capacity(2);
 

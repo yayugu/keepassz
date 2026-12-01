@@ -21,9 +21,8 @@ use keepassz_auth::{AuthError, Method, Purpose, SealedSecret};
 use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, PasswordStrength,
     RemoteVaultFile, SyncBackendConfig, SyncBackendKind, SyncProfile, SyncState, Vault,
-    build_backend, default_dropbox_app_key, default_google_client_id,
-    default_google_client_secret, estimate_strength, run_dropbox_oauth, run_google_oauth,
-    sync::sha256_hex,
+    build_backend, default_dropbox_app_key, default_google_client_id, default_google_client_secret,
+    estimate_strength, run_dropbox_oauth, run_google_oauth, sync::sha256_hex,
 };
 use secrecy::SecretString;
 
@@ -217,9 +216,8 @@ impl UnlockView {
                 .masked(true)
                 .placeholder("Master password")
         });
-        let open_keyfile_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Keyfile path")
-        });
+        let open_keyfile_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Keyfile path"));
 
         let create_name_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -253,12 +251,10 @@ impl UnlockView {
                 .placeholder("Optional Google Client Secret")
                 .default_value(gd_csec)
         });
-        let cloud_remote_path = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("/Apps/KeePassZ/Personal.kdbx")
-        });
-        let cloud_file_id = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Optional Google Drive File ID")
-        });
+        let cloud_remote_path =
+            cx.new(|cx| InputState::new(window, cx).placeholder("/Apps/KeePassZ/Personal.kdbx"));
+        let cloud_file_id =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Optional Google Drive File ID"));
         let cloud_webdav_url = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://cloud.example.com/dav/Vault.kdbx")
         });
@@ -288,36 +284,38 @@ impl UnlockView {
                 this.submit_open(window, cx);
             }
         });
-        let sub_create_name =
-            cx.subscribe_in(&create_name_input, window, |this, input, ev, window, cx| {
-                match ev {
-                    InputEvent::Change => {
-                        if !this.create_path_customized {
-                            let raw = input.read(cx).value().trim().to_string();
-                            let filename = sanitize_vault_filename(&raw);
-                            let next_path = default_vault_save_path(&filename).display().to_string();
-                            this.create_path_input
-                                .update(cx, |s, cx| s.set_value(next_path, window, cx));
-                        }
-                        cx.notify();
+        let sub_create_name = cx.subscribe_in(
+            &create_name_input,
+            window,
+            |this, input, ev, window, cx| match ev {
+                InputEvent::Change => {
+                    if !this.create_path_customized {
+                        let raw = input.read(cx).value().trim().to_string();
+                        let filename = sanitize_vault_filename(&raw);
+                        let next_path = default_vault_save_path(&filename).display().to_string();
+                        this.create_path_input
+                            .update(cx, |s, cx| s.set_value(next_path, window, cx));
                     }
-                    InputEvent::PressEnter { .. } => {
-                        this.advance_to_create_password(window, cx);
-                    }
-                    _ => {}
+                    cx.notify();
                 }
-            });
-        let sub_create_pw =
-            cx.subscribe_in(&create_password_input, window, |this, _, ev, window, cx| {
-                match ev {
-                    InputEvent::Change => cx.notify(),
-                    InputEvent::PressEnter { .. } => {
-                        this.create_confirm_input
-                            .update(cx, |s, cx| s.focus(window, cx));
-                    }
-                    _ => {}
+                InputEvent::PressEnter { .. } => {
+                    this.advance_to_create_password(window, cx);
                 }
-            });
+                _ => {}
+            },
+        );
+        let sub_create_pw = cx.subscribe_in(
+            &create_password_input,
+            window,
+            |this, _, ev, window, cx| match ev {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => {
+                    this.create_confirm_input
+                        .update(cx, |s, cx| s.focus(window, cx));
+                }
+                _ => {}
+            },
+        );
         let sub_create_confirm =
             cx.subscribe_in(&create_confirm_input, window, |this, _, ev, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -558,7 +556,8 @@ impl UnlockView {
             SyncBackendKind::WebDav => {
                 let url = self.cloud_webdav_url.read(cx).value().trim().to_string();
                 if !url.starts_with("http://") && !url.starts_with("https://") {
-                    self.error_message = Some("Enter a valid https:// or http:// WebDAV URL.".into());
+                    self.error_message =
+                        Some("Enter a valid https:// or http:// WebDAV URL.".into());
                     cx.notify();
                     return;
                 }
@@ -895,8 +894,7 @@ impl UnlockView {
                     return;
                 }
                 if file_name.is_empty() && file_id.is_empty() {
-                    self.error_message =
-                        Some("Select or enter a Google Drive .kdbx file.".into());
+                    self.error_message = Some("Select or enter a Google Drive .kdbx file.".into());
                     cx.notify();
                     return;
                 }
@@ -992,7 +990,12 @@ impl UnlockView {
         .detach();
     }
 
-    fn browse_open_vault(&mut self, auto_advance: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn browse_open_vault(
+        &mut self,
+        auto_advance: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -1213,9 +1216,7 @@ impl UnlockView {
                     // Wait only for the remaining portion of the mechanical open sequence
                     // (0ms if KDF already took longer) so the 180° swing & stopper bounce settle
                     // cleanly before the screen sweep begins.
-                    if on_quick_lock
-                        && let Some((t0, scale)) = opened
-                    {
+                    if on_quick_lock && let Some((t0, scale)) = opened {
                         let target_dur = PADLOCK_OPEN_BASE_SECS * scale;
                         let remaining = target_dur - t0.elapsed().as_secs_f32();
                         if remaining > 0.008 {
@@ -1274,8 +1275,7 @@ impl UnlockView {
         let confirm = self.create_confirm_input.read(cx).value().to_string();
 
         if path_str.is_empty() {
-            self.error_message =
-                Some("Please specify where to save the new .kdbx vault.".into());
+            self.error_message = Some("Please specify where to save the new .kdbx vault.".into());
             cx.notify();
             return;
         }
@@ -1355,11 +1355,7 @@ impl UnlockView {
     // Lock Screen (once a vault is configured)
     // -------------------------------------------------------------------------
 
-    fn render_quick_unlock(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_quick_unlock(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let bg = theme.background;
         let popover_bg = theme.popover;
@@ -1420,9 +1416,7 @@ impl UnlockView {
                     .h(px(TOP_BAR_HEIGHT))
                     .flex_shrink_0()
                     .children(window_chrome::leading_controls_reserve(window, cx))
-                    .child(window_chrome::with_window_drag(
-                        div().flex_1().h_full(),
-                    ))
+                    .child(window_chrome::with_window_drag(div().flex_1().h_full()))
                     .children(window_chrome::trailing_controls_reserve(window, cx)),
             )
             // Single-axis centered unlock stack (strictly symmetric 320px column)
@@ -1494,9 +1488,7 @@ impl UnlockView {
                                     .mt_6()
                                     .gap_2p5()
                                     .child(
-                                        Input::new(&self.open_password_input)
-                                            .large()
-                                            .mask_toggle(),
+                                        Input::new(&self.open_password_input).large().mask_toggle(),
                                     )
                                     .when(self.show_keyfile, |col| {
                                         col.child(
@@ -1505,12 +1497,9 @@ impl UnlockView {
                                                 .items_center()
                                                 .w_full()
                                                 .gap_2()
-                                                .child(
-                                                    div().flex_1().min_w_0().child(
-                                                        Input::new(&self.open_keyfile_input)
-                                                            .small(),
-                                                    ),
-                                                )
+                                                .child(div().flex_1().min_w_0().child(
+                                                    Input::new(&self.open_keyfile_input).small(),
+                                                ))
                                                 .child(
                                                     Button::new("quick-browse-kf")
                                                         .outline()
@@ -1571,10 +1560,10 @@ impl UnlockView {
                                         Animation::new(Duration::from_millis(320)),
                                         |el, delta| {
                                             let decay = 1.0 - delta;
-                                            let offset =
-                                                (delta * std::f32::consts::TAU * 3.0).sin()
-                                                    * 7.0
-                                                    * decay;
+                                            let offset = (delta * std::f32::consts::TAU * 3.0)
+                                                .sin()
+                                                * 7.0
+                                                * decay;
                                             el.left(px(offset))
                                         },
                                     )
@@ -1870,20 +1859,23 @@ impl UnlockView {
                         el.pr_4()
                     })
                     .children(window_chrome::leading_controls_reserve(window, cx))
-                    .when(self.has_configured_vault && step == WizardStep::Welcome, |el| {
-                        el.child(
-                            div().flex_shrink_0().child(
-                                Button::new("wizard-back-unlock")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::ArrowLeft)
-                                    .label("Back to Unlock")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.return_to_quick_unlock(window, cx);
-                                    })),
-                            ),
-                        )
-                    })
+                    .when(
+                        self.has_configured_vault && step == WizardStep::Welcome,
+                        |el| {
+                            el.child(
+                                div().flex_shrink_0().child(
+                                    Button::new("wizard-back-unlock")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::ArrowLeft)
+                                        .label("Back to Unlock")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.return_to_quick_unlock(window, cx);
+                                        })),
+                                ),
+                            )
+                        },
+                    )
                     .child(window_chrome::with_window_drag(
                         div().flex_1().min_w(px(16.0)).h_full(),
                     ))
@@ -1906,18 +1898,12 @@ impl UnlockView {
                             .when(compact, |el| el.px_4().py_4())
                             .when(!compact, |el| el.px_6().pb_10().pt_2())
                             .child(
-                                div()
-                                    .w_full()
-                                    .max_w(px(440.0))
-                                    .child(body)
-                                    .with_animation(
-                                        SharedString::from(format!("wizard-step-{step_gen}")),
-                                        Animation::new(Duration::from_millis(160))
-                                            .with_easing(ease_out_cubic),
-                                        |el, delta| {
-                                            el.opacity(delta).top(px(6.0 * (1.0 - delta)))
-                                        },
-                                    ),
+                                div().w_full().max_w(px(440.0)).child(body).with_animation(
+                                    SharedString::from(format!("wizard-step-{step_gen}")),
+                                    Animation::new(Duration::from_millis(160))
+                                        .with_easing(ease_out_cubic),
+                                    |el, delta| el.opacity(delta).top(px(6.0 * (1.0 - delta))),
+                                ),
                             ),
                     ),
             )
@@ -1941,67 +1927,63 @@ impl UnlockView {
             "Welcome to KeePassZ"
         };
 
-        let choice_card = |id: &'static str,
-                           icon: IconName,
-                           heading: &'static str,
-                           desc: &'static str,
-                           on_click: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap_3p5()
-                .w_full()
-                .p_4()
-                .rounded_xl()
-                .bg(card)
-                .border_1()
-                .border_color(border)
-                .cursor_pointer()
-                .hover(move |s| s.bg(card_hover).border_color(primary))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    on_click(this, window, cx);
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(38.0))
-                        .h(px(38.0))
-                        .rounded_lg()
-                        .flex_shrink_0()
-                        .bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.16 } else { 0.11 }))
-                        .text_color(primary)
-                        .child(Icon::new(icon).size_4()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_semibold()
-                                .text_color(fg)
-                                .child(heading),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted_fg)
-                                .child(desc),
-                        ),
-                )
-                .child(
-                    Icon::new(IconName::ChevronRight)
-                        .size_4()
-                        .text_color(muted_fg),
-                )
-        };
+        let choice_card =
+            |id: &'static str,
+             icon: IconName,
+             heading: &'static str,
+             desc: &'static str,
+             on_click: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .gap_3p5()
+                    .w_full()
+                    .p_4()
+                    .rounded_xl()
+                    .bg(card)
+                    .border_1()
+                    .border_color(border)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(card_hover).border_color(primary))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        on_click(this, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(38.0))
+                            .h(px(38.0))
+                            .rounded_lg()
+                            .flex_shrink_0()
+                            .bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.16 } else { 0.11 }))
+                            .text_color(primary)
+                            .child(Icon::new(icon).size_4()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(fg)
+                                    .child(heading),
+                            )
+                            .child(div().text_xs().text_color(muted_fg).child(desc)),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size_4()
+                            .text_color(muted_fg),
+                    )
+            };
 
         div()
             .flex()
@@ -2105,25 +2087,17 @@ impl UnlockView {
                             })),
                     )
                     .when(step_total > 1, |row| {
-                        row.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .children((0..step_total).map(|i| {
-                                    let active = i == step_index;
-                                    let done = i < step_index;
-                                    div()
-                                        .h(px(6.0))
-                                        .w(px(if active { 18.0 } else { 6.0 }))
-                                        .rounded_full()
-                                        .bg(if active || done {
-                                            primary
-                                        } else {
-                                            border
-                                        })
-                                })),
-                        )
+                        row.child(div().flex().items_center().gap_1p5().children(
+                            (0..step_total).map(|i| {
+                                let active = i == step_index;
+                                let done = i < step_index;
+                                div()
+                                    .h(px(6.0))
+                                    .w(px(if active { 18.0 } else { 6.0 }))
+                                    .rounded_full()
+                                    .bg(if active || done { primary } else { border })
+                            }),
+                        ))
                     }),
             )
             // Step heading
@@ -2170,9 +2144,8 @@ impl UnlockView {
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
 
-        let path_preview = compact_display_path(Path::new(
-            self.create_path_input.read(cx).value().trim(),
-        ));
+        let path_preview =
+            compact_display_path(Path::new(self.create_path_input.read(cx).value().trim()));
 
         let content = div()
             .flex()
@@ -2329,11 +2302,7 @@ impl UnlockView {
                             .text_color(muted_fg)
                             .child("Confirm master password"),
                     )
-                    .child(
-                        Input::new(&self.create_confirm_input)
-                            .large()
-                            .mask_toggle(),
-                    ),
+                    .child(Input::new(&self.create_confirm_input).large().mask_toggle()),
             )
             .child(
                 Button::new("create-submit")
@@ -2374,53 +2343,54 @@ impl UnlockView {
         let primary = theme.primary;
         let is_dark = theme.is_dark();
 
-        let source_row = |id: &'static str,
-                          icon: IconName,
-                          title: &'static str,
-                          desc: &'static str,
-                          has_divider: bool,
-                          on_click: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_3p5()
-                .py_3()
-                .cursor_pointer()
-                .when(has_divider, |el| el.border_b_1().border_color(border))
-                .hover(move |s| s.bg(list_hover))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    on_click(this, window, cx);
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(32.0))
-                        .h(px(32.0))
-                        .rounded_lg()
-                        .flex_shrink_0()
-                        .bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.14 } else { 0.10 }))
-                        .text_color(primary)
-                        .child(Icon::new(icon).size_4()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_sm().font_medium().text_color(fg).child(title))
-                        .child(div().text_xs().text_color(muted_fg).child(desc)),
-                )
-                .child(
-                    Icon::new(IconName::ChevronRight)
-                        .size_4()
-                        .text_color(muted_fg),
-                )
-        };
+        let source_row =
+            |id: &'static str,
+             icon: IconName,
+             title: &'static str,
+             desc: &'static str,
+             has_divider: bool,
+             on_click: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_3p5()
+                    .py_3()
+                    .cursor_pointer()
+                    .when(has_divider, |el| el.border_b_1().border_color(border))
+                    .hover(move |s| s.bg(list_hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        on_click(this, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded_lg()
+                            .flex_shrink_0()
+                            .bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.14 } else { 0.10 }))
+                            .text_color(primary)
+                            .child(Icon::new(icon).size_4()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_sm().font_medium().text_color(fg).child(title))
+                            .child(div().text_xs().text_color(muted_fg).child(desc)),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size_4()
+                            .text_color(muted_fg),
+                    )
+            };
 
         let list = div()
             .flex()
@@ -2665,11 +2635,7 @@ impl UnlockView {
             .flex()
             .flex_col()
             .gap_3p5()
-            .child(
-                Input::new(&self.open_password_input)
-                    .large()
-                    .mask_toggle(),
-            )
+            .child(Input::new(&self.open_password_input).large().mask_toggle())
             .when(self.show_keyfile, |col| {
                 col.child(
                     div()
@@ -2748,8 +2714,7 @@ impl UnlockView {
         let primary = theme.primary;
 
         let kind = self.cloud_kind;
-        let connected =
-            !self.cloud_access_token.is_empty() || !self.cloud_refresh_token.is_empty();
+        let connected = !self.cloud_access_token.is_empty() || !self.cloud_refresh_token.is_empty();
 
         let cloud_file_rows: Vec<_> = self
             .cloud_files
@@ -2937,14 +2902,11 @@ impl UnlockView {
                                 .flex_col()
                                 .gap_1p5()
                                 .child(Input::new(&self.cloud_app_key))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(muted_fg)
-                                        .child(SharedString::from(format!(
-                                            "Redirect URI: {DROPBOX_REDIRECT_URI}"
-                                        ))),
-                                ),
+                                .child(div().text_xs().text_color(muted_fg).child(
+                                    SharedString::from(format!(
+                                        "Redirect URI: {DROPBOX_REDIRECT_URI}"
+                                    )),
+                                )),
                         )
                     })
                 })
@@ -3186,9 +3148,8 @@ impl UnlockView {
             .filter(|s| !s.is_empty())
             .unwrap_or("Cloud Vault")
             .to_string();
-        let cache_preview = compact_display_path(Path::new(
-            self.cloud_local_cache.read(cx).value().trim(),
-        ));
+        let cache_preview =
+            compact_display_path(Path::new(self.cloud_local_cache.read(cx).value().trim()));
 
         let content = div()
             .flex()

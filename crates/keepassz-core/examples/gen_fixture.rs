@@ -17,25 +17,50 @@ fn main() {
         .get(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("keepassz_fixture_500.kdbx"));
-    let count: usize = args
-        .get(2)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(500);
+    let count: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(500);
     let master_pw = args
         .get(3)
         .map(String::as_str)
         .unwrap_or("fixture-pass-2026");
 
     let mut vault = Vault::new("Benchmark Vault");
-    let group_names = ["Login", "Finance", "Work", "Shopping", "Developer", "Travel"];
+    let group_names = [
+        "Login",
+        "Finance",
+        "Work",
+        "Shopping",
+        "Developer",
+        "Travel",
+    ];
     let group_ids: Vec<_> = group_names.iter().map(|n| vault.add_group(*n)).collect();
     let cards_gid = vault.add_group("クレジットカード");
 
     // Realistic credit card items (empty username/password, rich custom fields)
     for (name, holder, brand, number, exp, cvv) in [
-        ("JCB", "YAYUGU TARO", "JCB Gold", "3528-0000-1234-5678", "08/29", "412"),
-        ("三井住友カード (NL Gold)", "YAYUGU TARO", "Mastercard", "5123-4567-8901-2345", "11/28", "839"),
-        ("楽天カード VISA", "YAYUGU TARO", "VISA", "4532-1111-2222-3333", "04/30", "195"),
+        (
+            "JCB",
+            "YAYUGU TARO",
+            "JCB Gold",
+            "3528-0000-1234-5678",
+            "08/29",
+            "412",
+        ),
+        (
+            "三井住友カード (NL Gold)",
+            "YAYUGU TARO",
+            "Mastercard",
+            "5123-4567-8901-2345",
+            "11/28",
+            "839",
+        ),
+        (
+            "楽天カード VISA",
+            "YAYUGU TARO",
+            "VISA",
+            "4532-1111-2222-3333",
+            "04/30",
+            "195",
+        ),
     ] {
         vault
             .add_entry(EntryDraft {
@@ -122,12 +147,16 @@ fn main() {
             String::new()
         };
         let url = if i % 11 == 0 {
-            format!("https://{domain}/auth/oauth2/authorize?client_id=very_long_url_parameter_test_{i}&redirect_uri=https://callback.example.com/v2/session")
+            format!(
+                "https://{domain}/auth/oauth2/authorize?client_id=very_long_url_parameter_test_{i}&redirect_uri=https://callback.example.com/v2/session"
+            )
         } else {
             format!("https://{domain}")
         };
         let notes = if i % 3 == 0 {
-            format!("Fixture entry #{i} for testing 500+ entry scrolling, search, and detail layout.")
+            format!(
+                "Fixture entry #{i} for testing 500+ entry scrolling, search, and detail layout."
+            )
         } else {
             String::new()
         };

@@ -16,8 +16,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     Animation, AnimationExt as _, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions,
-    div, hsla, prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div,
+    hsla, prelude::FluentBuilder as _, px,
 };
 use keepassz_core::browser::{
     BrowserHost, BrowserServer, CallContext, ErrorCode, HostReply, HostRequest, HostResult,
@@ -33,7 +33,12 @@ use crate::ui_helpers::avatar_badge;
 
 actions!(
     keepassz_browser,
-    [PromptConfirm, PromptCancel, PromptSelectPrev, PromptSelectNext]
+    [
+        PromptConfirm,
+        PromptCancel,
+        PromptSelectPrev,
+        PromptSelectNext
+    ]
 );
 
 /// A request from a browser connection waiting for the GPUI thread.
@@ -165,7 +170,9 @@ pub enum PromptKind {
     },
     /// The site requires user verification and no OS authenticator is available: re-enter
     /// the master password.
-    VerifyPassword { pending: PendingPasskey },
+    VerifyPassword {
+        pending: PendingPasskey,
+    },
 }
 
 /// A prompt plus every browser request waiting for its answer.
@@ -442,10 +449,7 @@ impl Render for BrowserPromptView {
                         IconName::FingerprintPattern,
                         0.42,
                         format!("Sign in to {}", pending.rp_id),
-                        format!(
-                            "Choose a passkey from “{}”.",
-                            self.vault_name
-                        ),
+                        format!("Choose a passkey from “{}”.", self.vault_name),
                         muted,
                     ))
                     .child(
@@ -479,7 +483,9 @@ impl Render for BrowserPromptView {
                                     .rounded_lg()
                                     .border_1()
                                     .cursor_pointer()
-                                    .when(is_sel, |d| d.bg(row_active).border_color(row_active_border))
+                                    .when(is_sel, |d| {
+                                        d.bg(row_active).border_color(row_active_border)
+                                    })
                                     .when(!is_sel, |d| {
                                         d.border_color(hsla(0.0, 0.0, 0.0, 0.0))
                                             .hover(move |s| s.bg(row_hover))

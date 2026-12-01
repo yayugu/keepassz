@@ -371,11 +371,26 @@ mod tests {
     fn parses_locale_regions() {
         assert_eq!(parse_locale_region("ja_JP.UTF-8"), LocaleRegion::Japanese);
         assert_eq!(parse_locale_region("ja-JP"), LocaleRegion::Japanese);
-        assert_eq!(parse_locale_region("zh_CN.UTF-8"), LocaleRegion::SimplifiedChinese);
-        assert_eq!(parse_locale_region("zh-Hans-CN"), LocaleRegion::SimplifiedChinese);
-        assert_eq!(parse_locale_region("zh_TW.UTF-8"), LocaleRegion::TraditionalChineseTw);
-        assert_eq!(parse_locale_region("zh-Hant"), LocaleRegion::TraditionalChineseTw);
-        assert_eq!(parse_locale_region("zh_HK.UTF-8"), LocaleRegion::TraditionalChineseHk);
+        assert_eq!(
+            parse_locale_region("zh_CN.UTF-8"),
+            LocaleRegion::SimplifiedChinese
+        );
+        assert_eq!(
+            parse_locale_region("zh-Hans-CN"),
+            LocaleRegion::SimplifiedChinese
+        );
+        assert_eq!(
+            parse_locale_region("zh_TW.UTF-8"),
+            LocaleRegion::TraditionalChineseTw
+        );
+        assert_eq!(
+            parse_locale_region("zh-Hant"),
+            LocaleRegion::TraditionalChineseTw
+        );
+        assert_eq!(
+            parse_locale_region("zh_HK.UTF-8"),
+            LocaleRegion::TraditionalChineseHk
+        );
         assert_eq!(parse_locale_region("ko_KR.UTF-8"), LocaleRegion::Korean);
         assert_eq!(parse_locale_region("en_US.UTF-8"), LocaleRegion::Other);
     }

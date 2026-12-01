@@ -27,13 +27,15 @@ use gpui_kit::Pixels;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AssetSource, Bounds, Context, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
-    QuitMode, Render, SharedString, Styled as _, Subscription, Task, Window, WindowBounds,
-    WindowId, WindowOptions, div, hsla, px, size,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, QuitMode,
+    Render, SharedString, Styled as _, Subscription, Task, Window, WindowBounds, WindowId,
+    WindowOptions, div, hsla, px, size,
 };
 use keepassz_auth::{AuthError, Availability, Purpose};
 use keepassz_core::browser::install;
-use keepassz_core::browser::protocol::{ACTION_DATABASE_LOCKED, ACTION_DATABASE_UNLOCKED, broadcast};
+use keepassz_core::browser::protocol::{
+    ACTION_DATABASE_LOCKED, ACTION_DATABASE_UNLOCKED, broadcast,
+};
 use keepassz_core::browser::{BrowserServer, ErrorCode, HostResult};
 use keepassz_core::passkey::PasskeyError;
 use keepassz_core::{
@@ -311,10 +313,8 @@ impl KeePassZApp {
     }
 
     fn start_tray(&mut self, cx: &mut Context<Self>) {
-        let (tray, rx) = SystemTray::start(
-            self.config.tray_icon_style,
-            self.config.tray_icon_theme,
-        );
+        let (tray, rx) =
+            SystemTray::start(self.config.tray_icon_style, self.config.tray_icon_theme);
         self.tray = Some(tray);
         let app_handle = cx.entity().clone();
         self._tray_task = Some(cx.spawn(async move |this, cx| {
@@ -448,7 +448,9 @@ impl KeePassZApp {
     }
 
     fn os_auth_method(&self) -> Option<keepassz_auth::Method> {
-        self.auth_availability.as_ref().and_then(Availability::method)
+        self.auth_availability
+            .as_ref()
+            .and_then(Availability::method)
     }
 
     fn quick_unlock_offer(&self) -> Option<(QuickUnlockTicket, keepassz_auth::Method)> {
@@ -586,7 +588,8 @@ impl KeePassZApp {
         replies: Vec<std::sync::mpsc::Sender<HostResult>>,
         cx: &mut Context<Self>,
     ) {
-        self.browser_queue.push_back(PendingPrompt { kind, replies });
+        self.browser_queue
+            .push_back(PendingPrompt { kind, replies });
         let app = cx.entity().clone();
         cx.defer(move |cx| present_next_browser_prompt(&app, cx));
     }
@@ -664,7 +667,8 @@ impl KeePassZApp {
         self.last_vault_path = Some(unlocked.path.clone());
         self.config.remember_vault(unlocked.path.clone());
         if let Some(initial_profile) = unlocked.initial_sync_profile.take() {
-            self.config.set_sync_profile(&unlocked.path, initial_profile);
+            self.config
+                .set_sync_profile(&unlocked.path, initial_profile);
         }
         let _ = self.config.save();
 
@@ -774,7 +778,11 @@ impl KeePassZApp {
             ws.update(cx, |w, cx| w.flush_usage_in_background(cx));
         }
         // Keep the master password sealed in memory for Quick Unlock (never written to disk).
-        self.quick_unlock = match (&self.workspace, self.config.quick_unlock, self.os_auth_method()) {
+        self.quick_unlock = match (
+            &self.workspace,
+            self.config.quick_unlock,
+            self.os_auth_method(),
+        ) {
             (Some(ws), true, Some(_)) => ws.read(cx).quick_unlock_ticket(),
             (Some(_), _, _) => None,
             (None, _, _) => self.quick_unlock.take(),
@@ -869,7 +877,9 @@ fn set_ui_zoom_in_active_window(app: &Entity<KeePassZApp>, percent: u32, cx: &mu
             app.config.ui_zoom_percent = percent;
             let _ = app.config.save();
         }
-        app.active_window.as_ref().map(|w| (w.handle, w.root.clone()))
+        app.active_window
+            .as_ref()
+            .map(|w| (w.handle, w.root.clone()))
     });
     if let Some((handle, root)) = target {
         // `set_zoom` notifies window-bounds observers, which update `KeePassZRoot`, so it must
@@ -888,8 +898,9 @@ const MIN_SAVED_WINDOW_HEIGHT: f32 = 440.0;
 /// Startup / restore guard in *unzoomed* window pixels; scaled by the UI zoom. The width fits
 /// the three panes at their minimums with the default sidebar width (the window is never
 /// constrained at the OS level, so this only protects the initial size).
-const MIN_RESTORED_WINDOW_WIDTH: f32 =
-    workspace::SIDEBAR_DEFAULT_WIDTH + workspace::LIST_PANE_MIN_WIDTH + workspace::DETAIL_PANE_MIN_WIDTH;
+const MIN_RESTORED_WINDOW_WIDTH: f32 = workspace::SIDEBAR_DEFAULT_WIDTH
+    + workspace::LIST_PANE_MIN_WIDTH
+    + workspace::DETAIL_PANE_MIN_WIDTH;
 const MIN_RESTORED_WINDOW_HEIGHT: f32 = 500.0;
 /// On Linux the restored size is the whole surface, including the 20px client-side shadow that
 /// `gpui-kit`'s `WindowBorder` draws on each side under CSD (GNOME), so leave room for it.
@@ -952,10 +963,7 @@ fn capture_window_bounds(
 }
 
 #[cfg(any(windows, test))]
-fn rect_is_visible_on_displays(
-    rect: Bounds<Pixels>,
-    displays: &[Bounds<Pixels>],
-) -> bool {
+fn rect_is_visible_on_displays(rect: Bounds<Pixels>, displays: &[Bounds<Pixels>]) -> bool {
     const MIN_VISIBLE_W: f32 = 120.0;
     const MIN_VISIBLE_H: f32 = 80.0;
 
@@ -983,7 +991,10 @@ fn resolve_initial_window_bounds(
     // Saved sizes are in OS logical pixels; the minimum layout grows with the UI zoom. Never
     // demand more than (most of) the display though, or a large zoom could open off-screen.
     let display = cx.primary_display().map(|d| d.bounds().size);
-    let (min_w, min_h) = restored_window_minimum(zoom, display.map(|s| (f32::from(s.width), f32::from(s.height))));
+    let (min_w, min_h) = restored_window_minimum(
+        zoom,
+        display.map(|s| (f32::from(s.width), f32::from(s.height))),
+    );
     let win_size = match saved {
         Some(b) => size(
             px(b.width.clamp(min_w, MAX_RESTORED_WINDOW_WIDTH.max(min_w))),
@@ -997,8 +1008,10 @@ fn resolve_initial_window_bounds(
 
     #[cfg(windows)]
     let bounds = {
-        let saved_rect = saved.and_then(|b| Some(Bounds::new(gpui_kit::point(px(b.x?), px(b.y?)), win_size)));
-        let display_bounds: Vec<Bounds<Pixels>> = cx.displays().into_iter().map(|d| d.bounds()).collect();
+        let saved_rect =
+            saved.and_then(|b| Some(Bounds::new(gpui_kit::point(px(b.x?), px(b.y?)), win_size)));
+        let display_bounds: Vec<Bounds<Pixels>> =
+            cx.displays().into_iter().map(|d| d.bounds()).collect();
         match saved_rect {
             Some(rect) if rect_is_visible_on_displays(rect, &display_bounds) => rect,
             _ => Bounds::centered(None, win_size, cx),
@@ -1409,9 +1422,13 @@ impl KeePassZRoot {
         };
         let kind = pending.kind.clone();
         let view = cx.new(|cx| BrowserPromptView::new(kind, vault_name, window, cx));
-        let sub = cx.subscribe_in(&view, window, |this, _, decision: &PromptDecision, window, cx| {
-            this.resolve_prompt(decision.clone(), window, cx);
-        });
+        let sub = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, decision: &PromptDecision, window, cx| {
+                this.resolve_prompt(decision.clone(), window, cx);
+            },
+        );
         self.browser_prompt = Some(ActivePrompt {
             view,
             pending,
@@ -1433,9 +1450,9 @@ impl KeePassZRoot {
             (&self.browser_prompt, &decision, &workspace)
             && !ws.read(cx).verify_master_password(pw)
         {
-            active
-                .view
-                .update(cx, |v, cx| v.show_error("Incorrect master password.", window, cx));
+            active.view.update(cx, |v, cx| {
+                v.show_error("Incorrect master password.", window, cx)
+            });
             return;
         }
         let Some(active) = self.browser_prompt.take() else {
@@ -1563,7 +1580,10 @@ impl KeePassZRoot {
                 let (clip, lock) = this.app.update(cx, |app, _| {
                     app.config.compact_density = *compact;
                     let _ = app.config.save();
-                    (app.config.clipboard_clear_secs, app.config.auto_lock_minutes)
+                    (
+                        app.config.clipboard_clear_secs,
+                        app.config.auto_lock_minutes,
+                    )
                 });
                 ws.update(cx, |w, cx| w.apply_preferences(*compact, clip, lock, cx));
             }
@@ -1738,12 +1758,12 @@ impl Render for KeePassZRoot {
                 // Depth scrim over the live workspace that clears briskly as the sheet exits
                 let scrim_alpha = (1.0 - p) * if is_dark { 0.34 } else { 0.16 };
                 if scrim_alpha > 0.005 {
-                    root = root.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .bg(hsla(0.0, 0.0, 0.0, scrim_alpha)),
-                    );
+                    root = root.child(div().absolute().inset_0().bg(hsla(
+                        0.0,
+                        0.0,
+                        0.0,
+                        scrim_alpha,
+                    )));
                 }
 
                 root = root.child(

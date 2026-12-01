@@ -6,6 +6,8 @@ const DIGITS: &[u8] = b"0123456789";
 const SYMBOLS: &[u8] = b"!@#$%^&*()-_=+[]{}|;:,.<>?";
 const AMBIGUOUS: &[u8] = b"0O1lI|";
 
+// Kept as a dense table: rustfmt would otherwise put each word on its own line.
+#[rustfmt::skip]
 const WORDLIST: &[&str] = &[
     "acorn", "agate", "alder", "amber", "anchor", "anise", "anvil", "apex", "apricot", "arbor",
     "arrow", "aspen", "atlas", "aurora", "autumn", "badger", "bamboo", "banjo", "barley", "basalt",
@@ -298,7 +300,11 @@ mod tests {
         let phrase = generate_passphrase(&opts);
         let parts: Vec<&str> = phrase.split('-').collect();
         assert_eq!(parts.len(), 5);
-        assert!(parts.iter().all(|w| w.chars().next().unwrap().is_uppercase()));
+        assert!(
+            parts
+                .iter()
+                .all(|w| w.chars().next().unwrap().is_uppercase())
+        );
         assert!(phrase.chars().any(|c| c.is_ascii_digit()));
         assert!(estimate_strength(&phrase) >= PasswordStrength::Strong);
     }

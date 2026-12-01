@@ -18,7 +18,9 @@ async fn on_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) ->
 pub async fn availability() -> Availability {
     on_thread(keepassz_auth::availability)
         .await
-        .unwrap_or_else(|| Availability::Unavailable("System authentication failed to start.".into()))
+        .unwrap_or_else(|| {
+            Availability::Unavailable("System authentication failed to start.".into())
+        })
 }
 
 /// Ask the OS to verify the user.

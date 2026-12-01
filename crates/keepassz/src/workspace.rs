@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Disableable as _, Easing, Presence, SelectableText, StyledExt as _, Transition};
+use gpui_kit::base::{
+    Disableable as _, Easing, Presence, SelectableText, StyledExt as _, Transition,
+};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -17,8 +19,8 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton,
+    Animation, AnimationExt as _, App, AppContext as _, ClipboardItem, Context, Entity,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, PathPromptOptions, Pixels, Render, RenderImage, ScrollStrategy,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
     UniformListScrollHandle, Window, actions, div, hsla, img, prelude::FluentBuilder as _, px,
@@ -307,29 +309,30 @@ impl VaultWorkspace {
 
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search in All Items..."));
-        let sub_search = cx.subscribe_in(&search_input, window, |this, state, ev, _, cx| match ev {
-            InputEvent::Change => {
-                this.note_activity();
-                this.query = state.read(cx).value().to_string();
-                this.refresh_items_cache();
-                cx.notify();
-            }
-            InputEvent::Focus | InputEvent::Blur => {
-                cx.notify();
-            }
-            _ => {}
-        });
+        let sub_search =
+            cx.subscribe_in(&search_input, window, |this, state, ev, _, cx| match ev {
+                InputEvent::Change => {
+                    this.note_activity();
+                    this.query = state.read(cx).value().to_string();
+                    this.refresh_items_cache();
+                    cx.notify();
+                }
+                InputEvent::Focus | InputEvent::Blur => {
+                    cx.notify();
+                }
+                _ => {}
+            });
 
-        let new_group_input = cx.new(|cx| InputState::new(window, cx).placeholder("New group name"));
+        let new_group_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("New group name"));
         let sub_group = cx.subscribe_in(&new_group_input, window, |this, _, ev, window, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
                 this.confirm_add_group(window, cx);
             }
         });
 
-        let icon_picker_search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search services or categories...")
-        });
+        let icon_picker_search = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Search services or categories..."));
         let sub_icon_search =
             cx.subscribe_in(&icon_picker_search, window, |this, state, ev, _, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -448,7 +451,13 @@ impl VaultWorkspace {
             last_toast_text: String::new(),
             toast_generation: 0,
             clipboard_generation: 0,
-            _subscriptions: vec![sub_search, sub_group, sub_icon_search, sub_gen, sub_activation],
+            _subscriptions: vec![
+                sub_search,
+                sub_group,
+                sub_icon_search,
+                sub_gen,
+                sub_activation,
+            ],
         };
         if should_auto_sync {
             this.start_sync(SyncTrigger::Background, cx);
@@ -485,25 +494,31 @@ impl VaultWorkspace {
                 .default_value(search_query)
         });
         let sub_search =
-            cx.subscribe_in(&self.search_input, window, |this, state, ev, _, cx| match ev {
-                InputEvent::Change => {
-                    this.note_activity();
-                    this.query = state.read(cx).value().to_string();
-                    this.refresh_items_cache();
-                    cx.notify();
-                }
-                InputEvent::Focus | InputEvent::Blur => {
-                    cx.notify();
-                }
-                _ => {}
-            });
+            cx.subscribe_in(
+                &self.search_input,
+                window,
+                |this, state, ev, _, cx| match ev {
+                    InputEvent::Change => {
+                        this.note_activity();
+                        this.query = state.read(cx).value().to_string();
+                        this.refresh_items_cache();
+                        cx.notify();
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            );
 
-        self.new_group_input = cx.new(|cx| InputState::new(window, cx).placeholder("New group name"));
-        let sub_group = cx.subscribe_in(&self.new_group_input, window, |this, _, ev, window, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.confirm_add_group(window, cx);
-            }
-        });
+        self.new_group_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("New group name"));
+        let sub_group =
+            cx.subscribe_in(&self.new_group_input, window, |this, _, ev, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.confirm_add_group(window, cx);
+                }
+            });
 
         let icon_picker_query = self.icon_picker_query.clone();
         self.icon_picker_search = cx.new(|cx| {
@@ -511,32 +526,39 @@ impl VaultWorkspace {
                 .placeholder("Search services or categories...")
                 .default_value(icon_picker_query)
         });
-        let sub_icon_search =
-            cx.subscribe_in(&self.icon_picker_search, window, |this, state, ev, _, cx| {
+        let sub_icon_search = cx.subscribe_in(
+            &self.icon_picker_search,
+            window,
+            |this, state, ev, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.icon_picker_query = state.read(cx).value().to_string();
                     cx.notify();
                 }
-            });
+            },
+        );
 
-        let sub_gen = cx.subscribe_in(&self.generator, window, |this, _, ev, window, cx| match ev {
-            GeneratorEvent::Close => {
-                this.show_generator = false;
-                cx.notify();
-            }
-            GeneratorEvent::Copy(pw) => {
-                this.copy_secret("Generated password", pw.clone(), true, cx);
-            }
-            GeneratorEvent::UsePassword(pw) => {
-                if let Some(form) = &this.editor {
-                    form.password
-                        .update(cx, |s, cx| s.set_value(pw.clone(), window, cx));
+        let sub_gen = cx.subscribe_in(
+            &self.generator,
+            window,
+            |this, _, ev, window, cx| match ev {
+                GeneratorEvent::Close => {
                     this.show_generator = false;
-                    this.show_toast("Applied generated password", cx);
                     cx.notify();
                 }
-            }
-        });
+                GeneratorEvent::Copy(pw) => {
+                    this.copy_secret("Generated password", pw.clone(), true, cx);
+                }
+                GeneratorEvent::UsePassword(pw) => {
+                    if let Some(form) = &this.editor {
+                        form.password
+                            .update(cx, |s, cx| s.set_value(pw.clone(), window, cx));
+                        this.show_generator = false;
+                        this.show_toast("Applied generated password", cx);
+                        cx.notify();
+                    }
+                }
+            },
+        );
 
         let sub_activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -905,10 +927,10 @@ impl VaultWorkspace {
     }
 
     fn refresh_items_cache(&mut self) {
-        self.cached_items =
-            self.unlocked
-                .vault
-                .list_entries(&self.filter, &self.query, self.sort);
+        self.cached_items = self
+            .unlocked
+            .vault
+            .list_entries(&self.filter, &self.query, self.sort);
         if !self
             .cached_items
             .iter()
@@ -977,9 +999,10 @@ impl VaultWorkspace {
         if !self.background_sync_enabled() || self.background_sync_blocked() {
             return;
         }
-        if self.last_sync_attempt.is_some_and(|t| {
-            t.elapsed().is_ok_and(|age| age < min_age)
-        }) {
+        if self
+            .last_sync_attempt
+            .is_some_and(|t| t.elapsed().is_ok_and(|age| age < min_age))
+        {
             return;
         }
         self.start_sync(SyncTrigger::Background, cx);
@@ -1030,7 +1053,8 @@ impl VaultWorkspace {
         cx.notify();
 
         let local_path = self.unlocked.path.clone();
-        let password = SecretString::from(self.unlocked.master_password.expose_secret().to_string());
+        let password =
+            SecretString::from(self.unlocked.master_password.expose_secret().to_string());
         let keyfile = self.unlocked.keyfile.clone();
         let backend_cfg = profile.backend.clone();
         let prev_state = profile.state.clone();
@@ -1160,7 +1184,8 @@ impl VaultWorkspace {
 
         let vault_snapshot = self.unlocked.vault.clone();
         let path = self.unlocked.path.clone();
-        let password = SecretString::from(self.unlocked.master_password.expose_secret().to_string());
+        let password =
+            SecretString::from(self.unlocked.master_password.expose_secret().to_string());
         let keyfile = self.unlocked.keyfile.clone();
 
         cx.spawn(async move |this, cx| {
@@ -1244,7 +1269,8 @@ impl VaultWorkspace {
         self.usage_dirty = false;
         let vault_snapshot = self.unlocked.vault.clone();
         let path = self.unlocked.path.clone();
-        let password = SecretString::from(self.unlocked.master_password.expose_secret().to_string());
+        let password =
+            SecretString::from(self.unlocked.master_password.expose_secret().to_string());
         let keyfile = self.unlocked.keyfile.clone();
         cx.background_executor()
             .spawn(async move {
@@ -1342,13 +1368,7 @@ impl VaultWorkspace {
         }
     }
 
-    fn copy_secret(
-        &mut self,
-        label: &str,
-        value: String,
-        sensitive: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn copy_secret(&mut self, label: &str, value: String, sensitive: bool, cx: &mut Context<Self>) {
         self.note_activity();
         cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
         if sensitive && self.clipboard_clear_secs > 0 {
@@ -1363,9 +1383,7 @@ impl VaultWorkspace {
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if this.clipboard_generation == generation {
-                        let current = cx
-                            .read_from_clipboard()
-                            .and_then(|item| item.text());
+                        let current = cx.read_from_clipboard().and_then(|item| item.text());
                         if current.as_deref() == Some(value.as_str()) {
                             cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
                             this.show_toast("Cleared sensitive clipboard entry", cx);
@@ -1394,13 +1412,8 @@ impl VaultWorkspace {
             return Some(cached.clone());
         }
         let bytes = self.unlocked.vault.custom_icon_bytes(icon_uuid)?;
-        let img = custom_render_image_from_kdbx_bytes(
-            &bytes,
-            dark,
-            selected,
-            device_px,
-            scale_factor,
-        )?;
+        let img =
+            custom_render_image_from_kdbx_bytes(&bytes, dark, selected, device_px, scale_factor)?;
         self.custom_icon_cache.borrow_mut().insert(key, img.clone());
         Some(img)
     }
@@ -1475,8 +1488,8 @@ impl VaultWorkspace {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let bytes = std::fs::read(&path)
-                        .map_err(|e| format!("Could not read file: {e}"))?;
+                    let bytes =
+                        std::fs::read(&path).map_err(|e| format!("Could not read file: {e}"))?;
                     normalize_local_image_to_png(&bytes)
                 })
                 .await;
@@ -1711,7 +1724,8 @@ impl VaultWorkspace {
         let Some(form) = &mut self.editor else { return };
         let row_id = form.next_custom_row_id;
         form.next_custom_row_id += 1;
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Field name (e.g. CVV, PIN)"));
+        let name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Field name (e.g. CVV, PIN)"));
         let value = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
         name.update(cx, |s, cx| s.focus(window, cx));
         form.custom_fields.push(CustomFieldRow {
@@ -2058,7 +2072,11 @@ impl VaultWorkspace {
     /// the bullet changes while saving / syncing, so background syncs don't make it jump.
     fn sync_status_label(&self) -> (String, bool) {
         let Some(prof) = &self.sync_profile else {
-            let label = if self.saving { "Local vault • Saving..." } else { "Local vault" };
+            let label = if self.saving {
+                "Local vault • Saving..."
+            } else {
+                "Local vault"
+            };
             return (label.to_string(), false);
         };
         let backend = prof.backend.kind().label();
@@ -2472,7 +2490,11 @@ impl VaultWorkspace {
         let hide_search = visible_w < 330.0;
         let theme = cx.theme();
         let radii = gpui_kit::component::window_corner_radii(window, cx);
-        let search_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
+        let search_focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         let show_shortcut_hint = self.query.is_empty() && !search_focused && !compact;
         let shortcut_label = if cfg!(target_os = "macos") {
             "⌘K"
@@ -2505,67 +2527,71 @@ impl VaultWorkspace {
             .child(window_chrome::with_window_drag(
                 div().flex_1().min_w(px(8.0)).h_full(),
             ))
-            .when(!hide_search, |bar| bar.child(
-                div()
-                    // 4px padding around the input keeps its 3px outer focus ring inside
-                    // the `overflow_hidden` clip so its rounded corners aren't sliced off.
-                    .w(px(468.0))
-                    .min_w(px(0.0))
-                    .max_w(px(548.0))
-                    .p(px(4.0))
-                    .flex_shrink(1.0)
-                    .overflow_hidden()
-                    .child(
-                        Input::new(&self.search_input)
-                            .cleanable(true)
-                            .prefix(Icon::new(IconName::Search).size_4())
-                            .when(show_shortcut_hint, |input| {
-                                input.suffix(
-                                    div()
-                                        .px_1p5()
-                                        .py(px(1.0))
-                                        .rounded(px(4.0))
-                                        .bg(hint_bg)
-                                        .border_1()
-                                        .border_color(hint_border)
-                                        .text_size(px(10.5))
-                                        .line_height(px(14.0))
-                                        .text_color(hint_fg)
-                                        .opacity(0.85)
-                                        .child(shortcut_label),
-                                )
-                            }),
-                    ),
-            ))
+            .when(!hide_search, |bar| {
+                bar.child(
+                    div()
+                        // 4px padding around the input keeps its 3px outer focus ring inside
+                        // the `overflow_hidden` clip so its rounded corners aren't sliced off.
+                        .w(px(468.0))
+                        .min_w(px(0.0))
+                        .max_w(px(548.0))
+                        .p(px(4.0))
+                        .flex_shrink(1.0)
+                        .overflow_hidden()
+                        .child(
+                            Input::new(&self.search_input)
+                                .cleanable(true)
+                                .prefix(Icon::new(IconName::Search).size_4())
+                                .when(show_shortcut_hint, |input| {
+                                    input.suffix(
+                                        div()
+                                            .px_1p5()
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .bg(hint_bg)
+                                            .border_1()
+                                            .border_color(hint_border)
+                                            .text_size(px(10.5))
+                                            .line_height(px(14.0))
+                                            .text_color(hint_fg)
+                                            .opacity(0.85)
+                                            .child(shortcut_label),
+                                    )
+                                }),
+                        ),
+                )
+            })
             .child(window_chrome::with_window_drag(
                 div().flex_1().min_w(px(8.0)).h_full(),
             ))
             // A near-zero shrink factor: search (basis 460px) absorbs the squeeze until it is gone,
             // then this gives way (clipped) so the caption-controls reserve is never pushed under
             // the controls in an extremely narrow / highly zoomed window.
-            .when(!hide_new, |bar| bar.child(
-                div()
-                    .flex_shrink(0.001)
-                    .min_w_0()
-                    .p(px(4.0))
-                    .overflow_hidden()
-                    .child(
-                    Button::new("toolbar-new-item")
-                        .primary()
-                        .small()
-                        .icon(IconName::Plus)
-                        .map(|b| {
-                            if icon_only_new {
-                                b.tooltip("New Item")
-                            } else {
-                                b.label("New Item")
-                            }
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_new_editor(window, cx);
-                        })),
-                ),
-            ))
+            .when(!hide_new, |bar| {
+                bar.child(
+                    div()
+                        .flex_shrink(0.001)
+                        .min_w_0()
+                        .p(px(4.0))
+                        .overflow_hidden()
+                        .child(
+                            Button::new("toolbar-new-item")
+                                .primary()
+                                .small()
+                                .icon(IconName::Plus)
+                                .map(|b| {
+                                    if icon_only_new {
+                                        b.tooltip("New Item")
+                                    } else {
+                                        b.label("New Item")
+                                    }
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_new_editor(window, cx);
+                                })),
+                        ),
+                )
+            })
             .children(window_chrome::trailing_controls_reserve(window, cx))
     }
 
@@ -3129,16 +3155,17 @@ impl VaultWorkspace {
                                 ),
                         )
                     })
-                    .child(div().w(px(180.0)).flex_shrink_0().child(Input::new(&name_state)))
                     .child(
-                        div().flex_1().min_w_0().child(
-                            if protected {
-                                Input::new(&value_state).mask_toggle()
-                            } else {
-                                Input::new(&value_state)
-                            },
-                        ),
+                        div()
+                            .w(px(180.0))
+                            .flex_shrink_0()
+                            .child(Input::new(&name_state)),
                     )
+                    .child(div().flex_1().min_w_0().child(if protected {
+                        Input::new(&value_state).mask_toggle()
+                    } else {
+                        Input::new(&value_state)
+                    }))
                     .child(
                         Button::new(SharedString::from(format!("cf-prot-{row_id}")))
                             .when(protected, |b| b.secondary())
@@ -3161,7 +3188,8 @@ impl VaultWorkspace {
                                 {
                                     r.protected = !r.protected;
                                     let is_masked = r.protected;
-                                    r.value.update(cx, |s, cx| s.set_masked(is_masked, window, cx));
+                                    r.value
+                                        .update(cx, |s, cx| s.set_masked(is_masked, window, cx));
                                     cx.notify();
                                 }
                             })),
@@ -3234,14 +3262,13 @@ impl VaultWorkspace {
                                             .child(SharedString::from(att.name.clone())),
                                     )
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(SharedString::from(if is_new {
+                                        div().text_xs().text_color(theme.muted_foreground).child(
+                                            SharedString::from(if is_new {
                                                 format!("{size_text} • Pending save")
                                             } else {
                                                 size_text
-                                            })),
+                                            }),
+                                        ),
                                     ),
                             ),
                     )
@@ -3327,7 +3354,11 @@ impl VaultWorkspace {
                 (resolved, img)
             }
         };
-        let icon_badge_bg = if is_dark { rgb(0x2a2c33) } else { rgb(0xffffff) };
+        let icon_badge_bg = if is_dark {
+            rgb(0x2a2c33)
+        } else {
+            rgb(0xffffff)
+        };
 
         div()
             .flex()
@@ -3449,12 +3480,11 @@ impl VaultWorkspace {
                                                     ),
                                             ),
                                     )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(field_block("Title", Input::new(&form.title), cx)),
-                                    ),
+                                    .child(div().flex_1().min_w_0().child(field_block(
+                                        "Title",
+                                        Input::new(&form.title),
+                                        cx,
+                                    ))),
                             )
                             .child(
                                 div()
@@ -3472,7 +3502,11 @@ impl VaultWorkspace {
                                         div().flex().flex_wrap().gap_1p5().children(group_buttons),
                                     ),
                             )
-                            .child(field_block("Username / Email", Input::new(&form.username), cx))
+                            .child(field_block(
+                                "Username / Email",
+                                Input::new(&form.username),
+                                cx,
+                            ))
                             .child(
                                 div()
                                     .flex()
@@ -3497,10 +3531,9 @@ impl VaultWorkspace {
                                             .flex()
                                             .gap_2()
                                             .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .child(Input::new(&form.password).mask_toggle()),
+                                                div().flex_1().min_w_0().child(
+                                                    Input::new(&form.password).mask_toggle(),
+                                                ),
                                             )
                                             .child(
                                                 Button::new("editor-open-gen")
@@ -4986,7 +5019,11 @@ impl VaultWorkspace {
         );
         let m_theme = self.menu_item(
             "menu-theme",
-            if is_dark { IconName::Sun } else { IconName::Moon },
+            if is_dark {
+                IconName::Sun
+            } else {
+                IconName::Moon
+            },
             if is_dark {
                 "Switch to Light Mode"
             } else {
@@ -5412,7 +5449,13 @@ impl VaultWorkspace {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_builtin_entry_icon(id, cx);
                         }))
-                        .child(render_builtin_entry_icon(spec, 42.0, scale_factor, is_dark, false))
+                        .child(render_builtin_entry_icon(
+                            spec,
+                            42.0,
+                            scale_factor,
+                            is_dark,
+                            false,
+                        ))
                         .child(
                             div()
                                 .w_full()
@@ -5656,12 +5699,7 @@ impl VaultWorkspace {
                     .bg(theme.secondary)
                     .border_1()
                     .border_color(border)
-                    .child(
-                        img(image.clone())
-                            .w(px(disp_w))
-                            .h(px(disp_h))
-                            .rounded_md(),
-                    )
+                    .child(img(image.clone()).w(px(disp_w)).h(px(disp_h)).rounded_md())
                     .into_any_element()
             }
             AttachmentPreviewContent::Text(text) => {
@@ -5687,7 +5725,10 @@ impl VaultWorkspace {
                     .text_size(px(13.0))
                     .line_height(px(20.0))
                     .text_color(fg)
-                    .child(SelectableText::new(sel_id, SharedString::from(text.clone())))
+                    .child(SelectableText::new(
+                        sel_id,
+                        SharedString::from(text.clone()),
+                    ))
                     .into_any_element()
             }
             AttachmentPreviewContent::Error(err) => div()
@@ -5983,8 +6024,9 @@ impl Render for VaultWorkspace {
         let desired_placeholder = format!("Search in {}...", self.scope_label());
         if self.search_placeholder != desired_placeholder {
             self.search_placeholder = desired_placeholder.clone();
-            self.search_input
-                .update(cx, |s, cx| s.set_placeholder(desired_placeholder, window, cx));
+            self.search_input.update(cx, |s, cx| {
+                s.set_placeholder(desired_placeholder, window, cx)
+            });
         }
 
         let bg = cx.theme().background;
@@ -6105,7 +6147,9 @@ impl Render for VaultWorkspace {
                     )
                     .child(
                         resizable_panel()
-                            .size_range(px(LIST_PANE_MIN_WIDTH + DETAIL_PANE_MIN_WIDTH)..Pixels::MAX)
+                            .size_range(
+                                px(LIST_PANE_MIN_WIDTH + DETAIL_PANE_MIN_WIDTH)..Pixels::MAX,
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -6122,13 +6166,23 @@ impl Render for VaultWorkspace {
                                                 .child(
                                                     resizable_panel()
                                                         .size(px(LIST_PANE_DEFAULT_WIDTH))
-                                                        .size_range(px(LIST_PANE_MIN_WIDTH)..px(LIST_PANE_MAX_WIDTH))
+                                                        .size_range(
+                                                            px(LIST_PANE_MIN_WIDTH)
+                                                                ..px(LIST_PANE_MAX_WIDTH),
+                                                        )
                                                         .child(self.render_item_list(cx)),
                                                 )
                                                 .child(
                                                     resizable_panel()
-                                                        .size_range(px(DETAIL_PANE_MIN_WIDTH)..Pixels::MAX)
-                                                        .child(self.render_right_pane(scale_factor, cx)),
+                                                        .size_range(
+                                                            px(DETAIL_PANE_MIN_WIDTH)..Pixels::MAX,
+                                                        )
+                                                        .child(
+                                                            self.render_right_pane(
+                                                                scale_factor,
+                                                                cx,
+                                                            ),
+                                                        ),
                                                 ),
                                         ),
                                     ),
