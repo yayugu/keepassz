@@ -713,6 +713,23 @@ impl KeePassZApp {
                 this.config.sort = *sort;
                 let _ = this.config.save();
             }
+            WorkspaceEvent::MasterPasswordChanged(res) => {
+                if res.is_ok() {
+                    this.quick_unlock = None;
+                }
+                if let Some(win) = &this.active_window {
+                    let handle = win.handle;
+                    let root = win.root.clone();
+                    let res = res.clone();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            root.update(cx, |r, cx| {
+                                r.push_master_password_result(res, window, cx);
+                            });
+                        });
+                    });
+                }
+            }
         });
 
         self.workspace = Some(ws.clone());
@@ -1263,6 +1280,19 @@ impl KeePassZRoot {
         }
     }
 
+    fn push_master_password_result(
+        &mut self,
+        result: Result<(), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |s, cx| {
+                s.finish_master_password_change(result, window, cx);
+            });
+        }
+    }
+
     fn clear_browser_prompt(&mut self, cx: &mut Context<Self>) {
         if self.browser_prompt.take().is_some() {
             cx.notify();
@@ -1379,8 +1409,10 @@ impl KeePassZRoot {
         let Some(ws) = self.app.read(cx).workspace.clone() else {
             return;
         };
-        let (_, profile) = ws.read(cx).sync_profile_snapshot();
+        let (vault_path, profile) = ws.read(cx).sync_profile_snapshot();
         let default_file_name = ws.read(cx).default_file_name();
+        let vault_name = ws.read(cx).vault_name();
+        let has_keyfile = ws.read(cx).has_keyfile();
         let (configured, syncing, state, err) = ws.read(cx).sync_status_snapshot();
         let associations = ws.read(cx).browser_associations();
 
@@ -1401,6 +1433,9 @@ impl KeePassZRoot {
                 profile.as_ref(),
                 &config,
                 &default_file_name,
+                &vault_name,
+                vault_path,
+                has_keyfile,
                 window,
                 cx,
             );
@@ -1462,6 +1497,19 @@ impl KeePassZRoot {
                 ws.update(cx, |w, cx| {
                     w.apply_preferences(compact, *clipboard_clear_secs, *auto_lock_minutes, cx);
                 });
+            }
+            SettingsEvent::RenameVault(new_name) => {
+                let res = ws.update(cx, |w, cx| w.rename_vault(new_name.clone(), cx));
+                sv.update(cx, |s, cx| s.set_rename_result(res, window, cx));
+            }
+            SettingsEvent::ChangeMasterPassword => {
+                if let Some((current, new_pw)) =
+                    sv.update(cx, |s, _| s.take_pending_password_change())
+                {
+                    ws.update(cx, |w, cx| {
+                        w.change_master_password(current, new_pw, cx);
+                    });
+                }
             }
             SettingsEvent::SaveSync { sync_now } => {
                 if let Some(profile) = sv.update(cx, |s, _| s.take_profile()) {

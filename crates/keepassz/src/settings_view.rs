@@ -8,18 +8,21 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
     switch::Switch,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, hsla,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, hsla,
     prelude::FluentBuilder as _, px,
 };
+use secrecy::SecretString;
 use crate::brand_icon::{HeroPadlockState, render_hero_padlock};
 use crate::browser::BrowserServerStatus;
+use crate::theme::{MONO_FONT_FAMILY, MONO_FONT_WEIGHT};
+use crate::ui_helpers::strength_badge;
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 use keepassz_auth::Availability;
 use crate::workspace::CloseSettings;
@@ -29,12 +32,13 @@ use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, RemoteVaultFile,
     SyncBackendConfig, SyncBackendKind, SyncProfile, SyncState, TrayIconStyle, TrayIconTheme,
     default_dropbox_app_key, default_google_client_id, default_google_client_secret,
-    run_dropbox_oauth, run_google_oauth,
+    estimate_strength, run_dropbox_oauth, run_google_oauth,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
     General,
+    Vault,
     Sync,
     Browser,
     Security,
@@ -56,6 +60,8 @@ pub enum SettingsEvent {
         clipboard_clear_secs: u64,
         auto_lock_minutes: u64,
     },
+    RenameVault(String),
+    ChangeMasterPassword,
     SaveSync {
         sync_now: bool,
     },
@@ -124,6 +130,22 @@ pub struct SettingsView {
     gd_client_id: Entity<InputState>,
     gd_client_secret: Entity<InputState>,
 
+    // Vault settings
+    vault_name: String,
+    vault_path: PathBuf,
+    has_keyfile: bool,
+    vault_name_input: Entity<InputState>,
+    rename_error: Option<String>,
+    rename_saved: bool,
+    current_pw_input: Entity<InputState>,
+    new_pw_input: Entity<InputState>,
+    confirm_pw_input: Entity<InputState>,
+    changing_password: bool,
+    password_error: Option<String>,
+    password_saved: bool,
+    pending_password_change: Option<(SecretString, SecretString)>,
+    _input_subs: Vec<Subscription>,
+
     // Browser integration
     browser_enabled: bool,
     browser_status: BrowserServerStatus,
@@ -145,11 +167,15 @@ impl Focusable for SettingsView {
 }
 
 impl SettingsView {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         initial_section: SettingsSection,
         existing_sync: Option<&SyncProfile>,
         app_config: &AppConfig,
         default_filename: &str,
+        vault_name: &str,
+        vault_path: PathBuf,
+        has_keyfile: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -269,6 +295,65 @@ impl SettingsView {
 
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+
+        let vault_name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Vault name")
+                .default_value(vault_name.to_string())
+        });
+        let current_pw_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Current master password")
+        });
+        let new_pw_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("New master password")
+        });
+        let confirm_pw_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Re-enter new master password")
+        });
+
+        let sub_name = cx.subscribe_in(&vault_name_input, window, |this, _, ev, _, cx| match ev {
+            InputEvent::Change => {
+                this.rename_error = None;
+                this.rename_saved = false;
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                this.submit_rename(cx);
+            }
+            _ => {}
+        });
+        let sub_cur = cx.subscribe_in(&current_pw_input, window, |this, _, ev, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.password_error = None;
+                this.password_saved = false;
+                cx.notify();
+            }
+        });
+        let sub_new = cx.subscribe_in(&new_pw_input, window, |this, _, ev, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.password_error = None;
+                this.password_saved = false;
+                cx.notify();
+            }
+        });
+        let sub_confirm =
+            cx.subscribe_in(&confirm_pw_input, window, |this, _, ev, _, cx| match ev {
+                InputEvent::Change => {
+                    this.password_error = None;
+                    this.password_saved = false;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.submit_password_change(cx);
+                }
+                _ => {}
+            });
 
         Self {
             focus_handle,
@@ -409,6 +494,20 @@ impl SettingsView {
                     .placeholder("Optional Google OAuth Client Secret")
                     .default_value(gd_csec)
             }),
+            vault_name: vault_name.to_string(),
+            vault_path,
+            has_keyfile,
+            vault_name_input,
+            rename_error: None,
+            rename_saved: false,
+            current_pw_input,
+            new_pw_input,
+            confirm_pw_input,
+            changing_password: false,
+            password_error: None,
+            password_saved: false,
+            pending_password_change: None,
+            _input_subs: vec![sub_name, sub_cur, sub_new, sub_confirm],
             browser_enabled: app_config.browser_integration,
             browser_status: BrowserServerStatus::Disabled,
             quick_unlock: app_config.quick_unlock,
@@ -465,6 +564,406 @@ impl SettingsView {
     ) {
         self.auth_availability = availability;
         cx.notify();
+    }
+
+    pub fn set_rename_result(
+        &mut self,
+        result: Result<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(name) => {
+                self.vault_name = name.clone();
+                self.vault_name_input
+                    .update(cx, |s, cx| s.set_value(name, window, cx));
+                self.rename_error = None;
+                self.rename_saved = true;
+            }
+            Err(err) => {
+                self.rename_error = Some(err);
+                self.rename_saved = false;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn take_pending_password_change(&mut self) -> Option<(SecretString, SecretString)> {
+        self.pending_password_change.take()
+    }
+
+    pub fn finish_master_password_change(
+        &mut self,
+        result: Result<(), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.changing_password = false;
+        match result {
+            Ok(()) => {
+                self.current_pw_input
+                    .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                self.new_pw_input
+                    .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                self.confirm_pw_input
+                    .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                self.password_error = None;
+                self.password_saved = true;
+            }
+            Err(err) => {
+                self.password_error = Some(err);
+                self.password_saved = false;
+            }
+        }
+        cx.notify();
+    }
+
+    fn submit_rename(&mut self, cx: &mut Context<Self>) {
+        let trimmed = self.vault_name_input.read(cx).value().trim().to_string();
+        if trimmed.is_empty() {
+            self.rename_error = Some("Vault name cannot be empty.".into());
+            self.rename_saved = false;
+            cx.notify();
+            return;
+        }
+        if trimmed == self.vault_name {
+            return;
+        }
+        self.rename_error = None;
+        cx.emit(SettingsEvent::RenameVault(trimmed));
+    }
+
+    fn submit_password_change(&mut self, cx: &mut Context<Self>) {
+        if self.changing_password {
+            return;
+        }
+        let current = self.current_pw_input.read(cx).value().to_string();
+        let new_pw = self.new_pw_input.read(cx).value().to_string();
+        let confirm = self.confirm_pw_input.read(cx).value().to_string();
+
+        if current.is_empty() {
+            self.password_error = Some("Enter your current master password.".into());
+            self.password_saved = false;
+            cx.notify();
+            return;
+        }
+        if new_pw.is_empty() {
+            self.password_error = Some("Enter a new master password.".into());
+            self.password_saved = false;
+            cx.notify();
+            return;
+        }
+        if new_pw != confirm {
+            self.password_error = Some("New passwords do not match.".into());
+            self.password_saved = false;
+            cx.notify();
+            return;
+        }
+        if new_pw == current {
+            self.password_error =
+                Some("New master password must be different from the current password.".into());
+            self.password_saved = false;
+            cx.notify();
+            return;
+        }
+
+        self.changing_password = true;
+        self.password_error = None;
+        self.password_saved = false;
+        self.pending_password_change = Some((SecretString::from(current), SecretString::from(new_pw)));
+        cx.emit(SettingsEvent::ChangeMasterPassword);
+        cx.notify();
+    }
+
+    fn render_vault_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+
+        let card = || {
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_4()
+                .rounded_xl()
+                .bg(secondary)
+                .border_1()
+                .border_color(border)
+        };
+
+        let name_val = self.vault_name_input.read(cx).value().trim().to_string();
+        let can_rename = !name_val.is_empty() && name_val != self.vault_name;
+
+        let current_val = self.current_pw_input.read(cx).value().to_string();
+        let new_val = self.new_pw_input.read(cx).value().to_string();
+        let confirm_val = self.confirm_pw_input.read(cx).value().to_string();
+        let new_strength = (!new_val.is_empty()).then(|| estimate_strength(&new_val));
+        let can_change_pw = !self.changing_password
+            && !current_val.is_empty()
+            && !new_val.is_empty()
+            && !confirm_val.is_empty();
+
+        let path_display = self.vault_path.display().to_string();
+        let path_to_reveal = self.vault_path.clone();
+
+        let rename_card = card()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().text_sm().font_medium().child("Vault Name"))
+                            .when(self.rename_saved, |row| {
+                                row.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(hsla(0.41, 0.72, 0.46, 1.0))
+                                        .child(Icon::new(IconName::Check).size_3p5())
+                                        .child("Saved"),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("Shown in the sidebar and browser connection prompts."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.vault_name_input)))
+                    .child(
+                        Button::new("vault-rename-save")
+                            .primary()
+                            .small()
+                            .label("Save")
+                            .disabled(!can_rename)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.submit_rename(cx);
+                            })),
+                    ),
+            )
+            .when_some(self.rename_error.clone(), |c, err| {
+                c.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(hsla(0.0, 0.78, 0.50, 0.14))
+                        .border_1()
+                        .border_color(hsla(0.0, 0.72, 0.50, 0.40))
+                        .text_xs()
+                        .text_color(hsla(0.0, 0.80, 0.58, 1.0))
+                        .child(SharedString::from(err)),
+                )
+            });
+
+        let location_card = card()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(div().text_sm().font_medium().child("Vault Location"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("Your encrypted .kdbx database file on disk."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .bg(bg)
+                            .border_1()
+                            .border_color(border)
+                            .text_xs()
+                            .font_family(MONO_FONT_FAMILY)
+                            .font_weight(MONO_FONT_WEIGHT)
+                            .text_color(fg)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(SharedString::from(path_display)),
+                    )
+                    .child(
+                        Button::new("vault-open-folder")
+                            .outline()
+                            .small()
+                            .icon(IconName::FolderOpen)
+                            .label("Open Folder")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                let target = std::fs::canonicalize(&path_to_reveal)
+                                    .unwrap_or_else(|_| path_to_reveal.clone());
+                                cx.reveal_path(&target);
+                            })),
+                    ),
+            );
+
+        let password_card = card()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(div().text_sm().font_medium().child("Master Password"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("Re-encrypts this vault with a new password. A backup of the previous file is saved automatically."),
+                    ),
+            )
+            .when(self.has_keyfile, |c| {
+                c.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child("Your current keyfile will remain attached to this vault."),
+                )
+            })
+            .when(self.sync_configured, |c| {
+                c.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child("Sync is enabled — make sure other devices are synced first so remote changes aren't left under the old password."),
+                )
+            })
+            .child(field_group(
+                "Current Password",
+                Input::new(&self.current_pw_input).mask_toggle(),
+                muted_fg,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(muted_fg)
+                                    .child("New Password"),
+                            )
+                            .when_some(new_strength, |row, s| row.child(strength_badge(s))),
+                    )
+                    .child(Input::new(&self.new_pw_input).mask_toggle()),
+            )
+            .child(field_group(
+                "Confirm New Password",
+                Input::new(&self.confirm_pw_input).mask_toggle(),
+                muted_fg,
+            ))
+            .when_some(self.password_error.clone(), |c, err| {
+                c.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(hsla(0.0, 0.78, 0.50, 0.14))
+                        .border_1()
+                        .border_color(hsla(0.0, 0.72, 0.50, 0.40))
+                        .text_xs()
+                        .text_color(hsla(0.0, 0.80, 0.58, 1.0))
+                        .child(SharedString::from(err)),
+                )
+            })
+            .when(self.password_saved, |c| {
+                c.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .bg(hsla(0.41, 0.65, 0.45, 0.16))
+                        .border_1()
+                        .border_color(hsla(0.41, 0.65, 0.45, 0.36))
+                        .text_xs()
+                        .font_medium()
+                        .text_color(hsla(0.41, 0.72, 0.46, 1.0))
+                        .child(Icon::new(IconName::Check).size_3p5())
+                        .child("Master password updated. Previous file backed up."),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .pt_1()
+                    .child(
+                        Button::new("vault-pw-save")
+                            .primary()
+                            .small()
+                            .icon(IconName::KeyRound)
+                            .label(if self.changing_password {
+                                "Updating..."
+                            } else {
+                                "Change Master Password"
+                            })
+                            .disabled(!can_change_pw)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.submit_password_change(cx);
+                            })),
+                    ),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_lg().font_semibold().child("Vault"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("Manage your vault name, file location, and master password."),
+                    ),
+            )
+            .child(rename_card)
+            .child(location_card)
+            .child(password_card)
     }
 
     /// Settings → Security: Quick Unlock / passkey verification through the OS.
@@ -1422,6 +1921,17 @@ impl Render for SettingsView {
             hsla(0.92, 0.78, 0.62, 1.0),
             cx,
         );
+        let nav_vault = self.nav_item(
+            "set-nav-vault",
+            SettingsSection::Vault,
+            "Vault",
+            IconName::KeyRound,
+            hsla(0.48, 0.65, 0.45, 0.18),
+            hsla(0.48, 0.72, 0.48, 1.0),
+            cx,
+        );
+        let vault_section = (self.section == SettingsSection::Vault)
+            .then(|| self.render_vault_section(cx).into_any_element());
         let nav_sync = self.nav_item(
             "set-nav-sync",
             SettingsSection::Sync,
@@ -1711,6 +2221,7 @@ impl Render for SettingsView {
                             })
                             .bg(sidebar_bg)
                             .child(nav_general)
+                            .child(nav_vault)
                             .child(nav_sync)
                             .child(nav_browser)
                             .child(nav_security)
@@ -2653,6 +3164,7 @@ impl Render for SettingsView {
                                         )
                                     })
                                     // ABOUT SECTION
+                                    .children(vault_section)
                                     .children(browser_section)
                                     .when(self.section == SettingsSection::About, |col| {
                                         col.child(

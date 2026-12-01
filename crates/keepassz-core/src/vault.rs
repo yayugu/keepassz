@@ -455,8 +455,28 @@ impl Vault {
         password: &SecretString,
         keyfile: Option<&Path>,
     ) -> Result<SaveReport> {
+        self.save_file_inner(path.as_ref(), password, keyfile, false)
+    }
+
+    /// Atomically save the vault to disk, always copying the previous on-disk `.kdbx` into
+    /// `.keepassz-backups/` first (used for sensitive operations like changing the master password).
+    pub fn save_file_with_backup(
+        &self,
+        path: impl AsRef<Path>,
+        password: &SecretString,
+        keyfile: Option<&Path>,
+    ) -> Result<SaveReport> {
+        self.save_file_inner(path.as_ref(), password, keyfile, true)
+    }
+
+    fn save_file_inner(
+        &self,
+        path: &Path,
+        password: &SecretString,
+        keyfile: Option<&Path>,
+        always_backup: bool,
+    ) -> Result<SaveReport> {
         self.ensure_writable_version()?;
-        let path = path.as_ref();
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -490,15 +510,17 @@ impl Vault {
             tmp_file.sync_all()?;
             drop(tmp_file);
 
-            // Back up an on-disk KDBX 3.x file once before atomically replacing it with KDBX 4.1.
-            let report = if let Some(prev) = on_disk_kdb3_version(path) {
-                let backup_path = crate::sync::engine::backup_file_io(path)?;
-                SaveReport {
-                    upgraded_from: Some(format_db_version(&prev)),
-                    backup_path,
-                }
+            // Back up the previous on-disk file when requested (e.g. master password change) or
+            // once before upgrading an on-disk KDBX 3.x file to KDBX 4.1.
+            let upgraded_from = on_disk_kdb3_version(path).map(|prev| format_db_version(&prev));
+            let backup_path = if always_backup || upgraded_from.is_some() {
+                crate::sync::engine::backup_file_io(path)?
             } else {
-                SaveReport::default()
+                None
+            };
+            let report = SaveReport {
+                upgraded_from,
+                backup_path,
             };
 
             fs::rename(&tmp_path, path)?;
@@ -517,6 +539,23 @@ impl Vault {
             .as_deref()
             .filter(|s| !s.is_empty())
             .unwrap_or("Vault")
+    }
+
+    /// Rename the vault (`Meta/DatabaseName` + `DatabaseNameChanged`).
+    /// Returns `false` if the trimmed name is empty or unchanged.
+    pub fn set_name(&mut self, name: impl Into<String>) -> bool {
+        let trimmed = name.into().trim().to_string();
+        if trimmed.is_empty() || self.db.meta.database_name.as_deref() == Some(trimmed.as_str()) {
+            return false;
+        }
+        self.db.meta.database_name = Some(trimmed);
+        self.db.meta.database_name_changed = Some(Times::now());
+        true
+    }
+
+    /// Record the current timestamp in KDBX4 `Meta/MasterKeyChanged`.
+    pub fn mark_master_key_changed(&mut self) {
+        self.db.meta.master_key_changed = Some(Times::now());
     }
 
     pub fn root_group_id(&self) -> Uuid {
@@ -2204,5 +2243,62 @@ mod tests {
         let d_reset = reopened.get_entry(id_manual_builtin).unwrap();
         assert!(!d_reset.has_manual_icon());
         assert_eq!(d_reset.icon, EntryIcon::BuiltIn("wifi".into())); // auto-detected from title
+    }
+
+    #[test]
+    fn rename_vault_persists_name_and_timestamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rename.kdbx");
+        let pw = SecretString::from("pw-123".to_string());
+
+        let mut vault = Vault::new("Personal");
+        assert!(!vault.set_name("   "));
+        assert!(!vault.set_name("Personal"));
+        assert!(vault.db.meta.database_name_changed.is_none());
+
+        assert!(vault.set_name("  Work Vault  "));
+        assert_eq!(vault.name(), "Work Vault");
+        assert!(vault.db.meta.database_name_changed.is_some());
+
+        vault.save_file(&path, &pw, None).unwrap();
+        let reopened = Vault::open_file(&path, &pw, None).unwrap();
+        assert_eq!(reopened.name(), "Work Vault");
+        assert!(reopened.db.meta.database_name_changed.is_some());
+    }
+
+    #[test]
+    fn save_file_with_backup_reencrypts_master_password_and_backs_up_previous() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("creds.kdbx");
+        let old_pw = SecretString::from("old-secret".to_string());
+        let new_pw = SecretString::from("new-secret-!@#".to_string());
+
+        let mut vault = Vault::new("Main");
+        vault
+            .add_entry(EntryDraft {
+                title: "GitHub".into(),
+                username: "octocat".into(),
+                password: "ghp_secret".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        vault.save_file(&path, &old_pw, None).unwrap();
+
+        vault.mark_master_key_changed();
+        let report = vault.save_file_with_backup(&path, &new_pw, None).unwrap();
+        let backup = report
+            .backup_path
+            .expect("backup should be created before replacing vault");
+        assert!(backup.exists());
+
+        // Main vault now requires the new master password and records MasterKeyChanged.
+        assert!(Vault::open_file(&path, &old_pw, None).is_err());
+        let reopened = Vault::open_file(&path, &new_pw, None).unwrap();
+        assert_eq!(reopened.len(), 1);
+        assert!(reopened.db.meta.master_key_changed.is_some());
+
+        // Backup still decrypts with the old master password.
+        let from_backup = Vault::open_file(&backup, &old_pw, None).unwrap();
+        assert_eq!(from_backup.len(), 1);
     }
 }
