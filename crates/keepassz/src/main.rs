@@ -564,9 +564,10 @@ impl KeePassZApp {
                 }) else {
                     break;
                 };
-                let (fresh, restored_labels, err_msg) = cx
+                let (fresh, installed_ids, restored_labels, err_msg) = cx
                     .background_executor()
                     .spawn(async move {
+                        let mut installed_ids: Vec<&'static str> = Vec::new();
                         let mut restored_ids: Vec<&'static str> = Vec::new();
                         let mut failed: Option<(&'static str, String)> = None;
                         if let Some(proxy) = install::default_proxy_path() {
@@ -577,14 +578,16 @@ impl KeePassZApp {
                             };
                             for (slot, outcome) in install::sync_manifests(&proxy, policy) {
                                 match outcome {
+                                    install::EnsureOutcome::Installed => {
+                                        installed_ids.push(slot.id);
+                                    }
                                     install::EnsureOutcome::Restored => {
                                         restored_ids.push(slot.id);
                                     }
                                     install::EnsureOutcome::Failed(err) => {
                                         failed = Some((slot.id, err.to_string()));
                                     }
-                                    install::EnsureOutcome::Installed
-                                    | install::EnsureOutcome::Updated => {}
+                                    install::EnsureOutcome::Updated => {}
                                 }
                             }
                         }
@@ -600,10 +603,17 @@ impl KeePassZApp {
                             restored_ids.into_iter().map(label_for).collect();
                         let err_msg = failed
                             .map(|(id, err)| format!("Could not restore {}: {err}", label_for(id)));
-                        (fresh, restored, err_msg)
+                        (fresh, installed_ids, restored, err_msg)
                     })
                     .await;
                 let updated = this.update(cx, |app, cx| {
+                    let mut config_changed = false;
+                    for id in installed_ids {
+                        config_changed |= app.config.enable_browser_slot(id);
+                    }
+                    if config_changed {
+                        let _ = app.config.save();
+                    }
                     let changed = fresh != app.browser_slots
                         || !restored_labels.is_empty()
                         || (err_msg.is_some() && err_msg != app.browser_error);
