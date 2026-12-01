@@ -35,7 +35,8 @@ use uuid::Uuid;
 
 use crate::brand_icon::render_outline_padlock;
 use crate::detail_row::{
-    DetailActionRow, DetailNoteCard, DetailRowButton, DetailRowColors, detail_row_group,
+    DetailActionRow, DetailNoteCard, DetailRowButton, DetailRowCard, DetailRowColors,
+    detail_row_group,
 };
 use crate::entry_icon::{
     ENTRY_ICON_CATALOG, EntryIconKind, custom_render_image_from_kdbx_bytes, icon_device_px,
@@ -3619,12 +3620,9 @@ impl VaultWorkspace {
             .partition(|(_, cf)| !cf.value.contains('\n'));
         let has_single_custom_fields = !single_custom_fields.is_empty();
 
-        let single_custom_count = single_custom_fields.len();
         let custom_rows: Vec<_> = single_custom_fields
             .into_iter()
-            .enumerate()
-            .map(|(pos, (idx, cf))| {
-                let is_last = pos + 1 == single_custom_count;
+            .map(|(idx, cf)| {
                 let cf_name = cf.name.clone();
                 let cf_val = cf.value.clone();
                 let cf_prot = cf.protected;
@@ -3687,8 +3685,7 @@ impl VaultWorkspace {
                     )
                     .child(value_el);
 
-                let mut row = DetailActionRow::new(format!("cf-{idx}"), row_colors, body)
-                    .border_bottom(!is_last);
+                let mut row = DetailActionRow::new(format!("cf-{idx}"), row_colors, body);
 
                 if has_val {
                     row = row.primary_action(
@@ -4033,119 +4030,93 @@ impl VaultWorkspace {
                                 // Primary Credentials Card (border-only card on canvas background,
                                 // holding Username / Password / TOTP like 1Password)
                                 .when(has_primary_creds, |el| {
-                                    el.child(
-                                        div()
+                                    let mut card = DetailRowCard::new(theme.border, theme.background);
+                                    if has_user {
+                                        let user = entry.username.clone();
+                                        let body = div()
                                             .flex()
                                             .flex_col()
+                                            .gap_0p5()
                                             .w_full()
-                                            .rounded_xl()
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .bg(theme.background)
-                                            .overflow_hidden()
-                                            // Username
-                                            .when(has_user, |card| {
-                                                let user = entry.username.clone();
-                                                let has_below = has_pw || has_totp;
-                                                let body = div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_0p5()
-                                                    .w_full()
-                                                    .min_w_0()
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(label_color)
-                                                            .child("Username"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(14.0))
-                                                            .line_height(px(20.0))
-                                                            .font_features(
-                                                                disambig_features.clone(),
-                                                            )
-                                                            .text_color(theme.foreground)
-                                                            .overflow_hidden()
-                                                            .whitespace_nowrap()
-                                                            .text_ellipsis()
-                                                            .child(SharedString::from(
-                                                                entry.username.clone(),
-                                                            )),
-                                                    );
-                                                card.child(
-                                                    DetailActionRow::new(
-                                                        "username",
-                                                        row_colors,
-                                                        body,
-                                                    )
-                                                    .border_bottom(has_below)
-                                                    .primary_action(
-                                                        "Copy",
-                                                        cx.listener(move |this, _, _, cx| {
-                                                            this.record_entry_usage(entry_id, cx);
-                                                            this.copy_secret(
-                                                                "username",
-                                                                user.clone(),
-                                                                false,
-                                                                cx,
-                                                            );
-                                                        }),
-                                                    ),
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(label_color)
+                                                    .child("Username"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.0))
+                                                    .line_height(px(20.0))
+                                                    .font_features(disambig_features.clone())
+                                                    .text_color(theme.foreground)
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .child(SharedString::from(
+                                                        entry.username.clone(),
+                                                    )),
+                                            );
+                                        card = card.row(
+                                            DetailActionRow::new("username", row_colors, body)
+                                                .primary_action(
+                                                    "Copy",
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.record_entry_usage(entry_id, cx);
+                                                        this.copy_secret(
+                                                            "username",
+                                                            user.clone(),
+                                                            false,
+                                                            cx,
+                                                        );
+                                                    }),
+                                                ),
+                                        );
+                                    }
+                                    if has_pw {
+                                        let pw = pw_plain.clone();
+                                        let revealed = self.reveal_password;
+                                        let pw_value_el = if revealed {
+                                            let runs = password_highlights(&pw_plain, is_dark);
+                                            div()
+                                                .font_family(theme.mono_font_family.clone())
+                                                .font_weight(MONO_FONT_WEIGHT)
+                                                .text_size(px(14.0))
+                                                .line_height(px(20.0))
+                                                .text_color(theme.foreground)
+                                                .w_full()
+                                                .min_w_0()
+                                                .child(
+                                                    StyledText::new(SharedString::from(
+                                                        pw_plain.clone(),
+                                                    ))
+                                                    .with_highlights(runs),
                                                 )
-                                            })
-                                            // Password
-                                            .when(has_pw, |card| {
-                                                let pw = pw_plain.clone();
-                                                let revealed = self.reveal_password;
-                                                let pw_value_el = if revealed {
-                                                    let runs =
-                                                        password_highlights(&pw_plain, is_dark);
-                                                    div()
-                                                        .font_family(theme.mono_font_family.clone())
-                                                        .font_weight(MONO_FONT_WEIGHT)
-                                                        .text_size(px(14.0))
-                                                        .line_height(px(20.0))
-                                                        .text_color(theme.foreground)
-                                                        .w_full()
-                                                        .min_w_0()
-                                                        .child(
-                                                            StyledText::new(SharedString::from(
-                                                                pw_plain.clone(),
-                                                            ))
-                                                            .with_highlights(runs),
-                                                        )
-                                                        .into_any_element()
-                                                } else {
-                                                    div()
-                                                        .text_size(px(14.0))
-                                                        .line_height(px(20.0))
-                                                        .text_color(theme.foreground)
-                                                        .child(SharedString::from(
-                                                            MASKED_SECRET_BULLETS,
-                                                        ))
-                                                        .into_any_element()
-                                                };
-                                                let body = div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_0p5()
-                                                    .w_full()
-                                                    .min_w_0()
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(label_color)
-                                                            .child("Password"),
-                                                    )
-                                                    .child(pw_value_el);
-                                                let row = DetailActionRow::new(
-                                                    "password",
-                                                    row_colors,
-                                                    body,
-                                                )
-                                                .border_bottom(has_totp)
+                                                .into_any_element()
+                                        } else {
+                                            div()
+                                                .text_size(px(14.0))
+                                                .line_height(px(20.0))
+                                                .text_color(theme.foreground)
+                                                .child(SharedString::from(MASKED_SECRET_BULLETS))
+                                                .into_any_element()
+                                        };
+                                        let body = div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .w_full()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(label_color)
+                                                    .child("Password"),
+                                            )
+                                            .child(pw_value_el);
+                                        let row =
+                                            DetailActionRow::new("password", row_colors, body)
                                                 .primary_action(
                                                     "Copy",
                                                     cx.listener(move |this, _, _, cx| {
@@ -4158,148 +4129,130 @@ impl VaultWorkspace {
                                                         );
                                                     }),
                                                 );
-                                                let row = if revealed {
-                                                    row.outside_trailing(DetailRowButton::new(
-                                                        "toggle-pw-reveal",
-                                                        IconName::EyeOff,
-                                                        18.0,
-                                                        "Hide",
-                                                        cx.listener(|this, _, _, cx| {
-                                                            this.note_activity();
-                                                            this.reveal_password = false;
-                                                            cx.notify();
-                                                        }),
-                                                    ))
-                                                } else {
-                                                    row.idle_right(strength_indicator(
-                                                        pw_strength,
-                                                        theme.muted_foreground,
-                                                    ))
-                                                    .overlay_button(DetailRowButton::new(
-                                                        "toggle-pw-reveal",
-                                                        IconName::Eye,
-                                                        18.0,
-                                                        "Show",
-                                                        cx.listener(|this, _, _, cx| {
-                                                            this.note_activity();
-                                                            this.reveal_password = true;
-                                                            cx.notify();
-                                                        }),
-                                                    ))
-                                                };
-                                                card.child(row)
-                                            })
-                                            // One-Time Password (TOTP)
-                                            .when_some(entry.totp.clone(), |card, totp| {
-                                                let code = totp.code.clone();
-                                                let frac = if totp.period_secs > 0 {
-                                                    (totp.remaining_secs as f32
-                                                        / totp.period_secs as f32)
-                                                        .clamp(0.0, 1.0)
-                                                } else {
-                                                    0.0
-                                                };
-                                                let urgent = totp.remaining_secs <= 5;
-                                                let accent = if urgent {
-                                                    hsla(0.04, 0.85, 0.56, 1.0)
-                                                } else {
-                                                    theme.primary
-                                                };
-                                                let body = div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_0p5()
-                                                    .w_full()
-                                                    .min_w_0()
+                                        let row = if revealed {
+                                            row.outside_trailing(DetailRowButton::new(
+                                                "toggle-pw-reveal",
+                                                IconName::EyeOff,
+                                                18.0,
+                                                "Hide",
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.note_activity();
+                                                    this.reveal_password = false;
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                        } else {
+                                            row.idle_right(strength_indicator(
+                                                pw_strength,
+                                                theme.muted_foreground,
+                                            ))
+                                            .overlay_button(DetailRowButton::new(
+                                                "toggle-pw-reveal",
+                                                IconName::Eye,
+                                                18.0,
+                                                "Show",
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.note_activity();
+                                                    this.reveal_password = true;
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                        };
+                                        card = card.row(row);
+                                    }
+                                    if let Some(totp) = entry.totp.clone() {
+                                        let code = totp.code.clone();
+                                        let frac = if totp.period_secs > 0 {
+                                            (totp.remaining_secs as f32 / totp.period_secs as f32)
+                                                .clamp(0.0, 1.0)
+                                        } else {
+                                            0.0
+                                        };
+                                        let urgent = totp.remaining_secs <= 5;
+                                        let accent = if urgent {
+                                            hsla(0.04, 0.85, 0.56, 1.0)
+                                        } else {
+                                            theme.primary
+                                        };
+                                        let body = div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .w_full()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(label_color)
+                                                    .child("One-Time Password"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(19.0))
+                                                    .line_height(px(24.0))
+                                                    .font_features(tabular_features.clone())
+                                                    .text_color(theme.foreground)
+                                                    .child(SharedString::from(totp.formatted)),
+                                            );
+                                        let countdown = div()
+                                            .flex()
+                                            .flex_col()
+                                            .justify_center()
+                                            .items_end()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_features(tabular_features.clone())
+                                                    .text_color(if urgent {
+                                                        accent
+                                                    } else {
+                                                        theme.muted_foreground
+                                                    })
+                                                    .child(SharedString::from(format!(
+                                                        "{}s",
+                                                        totp.remaining_secs
+                                                    ))),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(36.0))
+                                                    .h(px(3.0))
+                                                    .rounded_full()
+                                                    .bg(theme.border)
+                                                    .overflow_hidden()
                                                     .child(
                                                         div()
-                                                            .text_xs()
-                                                            .text_color(label_color)
-                                                            .child("One-Time Password"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(19.0))
-                                                            .line_height(px(24.0))
-                                                            .font_features(
-                                                                tabular_features.clone(),
-                                                            )
-                                                            .text_color(theme.foreground)
-                                                            .child(SharedString::from(
-                                                                totp.formatted,
-                                                            )),
-                                                    );
-                                                let countdown = div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .justify_center()
-                                                    .items_end()
-                                                    .gap_1()
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .font_features(
-                                                                tabular_features.clone(),
-                                                            )
-                                                            .text_color(if urgent {
-                                                                accent
-                                                            } else {
-                                                                theme.muted_foreground
-                                                            })
-                                                            .child(SharedString::from(format!(
-                                                                "{}s",
-                                                                totp.remaining_secs
-                                                            ))),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .w(px(36.0))
-                                                            .h(px(3.0))
-                                                            .rounded_full()
-                                                            .bg(theme.border)
-                                                            .overflow_hidden()
-                                                            .child(
-                                                                div()
-                                                                    .h_full()
-                                                                    .w(relative(frac))
-                                                                    .bg(accent),
-                                                            ),
-                                                    );
-                                                card.child(
-                                                    DetailActionRow::new("totp", row_colors, body)
-                                                        .fade_width(16.0)
-                                                        .primary_action(
-                                                            "Copy",
-                                                            cx.listener(move |this, _, _, cx| {
-                                                                this.record_entry_usage(
-                                                                    entry_id, cx,
-                                                                );
-                                                                this.copy_secret(
-                                                                    "TOTP code",
-                                                                    code.clone(),
-                                                                    true,
-                                                                    cx,
-                                                                );
-                                                            }),
-                                                        )
-                                                        .inline_trailing(countdown),
+                                                            .h_full()
+                                                            .w(relative(frac))
+                                                            .bg(accent),
+                                                    ),
+                                            );
+                                        card = card.row(
+                                            DetailActionRow::new("totp", row_colors, body)
+                                                .fade_width(16.0)
+                                                .primary_action(
+                                                    "Copy",
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.record_entry_usage(entry_id, cx);
+                                                        this.copy_secret(
+                                                            "TOTP code",
+                                                            code.clone(),
+                                                            true,
+                                                            cx,
+                                                        );
+                                                    }),
                                                 )
-                                            }),
-                                    )
+                                                .inline_trailing(countdown),
+                                        );
+                                    }
+                                    el.child(card)
                                 })
                                 // Single-line Custom Fields Card (credit cards, finance, identity, etc.)
                                 .when(has_single_custom_fields, |el| {
                                     el.child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .w_full()
-                                            .rounded_xl()
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .bg(theme.background)
-                                            .overflow_hidden()
-                                            .children(custom_rows),
+                                        DetailRowCard::new(theme.border, theme.background)
+                                            .rows(custom_rows),
                                     )
                                 })
                                 // Website (flat open section: primary click = Open, overlay button = Copy URL)
@@ -4356,7 +4309,7 @@ impl VaultWorkspace {
 
                                     el.child(
                                         DetailActionRow::new("website", row_colors, body)
-                                            .rounded(true)
+                                            .standalone_rounded()
                                             .compact_vertical(true)
                                             .primary_action(
                                                 "Open",
@@ -4491,13 +4444,11 @@ impl VaultWorkspace {
                                 // Attachments (KDBX4 binaries: click to preview image/text in-memory
                                 // or save binary files; hover overlay exposes Preview + Save As)
                                 .when(!entry.attachments.is_empty(), |el| {
-                                    let att_count = entry.attachments.len();
                                     let att_rows: Vec<_> = entry
                                         .attachments
                                         .iter()
                                         .enumerate()
                                         .map(|(idx, att)| {
-                                            let is_last = idx + 1 == att_count;
                                             let att_name = att.name.clone();
                                             let att_name_primary = att.name.clone();
                                             let att_name_save = att.name.clone();
@@ -4571,8 +4522,7 @@ impl VaultWorkspace {
                                                 format!("att-{idx}"),
                                                 row_colors,
                                                 body,
-                                            )
-                                            .border_bottom(!is_last);
+                                            );
 
                                             if previewable {
                                                 row.primary_action(
@@ -4628,16 +4578,8 @@ impl VaultWorkspace {
                                                     .child("Attachments"),
                                             )
                                             .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .w_full()
-                                                    .rounded_xl()
-                                                    .border_1()
-                                                    .border_color(theme.border)
-                                                    .bg(theme.background)
-                                                    .overflow_hidden()
-                                                    .children(att_rows),
+                                                DetailRowCard::new(theme.border, theme.background)
+                                                    .rows(att_rows),
                                             ),
                                     )
                                 })
