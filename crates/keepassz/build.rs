@@ -44,8 +44,14 @@ fn main() {
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if target_env == "gnu" {
         compile_with_windres(&rc_path, &res_path);
+        // Match macOS/Linux's 8 MiB default main-thread stack (Windows defaults to 1 MiB,
+        // which unoptimized GPUI render/layout trees can overflow in debug builds).
+        println!("cargo:rustc-link-arg=-Wl,--stack,8388608");
     } else {
         compile_with_windows_rc(&rc_path, &res_path);
+        // Match macOS/Linux's 8 MiB default main-thread stack (Windows defaults to 1 MiB,
+        // which unoptimized GPUI render/layout trees can overflow in debug builds).
+        println!("cargo:rustc-link-arg=/STACK:8388608");
     }
 
     println!("cargo:rustc-link-arg-bin=keepassz={}", res_path.display());
