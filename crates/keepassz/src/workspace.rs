@@ -3589,8 +3589,10 @@ impl VaultWorkspace {
         let hover_divider_color = hsla(0.475, 0.35, 0.50, if is_dark { 0.22 } else { 0.18 });
         // Exact opaque surface colors for floating hover actions (`Copy`, `Show`, `Open`,
         // `Preview`, `Save`): a short transparent->opaque left fade transitions smoothly into an
-        // opaque full-height backdrop so underlying text never clutters the action label/icons.
+        // opaque full-height backdrop so underlying text never clutters the action label/icons,
+        // and switches to `row_active_surface` on press so click feedback spans the whole row.
         let row_hover_surface = composite_over(theme.background, row_hover_bg);
+        let row_active_surface = composite_over(row_hover_surface, row_active_bg);
         let note_surface = theme.secondary;
         let copy_fg: gpui_kit::Hsla = if is_dark {
             rgb(0x5ec2b3).into()
@@ -3747,15 +3749,25 @@ impl VaultWorkspace {
                                         .items_stretch()
                                         .opacity(0.0)
                                         .group_hover(row_group.clone(), |s| s.opacity(1.0))
-                                        .child(left_fade_cap(row_hover_surface, 20.0))
+                                        .child(left_fade_cap(
+                                            SharedString::from(format!("cf-fade-{idx}")),
+                                            row_group.clone(),
+                                            row_hover_surface,
+                                            row_active_surface,
+                                            20.0,
+                                        ))
                                         .child(
                                             div()
+                                                .id(SharedString::from(format!("cf-ov-{idx}")))
                                                 .flex()
                                                 .items_center()
                                                 .h_full()
                                                 .pl_1()
                                                 .pr_2()
                                                 .bg(row_hover_surface)
+                                                .group_active(row_group.clone(), move |s| {
+                                                    s.bg(row_active_surface)
+                                                })
                                                 .text_sm()
                                                 .font_semibold()
                                                 .text_color(copy_fg)
@@ -3773,6 +3785,9 @@ impl VaultWorkspace {
                                 .gap_1()
                                 .pr_1p5()
                                 .flex_shrink_0()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
                                 .child(
                                     div()
                                         .w(px(1.0))
@@ -3814,16 +3829,26 @@ impl VaultWorkspace {
                                 .items_stretch()
                                 .opacity(0.0)
                                 .group_hover(row_group.clone(), |s| s.opacity(1.0))
-                                .child(left_fade_cap(row_hover_surface, 20.0))
+                                .child(left_fade_cap(
+                                    SharedString::from(format!("cf-fade-{idx}")),
+                                    row_group.clone(),
+                                    row_hover_surface,
+                                    row_active_surface,
+                                    20.0,
+                                ))
                                 .when(!cf_prot, |ov| {
                                     ov.child(
                                         div()
+                                            .id(SharedString::from(format!("cf-ov-{idx}")))
                                             .flex()
                                             .items_center()
                                             .h_full()
                                             .pl_1()
                                             .pr_4()
                                             .bg(row_hover_surface)
+                                            .group_active(row_group.clone(), move |s| {
+                                                s.bg(row_active_surface)
+                                            })
                                             .text_sm()
                                             .font_semibold()
                                             .text_color(copy_fg)
@@ -3833,6 +3858,7 @@ impl VaultWorkspace {
                                 .when(cf_prot, |ov| {
                                     ov.child(
                                         div()
+                                            .id(SharedString::from(format!("cf-ov-{idx}")))
                                             .flex()
                                             .items_center()
                                             .h_full()
@@ -3840,6 +3866,9 @@ impl VaultWorkspace {
                                             .pl_1()
                                             .pr_1p5()
                                             .bg(row_hover_surface)
+                                            .group_active(row_group.clone(), move |s| {
+                                                s.bg(row_active_surface)
+                                            })
                                             .child(
                                                 div()
                                                     .text_sm()
@@ -4030,7 +4059,7 @@ impl VaultWorkspace {
                                 .items_stretch()
                                 .opacity(0.0)
                                 .group_hover(card_group.clone(), |s| s.opacity(1.0))
-                                .child(left_fade_cap(note_surface, 18.0))
+                                .child(left_fade_cap_static(note_surface, 18.0))
                                 .child(
                                     div()
                                         .flex()
@@ -4402,17 +4431,29 @@ impl VaultWorkspace {
                                                                     |s| s.opacity(1.0),
                                                                 )
                                                                 .child(left_fade_cap(
+                                                                    "username-fade",
+                                                                    "row-username",
                                                                     row_hover_surface,
+                                                                    row_active_surface,
                                                                     20.0,
                                                                 ))
                                                                 .child(
                                                                     div()
+                                                                        .id("username-ov")
                                                                         .flex()
                                                                         .items_center()
                                                                         .h_full()
                                                                         .pl_1()
                                                                         .pr_4()
                                                                         .bg(row_hover_surface)
+                                                                        .group_active(
+                                                                            "row-username",
+                                                                            move |s| {
+                                                                                s.bg(
+                                                                                    row_active_surface,
+                                                                                )
+                                                                            },
+                                                                        )
                                                                         .text_sm()
                                                                         .font_semibold()
                                                                         .text_color(copy_fg)
@@ -4534,17 +4575,27 @@ impl VaultWorkspace {
                                                                                 |s| s.opacity(1.0),
                                                                             )
                                                                             .child(left_fade_cap(
+                                                                                "pw-fade",
+                                                                                "row-password",
                                                                                 row_hover_surface,
+                                                                                row_active_surface,
                                                                                 20.0,
                                                                             ))
                                                                             .child(
                                                                                 div()
+                                                                                    .id("pw-ov")
                                                                                     .flex()
                                                                                     .items_center()
                                                                                     .h_full()
                                                                                     .pl_1()
                                                                                     .pr_2()
                                                                                     .bg(row_hover_surface)
+                                                                                    .group_active(
+                                                                                        "row-password",
+                                                                                        move |s| {
+                                                                                            s.bg(row_active_surface)
+                                                                                        },
+                                                                                    )
                                                                                     .text_sm()
                                                                                     .font_semibold()
                                                                                     .text_color(
@@ -4585,6 +4636,12 @@ impl VaultWorkspace {
                                                                     .gap_1()
                                                                     .pr_1p5()
                                                                     .flex_shrink_0()
+                                                                    .on_mouse_down(
+                                                                        MouseButton::Left,
+                                                                        |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                        },
+                                                                    )
                                                                     .child(
                                                                         div()
                                                                             .w(px(1.0))
@@ -4649,11 +4706,15 @@ impl VaultWorkspace {
                                                                         |s| s.opacity(1.0),
                                                                     )
                                                                     .child(left_fade_cap(
+                                                                        "pw-fade",
+                                                                        "row-password",
                                                                         row_hover_surface,
+                                                                        row_active_surface,
                                                                         20.0,
                                                                     ))
                                                                     .child(
                                                                         div()
+                                                                            .id("pw-ov")
                                                                             .flex()
                                                                             .items_center()
                                                                             .h_full()
@@ -4661,6 +4722,14 @@ impl VaultWorkspace {
                                                                             .pl_1()
                                                                             .pr_1p5()
                                                                             .bg(row_hover_surface)
+                                                                            .group_active(
+                                                                                "row-password",
+                                                                                move |s| {
+                                                                                    s.bg(
+                                                                                        row_active_surface,
+                                                                                    )
+                                                                                },
+                                                                            )
                                                                             .child(
                                                                                 div()
                                                                                     .text_sm()
@@ -4826,17 +4895,29 @@ impl VaultWorkspace {
                                                                             |s| s.opacity(1.0),
                                                                         )
                                                                         .child(left_fade_cap(
+                                                                            "totp-fade",
+                                                                            "row-totp",
                                                                             row_hover_surface,
+                                                                            row_active_surface,
                                                                             16.0,
                                                                         ))
                                                                         .child(
                                                                             div()
+                                                                                .id("totp-ov")
                                                                                 .flex()
                                                                                 .items_center()
                                                                                 .h_full()
                                                                                 .pl_1()
                                                                                 .pr_3()
                                                                                 .bg(row_hover_surface)
+                                                                                .group_active(
+                                                                                    "row-totp",
+                                                                                    move |s| {
+                                                                                        s.bg(
+                                                                                            row_active_surface,
+                                                                                        )
+                                                                                    },
+                                                                                )
                                                                                 .text_sm()
                                                                                 .font_semibold()
                                                                                 .text_color(copy_fg)
@@ -5020,9 +5101,16 @@ impl VaultWorkspace {
                                                     .items_stretch()
                                                     .opacity(0.0)
                                                     .group_hover("row-website", |s| s.opacity(1.0))
-                                                    .child(left_fade_cap(row_hover_surface, 20.0))
+                                                    .child(left_fade_cap(
+                                                        "website-fade",
+                                                        "row-website",
+                                                        row_hover_surface,
+                                                        row_active_surface,
+                                                        20.0,
+                                                    ))
                                                     .child(
                                                         div()
+                                                            .id("website-ov")
                                                             .flex()
                                                             .items_center()
                                                             .h_full()
@@ -5030,6 +5118,9 @@ impl VaultWorkspace {
                                                             .pl_1()
                                                             .pr_1p5()
                                                             .bg(row_hover_surface)
+                                                            .group_active("row-website", move |s| {
+                                                                s.bg(row_active_surface)
+                                                            })
                                                             .child(
                                                                 div()
                                                                     .text_sm()
@@ -5197,7 +5288,7 @@ impl VaultWorkspace {
                                                     .items_stretch()
                                                     .opacity(0.0)
                                                     .group_hover("row-notes", |s| s.opacity(1.0))
-                                                    .child(left_fade_cap(note_surface, 18.0))
+                                                    .child(left_fade_cap_static(note_surface, 18.0))
                                                     .child(
                                                         div()
                                                             .flex()
@@ -5370,12 +5461,20 @@ impl VaultWorkspace {
                                                             s.opacity(1.0)
                                                         })
                                                         .child(left_fade_cap(
+                                                            SharedString::from(format!(
+                                                                "att-fade-{idx}"
+                                                            )),
+                                                            row_group.clone(),
                                                             row_hover_surface,
+                                                            row_active_surface,
                                                             20.0,
                                                         ))
                                                         .when(previewable, |ov| {
                                                             ov.child(
                                                                 div()
+                                                                    .id(SharedString::from(format!(
+                                                                        "att-ov-{idx}"
+                                                                    )))
                                                                     .flex()
                                                                     .items_center()
                                                                     .h_full()
@@ -5383,6 +5482,12 @@ impl VaultWorkspace {
                                                                     .pl_1()
                                                                     .pr_1p5()
                                                                     .bg(row_hover_surface)
+                                                                    .group_active(
+                                                                        row_group.clone(),
+                                                                        move |s| {
+                                                                            s.bg(row_active_surface)
+                                                                        },
+                                                                    )
                                                                     .child(
                                                                         div()
                                                                             .text_sm()
@@ -5445,6 +5550,9 @@ impl VaultWorkspace {
                                                         .when(!previewable, |ov| {
                                                             ov.child(
                                                                 div()
+                                                                    .id(SharedString::from(format!(
+                                                                        "att-ov-{idx}"
+                                                                    )))
                                                                     .flex()
                                                                     .items_center()
                                                                     .h_full()
@@ -5452,6 +5560,12 @@ impl VaultWorkspace {
                                                                     .pl_1()
                                                                     .pr_4()
                                                                     .bg(row_hover_surface)
+                                                                    .group_active(
+                                                                        row_group.clone(),
+                                                                        move |s| {
+                                                                            s.bg(row_active_surface)
+                                                                        },
+                                                                    )
                                                                     .text_sm()
                                                                     .font_semibold()
                                                                     .text_color(copy_fg)
@@ -6795,16 +6909,36 @@ mod tests {
     }
 }
 
-fn left_fade_cap(surface: Hsla, width_px: f32) -> impl IntoElement {
+fn left_fade_gradient(surface: Hsla) -> gpui_kit::Background {
+    linear_gradient(
+        90.0,
+        linear_color_stop(with_alpha(surface, 0.0), 0.0),
+        linear_color_stop(surface, 1.0),
+    )
+}
+
+fn left_fade_cap(
+    id: impl Into<gpui_kit::ElementId>,
+    group: impl Into<SharedString>,
+    hover_surface: Hsla,
+    active_surface: Hsla,
+    width_px: f32,
+) -> impl IntoElement {
+    div()
+        .id(id.into())
+        .w(px(width_px))
+        .h_full()
+        .flex_shrink_0()
+        .bg(left_fade_gradient(hover_surface))
+        .group_active(group, move |s| s.bg(left_fade_gradient(active_surface)))
+}
+
+fn left_fade_cap_static(surface: Hsla, width_px: f32) -> impl IntoElement {
     div()
         .w(px(width_px))
         .h_full()
         .flex_shrink_0()
-        .bg(linear_gradient(
-            90.0,
-            linear_color_stop(with_alpha(surface, 0.0), 0.0),
-            linear_color_stop(surface, 1.0),
-        ))
+        .bg(left_fade_gradient(surface))
 }
 
 fn format_local_ts(ts: NaiveDateTime) -> String {
