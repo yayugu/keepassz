@@ -15,6 +15,7 @@ This document collects Windows-specific implementation details, `gpui-kit` / Win
   [System.IO.File]::WriteAllText($path, $json, $utf8NoBom)
   ```
 - **Console subsystem**: `crates/keepassz/src/main.rs` sets `#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]` so release binaries launch without a console window while debug builds retain terminal logs.
+- **Main-thread stack reserve (8 MiB)**: Windows defaults to a 1 MiB stack (`0x100000`) vs. 8 MiB on macOS/Linux. `crates/keepassz/build.rs` passes `/STACK:8388608` (MSVC) / `-Wl,--stack,8388608` (GNU) so unoptimized GPUI debug frames cannot overflow the main thread stack.
 - **Fast local dev builds**: Workspace `[profile.dev.package.*]` compiles KDBX crypto (`keepass`, `rust-argon2`, `aes`, `rsa`, etc.) at `opt-level = 3`, so dev builds unlock vaults in ~35–50ms and incremental UI rebuilds take only a few seconds.
 
 ## 2. Sandboxed Testing (Isolating User Data)

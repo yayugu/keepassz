@@ -38,5 +38,7 @@ Practical constraints and patterns learned while building KeePassZ on `gpui-pre`
   - Under app-level UI zoom (`Window::set_zoom`), `viewport_size()` reflects zoomed window-local logical coordinates while `window_bounds()` stays in unzoomed screen coordinates. Responsive breakpoints, overlay positioning, and CSD hit-testing must use `viewport_size()`.
 - **Keep `render()` off the crypto/IO path**:
   - Run all KDBX open/save (`Vault::open_file` / `save_file`) and sync operations on `cx.background_executor()`, and keep sidebar/item-list snapshots cached so `uniform_list` renders O(visible rows).
+- **Split large `render()` trees into helper methods (Windows stack safety)**:
+  - In unoptimized debug builds, long fluent `.child(...)` chains containing many `div()`/`Button`/`Input` temporaries allocate a separate stack slot for every temporary simultaneously (a single unsplit `.when(...)` closure in `SettingsView::render` reached ~740 KB). Split multi-card views/sections into separate helper methods, and keep the Windows main-thread stack reserve at 8 MiB in `crates/keepassz/build.rs` (`/STACK:8388608` / `-Wl,--stack,8388608`) to match macOS and Linux.
 - **Patched upstream crates in root `Cargo.toml`**:
   - KeePassZ currently patches `cosmic-text` (Linux CJK font fallback + Han unification locale subtag), `gpui-pre` (primary `FontRun` baseline anchoring + `Window::set_zoom`), and `gpui-kit` (zoom-aware CSD resize hit-testing and submenu placement). Re-verify these patches whenever bumping `gpui-kit` / `gpui-pre`.
