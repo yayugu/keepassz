@@ -2435,20 +2435,24 @@ impl VaultWorkspace {
             .overflow_hidden()
             .pl_4()
             .when(!window_chrome::has_trailing_controls(window, cx), |el| {
-                el.pr_4()
+                // `New Item` wrapper carries 4px padding for its focus ring (12 + 4 = 16px).
+                el.pr_3()
             })
             .bg(theme.background)
             .rounded_tr(radii.top_right)
             .border_b_1()
             .border_color(theme.border)
             .child(window_chrome::with_window_drag(
-                div().flex_1().min_w(px(12.0)).h_full(),
+                div().flex_1().min_w(px(8.0)).h_full(),
             ))
             .when(!hide_search, |bar| bar.child(
                 div()
-                    .w(px(460.0))
+                    // 4px padding around the input keeps its 3px outer focus ring inside
+                    // the `overflow_hidden` clip so its rounded corners aren't sliced off.
+                    .w(px(468.0))
                     .min_w(px(0.0))
-                    .max_w(px(540.0))
+                    .max_w(px(548.0))
+                    .p(px(4.0))
                     .flex_shrink(1.0)
                     .overflow_hidden()
                     .child(
@@ -2474,13 +2478,18 @@ impl VaultWorkspace {
                     ),
             ))
             .child(window_chrome::with_window_drag(
-                div().flex_1().min_w(px(16.0)).h_full(),
+                div().flex_1().min_w(px(8.0)).h_full(),
             ))
             // A near-zero shrink factor: search (basis 460px) absorbs the squeeze until it is gone,
             // then this gives way (clipped) so the caption-controls reserve is never pushed under
             // the controls in an extremely narrow / highly zoomed window.
             .when(!hide_new, |bar| bar.child(
-                div().flex_shrink(0.001).min_w_0().overflow_hidden().child(
+                div()
+                    .flex_shrink(0.001)
+                    .min_w_0()
+                    .p(px(4.0))
+                    .overflow_hidden()
+                    .child(
                     Button::new("toolbar-new-item")
                         .primary()
                         .small()
