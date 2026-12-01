@@ -16,10 +16,11 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::entry_icon::{
-    ENTRY_ICON_CUSTOM_DATA_KEY, EntryIcon, EntryIconChoice, resolve_entry_icon,
+    ENTRY_ICON_CUSTOM_DATA_KEY, EntryCategory, EntryIcon, EntryIconChoice, classify_entry_category,
+    resolve_entry_icon,
 };
 use crate::error::{Result, VaultError};
-use crate::passkey::is_passkey_field;
+use crate::passkey::{PASSKEY_TAG, entry_has_passkey, is_passkey_field};
 
 pub const FAVORITE_TAG: &str = "Favorite";
 pub const ARCHIVE_GROUP_NAME: &str = "Archive";
@@ -51,8 +52,12 @@ pub fn default_kdf_config() -> KdfConfig {
 pub enum SidebarFilter {
     All,
     Favorites,
+    Category(EntryCategory),
     Group(Uuid),
     Tag(String),
+    Passkeys,
+    Totp,
+    Attachments,
     Archive,
     Trash,
 }
@@ -163,6 +168,13 @@ impl SortSpec {
     }
 }
 
+/// Summary of an auto-classified category across active entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategorySummary {
+    pub category: EntryCategory,
+    pub count: usize,
+}
+
 /// Summary of a user-visible group (excluding Recycle Bin).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupSummary {
@@ -183,8 +195,12 @@ pub struct TagSummary {
 pub struct SidebarSnapshot {
     pub active_count: usize,
     pub favorites_count: usize,
+    pub passkeys_count: usize,
+    pub totp_count: usize,
+    pub attachments_count: usize,
     pub archive_count: usize,
     pub trash_count: usize,
+    pub categories: Vec<CategorySummary>,
     pub groups: Vec<GroupSummary>,
     pub tags: Vec<TagSummary>,
 }
@@ -234,6 +250,8 @@ pub struct EntrySummary {
     pub favorite: bool,
     pub in_archive: bool,
     pub in_trash: bool,
+    pub category: EntryCategory,
+    pub has_passkey: bool,
     pub has_totp: bool,
     pub attachment_count: usize,
     pub icon: EntryIcon,
@@ -709,6 +727,166 @@ impl Vault {
         group.id().uuid()
     }
 
+    /// Rename a user group (rejects empty names and special groups such as Root, Archive, Trash).
+    pub fn rename_group(&mut self, id: Uuid, new_name: impl Into<String>) -> Result<()> {
+        let trimmed = new_name.into().trim().to_string();
+        if trimmed.is_empty() {
+            return Err(VaultError::InvalidInput(
+                "Group name cannot be empty".to_string(),
+            ));
+        }
+        let target = GroupId::from_uuid(id);
+        if target == self.db.root().id()
+            || Some(target) == self.archive_group_id()
+            || Some(target) == self.recycle_bin_id()
+        {
+            return Err(VaultError::InvalidInput(
+                "Cannot rename this built-in group".to_string(),
+            ));
+        }
+        let now = Times::now();
+        let mut group = self
+            .db
+            .group_mut(target)
+            .ok_or(VaultError::GroupNotFound(id))?;
+        group.name = trimmed;
+        group.times.last_modification = Some(now);
+        Ok(())
+    }
+
+    /// Delete a user group after safely moving any contained entries to either Root
+    /// (`move_entries_to_root == true`) or the Recycle Bin (`false`). Returns the number of
+    /// entries moved before removing the group.
+    pub fn delete_group(&mut self, id: Uuid, move_entries_to_root: bool) -> Result<usize> {
+        let target = GroupId::from_uuid(id);
+        if target == self.db.root().id()
+            || Some(target) == self.archive_group_id()
+            || Some(target) == self.recycle_bin_id()
+        {
+            return Err(VaultError::InvalidInput(
+                "Cannot delete this built-in group".to_string(),
+            ));
+        }
+        let entry_ids: Vec<Uuid> = {
+            let group = self.db.group(target).ok_or(VaultError::GroupNotFound(id))?;
+            let mut ids = Vec::new();
+            collect_entry_ids(group, &mut ids);
+            ids
+        };
+        let moved = entry_ids.len();
+        if moved > 0 {
+            let dest = if move_entries_to_root {
+                self.db.root().id()
+            } else {
+                self.ensure_recycle_bin()
+            };
+            let now = Times::now();
+            for eid in entry_ids {
+                if let Some(mut entry) = self.db.entry_mut(eid.into()) {
+                    entry
+                        .move_to(dest)
+                        .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
+                    entry.times.last_modification = Some(now);
+                }
+            }
+        }
+        if let Some(group) = self.db.group_mut(target) {
+            group.remove();
+        }
+        Ok(moved)
+    }
+
+    /// Rename a user tag across all entries in the vault (merges cleanly if `new_tag` already exists).
+    /// Returns the number of entries updated.
+    pub fn rename_tag(&mut self, old_tag: &str, new_tag: impl Into<String>) -> Result<usize> {
+        let old_trimmed = old_tag.trim();
+        let new_trimmed = new_tag.into().trim().to_string();
+        if old_trimmed.is_empty() || new_trimmed.is_empty() {
+            return Err(VaultError::InvalidInput(
+                "Tag name cannot be empty".to_string(),
+            ));
+        }
+        if is_internal_tag(old_trimmed) || is_internal_tag(&new_trimmed) {
+            return Err(VaultError::InvalidInput(
+                "Cannot rename a reserved tag".to_string(),
+            ));
+        }
+        if old_trimmed == new_trimmed {
+            return Ok(0);
+        }
+        let mut entry_ids = Vec::new();
+        collect_entry_ids(self.db.root(), &mut entry_ids);
+        let now = Times::now();
+        let mut updated = 0usize;
+        for eid in entry_ids {
+            let needs_update = self
+                .db
+                .entry(eid.into())
+                .map(|e| e.tags.iter().any(|t| t.eq_ignore_ascii_case(old_trimmed)))
+                .unwrap_or(false);
+            if !needs_update {
+                continue;
+            }
+            if let Some(mut entry) = self.db.entry_mut(eid.into()) {
+                let mut next_tags: Vec<String> = Vec::with_capacity(entry.tags.len());
+                let mut inserted_new = false;
+                for t in &entry.tags {
+                    if t.eq_ignore_ascii_case(old_trimmed) {
+                        if !inserted_new
+                            && !next_tags
+                                .iter()
+                                .any(|existing| existing.eq_ignore_ascii_case(&new_trimmed))
+                        {
+                            next_tags.push(new_trimmed.clone());
+                            inserted_new = true;
+                        }
+                    } else if !next_tags
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(t))
+                    {
+                        next_tags.push(t.clone());
+                    }
+                }
+                if next_tags != entry.tags {
+                    entry.tags = next_tags;
+                    entry.times.last_modification = Some(now);
+                    updated += 1;
+                }
+            }
+        }
+        Ok(updated)
+    }
+
+    /// Remove a user tag from all entries in the vault. Returns the number of entries updated.
+    pub fn delete_tag(&mut self, tag: &str) -> Result<usize> {
+        let trimmed = tag.trim();
+        if trimmed.is_empty() || is_internal_tag(trimmed) {
+            return Err(VaultError::InvalidInput(
+                "Cannot delete this tag".to_string(),
+            ));
+        }
+        let mut entry_ids = Vec::new();
+        collect_entry_ids(self.db.root(), &mut entry_ids);
+        let now = Times::now();
+        let mut updated = 0usize;
+        for eid in entry_ids {
+            let has_tag = self
+                .db
+                .entry(eid.into())
+                .map(|e| e.tags.iter().any(|t| t.eq_ignore_ascii_case(trimmed)))
+                .unwrap_or(false);
+            if !has_tag {
+                continue;
+            }
+            if let Some(mut entry) = self.db.entry_mut(eid.into()) {
+                entry.tags.retain(|t| !t.eq_ignore_ascii_case(trimmed));
+                entry.times.last_modification = Some(now);
+                updated += 1;
+            }
+        }
+        Ok(updated)
+    }
+
     /// Add a new entry and return its UUID.
     pub fn add_entry(&mut self, draft: EntryDraft) -> Result<Uuid> {
         let target_group_id = draft
@@ -1032,12 +1210,12 @@ impl Vault {
         out
     }
 
-    /// List all user tags across active (non-trash) entries, excluding the internal Favorite tag.
+    /// List all user tags across active (non-trash) entries, excluding internal tags (`Favorite`, `Passkey`).
     pub fn tags(&self) -> Vec<TagSummary> {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         for item in self.list_entries(&SidebarFilter::All, "", SortSpec::title_asc()) {
             for tag in item.tags {
-                if !tag.eq_ignore_ascii_case(FAVORITE_TAG) {
+                if !is_internal_tag(&tag) {
                     *counts.entry(tag).or_insert(0) += 1;
                 }
             }
@@ -1068,20 +1246,29 @@ impl Vault {
             .len()
     }
 
-    /// Compute all sidebar counts, groups, and tags in one pass for smooth UI rendering.
+    /// Compute all sidebar counts, categories, groups, and tags in one pass for smooth UI rendering.
     pub fn sidebar_snapshot(&self) -> SidebarSnapshot {
         let bin_id = self.recycle_bin_id();
         let archive_id = self.archive_group_id();
         let mut active_count = 0usize;
         let mut favorites_count = 0usize;
+        let mut passkeys_count = 0usize;
+        let mut totp_count = 0usize;
+        let mut attachments_count = 0usize;
+        let mut category_counts: BTreeMap<EntryCategory, usize> = BTreeMap::new();
         let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
 
+        #[allow(clippy::too_many_arguments)]
         fn walk_active(
             group: GroupRef<'_>,
             bin_id: Option<GroupId>,
             archive_id: Option<GroupId>,
             active_count: &mut usize,
             favorites_count: &mut usize,
+            passkeys_count: &mut usize,
+            totp_count: &mut usize,
+            attachments_count: &mut usize,
+            category_counts: &mut BTreeMap<EntryCategory, usize>,
             tag_counts: &mut BTreeMap<String, usize>,
         ) {
             if Some(group.id()) == bin_id || Some(group.id()) == archive_id {
@@ -1092,8 +1279,35 @@ impl Vault {
                 if has_favorite_tag(&entry.tags) {
                     *favorites_count += 1;
                 }
+                let has_passkey = entry_has_passkey(&entry);
+                if has_passkey {
+                    *passkeys_count += 1;
+                }
+                let has_totp = entry.get(fields::OTP).is_some();
+                if has_totp {
+                    *totp_count += 1;
+                }
+                if entry.attachments_named().next().is_some() {
+                    *attachments_count += 1;
+                }
+                let title = entry.get(fields::TITLE).unwrap_or_default();
+                let url = entry.get(fields::URL).unwrap_or_default();
+                let username = entry.get(fields::USERNAME).unwrap_or_default();
+                let has_password = !entry.get(fields::PASSWORD).unwrap_or_default().is_empty();
+                let custom_fields = extract_custom_fields(&entry);
+                let category = classify_entry_category(
+                    title,
+                    url,
+                    username,
+                    has_password,
+                    has_totp,
+                    has_passkey,
+                    &custom_fields,
+                );
+                *category_counts.entry(category).or_insert(0) += 1;
+
                 for tag in &entry.tags {
-                    if !tag.eq_ignore_ascii_case(FAVORITE_TAG) {
+                    if !is_internal_tag(tag) {
                         *tag_counts.entry(tag.clone()).or_insert(0) += 1;
                     }
                 }
@@ -1105,6 +1319,10 @@ impl Vault {
                     archive_id,
                     active_count,
                     favorites_count,
+                    passkeys_count,
+                    totp_count,
+                    attachments_count,
+                    category_counts,
                     tag_counts,
                 );
             }
@@ -1116,6 +1334,10 @@ impl Vault {
             archive_id,
             &mut active_count,
             &mut favorites_count,
+            &mut passkeys_count,
+            &mut totp_count,
+            &mut attachments_count,
+            &mut category_counts,
             &mut tag_counts,
         );
 
@@ -1128,6 +1350,16 @@ impl Vault {
             .recycle_bin()
             .map(|bin| count_entries_recursive(bin, None, None))
             .unwrap_or(0);
+        let categories = EntryCategory::ALL
+            .into_iter()
+            .filter_map(|cat| {
+                let count = category_counts.get(&cat).copied().unwrap_or(0);
+                (count > 0).then_some(CategorySummary {
+                    category: cat,
+                    count,
+                })
+            })
+            .collect();
         let groups = self.groups();
         let tags = tag_counts
             .into_iter()
@@ -1137,8 +1369,12 @@ impl Vault {
         SidebarSnapshot {
             active_count,
             favorites_count,
+            passkeys_count,
+            totp_count,
+            attachments_count,
             archive_count,
             trash_count,
+            categories,
             groups,
             tags,
         }
@@ -1174,7 +1410,13 @@ impl Vault {
                     collect_entries(group, false, false, bin_id, archive_id, &q, &mut out);
                 }
             }
-            SidebarFilter::All | SidebarFilter::Favorites | SidebarFilter::Tag(_) => {
+            SidebarFilter::All
+            | SidebarFilter::Favorites
+            | SidebarFilter::Category(_)
+            | SidebarFilter::Tag(_)
+            | SidebarFilter::Passkeys
+            | SidebarFilter::Totp
+            | SidebarFilter::Attachments => {
                 collect_entries(
                     self.db.root(),
                     false,
@@ -1184,10 +1426,16 @@ impl Vault {
                     &q,
                     &mut out,
                 );
-                if matches!(filter, SidebarFilter::Favorites) {
-                    out.retain(|e| e.favorite);
-                } else if let SidebarFilter::Tag(tag) = filter {
-                    out.retain(|e| e.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
+                match filter {
+                    SidebarFilter::Favorites => out.retain(|e| e.favorite),
+                    SidebarFilter::Category(cat) => out.retain(|e| e.category == *cat),
+                    SidebarFilter::Tag(tag) => {
+                        out.retain(|e| e.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)));
+                    }
+                    SidebarFilter::Passkeys => out.retain(|e| e.has_passkey),
+                    SidebarFilter::Totp => out.retain(|e| e.has_totp),
+                    SidebarFilter::Attachments => out.retain(|e| e.attachment_count > 0),
+                    _ => {}
                 }
             }
         }
@@ -1255,7 +1503,7 @@ impl Vault {
         let tags: Vec<String> = entry
             .tags
             .iter()
-            .filter(|t| !t.eq_ignore_ascii_case(FAVORITE_TAG))
+            .filter(|t| !is_internal_tag(t))
             .cloned()
             .collect();
 
@@ -1421,6 +1669,12 @@ fn has_favorite_tag(tags: &[String]) -> bool {
     tags.iter().any(|t| t.eq_ignore_ascii_case(FAVORITE_TAG))
 }
 
+/// Internal/auto-managed KDBX tags that have dedicated UI affordances (`Favorites`, `Passkeys`)
+/// and should stay out of the user's manual tag list.
+pub fn is_internal_tag(tag: &str) -> bool {
+    tag.eq_ignore_ascii_case(FAVORITE_TAG) || tag.eq_ignore_ascii_case(PASSKEY_TAG)
+}
+
 fn is_standard_field(key: &str) -> bool {
     matches!(
         key,
@@ -1497,16 +1751,27 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: N
         );
     }
 
-    let mut clean_tags: Vec<String> = draft
-        .tags
-        .iter()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(FAVORITE_TAG))
-        .collect();
+    let keep_passkey_tag = entry_has_passkey(entry)
+        || entry
+            .tags
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(PASSKEY_TAG));
+    let mut clean_tags: Vec<String> = Vec::new();
+    for raw in &draft.tags {
+        let t = raw.trim();
+        if t.is_empty() || is_internal_tag(t) {
+            continue;
+        }
+        if !clean_tags.iter().any(|e| e.eq_ignore_ascii_case(t)) {
+            clean_tags.push(t.to_string());
+        }
+    }
     clean_tags.sort();
-    clean_tags.dedup();
     if draft.favorite {
         clean_tags.push(FAVORITE_TAG.to_string());
+    }
+    if keep_passkey_tag {
+        clean_tags.push(PASSKEY_TAG.to_string());
     }
     entry.tags = clean_tags;
 
@@ -2241,12 +2506,8 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-fn entry_icon_for_ref(entry: &EntryRef<'_>, title: &str, url: &str, username: &str) -> EntryIcon {
-    let explicit_builtin = custom_data_str(&entry.custom_data, ENTRY_ICON_CUSTOM_DATA_KEY)
-        .filter(|s| !s.trim().is_empty());
-    let custom_icon_id = entry.custom_icon().map(|ci| ci.id().uuid());
-    let has_password = !entry.get(fields::PASSWORD).unwrap_or_default().is_empty();
-    let custom_fields: Vec<CustomField> = entry
+fn extract_custom_fields(entry: &EntryRef<'_>) -> Vec<CustomField> {
+    entry
         .fields
         .iter()
         .filter(|(k, _)| !is_standard_field(k) && !is_passkey_field(k))
@@ -2262,7 +2523,20 @@ fn entry_icon_for_ref(entry: &EntryRef<'_>, title: &str, url: &str, username: &s
                 protected: true,
             },
         })
-        .collect();
+        .collect()
+}
+
+fn entry_icon_for_ref(
+    entry: &EntryRef<'_>,
+    title: &str,
+    url: &str,
+    username: &str,
+    has_password: bool,
+    custom_fields: &[CustomField],
+) -> EntryIcon {
+    let explicit_builtin = custom_data_str(&entry.custom_data, ENTRY_ICON_CUSTOM_DATA_KEY)
+        .filter(|s| !s.trim().is_empty());
+    let custom_icon_id = entry.custom_icon().map(|ci| ci.id().uuid());
     resolve_entry_icon(
         explicit_builtin.as_deref(),
         custom_icon_id,
@@ -2270,7 +2544,7 @@ fn entry_icon_for_ref(entry: &EntryRef<'_>, title: &str, url: &str, username: &s
         url,
         username,
         has_password,
-        &custom_fields,
+        custom_fields,
     )
 }
 
@@ -2370,7 +2644,7 @@ fn collect_entries(
         let tags: Vec<String> = entry
             .tags
             .iter()
-            .filter(|t| !t.eq_ignore_ascii_case(FAVORITE_TAG))
+            .filter(|t| !is_internal_tag(t))
             .cloned()
             .collect();
 
@@ -2429,7 +2703,27 @@ fn collect_entries(
                     .unwrap_or_default()
             };
 
-            let icon = entry_icon_for_ref(&entry, &title, &url, &username);
+            let has_password = !entry.get(fields::PASSWORD).unwrap_or_default().is_empty();
+            let has_passkey = entry_has_passkey(&entry);
+            let has_totp = entry.get(fields::OTP).is_some();
+            let custom_fields = extract_custom_fields(&entry);
+            let category = classify_entry_category(
+                &title,
+                &url,
+                &username,
+                has_password,
+                has_totp,
+                has_passkey,
+                &custom_fields,
+            );
+            let icon = entry_icon_for_ref(
+                &entry,
+                &title,
+                &url,
+                &username,
+                has_password,
+                &custom_fields,
+            );
             let attachment_count = entry.attachments_named().count();
 
             out.push(EntrySummary {
@@ -2444,7 +2738,9 @@ fn collect_entries(
                 favorite,
                 in_archive,
                 in_trash,
-                has_totp: entry.get(fields::OTP).is_some(),
+                category,
+                has_passkey,
+                has_totp,
                 attachment_count,
                 icon,
                 created: entry.times.creation,
@@ -3466,5 +3762,236 @@ mod tests {
             );
             assert_eq!(fs::read(&exported).unwrap(), b"code-1\ncode-2\n");
         }
+    }
+
+    #[test]
+    fn group_rename_and_safe_delete_preserve_entries() {
+        let mut vault = Vault::new("Test");
+        let gid = vault.add_group("OldName");
+        let eid = vault
+            .add_entry(EntryDraft {
+                title: "Item in group".into(),
+                group_id: Some(gid),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Reject empty name and built-in root group
+        assert!(vault.rename_group(gid, "   ").is_err());
+        assert!(vault.rename_group(vault.root_group_id(), "Hack").is_err());
+
+        vault.rename_group(gid, "  NewName  ").unwrap();
+        assert_eq!(vault.groups()[0].name, "NewName");
+
+        // Delete moving entries back to root (default safe mode)
+        let moved = vault.delete_group(gid, true).unwrap();
+        assert_eq!(moved, 1);
+        assert!(vault.groups().is_empty());
+        assert_eq!(vault.active_count(), 1);
+        assert_eq!(
+            vault.get_entry(eid).unwrap().group_id,
+            vault.root_group_id()
+        );
+
+        // Delete moving entries to trash
+        let gid2 = vault.add_group("Disposable");
+        let eid2 = vault
+            .add_entry(EntryDraft {
+                title: "Trash me".into(),
+                group_id: Some(gid2),
+                ..Default::default()
+            })
+            .unwrap();
+        let moved2 = vault.delete_group(gid2, false).unwrap();
+        assert_eq!(moved2, 1);
+        assert!(vault.get_entry(eid2).unwrap().in_trash);
+        assert_eq!(vault.trash_count(), 1);
+    }
+
+    #[test]
+    fn tag_rename_merge_and_delete() {
+        let mut vault = Vault::new("TagTest");
+        let e1 = vault
+            .add_entry(EntryDraft {
+                title: "A".into(),
+                tags: vec!["work".into(), "aws".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        let e2 = vault
+            .add_entry(EntryDraft {
+                title: "B".into(),
+                tags: vec!["Work".into(), "finance".into()],
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Reserved internal tags cannot be renamed or deleted
+        assert!(vault.rename_tag("Favorite", "Star").is_err());
+        assert!(vault.rename_tag("work", "Passkey").is_err());
+        assert!(vault.delete_tag("Passkey").is_err());
+
+        // Rename "work" -> "finance" (merges cleanly on e2 without duplicate)
+        let updated = vault.rename_tag("work", "finance").unwrap();
+        assert_eq!(updated, 2);
+        assert_eq!(vault.get_entry(e1).unwrap().tags, vec!["aws", "finance"]);
+        assert_eq!(vault.get_entry(e2).unwrap().tags, vec!["finance"]);
+
+        // Delete "finance" from all entries
+        let removed = vault.delete_tag("finance").unwrap();
+        assert_eq!(removed, 2);
+        assert_eq!(vault.get_entry(e1).unwrap().tags, vec!["aws"]);
+        assert!(vault.get_entry(e2).unwrap().tags.is_empty());
+    }
+
+    #[test]
+    fn auto_categories_and_others_sidebar_filters() {
+        let mut vault = Vault::new("CatTest");
+        let login_id = vault
+            .add_entry(EntryDraft {
+                title: "GitHub".into(),
+                url: "https://github.com".into(),
+                username: "octocat".into(),
+                password: "secret".into(),
+                totp_uri: "JBSWY3DPEHPK3PXP".into(),
+                tags: vec!["dev".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        vault
+            .add_entry(EntryDraft {
+                title: "Personal Visa".into(),
+                custom_fields: vec![CustomField {
+                    name: "Card Number".into(),
+                    value: "4532-1111-2222-3333".into(),
+                    protected: true,
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        vault
+            .add_entry(EntryDraft {
+                title: "Recovery Note".into(),
+                notes: "Keep safe".into(),
+                attachments: Some(vec![DraftAttachment::New {
+                    name: "codes.txt".into(),
+                    data: b"1234".to_vec(),
+                    protected: true,
+                }]),
+                ..Default::default()
+            })
+            .unwrap();
+        vault
+            .add_entry(EntryDraft {
+                title: "Disk Encryption Key".into(),
+                password: "super-long-passphrase".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        vault
+            .add_entry(EntryDraft {
+                title: "Home Wi-Fi".into(),
+                password: "wifi-password".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        vault
+            .add_entry(EntryDraft {
+                title: "Prod DB".into(),
+                url: "postgres://10.0.0.5:5432".into(),
+                username: "pg".into(),
+                password: "pw".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Store a passkey on the login entry (also sets KeePassXC-compatible "Passkey" tag)
+        let pk = crate::passkey::StoredPasskey {
+            rp_id: "github.com".into(),
+            username: "octocat".into(),
+            credential_id: "cred-123".into(),
+            user_handle: "uh-1".into(),
+            private_key_pem: "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----".into(),
+            backup_eligible: true,
+            backup_state: true,
+        };
+        vault
+            .store_passkey(
+                &crate::passkey::PasskeyTarget::Existing(login_id),
+                &pk,
+                "GitHub",
+                "https://github.com",
+                None,
+            )
+            .unwrap();
+
+        let snap = vault.sidebar_snapshot();
+        assert_eq!(snap.active_count, 6);
+        assert_eq!(snap.passkeys_count, 1);
+        assert_eq!(snap.totp_count, 1);
+        assert_eq!(snap.attachments_count, 1);
+        assert_eq!(snap.categories.len(), 6);
+        for cat in EntryCategory::ALL {
+            assert_eq!(
+                vault
+                    .list_entries(&SidebarFilter::Category(cat), "", SortSpec::title_asc())
+                    .len(),
+                1,
+                "expected exactly 1 entry in category {cat:?}"
+            );
+        }
+
+        // Others filters return exact matches
+        assert_eq!(
+            vault
+                .list_entries(&SidebarFilter::Passkeys, "", SortSpec::title_asc())
+                .len(),
+            1
+        );
+        assert_eq!(
+            vault
+                .list_entries(&SidebarFilter::Totp, "", SortSpec::title_asc())
+                .len(),
+            1
+        );
+        assert_eq!(
+            vault
+                .list_entries(&SidebarFilter::Attachments, "", SortSpec::title_asc())
+                .len(),
+            1
+        );
+
+        // Internal "Passkey" tag is hidden from UI tag list, but survives entry edits for KeePassXC compat
+        assert_eq!(snap.tags.len(), 1);
+        assert_eq!(snap.tags[0].name, "dev");
+        let detail = vault.get_entry(login_id).unwrap();
+        assert_eq!(detail.tags, vec!["dev"]);
+
+        vault
+            .update_entry(
+                login_id,
+                EntryDraft {
+                    title: "GitHub Updated".into(),
+                    url: "https://github.com".into(),
+                    username: "octocat".into(),
+                    password: "secret".into(),
+                    totp_uri: detail.totp_uri,
+                    tags: vec!["dev".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        // Still has Passkey tag in raw KDBX entry and still shows up under Passkeys
+        assert!(
+            vault
+                .db
+                .entry(login_id.into())
+                .unwrap()
+                .tags
+                .iter()
+                .any(|t| t == PASSKEY_TAG)
+        );
+        assert_eq!(vault.sidebar_snapshot().passkeys_count, 1);
+        assert_eq!(vault.sidebar_snapshot().tags.len(), 1);
     }
 }

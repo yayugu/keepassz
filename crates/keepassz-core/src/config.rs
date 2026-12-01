@@ -59,6 +59,19 @@ pub enum TrayIconTheme {
     Dark,
 }
 
+/// Persisted collapsed state for collapsible sidebar sections.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidebarCollapsed {
+    #[serde(default)]
+    pub categories: bool,
+    #[serde(default)]
+    pub groups: bool,
+    #[serde(default)]
+    pub tags: bool,
+    #[serde(default)]
+    pub others: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -118,6 +131,9 @@ pub struct AppConfig {
     /// UI zoom in percent (`Ctrl` + `+` / `-` / `0`), one of [`UI_ZOOM_STEPS`].
     #[serde(default = "default_ui_zoom_percent")]
     pub ui_zoom_percent: u32,
+    /// Collapsed state of sidebar navigation sections (`Categories`, `Groups`, `Tags`, `Others`).
+    #[serde(default)]
+    pub sidebar_collapsed: SidebarCollapsed,
 }
 
 /// Zoom levels offered by the zoom shortcuts and the Settings stepper, in percent.
@@ -188,6 +204,7 @@ impl Default for AppConfig {
             window_bounds: None,
             sort: SortSpec::default(),
             ui_zoom_percent: DEFAULT_UI_ZOOM_PERCENT,
+            sidebar_collapsed: SidebarCollapsed::default(),
         }
     }
 }

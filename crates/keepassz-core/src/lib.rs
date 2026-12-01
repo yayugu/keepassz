@@ -8,13 +8,13 @@ pub mod sync;
 pub mod vault;
 
 pub use config::{
-    AppConfig, DEFAULT_UI_ZOOM_PERCENT, SavedWindowBounds, TrayIconStyle, TrayIconTheme,
-    UI_ZOOM_STEPS, normalize_ui_zoom_percent, step_ui_zoom_percent,
+    AppConfig, DEFAULT_UI_ZOOM_PERCENT, SavedWindowBounds, SidebarCollapsed, TrayIconStyle,
+    TrayIconTheme, UI_ZOOM_STEPS, normalize_ui_zoom_percent, step_ui_zoom_percent,
 };
 pub use entry_icon::{
-    AUTO_CATEGORY_ICON_IDS, ENTRY_ICON_CUSTOM_DATA_KEY, EntryIcon, EntryIconChoice,
-    MAPPED_SERVICE_ICON_IDS, detect_card_brand_icon, detect_category_icon_id, is_card_number_field,
-    resolve_entry_icon, resolve_service_icon_id,
+    AUTO_CATEGORY_ICON_IDS, ENTRY_ICON_CUSTOM_DATA_KEY, EntryCategory, EntryIcon, EntryIconChoice,
+    MAPPED_SERVICE_ICON_IDS, classify_entry_category, detect_card_brand_icon,
+    detect_category_icon_id, is_card_number_field, resolve_entry_icon, resolve_service_icon_id,
 };
 pub use error::{Result, VaultError};
 pub use password::{
@@ -30,8 +30,9 @@ pub use sync::{
     sync_vault,
 };
 pub use vault::{
-    AttachmentInfo, CustomField, DraftAttachment, EntryDetail, EntryDraft, EntrySummary,
-    FAVORITE_TAG, FIELD_ORDER_CUSTOM_DATA_KEY, GroupSummary, PasskeySummary, SaveReport,
-    SidebarFilter, SidebarSnapshot, SortDirection, SortField, SortSpec, TagSummary, TotpSnapshot,
-    Vault, normalize_totp_uri, sort_custom_fields, unique_attachment_name,
+    AttachmentInfo, CategorySummary, CustomField, DraftAttachment, EntryDetail, EntryDraft,
+    EntrySummary, FAVORITE_TAG, FIELD_ORDER_CUSTOM_DATA_KEY, GroupSummary, PasskeySummary,
+    SaveReport, SidebarFilter, SidebarSnapshot, SortDirection, SortField, SortSpec, TagSummary,
+    TotpSnapshot, Vault, is_internal_tag, normalize_totp_uri, sort_custom_fields,
+    unique_attachment_name,
 };
