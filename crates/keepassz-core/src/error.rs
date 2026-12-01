@@ -20,6 +20,9 @@ pub enum VaultError {
     #[error("group not found: {0}")]
     GroupNotFound(uuid::Uuid),
 
+    #[error("attachment not found: {0}")]
+    AttachmentNotFound(String),
+
     #[error("failed to move entry: {0}")]
     MoveEntry(String),
 

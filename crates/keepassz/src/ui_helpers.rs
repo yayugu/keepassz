@@ -2,8 +2,8 @@ use std::ops::Range;
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::{
-    HighlightStyle, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, canvas, div,
-    hsla, px, rgb,
+    HighlightStyle, Hsla, IntoElement, ParentElement as _, Rgba, SharedString, Styled as _, canvas,
+    div, hsla, px, rgb,
 };
 use keepassz_core::PasswordStrength;
 
@@ -138,6 +138,85 @@ pub fn classify_custom_field_tier(
         FieldFontTier::Disambiguated { tabular: false }
     } else {
         FieldFontTier::Normal
+    }
+}
+
+/// Composite a translucent `overlay` over an opaque `base` color in sRGB and return the blended `Hsla`.
+/// Used so floating row-hover overlays match the exact surface tint of their row while staying
+/// semi-transparent (`with_alpha(surface, alpha)`).
+pub fn composite_over(base: Hsla, overlay: Hsla) -> Hsla {
+    let b: Rgba = base.into();
+    let f: Rgba = overlay.into();
+    let a = f.a.clamp(0.0, 1.0);
+    let inv = 1.0 - a;
+    Rgba {
+        r: f.r * a + b.r * inv,
+        g: f.g * a + b.g * inv,
+        b: f.b * a + b.b * inv,
+        a: 1.0,
+    }
+    .into()
+}
+
+/// Return a copy of `color` with its alpha channel replaced.
+pub fn with_alpha(mut color: Hsla, alpha: f32) -> Hsla {
+    color.a = alpha.clamp(0.0, 1.0);
+    color
+}
+
+/// Format a byte count into a compact human-readable file size (`512 B`, `14.2 KB`, `2.4 MB`).
+pub fn format_file_size(bytes: usize) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if b < MB {
+        if b < 10.0 * KB {
+            format!("{:.1} KB", b / KB)
+        } else {
+            format!("{:.0} KB", b / KB)
+        }
+    } else if b < GB {
+        format!("{:.1} MB", b / MB)
+    } else {
+        format!("{:.2} GB", b / GB)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentKind {
+    Image,
+    Text,
+    Binary,
+}
+
+/// Maximum attachment byte size offered for in-memory preview (images up to 15 MiB, text up to 512 KiB).
+pub const MAX_IMAGE_PREVIEW_BYTES: usize = 15 * 1024 * 1024;
+pub const MAX_TEXT_PREVIEW_BYTES: usize = 512 * 1024;
+
+/// Classify an attachment filename by extension for icon choice and in-memory previewability.
+pub fn classify_attachment(name: &str) -> AttachmentKind {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" => AttachmentKind::Image,
+        "txt" | "md" | "markdown" | "json" | "yaml" | "yml" | "toml" | "xml" | "csv" | "tsv"
+        | "ini" | "cfg" | "conf" | "env" | "log" | "pem" | "key" | "pub" | "crt" | "cer"
+        | "asc" | "gpg" | "ssh" | "ppk" | "ovpn" | "sh" | "ps1" | "bat" | "sql" | "html"
+        | "htm" | "css" | "js" | "ts" | "rs" | "py" | "svg" => AttachmentKind::Text,
+        _ => AttachmentKind::Binary,
+    }
+}
+
+pub fn is_previewable_attachment(name: &str, size: usize) -> bool {
+    match classify_attachment(name) {
+        AttachmentKind::Image => size > 0 && size <= MAX_IMAGE_PREVIEW_BYTES,
+        AttachmentKind::Text => size <= MAX_TEXT_PREVIEW_BYTES,
+        AttachmentKind::Binary => false,
     }
 }
 
@@ -463,5 +542,30 @@ mod tests {
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0].0, 2..4); // "12"
         assert_eq!(runs[1].0, 4..6); // "!@"
+    }
+
+    #[test]
+    fn formats_file_sizes_and_classifies_attachments() {
+        use super::{
+            AttachmentKind, classify_attachment, composite_over, format_file_size,
+            is_previewable_attachment, with_alpha,
+        };
+        assert_eq!(format_file_size(0), "0 B");
+        assert_eq!(format_file_size(512), "512 B");
+        assert_eq!(format_file_size(1536), "1.5 KB");
+        assert_eq!(format_file_size(24 * 1024), "24 KB");
+        assert_eq!(format_file_size(2 * 1024 * 1024 + 512 * 1024), "2.5 MB");
+
+        assert_eq!(classify_attachment("qr.PNG"), AttachmentKind::Image);
+        assert_eq!(classify_attachment("id_ed25519.pub"), AttachmentKind::Text);
+        assert_eq!(classify_attachment("backup.pem"), AttachmentKind::Text);
+        assert_eq!(classify_attachment("archive.zip"), AttachmentKind::Binary);
+        assert!(is_previewable_attachment("codes.txt", 128));
+        assert!(!is_previewable_attachment("archive.zip", 128));
+
+        let base: gpui_kit::Hsla = gpui_kit::rgb(0x1e1f22).into();
+        let tint = gpui_kit::hsla(0.475, 0.55, 0.44, 0.14);
+        let blended = with_alpha(composite_over(base, tint), 0.84);
+        assert!((blended.a - 0.84).abs() < 1e-5);
     }
 }

@@ -26,6 +26,8 @@ pub const ARCHIVE_GROUP_NAME: &str = "Archive";
 const ARCHIVE_ROLE_KEY: &str = "keepassz.role";
 const ARCHIVE_ROLE_VALUE: &str = "archive";
 const ARCHIVED_FROM_KEY: &str = "keepassz.archived_from";
+/// KDBX4 `Entry/CustomData` key storing the ordered JSON array of custom field names.
+pub const FIELD_ORDER_CUSTOM_DATA_KEY: &str = "keepassz.field_order";
 
 /// KeePassZ's KDF for new vaults and for vaults upgraded from KDBX 3.x / 4.0.
 ///
@@ -195,6 +197,31 @@ pub struct CustomField {
     pub protected: bool,
 }
 
+/// Metadata for a KDBX4 binary file attachment on an entry.
+/// Raw bytes are loaded on demand via [`Vault::get_attachment_data`] so `EntryDetail` stays cheap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentInfo {
+    pub name: String,
+    pub size: usize,
+    pub protected: bool,
+}
+
+/// Attachment entry submitted in [`EntryDraft`] when creating or updating an entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftAttachment {
+    /// Keep an existing attachment on the entry (optionally renaming it).
+    Existing {
+        original_name: String,
+        name: String,
+    },
+    /// Attach new raw bytes (stored as KDBX4 inner-header binary, memory-protected by default).
+    New {
+        name: String,
+        data: Vec<u8>,
+        protected: bool,
+    },
+}
+
 /// Lightweight summary of a vault entry for list views and search results.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntrySummary {
@@ -211,6 +238,7 @@ pub struct EntrySummary {
     pub in_archive: bool,
     pub in_trash: bool,
     pub has_totp: bool,
+    pub attachment_count: usize,
     pub icon: EntryIcon,
     pub created: Option<NaiveDateTime>,
     pub last_modified: Option<NaiveDateTime>,
@@ -228,6 +256,10 @@ pub struct EntryDraft {
     pub totp_uri: String,
     pub notes: String,
     pub custom_fields: Vec<CustomField>,
+    /// Attachment state to apply on save. `None` leaves existing attachments untouched (for
+    /// programmatic callers like browser `set-login`), while `Some(list)` reconciles the entry's
+    /// attachments to match `list`.
+    pub attachments: Option<Vec<DraftAttachment>>,
     pub tags: Vec<String>,
     pub favorite: bool,
     pub group_id: Option<Uuid>,
@@ -255,6 +287,7 @@ pub struct EntryDetail {
     pub totp: Option<TotpSnapshot>,
     pub notes: String,
     pub custom_fields: Vec<CustomField>,
+    pub attachments: Vec<AttachmentInfo>,
     pub tags: Vec<String>,
     pub favorite: bool,
     pub in_archive: bool,
@@ -392,22 +425,39 @@ impl Vault {
     /// Perform an entry-level KDBX merge from another decrypted vault into `self`.
     /// Returns the number of merged events applied.
     pub fn merge_from(&mut self, other: &Vault) -> Result<usize> {
+        let mut pre_merge_mods: std::collections::HashMap<Uuid, Option<NaiveDateTime>> =
+            std::collections::HashMap::new();
+        {
+            let mut self_ids = Vec::new();
+            collect_entry_ids(self.db.root(), &mut self_ids);
+            for id in self_ids {
+                if let Some(e) = self.db.entry(id.into()) {
+                    pre_merge_mods.insert(id, e.times.last_modification);
+                }
+            }
+        }
+
         let log = self
             .db
             .merge(&other.db)
             .map_err(|e| VaultError::Merge(e.to_string()))?;
 
-        // `keepass-rs` ignores `usage_count` and `last_access` during entry merges.
-        // Monotonically keep the higher usage count and latest access time without touching
-        // `last_modification`, so usage updates never create merge conflicts or history noise.
+        // `keepass-rs` ignores `usage_count`, `last_access`, and entry attachments during merges
+        // (and clones raw `AttachmentId`s on newly created entries). Reconcile both here.
         let mut other_ids = Vec::new();
         collect_entry_ids(other.db.root(), &mut other_ids);
+        let mut synced_attachments = false;
         for id in other_ids {
             let Some(other_entry) = other.db.entry(id.into()) else {
                 continue;
             };
             let other_usage = other_entry.times.usage_count;
             let other_access = other_entry.times.last_access;
+            let other_mod = other_entry.times.last_modification;
+            let was_new = !pre_merge_mods.contains_key(&id);
+            let other_won =
+                was_new || other_mod > pre_merge_mods.get(&id).copied().flatten();
+
             if let Some(mut dest_entry) = self.db.entry_mut(id.into()) {
                 dest_entry.times.usage_count = match (dest_entry.times.usage_count, other_usage) {
                     (Some(a), Some(b)) => Some(a.max(b)),
@@ -418,6 +468,41 @@ impl Vault {
                     (a, b) => a.or(b),
                 };
             }
+
+            if other_won && self.db.entry(id.into()).is_some() {
+                let other_atts: Vec<(String, Value<Vec<u8>>)> = other_entry
+                    .attachments_named()
+                    .map(|(n, att)| (n.to_string(), att.data.clone()))
+                    .collect();
+                let dest_names: Vec<String> = self
+                    .db
+                    .entry(id.into())
+                    .map(|e| e.attachments_named().map(|(n, _)| n.to_string()).collect())
+                    .unwrap_or_default();
+
+                if !other_atts.is_empty() || !dest_names.is_empty() {
+                    synced_attachments = true;
+                    if was_new {
+                        if let Some(mut dest_entry) = self.db.entry_mut(id.into()) {
+                            for name in dest_names {
+                                dest_entry.remove_attachment_by_name(&name);
+                            }
+                        }
+                    } else {
+                        for name in dest_names {
+                            remove_entry_attachment_cleanly(&mut self.db, id, &name);
+                        }
+                    }
+                    if let Some(mut dest_entry) = self.db.entry_mut(id.into()) {
+                        for (name, data) in other_atts {
+                            dest_entry.add_attachment(name, data);
+                        }
+                    }
+                }
+            }
+        }
+        if synced_attachments {
+            self.db.remove_unused_attachments();
         }
 
         Ok(log.events.len())
@@ -649,6 +734,9 @@ impl Vault {
             entry.times.last_access = Some(now);
             entry.id().uuid()
         };
+        if let Some(attachments) = &draft.attachments {
+            apply_draft_attachments(&mut self.db, entry_uuid, attachments)?;
+        }
         apply_kdbx_custom_icon(&mut self.db, entry_uuid, &draft.icon_choice)?;
         Ok(entry_uuid)
     }
@@ -656,14 +744,19 @@ impl Vault {
     /// Update an existing entry while recording its prior version in KDBX history.
     pub fn update_entry(&mut self, id: Uuid, draft: EntryDraft) -> Result<()> {
         let now = Times::now();
-        let mut entry = self
-            .db
-            .entry_mut(id.into())
-            .ok_or(VaultError::EntryNotFound(id))?;
-        entry.track_changes().edit(|e| {
-            apply_draft_fields(e, &draft, now);
-            e.times.last_modification = Some(now);
-        });
+        {
+            let mut entry = self
+                .db
+                .entry_mut(id.into())
+                .ok_or(VaultError::EntryNotFound(id))?;
+            entry.track_changes().edit(|e| {
+                apply_draft_fields(e, &draft, now);
+                e.times.last_modification = Some(now);
+            });
+        }
+        if let Some(attachments) = &draft.attachments {
+            apply_draft_attachments(&mut self.db, id, attachments)?;
+        }
         apply_kdbx_custom_icon(&mut self.db, id, &draft.icon_choice)?;
         if let Some(target_gid) = draft.group_id {
             let current_parent = self
@@ -681,6 +774,67 @@ impl Vault {
             }
         }
         Ok(())
+    }
+
+    /// Read the raw binary bytes of a named attachment on an entry.
+    pub fn get_attachment_data(&self, entry_id: Uuid, name: &str) -> Result<Vec<u8>> {
+        let entry = self
+            .db
+            .entry(entry_id.into())
+            .ok_or(VaultError::EntryNotFound(entry_id))?;
+        let att = entry
+            .attachment_by_name(name)
+            .ok_or_else(|| VaultError::AttachmentNotFound(name.to_string()))?;
+        Ok(att.get().to_vec())
+    }
+
+    /// Attach a file directly to an existing entry (memory-protected in KDBX4).
+    /// Returns the stored filename (deduplicated with ` (2)`, ` (3)`, ... if a collision occurs).
+    pub fn add_attachment(
+        &mut self,
+        entry_id: Uuid,
+        name: impl Into<String>,
+        data: Vec<u8>,
+    ) -> Result<String> {
+        let now = Times::now();
+        let existing_names: Vec<String> = self
+            .db
+            .entry(entry_id.into())
+            .ok_or(VaultError::EntryNotFound(entry_id))?
+            .attachments_named()
+            .map(|(n, _)| n.to_string())
+            .collect();
+        let unique = unique_attachment_name(&name.into(), &existing_names);
+        let mut entry = self
+            .db
+            .entry_mut(entry_id.into())
+            .ok_or(VaultError::EntryNotFound(entry_id))?;
+        entry.add_attachment(unique.clone(), Value::protected(data));
+        entry.times.last_modification = Some(now);
+        Ok(unique)
+    }
+
+    /// Remove a named attachment from an existing entry (cleaning up unreferenced KDBX4 binaries).
+    pub fn remove_attachment(&mut self, entry_id: Uuid, name: &str) -> Result<()> {
+        let exists = self
+            .db
+            .entry(entry_id.into())
+            .ok_or(VaultError::EntryNotFound(entry_id))?
+            .attachment_by_name(name)
+            .is_some();
+        if !exists {
+            return Err(VaultError::AttachmentNotFound(name.to_string()));
+        }
+        remove_entry_attachment_cleanly(&mut self.db, entry_id, name);
+        if let Some(mut entry) = self.db.entry_mut(entry_id.into()) {
+            entry.times.last_modification = Some(Times::now());
+        }
+        Ok(())
+    }
+
+    /// Total number of binary attachments currently stored in the KDBX4 database pool.
+    pub fn attachment_pool_count(&self) -> usize {
+        self.db.num_attachments()
     }
 
     /// Retrieve raw image bytes (typically PNG) for a KDBX4 `CustomIcon` stored in the vault.
@@ -1114,6 +1268,7 @@ impl Vault {
             .cloned()
             .collect();
 
+        let explicit_order = parse_field_order(&entry.custom_data);
         let mut custom_fields: Vec<CustomField> = entry
             .fields
             .iter()
@@ -1131,7 +1286,17 @@ impl Vault {
                 },
             })
             .collect();
-        custom_fields.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        sort_custom_fields(&mut custom_fields, explicit_order.as_deref());
+
+        let mut attachments: Vec<AttachmentInfo> = entry
+            .attachments_named()
+            .map(|(name, att)| AttachmentInfo {
+                name: name.to_string(),
+                size: att.get().len(),
+                protected: att.is_protected(),
+            })
+            .collect();
+        attachments.sort_by(|a, b| natural_cmp(&a.name, &b.name));
 
         let created = entry.times.creation;
         let last_modified = entry.times.last_modification;
@@ -1176,6 +1341,7 @@ impl Vault {
             totp,
             notes: entry.get(fields::NOTES).unwrap_or_default().to_string(),
             custom_fields,
+            attachments,
             tags,
             favorite: has_favorite_tag(&entry.tags),
             in_archive: self.is_entry_in_archive(id),
@@ -1311,9 +1477,10 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: N
     // Replace all non-standard custom fields cleanly (keeping KDBX history via track_changes).
     // Passkey fields are not editable custom fields and must survive edits.
     entry.fields.retain(|k, _| is_standard_field(k) || is_passkey_field(k));
+    let mut ordered_custom_names: Vec<String> = Vec::with_capacity(draft.custom_fields.len());
     for cf in &draft.custom_fields {
         let name = cf.name.trim();
-        if name.is_empty() || is_standard_field(name) {
+        if name.is_empty() || is_standard_field(name) || is_passkey_field(name) {
             continue;
         }
         if cf.protected {
@@ -1321,6 +1488,20 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: N
         } else {
             entry.set_unprotected(name, cf.value.clone());
         }
+        if !ordered_custom_names.iter().any(|n| n == name) {
+            ordered_custom_names.push(name.to_string());
+        }
+    }
+    if ordered_custom_names.is_empty() {
+        entry.custom_data.remove(FIELD_ORDER_CUSTOM_DATA_KEY);
+    } else if let Ok(json) = serde_json::to_string(&ordered_custom_names) {
+        entry.custom_data.insert(
+            FIELD_ORDER_CUSTOM_DATA_KEY.to_string(),
+            CustomDataItem {
+                value: Some(CustomDataValue::String(json)),
+                last_modification_time: Some(now),
+            },
+        );
     }
 
     let mut clean_tags: Vec<String> = draft
@@ -1413,6 +1594,636 @@ fn apply_kdbx_custom_icon(db: &mut Database, id: Uuid, choice: &EntryIconChoice)
     }
     prune_unused_custom_icons(db);
     Ok(())
+}
+
+/// Generate a collision-free attachment filename (`file.txt`, `file (2).txt`, `file (3).txt`, ...).
+pub fn unique_attachment_name(raw_name: &str, existing: &[String]) -> String {
+    let trimmed = raw_name.trim();
+    let base_name = if trimmed.is_empty() {
+        "attachment"
+    } else {
+        trimmed
+    };
+    if !existing.iter().any(|e| e == base_name) {
+        return base_name.to_string();
+    }
+    let (stem, ext) = match base_name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !e.is_empty() => (s, Some(e)),
+        _ => (base_name, None),
+    };
+    let mut n = 2usize;
+    loop {
+        let candidate = match ext {
+            Some(e) => format!("{stem} ({n}).{e}"),
+            None => format!("{stem} ({n})"),
+        };
+        if !existing.iter().any(|e| e == &candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// Remove a named attachment from an entry without leaving dangling `AttachmentId`s in KDBX
+/// entry history. When no other entry or filename references the underlying binary, deletes it
+/// from the database pool and all historical snapshots of this entry.
+fn remove_entry_attachment_cleanly(db: &mut Database, entry_id: Uuid, name: &str) {
+    db.remove_unused_attachments();
+    let Some(att_id) = db
+        .entry(entry_id.into())
+        .and_then(|e| e.attachment_by_name(name).map(|a| a.id()))
+    else {
+        return;
+    };
+    let used_by_other_entry = db
+        .attachment(att_id)
+        .is_some_and(|a| a.entries(true).any(|e| e.id().uuid() != entry_id));
+    let used_under_other_name = db.entry(entry_id.into()).is_some_and(|e| {
+        e.attachments_named()
+            .any(|(other_name, other_att)| other_name != name && other_att.id() == att_id)
+    });
+
+    if !used_by_other_entry && !used_under_other_name {
+        if let Some(att_mut) = db.attachment_mut(att_id) {
+            att_mut.remove();
+        }
+    } else if let Some(mut entry) = db.entry_mut(entry_id.into()) {
+        entry.remove_attachment_by_name(name);
+    }
+}
+
+fn apply_draft_attachments(
+    db: &mut Database,
+    entry_id: Uuid,
+    draft_attachments: &[DraftAttachment],
+) -> Result<()> {
+    use std::collections::HashSet;
+
+    if db.entry(entry_id.into()).is_none() {
+        return Err(VaultError::EntryNotFound(entry_id));
+    }
+
+    let mut kept_unchanged: HashSet<String> = HashSet::new();
+    let mut to_add: Vec<(String, Vec<u8>, bool)> = Vec::new();
+
+    for item in draft_attachments {
+        match item {
+            DraftAttachment::Existing {
+                original_name,
+                name,
+            } => {
+                let target_name = name.trim();
+                let final_name = if target_name.is_empty() {
+                    original_name.as_str()
+                } else {
+                    target_name
+                };
+                if final_name == original_name {
+                    let exists = db
+                        .entry(entry_id.into())
+                        .is_some_and(|e| e.attachment_by_name(original_name).is_some());
+                    if exists {
+                        kept_unchanged.insert(original_name.clone());
+                    }
+                } else if let Some((bytes, protected)) = db.entry(entry_id.into()).and_then(|e| {
+                    e.attachment_by_name(original_name)
+                        .map(|att| (att.get().to_vec(), att.is_protected()))
+                }) {
+                    to_add.push((final_name.to_string(), bytes, protected));
+                }
+            }
+            DraftAttachment::New {
+                name,
+                data,
+                protected,
+            } => {
+                to_add.push((name.clone(), data.clone(), *protected));
+            }
+        }
+    }
+
+    let existing_names: Vec<String> = db
+        .entry(entry_id.into())
+        .map(|e| e.attachments_named().map(|(n, _)| n.to_string()).collect())
+        .unwrap_or_default();
+
+    for old_name in existing_names {
+        if !kept_unchanged.contains(&old_name) {
+            remove_entry_attachment_cleanly(db, entry_id, &old_name);
+        }
+    }
+
+    let mut used_names: Vec<String> = kept_unchanged.into_iter().collect();
+    if !to_add.is_empty() {
+        let mut entry = db
+            .entry_mut(entry_id.into())
+            .ok_or(VaultError::EntryNotFound(entry_id))?;
+        for (raw_name, data, protected) in to_add {
+            let unique = unique_attachment_name(&raw_name, &used_names);
+            used_names.push(unique.clone());
+            let val = if protected {
+                Value::protected(data)
+            } else {
+                Value::unprotected(data)
+            };
+            entry.add_attachment(unique, val);
+        }
+    }
+    db.remove_unused_attachments();
+    Ok(())
+}
+
+fn parse_field_order(
+    custom_data: &std::collections::HashMap<String, CustomDataItem>,
+) -> Option<Vec<String>> {
+    let raw = custom_data_str(custom_data, FIELD_ORDER_CUSTOM_DATA_KEY)?;
+    let parsed: Vec<String> = serde_json::from_str(&raw).ok()?;
+    if parsed.is_empty() {
+        None
+    } else {
+        Some(parsed)
+    }
+}
+
+/// Sort custom fields using explicit persisted order (`keepassz.field_order`) when present,
+/// falling back to semantic field ordering (Credit Card, Bank Account, Wi-Fi, Server, License,
+/// Identity, Security Q&A) and natural case-insensitive sorting.
+pub fn sort_custom_fields(fields: &mut [CustomField], explicit_order: Option<&[String]>) {
+    fields.sort_by(|a, b| compare_custom_field_names(&a.name, &b.name, explicit_order));
+}
+
+fn compare_custom_field_names(
+    a: &str,
+    b: &str,
+    explicit_order: Option<&[String]>,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    if let Some(order) = explicit_order {
+        let pos_a = order.iter().position(|n| n == a);
+        let pos_b = order.iter().position(|n| n == b);
+        match (pos_a, pos_b) {
+            (Some(ia), Some(ib)) => return ia.cmp(&ib),
+            (Some(_), None) => return Ordering::Less,
+            (None, Some(_)) => return Ordering::Greater,
+            (None, None) => {}
+        }
+    }
+    semantic_field_rank(a)
+        .cmp(&semantic_field_rank(b))
+        .then_with(|| natural_cmp(a, b))
+}
+
+/// Semantic display rank for common custom field names across English, Japanese, 1Password,
+/// Enpass, Bitwarden, and KeePassXC templates so unordered KDBX `<String>` maps display in
+/// natural human order (e.g. Cardholder -> Brand -> Card Number -> Expiration -> CVV -> PIN).
+fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
+    let norm: String = raw_name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            '_' | '-' | '　' => ' ',
+            other => other,
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    // Security Question / Answer pairs stay adjacent and ordered numerically (Q1, A1, Q2, A2...).
+    if let Some((is_answer, idx)) = parse_security_qa(&norm) {
+        return (600, idx.saturating_mul(2) + u32::from(is_answer));
+    }
+
+    // --- Payment / Credit Card ---
+    if matches!(
+        norm.as_str(),
+        "cardholder"
+            | "cardholder name"
+            | "card holder"
+            | "card holder name"
+            | "name on card"
+            | "holder"
+            | "holder name"
+            | "名義"
+            | "カード名義"
+            | "名義人"
+            | "カード名義人"
+    ) || norm.contains("cardholder")
+        || norm.contains("name on card")
+        || norm.contains("カード名義")
+    {
+        return (10, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "brand"
+            | "card brand"
+            | "card type"
+            | "type"
+            | "network"
+            | "card network"
+            | "ブランド"
+            | "カードブランド"
+            | "カード種別"
+            | "カードの種類"
+            | "種別"
+            | "種類"
+    ) {
+        return (20, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "card number"
+            | "number"
+            | "cc"
+            | "cc number"
+            | "credit card number"
+            | "カード番号"
+            | "番号"
+    ) || norm.contains("card number")
+        || norm.contains("カード番号")
+    {
+        return (30, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "valid from"
+            | "issue date"
+            | "start date"
+            | "member since"
+            | "発行日"
+            | "有効開始"
+            | "開始日"
+    ) {
+        return (35, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "expiration"
+            | "expiration date"
+            | "expiry"
+            | "expiry date"
+            | "exp"
+            | "exp date"
+            | "valid thru"
+            | "valid until"
+            | "valid through"
+            | "expires"
+            | "有効期限"
+            | "期限"
+    ) || norm.contains("expir")
+        || norm.contains("valid thru")
+        || norm.contains("有効期限")
+    {
+        return (40, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "cvv"
+            | "cvc"
+            | "cvv2"
+            | "cvc2"
+            | "cid"
+            | "cvn"
+            | "security code"
+            | "verification number"
+            | "card verification"
+            | "verification code"
+            | "セキュリティコード"
+    ) || norm.contains("security code")
+        || norm.contains("verification number")
+        || norm.contains("セキュリティコード")
+    {
+        return (45, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "pin" | "card pin" | "atm pin" | "pin code" | "pin number" | "暗証番号"
+    ) || norm.contains("暗証番号")
+    {
+        return (50, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "credit limit" | "limit" | "spending limit" | "利用限度額" | "限度額" | "利用枠"
+    ) {
+        return (55, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "cash withdrawal limit" | "cash limit" | "キャッシング枠" | "キャッシング限度額"
+    ) {
+        return (57, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "issuing bank" | "issuer" | "発行会社" | "発行銀行" | "カード会社"
+    ) {
+        return (60, 0);
+    }
+    if matches!(norm.as_str(), "billing address" | "請求先住所") {
+        return (65, 0);
+    }
+
+    // --- Bank Account ---
+    if matches!(
+        norm.as_str(),
+        "bank name" | "bank" | "financial institution" | "institution" | "銀行名" | "銀行" | "金融機関" | "金融機関名"
+    ) {
+        return (110, 0);
+    }
+    if matches!(norm.as_str(), "branch name" | "branch" | "支店名" | "支店") {
+        return (120, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "branch code" | "branch number" | "支店番号" | "支店コード" | "店番"
+    ) {
+        return (125, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "account type" | "口座種別" | "預金種別" | "口座種類" | "科目"
+    ) {
+        return (130, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "account holder" | "name on account" | "口座名義" | "口座名義人"
+    ) {
+        return (135, 0);
+    }
+    if matches!(norm.as_str(), "account number" | "口座番号") || norm.contains("account number") {
+        return (140, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "bank code"
+            | "routing number"
+            | "sort code"
+            | "bsb"
+            | "transit number"
+            | "金融機関コード"
+            | "銀行コード"
+    ) {
+        return (145, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "swift" | "bic" | "swift/bic" | "swift code" | "bic code"
+    ) {
+        return (150, 0);
+    }
+    if norm == "iban" {
+        return (155, 0);
+    }
+
+    // --- Wi-Fi / Router ---
+    if matches!(
+        norm.as_str(),
+        "network name" | "ssid" | "base station name" | "wi fi name" | "wifi name"
+    ) {
+        return (210, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "wireless password"
+            | "network password"
+            | "wifi password"
+            | "wi fi password"
+            | "security key"
+            | "wpa"
+            | "wpa2"
+            | "wpa3"
+    ) {
+        return (220, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "wireless security" | "encryption" | "security type"
+    ) {
+        return (230, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "base station password" | "router password" | "admin password"
+    ) {
+        return (240, 0);
+    }
+    if matches!(norm.as_str(), "gateway" | "router ip") {
+        return (250, 0);
+    }
+
+    // --- Server / Database / SSH ---
+    if matches!(
+        norm.as_str(),
+        "server" | "host" | "hostname" | "endpoint" | "ip address" | "ip"
+    ) {
+        return (310, 0);
+    }
+    if matches!(norm.as_str(), "port" | "ポート" | "ポート番号") {
+        return (320, 0);
+    }
+    if matches!(norm.as_str(), "database" | "db" | "schema" | "sid" | "alias") {
+        return (330, 0);
+    }
+    if matches!(norm.as_str(), "public key" | "ssh public key") {
+        return (340, 0);
+    }
+    if matches!(norm.as_str(), "private key" | "ssh private key") {
+        return (350, 0);
+    }
+
+    // --- Software License ---
+    if matches!(norm.as_str(), "version" | "バージョン") {
+        return (410, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "license key"
+            | "product key"
+            | "serial number"
+            | "serial"
+            | "activation key"
+            | "registration code"
+            | "license"
+            | "ライセンスキー"
+            | "シリアル番号"
+            | "プロダクトキー"
+    ) {
+        return (420, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "licensed to" | "registered to" | "registered name" | "登録名"
+    ) {
+        return (430, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "registered email" | "登録メール" | "登録メールアドレス"
+    ) {
+        return (440, 0);
+    }
+    if matches!(norm.as_str(), "order number" | "注文番号") {
+        return (450, 0);
+    }
+    if matches!(norm.as_str(), "purchase date" | "購入日") {
+        return (460, 0);
+    }
+
+    // --- Identity / Contact / General ---
+    if matches!(norm.as_str(), "full name" | "name" | "氏名" | "名前") {
+        return (510, 0);
+    }
+    if matches!(norm.as_str(), "first name" | "given name" | "名") {
+        return (512, 0);
+    }
+    if norm == "middle name" {
+        return (514, 0);
+    }
+    if matches!(norm.as_str(), "last name" | "family name" | "surname" | "姓") {
+        return (516, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "email" | "e mail" | "email address" | "メールアドレス" | "メール"
+    ) {
+        return (520, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "recovery email" | "secondary email" | "backup email" | "予備メール"
+    ) {
+        return (525, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "phone"
+            | "phone number"
+            | "telephone"
+            | "mobile"
+            | "contact phone"
+            | "電話番号"
+            | "携帯番号"
+            | "連絡先"
+    ) || norm.starts_with("phone (")
+    {
+        return (530, 0);
+    }
+    if matches!(norm.as_str(), "recovery phone" | "backup phone") {
+        return (535, 0);
+    }
+    if matches!(norm.as_str(), "address" | "street" | "住所") {
+        return (540, 0);
+    }
+    if matches!(norm.as_str(), "website" | "support url" | "login url") {
+        return (545, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "member id"
+            | "customer id"
+            | "user id"
+            | "client id"
+            | "会員番号"
+            | "顧客番号"
+            | "契約番号"
+    ) {
+        return (550, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "recovery code"
+            | "recovery codes"
+            | "recovery key"
+            | "backup code"
+            | "backup codes"
+            | "リカバリーコード"
+            | "バックアップコード"
+    ) {
+        return (700, 0);
+    }
+
+    (1000, 0)
+}
+
+fn parse_security_qa(norm: &str) -> Option<(bool, u32)> {
+    let is_answer = norm.contains("security answer")
+        || norm.contains("secret answer")
+        || norm.contains("秘密の質問の答え")
+        || norm.starts_with("answer")
+        || norm.starts_with("回答");
+    let is_question = !is_answer
+        && (norm.contains("security question")
+            || norm.contains("secret question")
+            || norm.contains("秘密の質問")
+            || norm.starts_with("question"));
+    if !is_answer && !is_question {
+        return None;
+    }
+    let idx = norm
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .last()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    Some((is_answer, idx))
+}
+
+/// Natural case-insensitive comparison so numbered names (`Field 2` vs `Field 10`) sort intuitively.
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let a_low = a.to_lowercase();
+    let b_low = b.to_lowercase();
+    let mut ai = a_low.chars().peekable();
+    let mut bi = b_low.chars().peekable();
+
+    loop {
+        match (ai.peek().copied(), bi.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(ac), Some(bc)) if ac.is_ascii_digit() && bc.is_ascii_digit() => {
+                let mut an = String::new();
+                while let Some(&c) = ai.peek() {
+                    if c.is_ascii_digit() {
+                        an.push(c);
+                        ai.next();
+                    } else {
+                        break;
+                    }
+                }
+                let mut bn = String::new();
+                while let Some(&c) = bi.peek() {
+                    if c.is_ascii_digit() {
+                        bn.push(c);
+                        bi.next();
+                    } else {
+                        break;
+                    }
+                }
+                let a_trimmed = an.trim_start_matches('0');
+                let b_trimmed = bn.trim_start_matches('0');
+                let ord = a_trimmed
+                    .len()
+                    .cmp(&b_trimmed.len())
+                    .then_with(|| a_trimmed.cmp(b_trimmed))
+                    .then_with(|| an.len().cmp(&bn.len()));
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(ac), Some(bc)) => {
+                ai.next();
+                bi.next();
+                if ac != bc {
+                    return ac.cmp(&bc);
+                }
+            }
+        }
+    }
 }
 
 fn entry_icon_for_ref(
@@ -1555,7 +2366,7 @@ fn collect_entries(
 
         let matches_custom = !query_lower.is_empty()
             && entry.fields.iter().any(|(k, v)| {
-                if is_standard_field(k) {
+                if is_standard_field(k) || is_passkey_field(k) {
                     return false;
                 }
                 if k.to_lowercase().contains(query_lower) {
@@ -1567,12 +2378,18 @@ fn collect_entries(
                 }
             });
 
+        let matches_attachment = !query_lower.is_empty()
+            && entry
+                .attachments_named()
+                .any(|(name, _)| name.to_lowercase().contains(query_lower));
+
         let matches = query_lower.is_empty()
             || title.to_lowercase().contains(query_lower)
             || username.to_lowercase().contains(query_lower)
             || url.to_lowercase().contains(query_lower)
             || tags.iter().any(|t| t.to_lowercase().contains(query_lower))
-            || matches_custom;
+            || matches_custom
+            || matches_attachment;
 
         if matches {
             let subtitle = if !username.is_empty() {
@@ -1580,11 +2397,12 @@ fn collect_entries(
             } else if !url.is_empty() {
                 url.clone()
             } else {
-                // Show first non-empty unprotected custom field (e.g., Cardholder / Brand / Bank)
+                // Show first non-empty unprotected custom field in display order (e.g., Cardholder / Brand / Bank)
+                let explicit_order = parse_field_order(&entry.custom_data);
                 let mut plain_customs: Vec<(&str, &str)> = entry
                     .fields
                     .iter()
-                    .filter(|(k, _)| !is_standard_field(k))
+                    .filter(|(k, _)| !is_standard_field(k) && !is_passkey_field(k))
                     .filter_map(|(k, v)| match v {
                         Value::Unprotected(s) if !s.trim().is_empty() => {
                             Some((k.as_str(), s.trim()))
@@ -1592,7 +2410,9 @@ fn collect_entries(
                         _ => None,
                     })
                     .collect();
-                plain_customs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+                plain_customs.sort_by(|a, b| {
+                    compare_custom_field_names(a.0, b.0, explicit_order.as_deref())
+                });
                 plain_customs
                     .first()
                     .map(|(_, v)| v.lines().next().unwrap_or_default().to_string())
@@ -1600,6 +2420,7 @@ fn collect_entries(
             };
 
             let icon = entry_icon_for_ref(&entry, &title, &url, &username);
+            let attachment_count = entry.attachments_named().count();
 
             out.push(EntrySummary {
                 id: entry.id().uuid(),
@@ -1614,6 +2435,7 @@ fn collect_entries(
                 in_archive,
                 in_trash,
                 has_totp: entry.get(fields::OTP).is_some(),
+                attachment_count,
                 icon,
                 created: entry.times.creation,
                 last_modified: entry.times.last_modification,
@@ -2300,5 +3122,315 @@ mod tests {
         // Backup still decrypts with the old master password.
         let from_backup = Vault::open_file(&backup, &old_pw, None).unwrap();
         assert_eq!(from_backup.len(), 1);
+    }
+
+    #[test]
+    fn custom_fields_preserve_explicit_order_and_rank_credit_cards_semantically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("order.kdbx");
+        let pw = SecretString::from("order-pw".to_string());
+
+        let mut vault = Vault::new("OrderTest");
+
+        // 1. Entry without explicit keepassz.field_order (simulates Enpass/KeePassXC import).
+        let imported_id = {
+            let mut root = vault.db.root_mut();
+            let mut e = root.add_entry();
+            e.set_unprotected(fields::TITLE, "Imported Card");
+            e.set_protected("CVV", "412");
+            e.set_unprotected("Expiration", "08/29");
+            e.set_unprotected("Brand", "VISA");
+            e.set_protected("Card Number", "4532-1111-2222-3333");
+            e.set_unprotected("Cardholder", "TARO YAMADA");
+            e.set_protected("PIN", "1234");
+            e.set_unprotected("Issuing Bank", "SMBC");
+            e.id().uuid()
+        };
+
+        let imported = vault.get_entry(imported_id).unwrap();
+        let names: Vec<&str> = imported
+            .custom_fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "Cardholder",
+                "Brand",
+                "Card Number",
+                "Expiration",
+                "CVV",
+                "PIN",
+                "Issuing Bank",
+            ]
+        );
+        // Subtitle should pick Cardholder (first plain field in display order), not Brand.
+        let summaries = vault.list_entries(&SidebarFilter::All, "", SortSpec::title_asc());
+        assert_eq!(summaries[0].subtitle, "TARO YAMADA");
+
+        // 2. Entry created with explicit custom order persists that exact order across save/reopen.
+        let custom_id = vault
+            .add_entry(EntryDraft {
+                title: "Custom Order".into(),
+                custom_fields: vec![
+                    CustomField {
+                        name: "Zebra".into(),
+                        value: "1".into(),
+                        protected: false,
+                    },
+                    CustomField {
+                        name: "Alpha".into(),
+                        value: "2".into(),
+                        protected: false,
+                    },
+                    CustomField {
+                        name: "CVV".into(),
+                        value: "999".into(),
+                        protected: true,
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        vault.save_file(&path, &pw, None).unwrap();
+        let mut reopened = Vault::open_file(&path, &pw, None).unwrap();
+        let custom_names: Vec<String> = reopened
+            .get_entry(custom_id)
+            .unwrap()
+            .custom_fields
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(custom_names, vec!["Zebra", "Alpha", "CVV"]);
+
+        // 3. Field added externally (not in keepassz.field_order) appends cleanly after ordered ones.
+        {
+            let mut e = reopened.db.entry_mut(custom_id.into()).unwrap();
+            e.set_unprotected("Extra 10", "ten");
+            e.set_unprotected("Extra 2", "two");
+        }
+        let with_extra: Vec<String> = reopened
+            .get_entry(custom_id)
+            .unwrap()
+            .custom_fields
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(
+            with_extra,
+            vec!["Zebra", "Alpha", "CVV", "Extra 2", "Extra 10"]
+        );
+
+        // 4. Security Q&A pairs stay adjacent and numerically ordered.
+        let mut qa = vec![
+            CustomField {
+                name: "Security Answer 2".into(),
+                value: "Tokyo".into(),
+                protected: true,
+            },
+            CustomField {
+                name: "Security Question 10".into(),
+                value: "Q10".into(),
+                protected: false,
+            },
+            CustomField {
+                name: "Security Question 1".into(),
+                value: "Pet?".into(),
+                protected: false,
+            },
+            CustomField {
+                name: "Security Answer 1".into(),
+                value: "Pochi".into(),
+                protected: true,
+            },
+            CustomField {
+                name: "Security Question 2".into(),
+                value: "City?".into(),
+                protected: false,
+            },
+            CustomField {
+                name: "Security Answer 10".into(),
+                value: "A10".into(),
+                protected: true,
+            },
+        ];
+        sort_custom_fields(&mut qa, None);
+        let qa_names: Vec<&str> = qa.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            qa_names,
+            vec![
+                "Security Question 1",
+                "Security Answer 1",
+                "Security Question 2",
+                "Security Answer 2",
+                "Security Question 10",
+                "Security Answer 10",
+            ]
+        );
+    }
+
+    #[test]
+    fn attachments_crud_kdbx4_roundtrip_merge_and_keepassxc_interop() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("attachments.kdbx");
+        let pw = SecretString::from("att-secret".to_string());
+
+        let mut vault = Vault::new("Attachments");
+        let id = vault
+            .add_entry(EntryDraft {
+                title: "SSH Server".into(),
+                username: "root".into(),
+                attachments: Some(vec![
+                    DraftAttachment::New {
+                        name: "recovery.txt".into(),
+                        data: b"code-1\ncode-2\n".to_vec(),
+                        protected: true,
+                    },
+                    DraftAttachment::New {
+                        name: "recovery.txt".into(),
+                        data: b"second copy".to_vec(),
+                        protected: true,
+                    },
+                ]),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let detail = vault.get_entry(id).unwrap();
+        assert_eq!(detail.attachments.len(), 2);
+        assert_eq!(detail.attachments[0].name, "recovery (2).txt");
+        assert_eq!(detail.attachments[1].name, "recovery.txt");
+        assert!(detail.attachments[1].protected);
+        assert_eq!(
+            vault.get_attachment_data(id, "recovery.txt").unwrap(),
+            b"code-1\ncode-2\n"
+        );
+        assert_eq!(
+            vault.get_attachment_data(id, "recovery (2).txt").unwrap(),
+            b"second copy"
+        );
+        // Search matches attachment filenames & summary reports attachment_count.
+        let found = vault.search_entries("recovery");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].attachment_count, 2);
+
+        // Save & reopen KDBX4.
+        vault.save_file(&path, &pw, None).unwrap();
+        let mut reopened = Vault::open_file(&path, &pw, None).unwrap();
+        assert_eq!(reopened.attachment_pool_count(), 2);
+        assert_eq!(
+            reopened.get_attachment_data(id, "recovery.txt").unwrap(),
+            b"code-1\ncode-2\n"
+        );
+
+        // Editing entry with `attachments: None` preserves existing attachments untouched.
+        reopened
+            .update_entry(
+                id,
+                EntryDraft {
+                    title: "SSH Server Prod".into(),
+                    username: "root".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(reopened.get_entry(id).unwrap().attachments.len(), 2);
+
+        // Removing one attachment & adding a new one via EntryDraft leaves zero orphans/dangling refs.
+        reopened
+            .update_entry(
+                id,
+                EntryDraft {
+                    title: "SSH Server Prod".into(),
+                    username: "root".into(),
+                    attachments: Some(vec![
+                        DraftAttachment::Existing {
+                            original_name: "recovery.txt".into(),
+                            name: "backup-codes.txt".into(),
+                        },
+                        DraftAttachment::New {
+                            name: "key.bin".into(),
+                            data: vec![0, 1, 2, 255, 254],
+                            protected: true,
+                        },
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(reopened.attachment_pool_count(), 2);
+        assert_eq!(
+            reopened.get_attachment_data(id, "backup-codes.txt").unwrap(),
+            b"code-1\ncode-2\n"
+        );
+        assert_eq!(
+            reopened.get_attachment_data(id, "key.bin").unwrap(),
+            vec![0, 1, 2, 255, 254]
+        );
+        assert!(reopened.get_attachment_data(id, "recovery (2).txt").is_err());
+
+        // Save & reopen again (verifies dense IDs & clean history).
+        reopened.save_file(&path, &pw, None).unwrap();
+        let reopened2 = Vault::open_file(&path, &pw, None).unwrap();
+        assert_eq!(reopened2.attachment_pool_count(), 2);
+        assert_eq!(
+            reopened2.get_attachment_data(id, "backup-codes.txt").unwrap(),
+            b"code-1\ncode-2\n"
+        );
+
+        // Merge sync: another replica creates a new entry with an attachment and merges cleanly.
+        let mut replica_a = Vault::open_file(&path, &pw, None).unwrap();
+        let mut replica_b = Vault::open_file(&path, &pw, None).unwrap();
+        let new_id = replica_b
+            .add_entry(EntryDraft {
+                title: "Passport".into(),
+                attachments: Some(vec![DraftAttachment::New {
+                    name: "scan.png".into(),
+                    data: vec![0x89, b'P', b'N', b'G', 42],
+                    protected: true,
+                }]),
+                ..Default::default()
+            })
+            .unwrap();
+        replica_a.merge_from(&replica_b).unwrap();
+        assert_eq!(
+            replica_a.get_attachment_data(new_id, "scan.png").unwrap(),
+            vec![0x89, b'P', b'N', b'G', 42]
+        );
+        // Existing entry's attachments in replica_a remain intact.
+        assert_eq!(
+            replica_a.get_attachment_data(id, "backup-codes.txt").unwrap(),
+            b"code-1\ncode-2\n"
+        );
+
+        // Verify KDBX4 attachment interoperability with keepassxc-cli when installed.
+        let exported = dir.path().join("exported.txt");
+        if let Ok(mut child) = Command::new("keepassxc-cli")
+            .args([
+                "attachment-export",
+                "-q",
+                path.to_str().unwrap(),
+                "SSH Server Prod",
+                "backup-codes.txt",
+                exported.to_str().unwrap(),
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                writeln!(stdin, "{}", pw.expose_secret()).unwrap();
+            }
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "keepassxc-cli attachment-export failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(fs::read(&exported).unwrap(), b"code-1\ncode-2\n");
+        }
     }
 }
