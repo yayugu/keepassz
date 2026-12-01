@@ -3796,7 +3796,9 @@ impl VaultWorkspace {
                                             .group_hover(row_group.clone(), move |s| {
                                                 s.opacity(1.0).bg(row_hover_overlay_bg)
                                             })
-                                            .occlude()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
                                             .child(
                                                 Button::new(SharedString::from(format!(
                                                     "cf-rev-{idx}"
@@ -3905,7 +3907,9 @@ impl VaultWorkspace {
                                         .bg(note_overlay_bg)
                                         .opacity(if revealed { 0.72 } else { 0.0 })
                                         .group_hover(card_group.clone(), |s| s.opacity(1.0))
-                                        .occlude()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
                                         .child(
                                             Button::new(SharedString::from(format!(
                                                 "cf-ml-rev-{idx}"
@@ -3942,7 +3946,9 @@ impl VaultWorkspace {
                                     .bg(note_overlay_bg)
                                     .opacity(0.0)
                                     .group_hover(card_group.clone(), |s| s.opacity(1.0))
-                                    .occlude()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
                                     .child(
                                         Button::new(SharedString::from(format!(
                                             "cf-ml-copy-{idx}"
@@ -4469,7 +4475,13 @@ impl VaultWorkspace {
                                                                                 )
                                                                             },
                                                                         )
-                                                                        .occlude()
+                                                                        .on_mouse_down(
+                                                                            MouseButton::Left,
+                                                                            |_, _, cx| {
+                                                                                cx.stop_propagation(
+                                                                                );
+                                                                            },
+                                                                        )
                                                                         .child(
                                                                             Button::new(
                                                                                 "toggle-pw-reveal",
@@ -4821,7 +4833,12 @@ impl VaultWorkspace {
                                                             .h(px(34.0))
                                                             .rounded_r_lg()
                                                             .bg(row_hover_overlay_bg)
-                                                            .occlude()
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                |_, _, cx| {
+                                                                    cx.stop_propagation();
+                                                                },
+                                                            )
                                                             .child(
                                                                 Button::new("copy-url")
                                                                     .ghost()
@@ -4958,7 +4975,12 @@ impl VaultWorkspace {
                                                     .bg(note_overlay_bg)
                                                     .opacity(0.0)
                                                     .group_hover("row-notes", |s| s.opacity(1.0))
-                                                    .occlude()
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| {
+                                                            cx.stop_propagation();
+                                                        },
+                                                    )
                                                     .child(
                                                         Button::new("copy-notes")
                                                             .ghost()
@@ -5149,7 +5171,12 @@ impl VaultWorkspace {
                                                                     .h(px(34.0))
                                                                     .rounded_r_lg()
                                                                     .bg(row_hover_overlay_bg)
-                                                                    .occlude()
+                                                                    .on_mouse_down(
+                                                                        MouseButton::Left,
+                                                                        |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                        },
+                                                                    )
                                                                     .child(
                                                                         Button::new(
                                                                             SharedString::from(
