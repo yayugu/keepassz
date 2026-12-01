@@ -1,6 +1,6 @@
 # KeePassZ Architecture & Development Policy
 
-This document describes the architecture, design guidelines, KDBX4 interoperability conventions, and current development phase of KeePassZ. For Windows-specific development, integrated titlebar internals, and automated GUI verification workflows, see [WINDOWS.md](WINDOWS.md).
+This document describes the architecture, design guidelines, KDBX4 interoperability conventions, and current development phase of KeePassZ. For GPUI / `gpui-kit` rendering and layout caveats, see [GPUI_GOTCHAS.md](GPUI_GOTCHAS.md); for Windows-specific development, integrated titlebar internals, and automated GUI verification workflows, see [WINDOWS.md](WINDOWS.md).
 
 ## UI Design Guidelines ("Good Enough UI")
 

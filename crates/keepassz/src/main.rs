@@ -3,6 +3,8 @@
 mod app_icon;
 mod brand_icon;
 mod browser;
+#[cfg(debug_assertions)]
+mod debug_launch;
 mod detail_row;
 mod entry_icon;
 mod generator;
@@ -147,10 +149,25 @@ fn main() {
                 KeyBinding::new("ctrl-0", ZoomReset, None),
             ]);
 
-            let config = AppConfig::load();
+            #[cfg_attr(not(debug_assertions), allow(unused_mut))]
+            let mut config = AppConfig::load();
+            #[cfg(debug_assertions)]
+            let debug_launch = {
+                let opts = debug_launch::DebugLaunchOptions::from_env();
+                opts.apply_to_config(&mut config);
+                opts
+            };
             apply_keepassz_theme(config.dark_mode, None, cx);
 
-            let app = cx.new(|cx| KeePassZApp::new(initial_vault_path.clone(), config, cx));
+            let app = cx.new(|cx| {
+                KeePassZApp::new(
+                    initial_vault_path.clone(),
+                    config,
+                    #[cfg(debug_assertions)]
+                    Some(debug_launch),
+                    cx,
+                )
+            });
 
             // Zoom shortcuts work on every screen even when nothing has focus, so handle them as
             // global actions. They are dispatched while the window is mid-update, hence the defer.
@@ -200,6 +217,8 @@ struct KeePassZApp {
     config: AppConfig,
     /// Pending CLI vault path consumed on the very first unlock screen.
     pending_initial_path: Option<PathBuf>,
+    #[cfg(debug_assertions)]
+    pending_debug_launch: Option<debug_launch::DebugLaunchOptions>,
     last_vault_path: Option<PathBuf>,
     first_window_opened: bool,
 
@@ -232,7 +251,12 @@ struct KeePassZApp {
 }
 
 impl KeePassZApp {
-    fn new(initial_path: Option<PathBuf>, config: AppConfig, cx: &mut Context<Self>) -> Self {
+    fn new(
+        initial_path: Option<PathBuf>,
+        config: AppConfig,
+        #[cfg(debug_assertions)] debug_launch: Option<debug_launch::DebugLaunchOptions>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let last_vault_path = initial_path
             .clone()
             .or_else(|| config.recent_vaults.first().cloned());
@@ -241,6 +265,8 @@ impl KeePassZApp {
         let mut this = Self {
             config,
             pending_initial_path: initial_path,
+            #[cfg(debug_assertions)]
+            pending_debug_launch: debug_launch,
             last_vault_path,
             first_window_opened: false,
             workspace: None,
@@ -1095,22 +1121,61 @@ impl KeePassZRoot {
                 )
             });
 
+        #[cfg(debug_assertions)]
+        let debug_launch = app.update(cx, |app, _| app.pending_debug_launch.take());
+
+        #[cfg(debug_assertions)]
+        let mut debug_post_unlock: Option<(
+            Entity<VaultWorkspace>,
+            debug_launch::DebugLaunchOptions,
+        )> = None;
+
         let (unlock_view, _unlock_sub) = if let Some(ws) = workspace {
             ws.update(cx, |w, cx| w.rebind_window(window, cx));
             (None, None)
         } else {
-            let (view, sub) = Self::build_unlock_screen(
-                initial_path,
-                cold_launch,
-                &config,
-                quick_unlock_offer,
-                window,
-                cx,
-            );
-            (Some(view), Some(sub))
+            #[cfg(debug_assertions)]
+            let auto_unlocked = debug_launch.and_then(|opts| {
+                let unlocked = opts.try_auto_unlock(initial_path.as_deref())?;
+                let (ws, _) = app.update(cx, |app, cx| app.enter_workspace(unlocked, window, cx));
+                Some((ws, opts))
+            });
+            #[cfg(not(debug_assertions))]
+            let auto_unlocked: Option<()> = None;
+
+            #[cfg(debug_assertions)]
+            if let Some(pair) = auto_unlocked {
+                debug_post_unlock = Some(pair);
+                (None, None)
+            } else {
+                let (view, sub) = Self::build_unlock_screen(
+                    initial_path,
+                    cold_launch,
+                    &config,
+                    quick_unlock_offer,
+                    window,
+                    cx,
+                );
+                (Some(view), Some(sub))
+            }
+
+            #[cfg(not(debug_assertions))]
+            {
+                let _ = auto_unlocked;
+                let (view, sub) = Self::build_unlock_screen(
+                    initial_path,
+                    cold_launch,
+                    &config,
+                    quick_unlock_offer,
+                    window,
+                    cx,
+                );
+                (Some(view), Some(sub))
+            }
         };
 
-        Self {
+        #[cfg_attr(not(debug_assertions), allow(unused_mut))]
+        let mut root = Self {
             app,
             unlock_view,
             _unlock_sub,
@@ -1119,7 +1184,30 @@ impl KeePassZRoot {
             unlock_reveal: None,
             browser_prompt: None,
             _window_subs,
+        };
+
+        #[cfg(debug_assertions)]
+        if let Some((ws, opts)) = debug_post_unlock {
+            if let Some(needle) = opts.select_query.as_deref() {
+                ws.update(cx, |w, cx| {
+                    w.debug_select_matching(needle, cx);
+                });
+            }
+            match opts.initial_view {
+                Some(debug_launch::DebugInitialView::Settings(section)) => {
+                    root.open_settings(section, window, cx);
+                }
+                Some(view) => {
+                    ws.update(cx, |w, cx| w.debug_apply_initial_view(&view, window, cx));
+                }
+                None => {
+                    let fh = ws.read(cx).focus_handle(cx);
+                    window.focus(&fh, cx);
+                }
+            }
         }
+
+        root
     }
 
     fn build_unlock_screen(
