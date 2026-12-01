@@ -2989,7 +2989,6 @@ impl VaultWorkspace {
                                     "sec-categories",
                                     "Categories",
                                     collapsed.categories,
-                                    None,
                                     |this, cx| {
                                         this.toggle_sidebar_collapsed(
                                             |s| s.categories = !s.categories,
@@ -3012,7 +3011,6 @@ impl VaultWorkspace {
                                     "sec-groups",
                                     "Groups",
                                     collapsed.groups,
-                                    None,
                                     |this, cx| {
                                         this.toggle_sidebar_collapsed(|s| s.groups = !s.groups, cx);
                                     },
@@ -3032,7 +3030,6 @@ impl VaultWorkspace {
                                     "sec-tags",
                                     "Tags",
                                     collapsed.tags,
-                                    None,
                                     |this, cx| {
                                         this.toggle_sidebar_collapsed(|s| s.tags = !s.tags, cx);
                                     },
@@ -3052,7 +3049,6 @@ impl VaultWorkspace {
                                     "sec-others",
                                     "Others",
                                     collapsed.others,
-                                    None,
                                     |this, cx| {
                                         this.toggle_sidebar_collapsed(|s| s.others = !s.others, cx);
                                     },
@@ -3075,13 +3071,13 @@ impl VaultWorkspace {
         id: &str,
         label: &str,
         collapsed: bool,
-        trailing: Option<gpui_kit::AnyElement>,
         on_toggle: F,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<F> {
         let theme = cx.theme();
         let muted_fg = theme.muted_foreground;
         let fg = theme.foreground;
+        let sec_group = SharedString::from(format!("sb-sec-{id}"));
         let chevron = if collapsed {
             IconName::ChevronRight
         } else {
@@ -3090,12 +3086,12 @@ impl VaultWorkspace {
 
         div()
             .id(SharedString::from(id.to_string()))
+            .group(sec_group.clone())
             .flex()
             .items_center()
             .justify_between()
             .gap_1()
-            .pl_1p5()
-            .pr_0p5()
+            .px(px(9.0))
             .py_0p5()
             .rounded_md()
             .cursor_pointer()
@@ -3106,20 +3102,26 @@ impl VaultWorkspace {
             }))
             .child(
                 div()
+                    .text_size(px(11.0))
+                    .line_height(px(15.0))
+                    .font_medium()
+                    .opacity(0.88)
+                    .child(SharedString::from(label.to_string())),
+            )
+            .child(
+                div()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .child(Icon::new(chevron).size(px(11.0)).opacity(0.75))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .line_height(px(15.0))
-                            .font_medium()
-                            .opacity(0.88)
-                            .child(SharedString::from(label.to_string())),
-                    ),
+                    .justify_center()
+                    .when(!collapsed, |el| {
+                        el.opacity(0.0)
+                            .group_hover(sec_group.clone(), |s| s.opacity(0.75))
+                    })
+                    .when(collapsed, |el| {
+                        el.opacity(0.55).group_hover(sec_group, |s| s.opacity(0.90))
+                    })
+                    .child(Icon::new(chevron).size(px(12.0))),
             )
-            .children(trailing)
     }
 
     #[allow(clippy::too_many_arguments)]
