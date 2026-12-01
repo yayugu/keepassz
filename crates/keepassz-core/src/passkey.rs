@@ -672,6 +672,13 @@ fn flag_field(entry: &keepass::db::Entry, key: &str) -> bool {
         .unwrap_or(true)
 }
 
+/// Fast, zero-allocation check matching [`passkey_from_entry`].
+pub(crate) fn entry_has_passkey(entry: &keepass::db::Entry) -> bool {
+    entry.get(ATTR_PRIVATE_KEY_PEM).is_some()
+        && entry.get(ATTR_RELYING_PARTY).is_some()
+        && (entry.get(ATTR_GENERATED_USER_ID).is_some() || entry.get(ATTR_CREDENTIAL_ID).is_some())
+}
+
 fn passkey_from_entry(entry: &keepass::db::Entry) -> Option<StoredPasskey> {
     let pem = entry.get(ATTR_PRIVATE_KEY_PEM)?.to_string();
     let rp_id = entry.get(ATTR_RELYING_PARTY)?.to_string();

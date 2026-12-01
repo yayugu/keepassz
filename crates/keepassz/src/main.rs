@@ -74,8 +74,10 @@ gpui_kit::assets::icon_assets!(
         Cloud,
         CloudCheck,
         CloudOff,
+        CreditCard,
         Download,
         FingerprintPattern,
+        Globe,
         Image,
         KeyRound,
         Lock,
@@ -85,10 +87,13 @@ gpui_kit::assets::icon_assets!(
         Plug,
         Puzzle,
         RotateCcw,
+        Server,
         Sparkles,
+        StickyNote,
         Tag,
         Trash,
         Unlink,
+        Wifi,
         X,
     ]
 );
@@ -1042,6 +1047,10 @@ impl KeePassZApp {
             }
             WorkspaceEvent::SortChanged(sort) => {
                 this.config.sort = *sort;
+                let _ = this.config.save();
+            }
+            WorkspaceEvent::SidebarCollapsedChanged(collapsed) => {
+                this.config.sidebar_collapsed = *collapsed;
                 let _ = this.config.save();
             }
             WorkspaceEvent::MasterPasswordChanged(res) => {

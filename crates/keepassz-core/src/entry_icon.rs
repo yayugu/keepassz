@@ -581,20 +581,59 @@ fn mentions_wifi(text: &str) -> bool {
         || text.contains("無線")
 }
 
-/// Automatically detect a Category Icon for non-standard-login items.
-/// Normal unmatched website logins return `None` so they display the pastel placeholder.
-pub fn detect_category_icon_id(
+/// 100% deterministic, field-derived entry category (zero extra KDBX metadata required).
+///
+/// Every entry belongs to exactly one category based solely on its populated fields,
+/// staying aligned with automatic category icon detection ([`detect_category_icon_id`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum EntryCategory {
+    Login,
+    CreditCard,
+    Note,
+    Password,
+    Wifi,
+    Server,
+}
+
+impl EntryCategory {
+    /// Display order for sidebar category navigation.
+    pub const ALL: [EntryCategory; 6] = [
+        EntryCategory::Login,
+        EntryCategory::CreditCard,
+        EntryCategory::Note,
+        EntryCategory::Password,
+        EntryCategory::Wifi,
+        EntryCategory::Server,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            EntryCategory::Login => "Login",
+            EntryCategory::CreditCard => "Credit Card",
+            EntryCategory::Note => "Note",
+            EntryCategory::Password => "Password",
+            EntryCategory::Wifi => "Wi-Fi",
+            EntryCategory::Server => "Server",
+        }
+    }
+}
+
+/// Deterministically classify an entry purely from its populated fields.
+pub fn classify_entry_category(
     title: &str,
     raw_url: &str,
     username: &str,
     has_password: bool,
+    has_totp: bool,
+    has_passkey: bool,
     custom_fields: &[CustomField],
-) -> Option<&'static str> {
-    // 1. Payment card (auto-detect Visa / Mastercard / JCB / Amex by BIN, else generic card)
-    for cf in custom_fields {
-        if is_card_number_field(&cf.name, &cf.value) {
-            return Some(detect_card_brand_icon(&cf.value));
-        }
+) -> EntryCategory {
+    // 1. Payment card (detected from a card-number custom field)
+    if custom_fields
+        .iter()
+        .any(|cf| is_card_number_field(&cf.name, &cf.value))
+    {
+        return EntryCategory::CreditCard;
     }
 
     let trimmed_url = raw_url.trim();
@@ -615,44 +654,78 @@ pub fn detect_category_icon_id(
                     | "mongodb"
                     | "redis"
             ) {
-                return Some("server");
+                return EntryCategory::Server;
             }
 
             // 3. Local router web panels
             if is_local_router_host(&host) {
-                return Some("wifi");
+                return EntryCategory::Wifi;
             }
 
             // 4. Bare IP hosts (LAN router vs server)
             if let Ok(ip) = host.parse::<IpAddr>() {
                 if is_private_or_loopback_ip(ip) && mentions_wifi(title) {
-                    return Some("wifi");
+                    return EntryCategory::Wifi;
                 }
-                return Some("server");
+                return EntryCategory::Server;
             }
         }
-        // Public website URL not in our curated catalog -> keep pastel placeholder.
-        return None;
+        return EntryCategory::Login;
     }
 
     // 5. No URL: Wi-Fi credentials (e.g. SSID + Password)
     if mentions_wifi(title) || custom_fields.iter().any(|cf| mentions_wifi(&cf.name)) {
-        return Some("wifi");
+        return EntryCategory::Wifi;
     }
 
     let has_username = !username.trim().is_empty();
 
-    // 6. Secure Note (no URL, no username, no password)
-    if !has_username && !has_password {
-        return Some("note");
+    // 6. Credentials with username, TOTP, or passkey -> Login
+    if has_username || has_totp || has_passkey {
+        return EntryCategory::Login;
     }
 
     // 7. Password-only item (PIN, disk encryption key, recovery password)
-    if !has_username && has_password {
-        return Some("password");
+    if has_password {
+        return EntryCategory::Password;
     }
 
-    None
+    // 8. Secure Note (no URL, no username, no password, no TOTP/passkey)
+    EntryCategory::Note
+}
+
+/// Automatically detect a Category Icon for non-standard-login items.
+/// Normal unmatched website logins return `None` so they display the pastel placeholder.
+pub fn detect_category_icon_id(
+    title: &str,
+    raw_url: &str,
+    username: &str,
+    has_password: bool,
+    custom_fields: &[CustomField],
+) -> Option<&'static str> {
+    match classify_entry_category(
+        title,
+        raw_url,
+        username,
+        has_password,
+        false,
+        false,
+        custom_fields,
+    ) {
+        EntryCategory::CreditCard => {
+            for cf in custom_fields {
+                if is_card_number_field(&cf.name, &cf.value) {
+                    return Some(detect_card_brand_icon(&cf.value));
+                }
+            }
+            Some("card")
+        }
+        EntryCategory::Server => Some("server"),
+        EntryCategory::Wifi => Some("wifi"),
+        EntryCategory::Note => Some("note"),
+        EntryCategory::Password => Some("password"),
+        EntryCategory::Login => None,
+    }
 }
 
 #[cfg(test)]
