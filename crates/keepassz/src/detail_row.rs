@@ -1,7 +1,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Theme};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Background, ClickEvent, Div, Hsla, InteractiveElement as _, IntoElement,
@@ -26,20 +26,32 @@ pub struct DetailRowColors {
     pub border: Hsla,
     pub note_surface: Hsla,
     pub label: Hsla,
+    /// Resting icon color of row icon buttons (`Show`, `Hide`, `Copy URL`, `Save As…`).
+    pub button_fg: Hsla,
+    /// Row icon button style. These buttons are only ever hovered while their row is
+    /// hovered, i.e. while they sit on the teal-tinted `hover_surface`, so the ghost
+    /// variant's neutral gray hover fill reads as a muddy patch there. Instead they
+    /// deepen the same teal tint one step, press to the row's `active_surface`, and
+    /// switch the icon to `action_fg` so they match the `Copy` label.
+    pub button: ButtonCustomVariant,
 }
 
 impl DetailRowColors {
-    pub fn from_theme(theme: &Theme) -> Self {
+    pub fn new(cx: &App) -> Self {
+        let theme = cx.theme();
         let is_dark = theme.is_dark();
         let row_hover_bg = hsla(0.475, 0.55, 0.44, if is_dark { 0.14 } else { 0.08 });
         let row_active_bg = hsla(0.475, 0.62, 0.44, if is_dark { 0.28 } else { 0.19 });
+        let button_hover_bg = hsla(0.475, 0.58, 0.44, if is_dark { 0.15 } else { 0.10 });
         let hover_surface = composite_over(theme.background, row_hover_bg);
         let active_surface = composite_over(hover_surface, row_active_bg);
+        let button_hover = composite_over(hover_surface, button_hover_bg);
         let action_fg = if is_dark {
             rgb(0x5ec2b3).into()
         } else {
             theme.primary
         };
+        let button_fg = theme.muted_foreground;
         Self {
             hover_surface,
             active_surface,
@@ -48,8 +60,24 @@ impl DetailRowColors {
             border: theme.border,
             note_surface: theme.secondary,
             label: detail_label_color(is_dark),
+            button_fg,
+            button: row_button_variant(cx, action_fg, button_hover, active_surface),
         }
     }
+}
+
+fn row_button_variant(
+    cx: &App,
+    hover_fg: Hsla,
+    hover_bg: Hsla,
+    active_bg: Hsla,
+) -> ButtonCustomVariant {
+    // `foreground` is the hover / pressed icon color; the resting color is applied
+    // separately via `Styled::text_color` (see `DetailRowButton::into_row_button`).
+    ButtonCustomVariant::new(cx)
+        .foreground(hover_fg)
+        .hover(hover_bg)
+        .active(active_bg)
 }
 
 /// Returns the GPUI hover group name used by `DetailActionRow` for `key`.
@@ -107,11 +135,36 @@ impl DetailRowButton {
             .icon(Icon::new(self.icon).size(px(self.icon_size)))
             .on_click(self.on_click)
     }
+
+    /// Icon button for a `DetailActionRow`'s action strip, tinted for `hover_surface`.
+    fn into_row_button(self, colors: &DetailRowColors) -> Button {
+        Button::new(self.id)
+            .custom(colors.button)
+            .w(px(ROW_BUTTON_SIZE))
+            .h(px(ROW_BUTTON_SIZE))
+            // Caller style overrides the variant's resting `foreground` only; the
+            // hover / active states still paint `action_fg`.
+            .text_color(colors.button_fg)
+            .tooltip(self.tooltip)
+            .icon(Icon::new(self.icon).size(px(self.icon_size)))
+            .on_click(self.on_click)
+    }
 }
 
 const CARD_OUTER_RADIUS: f32 = 12.0;
 const CARD_INNER_RADIUS: f32 = 11.0;
 const STANDALONE_RADIUS: f32 = 8.0;
+
+/// Size of the icon buttons in a row's action strip (`Show`, `Hide`, `Copy URL`, …).
+const ROW_BUTTON_SIZE: f32 = 34.0;
+/// Inset between the row's right edge and its trailing icon button.
+const ACTION_EDGE_INSET: f32 = 6.0;
+/// Gap on each side of the divider between the primary label and the icon button.
+///
+/// The hover overlay (`Copy | Show`) and the in-flow trailing strip (`Copy | Hide`)
+/// both lay out as `label · gap · divider · gap · button · inset`, so `Copy`, the
+/// divider and the eye icon stay put when toggling Show ⇄ Hide.
+const ACTION_GAP: f32 = 8.0;
 
 /// Unified interactive row for the entry detail pane (`Username`, `Password`,
 /// `One-Time Password`, single-line `Custom Fields`, `Website`, `Attachments`).
@@ -266,13 +319,18 @@ impl IntoElement for DetailActionRow {
         // The text-hiding opaque mask stops at that exact `body_pr` boundary, so it covers 100%
         // of overflowing text while never touching any rounded corner.
         let body_pr: f32 = if has_outside {
-            8.0
+            // The overlay sits flush with this padding, giving the label-to-divider gap.
+            ACTION_GAP
         } else if has_inline {
             12.0
         } else {
             16.0
         };
-        let overlay_right: f32 = if has_overlay_btn { 6.0 } else { body_pr };
+        let overlay_right: f32 = if has_overlay_btn {
+            ACTION_EDGE_INSET
+        } else {
+            body_pr
+        };
         let mask_right_inset = (body_pr - overlay_right).max(0.0);
 
         let hover_surface = colors.hover_surface;
@@ -351,9 +409,9 @@ impl IntoElement for DetailActionRow {
                         .items_center()
                         .h_full()
                         .pl(px(fade_width + 4.0))
-                        .when(has_overlay_btn, |el| el.gap_2())
-                        .child(
-                            div()
+                        .when(has_overlay_btn, |el| el.gap(px(ACTION_GAP)))
+                        .child({
+                            let label = div()
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
@@ -363,8 +421,16 @@ impl IntoElement for DetailActionRow {
                                 .when_some(primary_icon, |el, icon| {
                                     el.child(Icon::new(icon).size(px(15.0)).text_color(action_fg))
                                 })
-                                .child(primary_label),
-                        )
+                                .child(primary_label);
+
+                            #[cfg(test)]
+                            let label = label.debug_selector({
+                                let key = self.key.clone();
+                                move || format!("drow-primary:{key}")
+                            });
+
+                            label
+                        })
                         .when_some(overlay_button, |el, btn| {
                             let btn_wrap = div()
                                 .flex()
@@ -372,7 +438,7 @@ impl IntoElement for DetailActionRow {
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
                                 })
-                                .child(btn.into_button(34.0));
+                                .child(btn.into_row_button(&colors));
 
                             #[cfg(test)]
                             let btn_wrap = btn_wrap.debug_selector({
@@ -380,8 +446,15 @@ impl IntoElement for DetailActionRow {
                                 move || format!("drow-ov-btn:{key}")
                             });
 
-                            el.child(div().w(px(1.0)).h(px(22.0)).bg(divider_color))
-                                .child(btn_wrap)
+                            let divider = div().w(px(1.0)).h(px(22.0)).bg(divider_color);
+
+                            #[cfg(test)]
+                            let divider = divider.debug_selector({
+                                let key = self.key.clone();
+                                move || format!("drow-divider:{key}")
+                            });
+
+                            el.child(divider).child(btn_wrap)
                         });
 
                     #[cfg(test)]
@@ -458,29 +531,35 @@ impl IntoElement for DetailActionRow {
                 row.child(trailing_wrap)
             })
             .when_some(self.outside_trailing, |row, btn| {
+                let divider = div()
+                    .w(px(1.0))
+                    .h(px(22.0))
+                    .bg(divider_color)
+                    .opacity(0.0)
+                    .group_hover(row_group.clone(), |s| s.opacity(1.0));
+
+                #[cfg(test)]
+                let divider = divider.debug_selector({
+                    let key = self.key.clone();
+                    move || format!("drow-divider:{key}")
+                });
+
                 let trailing_wrap = div()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .pr_1p5()
+                    .gap(px(ACTION_GAP))
+                    .pr(px(ACTION_EDGE_INSET))
                     .flex_shrink_0()
                     .cursor_default()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
-                    .child(
-                        div()
-                            .w(px(1.0))
-                            .h(px(22.0))
-                            .bg(divider_color)
-                            .opacity(0.0)
-                            .group_hover(row_group.clone(), |s| s.opacity(1.0)),
-                    )
+                    .child(divider)
                     .child(
                         div()
                             .opacity(0.72)
                             .group_hover(row_group.clone(), |s| s.opacity(1.0))
-                            .child(btn.into_button(34.0)),
+                            .child(btn.into_row_button(&colors)),
                     );
 
                 #[cfg(test)]
@@ -707,15 +786,24 @@ mod tests {
 
     use super::*;
 
-    fn test_colors() -> DetailRowColors {
+    fn test_button_hover() -> Hsla {
+        hsla(0.475, 0.38, 0.86, 1.0)
+    }
+
+    fn test_colors(cx: &App) -> DetailRowColors {
+        let hover_surface = hsla(0.475, 0.30, 0.92, 1.0);
+        let active_surface = hsla(0.475, 0.45, 0.80, 1.0);
+        let action_fg = hsla(0.475, 0.70, 0.35, 1.0);
         DetailRowColors {
-            hover_surface: hsla(0.475, 0.30, 0.92, 1.0),
-            active_surface: hsla(0.475, 0.45, 0.80, 1.0),
-            action_fg: hsla(0.475, 0.70, 0.35, 1.0),
+            hover_surface,
+            active_surface,
+            action_fg,
             divider: hsla(0.475, 0.35, 0.50, 0.20),
             border: hsla(0.0, 0.0, 0.85, 1.0),
             note_surface: hsla(0.0, 0.0, 0.95, 1.0),
             label: hsla(0.0, 0.0, 0.45, 1.0),
+            button_fg: hsla(0.0, 0.0, 0.45, 1.0),
+            button: row_button_variant(cx, action_fg, test_button_hover(), active_surface),
         }
     }
 
@@ -840,10 +928,10 @@ mod tests {
         Rc<Cell<usize>>,
         Rc<Cell<usize>>,
     ) {
-        cx.update(|cx| {
+        let colors = cx.update(|cx| {
             gpui_kit::init(cx);
+            test_colors(cx)
         });
-        let colors = test_colors();
         let primary_clicks = Rc::new(Cell::new(0));
         let overlay_clicks = Rc::new(Cell::new(0));
         let outside_clicks = Rc::new(Cell::new(0));
@@ -994,6 +1082,11 @@ mod tests {
             quad_background_for(&mut cx, "drow-mask:test"),
             Some(Background::from(colors.hover_surface))
         );
+        // The hovered button deepens the row's teal tint instead of the ghost variant's gray.
+        assert_eq!(
+            quad_background_for(&mut cx, "drow-ov-btn:test"),
+            Some(Background::from(test_button_hover()))
+        );
         mouse_down(&mut cx, ov_btn_center);
         assert_eq!(
             quad_background_for(&mut cx, "drow-outer:test"),
@@ -1082,10 +1175,10 @@ mod tests {
             }
         }
 
-        cx.update(|cx| {
+        let colors = cx.update(|cx| {
             gpui_kit::init(cx);
+            test_colors(cx)
         });
-        let colors = test_colors();
         let window = cx.add_window(move |_, _| CardHarness { colors });
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         let _ = cx.refresh();
@@ -1143,6 +1236,84 @@ mod tests {
             Some((0.0, 0.0, CARD_INNER_RADIUS, CARD_INNER_RADIUS))
         );
         mouse_up(&mut cx, r1_pt);
+    }
+
+    #[gpui_kit::test]
+    fn copy_label_and_divider_stay_put_when_toggling_show_and_hide(cx: &mut TestAppContext) {
+        struct ToggleHarness {
+            colors: DetailRowColors,
+        }
+
+        impl Render for ToggleHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let body = || {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_xs().child("Password"))
+                        .child(div().text_sm().child("••••••••••"))
+                };
+                // Same row in its masked (`Copy | Show` overlay) and revealed
+                // (`Copy | Hide` in-flow trailing) states, stacked in one card.
+                let masked = DetailActionRow::new("masked", self.colors, body())
+                    .primary_action("Copy", |_, _, _| {})
+                    .overlay_button(DetailRowButton::new(
+                        "masked-show",
+                        IconName::Eye,
+                        18.0,
+                        "Show",
+                        |_, _, _| {},
+                    ));
+                let revealed = DetailActionRow::new("revealed", self.colors, body())
+                    .primary_action("Copy", |_, _, _| {})
+                    .outside_trailing(DetailRowButton::new(
+                        "revealed-hide",
+                        IconName::EyeOff,
+                        18.0,
+                        "Hide",
+                        |_, _, _| {},
+                    ));
+                let card = DetailRowCard::new(self.colors.border, hsla(0.0, 0.0, 1.0, 1.0))
+                    .row(masked)
+                    .row(revealed);
+                div().w(px(420.0)).p_4().child(card)
+            }
+        }
+
+        let colors = cx.update(|cx| {
+            gpui_kit::init(cx);
+            test_colors(cx)
+        });
+        let window = cx.add_window(move |_, _| ToggleHarness { colors });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let _ = cx.refresh();
+
+        let assert_same_x = |cx: &mut VisualTestContext, a: &'static str, b: &'static str| {
+            let a_bounds = selector_bounds(cx, a);
+            let b_bounds = selector_bounds(cx, b);
+            let dl = (f32::from(a_bounds.left()) - f32::from(b_bounds.left())).abs();
+            let dr = (f32::from(a_bounds.right()) - f32::from(b_bounds.right())).abs();
+            assert!(
+                dl < 0.5 && dr < 0.5,
+                "{a} {a_bounds:?} and {b} {b_bounds:?} are horizontally misaligned"
+            );
+        };
+
+        assert_same_x(&mut cx, "drow-primary:masked", "drow-primary:revealed");
+        assert_same_x(&mut cx, "drow-divider:masked", "drow-divider:revealed");
+        // The overlay button wrapper and the trailing strip both end at the button's right edge.
+        let show = selector_bounds(&mut cx, "drow-ov-btn:masked");
+        let hide_strip = selector_bounds(&mut cx, "drow-outside:revealed");
+        let hide_right = f32::from(hide_strip.right()) - ACTION_EDGE_INSET;
+        assert!(
+            (f32::from(show.right()) - hide_right).abs() < 0.5,
+            "Show button right={} vs Hide button right={hide_right}",
+            f32::from(show.right())
+        );
     }
 
     #[gpui_kit::test]
