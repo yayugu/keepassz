@@ -196,6 +196,63 @@ struct PendingGroupDelete {
     count: usize,
 }
 
+#[derive(Clone, Debug)]
+struct DraggedEntry {
+    id: Uuid,
+    title: String,
+    subtitle: String,
+}
+
+impl Render for DraggedEntry {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px_3()
+            .py_2()
+            .max_w(px(240.0))
+            .rounded_lg()
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.primary)
+            .shadow_lg()
+            .opacity(0.95)
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(
+                div()
+                    .text_sm()
+                    .font_medium()
+                    .text_color(theme.foreground)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(SharedString::from(self.title.clone())),
+            )
+            .when(!self.subtitle.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(SharedString::from(self.subtitle.clone())),
+                )
+            })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SidebarDropTarget {
+    All,
+    Favorites,
+    Group { id: Uuid, name: String },
+    Tag(String),
+    Archive,
+    Trash,
+}
+
 fn category_icon(cat: EntryCategory) -> IconName {
     match cat {
         EntryCategory::Login => IconName::Globe,
@@ -2135,6 +2192,7 @@ impl VaultWorkspace {
     fn cancel_editor(&mut self, cx: &mut Context<Self>) {
         self.note_activity();
         self.show_icon_picker = false;
+        self.adding_group = false;
         self.editor = None;
         self.generator
             .update(cx, |g, cx| g.set_can_apply(false, cx));
@@ -2228,6 +2286,7 @@ impl VaultWorkspace {
                 self.reveal_password = false;
                 self.revealed_custom_fields.clear();
                 self.show_icon_picker = false;
+                self.adding_group = false;
                 self.editor = None;
                 self.generator
                     .update(cx, |g, cx| g.set_can_apply(false, cx));
@@ -2250,15 +2309,19 @@ impl VaultWorkspace {
 
     fn confirm_add_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.new_group_input.read(cx).value().trim().to_string();
-        if !name.is_empty() {
-            let gid = self.unlocked.vault.add_group(name);
-            self.persist_vault(Some("Group created".into()), cx);
-            self.set_filter(SidebarFilter::Group(gid), window, cx);
-        }
         self.adding_group = false;
         self.new_group_input
             .update(cx, |s, cx| s.set_value("", window, cx));
-        window.focus(&self.focus_handle, cx);
+        if !name.is_empty() {
+            let gid = self.unlocked.vault.add_group(name);
+            if let Some(form) = &mut self.editor {
+                form.group_id = Some(gid);
+            }
+            self.persist_vault(Some("Group created".into()), cx);
+        }
+        if self.editor.is_none() {
+            window.focus(&self.focus_handle, cx);
+        }
         cx.notify();
     }
 
@@ -2436,6 +2499,74 @@ impl VaultWorkspace {
         cx.notify();
     }
 
+    fn handle_entry_drop(
+        &mut self,
+        entry_id: Uuid,
+        target: SidebarDropTarget,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        let Ok(detail) = self.unlocked.vault.get_entry(entry_id) else {
+            return;
+        };
+        match target {
+            SidebarDropTarget::All => {
+                if detail.in_archive {
+                    if self.unlocked.vault.unarchive_entry(entry_id).is_ok() {
+                        self.persist_vault(Some("Restored from Archive".into()), cx);
+                    }
+                } else if detail.in_trash
+                    && self.unlocked.vault.restore_from_trash(entry_id).is_ok()
+                {
+                    self.persist_vault(Some("Restored from Trash".into()), cx);
+                }
+            }
+            SidebarDropTarget::Favorites => {
+                if let Ok(true) = self.unlocked.vault.set_entry_favorite(entry_id, true) {
+                    if let Some(form) = &mut self.editor
+                        && form.editing_id == Some(entry_id)
+                    {
+                        form.favorite = true;
+                    }
+                    self.persist_vault(Some("Added to Favorites".into()), cx);
+                }
+            }
+            SidebarDropTarget::Group { id: gid, name } => {
+                if let Ok(true) = self.unlocked.vault.move_entry_to_group(entry_id, gid) {
+                    if let Some(form) = &mut self.editor
+                        && form.editing_id == Some(entry_id)
+                    {
+                        form.group_id = Some(gid);
+                    }
+                    self.persist_vault(Some(format!("Moved to \"{name}\"")), cx);
+                }
+            }
+            SidebarDropTarget::Tag(tag) => {
+                if let Ok(true) = self.unlocked.vault.add_tag_to_entry(entry_id, &tag) {
+                    if let Some(form) = &mut self.editor
+                        && form.editing_id == Some(entry_id)
+                        && !form.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag))
+                    {
+                        form.tags.push(tag.clone());
+                    }
+                    self.persist_vault(Some(format!("Added tag #{tag}")), cx);
+                }
+            }
+            SidebarDropTarget::Archive => {
+                if !detail.in_archive && self.unlocked.vault.archive_entry(entry_id).is_ok() {
+                    self.persist_vault(Some("Moved to Archive".into()), cx);
+                }
+            }
+            SidebarDropTarget::Trash => {
+                if !detail.in_trash && self.unlocked.vault.move_to_trash(entry_id).is_ok() {
+                    self.persist_vault(Some("Moved to Trash".into()), cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn delete_tag_confirmed(&mut self, tag: String, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
         self.sidebar_menu = None;
@@ -2535,6 +2666,7 @@ impl VaultWorkspace {
             snap.active_count,
             self.filter == SidebarFilter::All,
             SidebarFilter::All,
+            Some(SidebarDropTarget::All),
             cx,
         );
         let fav_row = self.sidebar_row(
@@ -2544,6 +2676,7 @@ impl VaultWorkspace {
             snap.favorites_count,
             self.filter == SidebarFilter::Favorites,
             SidebarFilter::Favorites,
+            Some(SidebarDropTarget::Favorites),
             cx,
         );
 
@@ -2560,6 +2693,7 @@ impl VaultWorkspace {
                     c.count,
                     active,
                     target,
+                    None,
                     cx,
                 )
             })
@@ -2598,6 +2732,7 @@ impl VaultWorkspace {
             })
             .collect();
 
+        let has_groups = !group_rows.is_empty();
         let tag_rows: Vec<_> = snap
             .tags
             .iter()
@@ -2650,6 +2785,7 @@ impl VaultWorkspace {
                 snap.passkeys_count,
                 self.filter == SidebarFilter::Passkeys,
                 SidebarFilter::Passkeys,
+                None,
                 cx,
             )
         });
@@ -2661,6 +2797,7 @@ impl VaultWorkspace {
                 snap.totp_count,
                 self.filter == SidebarFilter::Totp,
                 SidebarFilter::Totp,
+                None,
                 cx,
             )
         });
@@ -2672,6 +2809,7 @@ impl VaultWorkspace {
                 snap.attachments_count,
                 self.filter == SidebarFilter::Attachments,
                 SidebarFilter::Attachments,
+                None,
                 cx,
             )
         });
@@ -2683,6 +2821,7 @@ impl VaultWorkspace {
                 snap.archive_count,
                 self.filter == SidebarFilter::Archive,
                 SidebarFilter::Archive,
+                Some(SidebarDropTarget::Archive),
                 cx,
             )
         });
@@ -2694,12 +2833,12 @@ impl VaultWorkspace {
                 snap.trash_count,
                 self.filter == SidebarFilter::Trash,
                 SidebarFilter::Trash,
+                Some(SidebarDropTarget::Trash),
                 cx,
             )
         });
 
         let radii = gpui_kit::component::window_corner_radii(window, cx);
-        let list_hover = cx.theme().list_hover;
         div()
             .flex()
             .flex_col()
@@ -2859,67 +2998,26 @@ impl VaultWorkspace {
                                 .when(!collapsed.categories, |sec| sec.children(category_rows)),
                         )
                     })
-                    // Groups (with inline create, rename, delete)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                self.sidebar_section_header(
+                    // Groups (optional KDBX compatibility layer: hidden when empty, rename/delete via menu)
+                    .when(has_groups, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(self.sidebar_section_header(
                                     "sec-groups",
                                     "Groups",
                                     collapsed.groups,
-                                    Some(
-                                        div()
-                                            .id("add-group-btn")
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .w(px(20.0))
-                                            .h(px(20.0))
-                                            .rounded_md()
-                                            .cursor_pointer()
-                                            .text_color(muted_fg)
-                                            .hover(move |s| s.bg(list_hover).text_color(fg))
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.note_activity();
-                                                this.sidebar_menu = None;
-                                                this.renaming_sidebar = None;
-                                                if this.sidebar_collapsed.groups {
-                                                    this.sidebar_collapsed.groups = false;
-                                                    cx.emit(
-                                                        WorkspaceEvent::SidebarCollapsedChanged(
-                                                            this.sidebar_collapsed,
-                                                        ),
-                                                    );
-                                                }
-                                                this.adding_group = !this.adding_group;
-                                                if this.adding_group {
-                                                    this.new_group_input
-                                                        .update(cx, |s, cx| s.focus(window, cx));
-                                                }
-                                                cx.notify();
-                                            }))
-                                            .child(Icon::new(IconName::Plus).size(px(13.0)))
-                                            .into_any_element(),
-                                    ),
+                                    None,
                                     |this, cx| {
                                         this.toggle_sidebar_collapsed(|s| s.groups = !s.groups, cx);
                                     },
                                     cx,
-                                ),
-                            )
-                            .when(!collapsed.groups && self.adding_group, |el| {
-                                el.child(
-                                    div().p_1().child(Input::new(&self.new_group_input).small()),
-                                )
-                            })
-                            .when(!collapsed.groups, |sec| sec.children(group_rows)),
-                    )
+                                ))
+                                .when(!collapsed.groups, |sec| sec.children(group_rows)),
+                        )
+                    })
                     // Tags (with rename & delete)
                     .when(has_tags, |el| {
                         el.child(
@@ -3042,6 +3140,13 @@ impl VaultWorkspace {
         let row_group = SharedString::from(format!("sb-row-{id}"));
         let menu_target_rc = menu_target.clone();
         let menu_target_btn = menu_target.clone();
+        let drop_target = match &menu_target {
+            SidebarMenuTarget::Group { id, name, .. } => SidebarDropTarget::Group {
+                id: *id,
+                name: name.clone(),
+            },
+            SidebarMenuTarget::Tag { name, .. } => SidebarDropTarget::Tag(name.clone()),
+        };
         let menu_open_for_this = self
             .sidebar_menu
             .as_ref()
@@ -3057,10 +3162,21 @@ impl VaultWorkspace {
             .px_2()
             .py_1p5()
             .rounded_md()
+            .border_1()
+            .border_color(hsla(0.0, 0.0, 0.0, 0.0))
             .cursor_pointer()
             .text_sm()
             .when(active, |el| el.bg(sidebar_accent))
             .when(!active, |el| el.hover(move |s| s.bg(list_hover)))
+            .drag_over::<DraggedEntry>(|style, _, _, cx| {
+                let is_dark = cx.theme().is_dark();
+                style
+                    .bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.24 } else { 0.14 }))
+                    .border_color(cx.theme().primary)
+            })
+            .on_drop(cx.listener(move |this, drag: &DraggedEntry, window, cx| {
+                this.handle_entry_drop(drag.id, drop_target.clone(), window, cx);
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.set_filter(target.clone(), window, cx);
             }))
@@ -3166,6 +3282,7 @@ impl VaultWorkspace {
         count: usize,
         active: bool,
         target: SidebarFilter,
+        drop_target: Option<SidebarDropTarget>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
@@ -3184,10 +3301,25 @@ impl VaultWorkspace {
             .px_2()
             .py_1p5()
             .rounded_md()
+            .border_1()
+            .border_color(hsla(0.0, 0.0, 0.0, 0.0))
             .cursor_pointer()
             .text_sm()
             .when(active, |el| el.bg(sidebar_accent))
             .when(!active, |el| el.hover(move |s| s.bg(list_hover)))
+            .when_some(drop_target, |el, drop| {
+                el.drag_over::<DraggedEntry>(|style, _, _, cx| {
+                    let is_dark = cx.theme().is_dark();
+                    style
+                        .bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.24 } else { 0.14 }))
+                        .border_color(cx.theme().primary)
+                })
+                .on_drop(cx.listener(
+                    move |this, drag: &DraggedEntry, window, cx| {
+                        this.handle_entry_drop(drag.id, drop.clone(), window, cx);
+                    },
+                ))
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.set_filter(target.clone(), window, cx);
             }))
@@ -3513,6 +3645,11 @@ impl VaultWorkspace {
                                             let is_selected = Some(item.id) == selected_id;
                                             let id = item.id;
                                             let subtitle = item.subtitle.clone();
+                                            let drag_payload = DraggedEntry {
+                                                id,
+                                                title: item.title.clone(),
+                                                subtitle: subtitle.clone(),
+                                            };
                                             let title_fg = if is_selected { primary_fg } else { fg };
                                             let sub_fg =
                                                 if is_selected { selected_sub_fg } else { muted_fg };
@@ -3538,6 +3675,12 @@ impl VaultWorkspace {
                                                             .when(!is_selected, |el| {
                                                                 el.hover(move |s| s.bg(list_hover))
                                                             })
+                                                            .on_drag(
+                                                                drag_payload,
+                                                                |drag, _, _, cx| {
+                                                                    cx.new(|_| drag.clone())
+                                                                },
+                                                            )
                                                             .on_click(cx.listener(
                                                                 move |this, _, _, cx| {
                                                                     this.note_activity();
@@ -4378,7 +4521,7 @@ impl VaultWorkspace {
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap_1()
+                                    .gap_1p5()
                                     .child(
                                         div()
                                             .text_xs()
@@ -4387,8 +4530,74 @@ impl VaultWorkspace {
                                             .child("Group"),
                                     )
                                     .child(
-                                        div().flex().flex_wrap().gap_1p5().children(group_buttons),
-                                    ),
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .children(group_buttons)
+                                            .when(!self.adding_group, |el| {
+                                                el.child(
+                                                    Button::new("ed-grp-new")
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .icon(IconName::Plus)
+                                                        .label("New Group")
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.note_activity();
+                                                                this.adding_group = true;
+                                                                this.new_group_input
+                                                                    .update(cx, |s, cx| {
+                                                                        s.focus(window, cx)
+                                                                    });
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                )
+                                            }),
+                                    )
+                                    .when(self.adding_group, |el| {
+                                        el.child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .max_w(px(300.0))
+                                                .child(div().flex_1().min_w_0().child(
+                                                    Input::new(&self.new_group_input).small(),
+                                                ))
+                                                .child(
+                                                    Button::new("ed-grp-new-ok")
+                                                        .primary()
+                                                        .xsmall()
+                                                        .label("Add")
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.confirm_add_group(window, cx);
+                                                            },
+                                                        )),
+                                                )
+                                                .child(
+                                                    Button::new("ed-grp-new-cancel")
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .icon(IconName::X)
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.adding_group = false;
+                                                                this.new_group_input.update(
+                                                                    cx,
+                                                                    |s, cx| {
+                                                                        s.set_value("", window, cx)
+                                                                    },
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                    }),
                             )
                             .child(field_block(
                                 "Username / Email",
@@ -7275,11 +7484,11 @@ impl Render for VaultWorkspace {
                 } else if this.show_generator {
                     this.show_generator = false;
                     cx.notify();
-                } else if this.editor.is_some() {
-                    this.cancel_editor(cx);
                 } else if this.adding_group {
                     this.adding_group = false;
                     cx.notify();
+                } else if this.editor.is_some() {
+                    this.cancel_editor(cx);
                 }
             }))
             .relative()

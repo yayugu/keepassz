@@ -1036,6 +1036,73 @@ impl Vault {
         Ok(!is_fav)
     }
 
+    /// Explicitly set an entry's Favorite state. Returns `Ok(true)` if the state changed.
+    pub fn set_entry_favorite(&mut self, id: Uuid, favorite: bool) -> Result<bool> {
+        let now = Times::now();
+        let mut entry = self
+            .db
+            .entry_mut(id.into())
+            .ok_or(VaultError::EntryNotFound(id))?;
+        let is_fav = has_favorite_tag(&entry.tags);
+        if is_fav == favorite {
+            return Ok(false);
+        }
+        if favorite {
+            entry.tags.push(FAVORITE_TAG.to_string());
+        } else {
+            entry.tags.retain(|t| !t.eq_ignore_ascii_case(FAVORITE_TAG));
+        }
+        entry.times.last_modification = Some(now);
+        Ok(true)
+    }
+
+    /// Move an entry to a specific group (e.g. via drag-and-drop). Returns `Ok(true)` if moved.
+    pub fn move_entry_to_group(&mut self, id: Uuid, target_group_id: Uuid) -> Result<bool> {
+        let target = GroupId::from_uuid(target_group_id);
+        if self.db.group(target).is_none() {
+            return Err(VaultError::GroupNotFound(target_group_id));
+        }
+        let current_parent = self
+            .db
+            .entry(id.into())
+            .ok_or(VaultError::EntryNotFound(id))?
+            .parent()
+            .id();
+        if current_parent == target {
+            return Ok(false);
+        }
+        let now = Times::now();
+        let mut entry = self
+            .db
+            .entry_mut(id.into())
+            .ok_or(VaultError::EntryNotFound(id))?;
+        entry.custom_data.remove(ARCHIVED_FROM_KEY);
+        entry.times.last_modification = Some(now);
+        entry
+            .move_to(target)
+            .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
+        Ok(true)
+    }
+
+    /// Attach a user tag to an entry (no-op if already present). Returns `Ok(true)` if added.
+    pub fn add_tag_to_entry(&mut self, id: Uuid, tag: &str) -> Result<bool> {
+        let trimmed = tag.trim();
+        if trimmed.is_empty() || is_internal_tag(trimmed) {
+            return Err(VaultError::InvalidInput("Invalid tag name".to_string()));
+        }
+        let now = Times::now();
+        let mut entry = self
+            .db
+            .entry_mut(id.into())
+            .ok_or(VaultError::EntryNotFound(id))?;
+        if entry.tags.iter().any(|t| t.eq_ignore_ascii_case(trimmed)) {
+            return Ok(false);
+        }
+        entry.tags.push(trimmed.to_string());
+        entry.times.last_modification = Some(now);
+        Ok(true)
+    }
+
     /// Move an entry into the KDBX4-interoperable Archive group (`EnableSearching=false`,
     /// `EnableAutoType=false`), remembering its original group so `unarchive_entry` restores it.
     pub fn archive_entry(&mut self, id: Uuid) -> Result<()> {
@@ -3993,5 +4060,39 @@ mod tests {
         );
         assert_eq!(vault.sidebar_snapshot().passkeys_count, 1);
         assert_eq!(vault.sidebar_snapshot().tags.len(), 1);
+    }
+
+    #[test]
+    fn drag_and_drop_helpers_are_idempotent_and_clean() {
+        let mut vault = Vault::new("DndTest");
+        let work_gid = vault.add_group("Work");
+        let eid = vault
+            .add_entry(EntryDraft {
+                title: "GitHub".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Favorite idempotency
+        assert!(vault.set_entry_favorite(eid, true).unwrap());
+        assert!(!vault.set_entry_favorite(eid, true).unwrap());
+        assert!(vault.get_entry(eid).unwrap().favorite);
+
+        // Group move + idempotency
+        assert!(vault.move_entry_to_group(eid, work_gid).unwrap());
+        assert!(!vault.move_entry_to_group(eid, work_gid).unwrap());
+        assert_eq!(vault.get_entry(eid).unwrap().group_id, work_gid);
+
+        // Moving out of Archive clears archived state
+        vault.archive_entry(eid).unwrap();
+        assert!(vault.get_entry(eid).unwrap().in_archive);
+        assert!(vault.move_entry_to_group(eid, work_gid).unwrap());
+        assert!(!vault.get_entry(eid).unwrap().in_archive);
+
+        // Add tag + idempotency + internal tag guard
+        assert!(vault.add_tag_to_entry(eid, "dev").unwrap());
+        assert!(!vault.add_tag_to_entry(eid, "DEV").unwrap());
+        assert!(vault.add_tag_to_entry(eid, "Passkey").is_err());
+        assert_eq!(vault.get_entry(eid).unwrap().tags, vec!["dev"]);
     }
 }
