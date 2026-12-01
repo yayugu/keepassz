@@ -1,0 +1,21 @@
+#!/bin/sh
+# Reject commits whose Rust sources are not rustfmt-clean.
+#
+# Enable once per clone:  git config core.hooksPath .githooks
+# Fix a rejected commit:  cargo fmt --all && git add -u
+# Bypass in an emergency: git commit --no-verify
+
+# Only Rust changes can break formatting.
+git diff --cached --name-only --diff-filter=ACMR -- '*.rs' | grep -q . || exit 0
+
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "pre-commit: cargo not on PATH, skipping rustfmt check" >&2
+    exit 0
+fi
+
+if ! cargo fmt --all -- --check >/dev/null 2>&1; then
+    echo "pre-commit: Rust sources are not formatted. Unformatted files:" >&2
+    cargo fmt --all -- --check -l 2>/dev/null | sed 's/^/  /' >&2
+    echo "Run 'cargo fmt --all', re-stage, and commit again." >&2
+    exit 1
+fi
