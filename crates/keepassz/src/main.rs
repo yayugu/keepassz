@@ -487,7 +487,8 @@ impl KeePassZApp {
     fn reconcile_browser_manifests(&mut self) {
         self.browser_error = None;
         let mut config_changed = false;
-        let mut restored_labels = Vec::new();
+        let mut restored_slot_ids: Vec<&'static str> = Vec::new();
+        let mut failed_slot: Option<(&'static str, String)> = None;
         if let Some(proxy) = install::default_proxy_path() {
             let policy = ManifestSyncPolicy {
                 enabled_slots: &self.config.browser_enabled_slots,
@@ -502,17 +503,27 @@ impl KeePassZApp {
                     }
                     install::EnsureOutcome::Updated => {}
                     install::EnsureOutcome::Restored => {
-                        restored_labels.push(slot.primary.label().to_string());
+                        restored_slot_ids.push(slot.id);
                     }
                     install::EnsureOutcome::Failed(err) => {
-                        let msg = format!("Could not set up {}: {err}", slot.primary.label());
-                        eprintln!("keepassz: {msg}");
-                        self.browser_error = Some(msg);
+                        failed_slot = Some((slot.id, err.to_string()));
                     }
                 }
             }
         }
         let fresh = install::browser_slot_states();
+        let label_for = |id: &str| {
+            fresh
+                .iter()
+                .find(|s| s.slot.id == id)
+                .map(BrowserSlotState::display_label)
+                .unwrap_or_else(|| id.to_string())
+        };
+        if let Some((slot_id, err)) = failed_slot {
+            let msg = format!("Could not set up {}: {err}", label_for(slot_id));
+            eprintln!("keepassz: {msg}");
+            self.browser_error = Some(msg);
+        }
         // Record any already-active KeePassZ slot so existing users get auto-restore protection too.
         for state in &fresh {
             if state.is_keepassz()
@@ -528,10 +539,11 @@ impl KeePassZApp {
         if config_changed {
             let _ = self.config.save();
         }
-        if !restored_labels.is_empty() {
-            let names = restored_labels.join(", ");
+        if !restored_slot_ids.is_empty() {
+            let names: Vec<String> = restored_slot_ids.into_iter().map(label_for).collect();
             self.browser_notice = Some(format!(
-                "Restored {names} to KeePassZ after KeePassXC Desktop app overwrote browser settings. Click Reload in the extension if it was already open."
+                "Restored {} to KeePassZ after KeePassXC Desktop app overwrote browser settings. Click Reload in the extension if it was already open.",
+                names.join(", ")
             ));
         }
         self.browser_slots = fresh;
@@ -555,8 +567,8 @@ impl KeePassZApp {
                 let (fresh, restored_labels, err_msg) = cx
                     .background_executor()
                     .spawn(async move {
-                        let mut restored = Vec::new();
-                        let mut err_msg = None;
+                        let mut restored_ids: Vec<&'static str> = Vec::new();
+                        let mut failed: Option<(&'static str, String)> = None;
                         if let Some(proxy) = install::default_proxy_path() {
                             let policy = ManifestSyncPolicy {
                                 enabled_slots: &enabled_slots,
@@ -566,20 +578,29 @@ impl KeePassZApp {
                             for (slot, outcome) in install::sync_manifests(&proxy, policy) {
                                 match outcome {
                                     install::EnsureOutcome::Restored => {
-                                        restored.push(slot.primary.label().to_string());
+                                        restored_ids.push(slot.id);
                                     }
                                     install::EnsureOutcome::Failed(err) => {
-                                        err_msg = Some(format!(
-                                            "Could not restore {}: {err}",
-                                            slot.primary.label()
-                                        ));
+                                        failed = Some((slot.id, err.to_string()));
                                     }
                                     install::EnsureOutcome::Installed
                                     | install::EnsureOutcome::Updated => {}
                                 }
                             }
                         }
-                        (install::browser_slot_states(), restored, err_msg)
+                        let fresh = install::browser_slot_states();
+                        let label_for = |id: &str| {
+                            fresh
+                                .iter()
+                                .find(|s| s.slot.id == id)
+                                .map(BrowserSlotState::display_label)
+                                .unwrap_or_else(|| id.to_string())
+                        };
+                        let restored: Vec<String> =
+                            restored_ids.into_iter().map(label_for).collect();
+                        let err_msg = failed
+                            .map(|(id, err)| format!("Could not restore {}: {err}", label_for(id)));
+                        (fresh, restored, err_msg)
                     })
                     .await;
                 let updated = this.update(cx, |app, cx| {

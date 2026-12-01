@@ -177,13 +177,15 @@ impl BrowserSlotState {
         } else {
             self.detected.iter().map(|b| b.label()).collect()
         };
-        names.join(", ")
+        names.join(" / ")
     }
 
     /// Optional note explaining why multiple browsers share one setting on this platform.
+    /// Shown only when the row represents multiple browsers (so a Windows user with only Chrome
+    /// installed never sees confusing mentions of Brave or Vivaldi).
     pub fn shared_hint(&self) -> Option<&'static str> {
-        if self.is_shared_group() {
-            Some("Chrome, Brave & Vivaldi share one Windows setting")
+        if self.is_shared_group() && self.detected.len() != 1 {
+            Some("shared Windows setting")
         } else {
             None
         }
@@ -1045,6 +1047,45 @@ mod tests {
             backup_path(p),
             PathBuf::from("/x/org.keepassxc.keepassxc_browser.json.keepassz-backup")
         );
+    }
+
+    #[test]
+    fn shared_slot_label_and_hint_follow_detected_browsers() {
+        static SHARED: BrowserSlot = BrowserSlot {
+            id: "chrome",
+            primary: SupportedBrowser::Chrome,
+            browsers: &[
+                SupportedBrowser::Chrome,
+                SupportedBrowser::Brave,
+                SupportedBrowser::Vivaldi,
+            ],
+        };
+        let state = |detected| BrowserSlotState {
+            slot: &SHARED,
+            detected,
+            status: ManifestStatus::NotInstalled,
+            has_backup: false,
+        };
+
+        // Only Chrome installed: clean single title, no mention of Brave/Vivaldi.
+        let only_chrome = state(vec![SupportedBrowser::Chrome]);
+        assert_eq!(only_chrome.display_label(), "Google Chrome");
+        assert_eq!(only_chrome.shared_hint(), None);
+
+        // Only Brave installed: shows Brave directly, no mention of Chrome/Vivaldi.
+        let only_brave = state(vec![SupportedBrowser::Brave]);
+        assert_eq!(only_brave.display_label(), "Brave");
+        assert_eq!(only_brave.shared_hint(), None);
+
+        // Two detected: both in the title + concise shared-setting hint.
+        let chrome_brave = state(vec![SupportedBrowser::Chrome, SupportedBrowser::Brave]);
+        assert_eq!(chrome_brave.display_label(), "Google Chrome / Brave");
+        assert_eq!(chrome_brave.shared_hint(), Some("shared Windows setting"));
+
+        // None detected (under "Show other supported browsers"): lists all three in title.
+        let none = state(vec![]);
+        assert_eq!(none.display_label(), "Google Chrome / Brave / Vivaldi");
+        assert_eq!(none.shared_hint(), Some("shared Windows setting"));
     }
 }
 
