@@ -193,7 +193,11 @@ pub struct DetailActionRow {
 }
 
 impl DetailActionRow {
-    pub fn new(key: impl Into<SharedString>, colors: DetailRowColors, body: impl IntoElement) -> Self {
+    pub fn new(
+        key: impl Into<SharedString>,
+        colors: DetailRowColors,
+        body: impl IntoElement,
+    ) -> Self {
         Self {
             key: key.into(),
             colors,
@@ -969,8 +973,7 @@ mod tests {
 
         // The opaque text mask must stop at least 16px before the row's right edge so it never
         // touches the 11px card / 8px standalone corner arcs.
-        let right_clearance =
-            f32::from(outer_bounds.right()) - f32::from(mask_bounds.right());
+        let right_clearance = f32::from(outer_bounds.right()) - f32::from(mask_bounds.right());
         assert!(
             right_clearance >= 15.5,
             "expected text mask to stay inside right corner safe zone, clearance={right_clearance}"
@@ -1153,7 +1156,11 @@ mod tests {
         }
 
         impl Render for CardHarness {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
                 let row0 = DetailActionRow::new("r0", self.colors, div().child("Username"))
                     .primary_action("Copy", |_, _, _| {});
                 let row1 = DetailActionRow::new("r1", self.colors, div().child("Password"))

@@ -139,7 +139,10 @@ macro_rules! entry_icon {
             kind: $kind,
             tone: $tone,
             svg_bytes: include_bytes!(concat!("../assets/entry-icons/", $id, ".svg")),
-            dark_svg_bytes: Some(include_bytes!(concat!("../assets/entry-icons/", $dark_file))),
+            dark_svg_bytes: Some(include_bytes!(concat!(
+                "../assets/entry-icons/",
+                $dark_file
+            ))),
         }
     };
 }
@@ -1804,12 +1807,7 @@ fn build_apple_squircle_skia_path(size: f32) -> Option<tiny_skia::Path> {
 }
 
 /// Build an Apple continuous-corner squircle GPUI fill `Path` for placeholder avatars.
-pub fn build_apple_squircle_gpui_path(
-    x0: f32,
-    y0: f32,
-    w: f32,
-    h: f32,
-) -> Option<gpui_kit::Path> {
+pub fn build_apple_squircle_gpui_path(x0: f32, y0: f32, w: f32, h: f32) -> Option<gpui_kit::Path> {
     let mut pb = PathBuilder::fill();
     emit_apple_squircle(x0, y0, w, h, &mut pb);
     pb.close();
@@ -1966,7 +1964,11 @@ fn builtin_render_image(
 
     let sx = device_px as f32 / tree.size().width().max(1.0);
     let sy = device_px as f32 / tree.size().height().max(1.0);
-    resvg::render(&tree, tiny_skia::Transform::from_scale(sx, sy), &mut pixmap.as_mut());
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(sx, sy),
+        &mut pixmap.as_mut(),
+    );
 
     if let Some(border_rgba) = border {
         stroke_squircle_inner_border(&mut pixmap, border_rgba, scale_factor.max(1.0));
@@ -2073,7 +2075,11 @@ pub fn render_builtin_entry_icon(
             .into_any_element();
     }
 
-    div().w(px(size_px)).h(px(size_px)).flex_shrink_0().into_any_element()
+    div()
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink_0()
+        .into_any_element()
 }
 
 /// Render a pre-scaled KDBX4 custom `RenderImage` (already Apple-squircle-masked with its inset border).
@@ -2140,7 +2146,11 @@ pub fn rasterize_builtin_to_png(id: &str) -> Option<Vec<u8>> {
 
     let sx = KDBX_ICON_SIZE as f32 / tree.size().width().max(1.0);
     let sy = KDBX_ICON_SIZE as f32 / tree.size().height().max(1.0);
-    resvg::render(&tree, tiny_skia::Transform::from_scale(sx, sy), &mut pixmap.as_mut());
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(sx, sy),
+        &mut pixmap.as_mut(),
+    );
 
     if matches!(spec.tone, TileTone::WhiteBase | TileTone::NeutralMonotone) {
         stroke_squircle_inner_border(&mut pixmap, [15, 23, 42, 31], 3.0);
@@ -2169,8 +2179,8 @@ pub fn normalize_local_image_to_png(raw_bytes: &[u8]) -> Result<Vec<u8>, String>
     }
 
     if is_svg_bytes(raw_bytes) {
-        let svg_text =
-            std::str::from_utf8(raw_bytes).map_err(|_| "SVG file is not valid UTF-8.".to_string())?;
+        let svg_text = std::str::from_utf8(raw_bytes)
+            .map_err(|_| "SVG file is not valid UTF-8.".to_string())?;
         let opts = resvg::usvg::Options::default();
         let tree = resvg::usvg::Tree::from_str(svg_text, &opts)
             .map_err(|e| format!("Could not parse SVG: {e}"))?;

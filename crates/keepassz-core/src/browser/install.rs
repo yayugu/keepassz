@@ -163,7 +163,9 @@ impl SupportedBrowser {
                     .join("Microsoft")
                     .join("Edge")
                     .join("User Data"),
-                SupportedBrowser::Firefox => win_roaming_app_data()?.join("Mozilla").join("Firefox"),
+                SupportedBrowser::Firefox => {
+                    win_roaming_app_data()?.join("Mozilla").join("Firefox")
+                }
                 SupportedBrowser::LibreWolf => win_roaming_app_data()?.join("librewolf"),
             })
         }
@@ -398,7 +400,8 @@ mod win_reg {
         let _guard = RegKey(hkey);
         let bytes =
             unsafe { std::slice::from_raw_parts(val_w.as_ptr() as *const u8, val_w.len() * 2) };
-        let rc = unsafe { RegSetValueExW(hkey, PCWSTR(name_w.as_ptr()), Some(0), REG_SZ, Some(bytes)) };
+        let rc =
+            unsafe { RegSetValueExW(hkey, PCWSTR(name_w.as_ptr()), Some(0), REG_SZ, Some(bytes)) };
         if rc != ERROR_SUCCESS {
             return Err(err_from_win32(rc));
         }
@@ -717,9 +720,9 @@ mod win_tests {
         let proxy_b = Path::new(r"C:\keepassz\b\keepassz-proxy.exe");
         let done = ensure_manifests(proxy_b);
         assert!(
-            done.iter()
-                .any(|(b, o)| *b == SupportedBrowser::Firefox
-                    && matches!(o, EnsureOutcome::Updated))
+            done.iter().any(
+                |(b, o)| *b == SupportedBrowser::Firefox && matches!(o, EnsureOutcome::Updated)
+            )
         );
 
         // Explicit takeover backs up KeePassXC's registry pointer; uninstall restores it.

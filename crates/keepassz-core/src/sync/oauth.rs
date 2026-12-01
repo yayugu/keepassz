@@ -146,9 +146,13 @@ pub fn open_in_browser(url: &str) -> SyncResultVal<()> {
     }
 }
 
-pub fn build_dropbox_auth_url(app_key: &str, pkce: &PkcePair, state: &str, redirect_uri: &str) -> SyncResultVal<String> {
-    let mut url = Url::parse(DROPBOX_AUTH_URL)
-        .map_err(|e| SyncError::Protocol(e.to_string()))?;
+pub fn build_dropbox_auth_url(
+    app_key: &str,
+    pkce: &PkcePair,
+    state: &str,
+    redirect_uri: &str,
+) -> SyncResultVal<String> {
+    let mut url = Url::parse(DROPBOX_AUTH_URL).map_err(|e| SyncError::Protocol(e.to_string()))?;
     url.query_pairs_mut()
         .append_pair("client_id", app_key)
         .append_pair("response_type", "code")
@@ -160,13 +164,20 @@ pub fn build_dropbox_auth_url(app_key: &str, pkce: &PkcePair, state: &str, redir
     Ok(url.into())
 }
 
-pub fn build_google_auth_url(client_id: &str, pkce: &PkcePair, state: &str, redirect_uri: &str) -> SyncResultVal<String> {
-    let mut url = Url::parse(GOOGLE_AUTH_URL)
-        .map_err(|e| SyncError::Protocol(e.to_string()))?;
+pub fn build_google_auth_url(
+    client_id: &str,
+    pkce: &PkcePair,
+    state: &str,
+    redirect_uri: &str,
+) -> SyncResultVal<String> {
+    let mut url = Url::parse(GOOGLE_AUTH_URL).map_err(|e| SyncError::Protocol(e.to_string()))?;
     url.query_pairs_mut()
         .append_pair("client_id", client_id)
         .append_pair("response_type", "code")
-        .append_pair("scope", "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/userinfo.email")
+        .append_pair(
+            "scope",
+            "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/userinfo.email",
+        )
         .append_pair("code_challenge", &pkce.challenge)
         .append_pair("code_challenge_method", "S256")
         .append_pair("access_type", "offline")

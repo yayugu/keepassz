@@ -210,10 +210,7 @@ pub struct AttachmentInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DraftAttachment {
     /// Keep an existing attachment on the entry (optionally renaming it).
-    Existing {
-        original_name: String,
-        name: String,
-    },
+    Existing { original_name: String, name: String },
     /// Attach new raw bytes (stored as KDBX4 inner-header binary, memory-protected by default).
     New {
         name: String,
@@ -397,11 +394,11 @@ impl Vault {
             DatabaseVersion::KDB(_) => Err(VaultError::UnsupportedVersion(
                 "KeePass 1 (.kdb) databases are read-only and cannot be saved as KDBX 4.1".into(),
             )),
-            DatabaseVersion::KDB4(minor) if minor > 1 => Err(VaultError::UnsupportedVersion(
-                format!(
+            DatabaseVersion::KDB4(minor) if minor > 1 => {
+                Err(VaultError::UnsupportedVersion(format!(
                     "KDBX 4.{minor} is newer than KDBX 4.1 and cannot be saved without data loss"
-                ),
-            )),
+                )))
+            }
             ref other => Err(VaultError::UnsupportedVersion(format!(
                 "unsupported database version for saving: {}",
                 format_db_version(other)
@@ -410,11 +407,7 @@ impl Vault {
     }
 
     /// Encrypt and serialize this vault into KDBX4 bytes in memory.
-    pub fn save_bytes(
-        &self,
-        password: &SecretString,
-        keyfile: Option<&Path>,
-    ) -> Result<Vec<u8>> {
+    pub fn save_bytes(&self, password: &SecretString, keyfile: Option<&Path>) -> Result<Vec<u8>> {
         self.ensure_writable_version()?;
         let key = build_database_key(password, keyfile)?;
         let mut buf = Vec::new();
@@ -455,8 +448,7 @@ impl Vault {
             let other_access = other_entry.times.last_access;
             let other_mod = other_entry.times.last_modification;
             let was_new = !pre_merge_mods.contains_key(&id);
-            let other_won =
-                was_new || other_mod > pre_merge_mods.get(&id).copied().flatten();
+            let other_won = was_new || other_mod > pre_merge_mods.get(&id).copied().flatten();
 
             if let Some(mut dest_entry) = self.db.entry_mut(id.into()) {
                 dest_entry.times.usage_count = match (dest_entry.times.usage_count, other_usage) {
@@ -660,7 +652,9 @@ impl Vault {
             if Some(sub.id()) == bin_id {
                 continue;
             }
-            if custom_data_str(&sub.custom_data, ARCHIVE_ROLE_KEY).as_deref() == Some(ARCHIVE_ROLE_VALUE) {
+            if custom_data_str(&sub.custom_data, ARCHIVE_ROLE_KEY).as_deref()
+                == Some(ARCHIVE_ROLE_VALUE)
+            {
                 return Some(sub.id());
             }
             if fallback.is_none()
@@ -759,10 +753,7 @@ impl Vault {
         }
         apply_kdbx_custom_icon(&mut self.db, id, &draft.icon_choice)?;
         if let Some(target_gid) = draft.group_id {
-            let current_parent = self
-                .db
-                .entry(id.into())
-                .map(|e| e.parent().id().uuid());
+            let current_parent = self.db.entry(id.into()).map(|e| e.parent().id().uuid());
             if current_parent != Some(target_gid) {
                 let mut entry = self
                     .db
@@ -1476,7 +1467,9 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: N
 
     // Replace all non-standard custom fields cleanly (keeping KDBX history via track_changes).
     // Passkey fields are not editable custom fields and must survive edits.
-    entry.fields.retain(|k, _| is_standard_field(k) || is_passkey_field(k));
+    entry
+        .fields
+        .retain(|k, _| is_standard_field(k) || is_passkey_field(k));
     let mut ordered_custom_names: Vec<String> = Vec::with_capacity(draft.custom_fields.len());
     for cf in &draft.custom_fields {
         let name = cf.name.trim();
@@ -1558,13 +1551,17 @@ fn apply_kdbx_custom_icon(db: &mut Database, id: Uuid, choice: &EntryIconChoice)
     match choice {
         EntryIconChoice::Unchanged => return Ok(()),
         EntryIconChoice::Automatic => {
-            let mut entry = db.entry_mut(id.into()).ok_or(VaultError::EntryNotFound(id))?;
+            let mut entry = db
+                .entry_mut(id.into())
+                .ok_or(VaultError::EntryNotFound(id))?;
             if matches!(entry.icon(), Some(Icon::Custom(_))) {
                 entry.set_icon_none();
             }
         }
         EntryIconChoice::BuiltIn { kdbx_png: None, .. } => {
-            let mut entry = db.entry_mut(id.into()).ok_or(VaultError::EntryNotFound(id))?;
+            let mut entry = db
+                .entry_mut(id.into())
+                .ok_or(VaultError::EntryNotFound(id))?;
             if matches!(entry.icon(), Some(Icon::Custom(_))) {
                 entry.set_icon_none();
             }
@@ -1574,7 +1571,9 @@ fn apply_kdbx_custom_icon(db: &mut Database, id: Uuid, choice: &EntryIconChoice)
             kdbx_png: Some(png_bytes),
         } => {
             let existing = find_matching_custom_icon(db, png_bytes);
-            let mut entry = db.entry_mut(id.into()).ok_or(VaultError::EntryNotFound(id))?;
+            let mut entry = db
+                .entry_mut(id.into())
+                .ok_or(VaultError::EntryNotFound(id))?;
             if let Some(cid) = existing {
                 let _ = entry.set_icon_custom(cid);
             } else {
@@ -1584,7 +1583,9 @@ fn apply_kdbx_custom_icon(db: &mut Database, id: Uuid, choice: &EntryIconChoice)
         }
         EntryIconChoice::CustomPng(png_bytes) => {
             let existing = find_matching_custom_icon(db, png_bytes);
-            let mut entry = db.entry_mut(id.into()).ok_or(VaultError::EntryNotFound(id))?;
+            let mut entry = db
+                .entry_mut(id.into())
+                .ok_or(VaultError::EntryNotFound(id))?;
             if let Some(cid) = existing {
                 let _ = entry.set_icon_custom(cid);
             } else {
@@ -1929,7 +1930,14 @@ fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
     // --- Bank Account ---
     if matches!(
         norm.as_str(),
-        "bank name" | "bank" | "financial institution" | "institution" | "銀行名" | "銀行" | "金融機関" | "金融機関名"
+        "bank name"
+            | "bank"
+            | "financial institution"
+            | "institution"
+            | "銀行名"
+            | "銀行"
+            | "金融機関"
+            | "金融機関名"
     ) {
         return (110, 0);
     }
@@ -1954,7 +1962,8 @@ fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
     ) {
         return (135, 0);
     }
-    if matches!(norm.as_str(), "account number" | "口座番号") || norm.contains("account number") {
+    if matches!(norm.as_str(), "account number" | "口座番号") || norm.contains("account number")
+    {
         return (140, 0);
     }
     if matches!(
@@ -2025,7 +2034,10 @@ fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
     if matches!(norm.as_str(), "port" | "ポート" | "ポート番号") {
         return (320, 0);
     }
-    if matches!(norm.as_str(), "database" | "db" | "schema" | "sid" | "alias") {
+    if matches!(
+        norm.as_str(),
+        "database" | "db" | "schema" | "sid" | "alias"
+    ) {
         return (330, 0);
     }
     if matches!(norm.as_str(), "public key" | "ssh public key") {
@@ -2083,7 +2095,10 @@ fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
     if norm == "middle name" {
         return (514, 0);
     }
-    if matches!(norm.as_str(), "last name" | "family name" | "surname" | "姓") {
+    if matches!(
+        norm.as_str(),
+        "last name" | "family name" | "surname" | "姓"
+    ) {
         return (516, 0);
     }
     if matches!(
@@ -2226,12 +2241,7 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-fn entry_icon_for_ref(
-    entry: &EntryRef<'_>,
-    title: &str,
-    url: &str,
-    username: &str,
-) -> EntryIcon {
+fn entry_icon_for_ref(entry: &EntryRef<'_>, title: &str, url: &str, username: &str) -> EntryIcon {
     let explicit_builtin = custom_data_str(&entry.custom_data, ENTRY_ICON_CUSTOM_DATA_KEY)
         .filter(|s| !s.trim().is_empty());
     let custom_icon_id = entry.custom_icon().map(|ci| ci.id().uuid());
@@ -2469,10 +2479,16 @@ mod tests {
         let pw = SecretString::from("pw".to_string());
         let v = super::Vault::new("x");
         v.save_file(&path, &pw, None).unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
         v.save_file(&path, &pw, None).unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
     }
 
     use super::*;
@@ -3004,8 +3020,16 @@ mod tests {
             })
             .unwrap();
         assert_eq!(vault.custom_icon_count(), 1);
-        let cid_a = vault.get_entry(id_custom_a).unwrap().custom_icon_id.unwrap();
-        let cid_b = vault.get_entry(id_custom_b).unwrap().custom_icon_id.unwrap();
+        let cid_a = vault
+            .get_entry(id_custom_a)
+            .unwrap()
+            .custom_icon_id
+            .unwrap();
+        let cid_b = vault
+            .get_entry(id_custom_b)
+            .unwrap()
+            .custom_icon_id
+            .unwrap();
         assert_eq!(cid_a, cid_b);
 
         // 3. Explicit BuiltIn choice with KDBX PNG sets both keepassz.icon and CustomIcon.
@@ -3362,21 +3386,29 @@ mod tests {
             .unwrap();
         assert_eq!(reopened.attachment_pool_count(), 2);
         assert_eq!(
-            reopened.get_attachment_data(id, "backup-codes.txt").unwrap(),
+            reopened
+                .get_attachment_data(id, "backup-codes.txt")
+                .unwrap(),
             b"code-1\ncode-2\n"
         );
         assert_eq!(
             reopened.get_attachment_data(id, "key.bin").unwrap(),
             vec![0, 1, 2, 255, 254]
         );
-        assert!(reopened.get_attachment_data(id, "recovery (2).txt").is_err());
+        assert!(
+            reopened
+                .get_attachment_data(id, "recovery (2).txt")
+                .is_err()
+        );
 
         // Save & reopen again (verifies dense IDs & clean history).
         reopened.save_file(&path, &pw, None).unwrap();
         let reopened2 = Vault::open_file(&path, &pw, None).unwrap();
         assert_eq!(reopened2.attachment_pool_count(), 2);
         assert_eq!(
-            reopened2.get_attachment_data(id, "backup-codes.txt").unwrap(),
+            reopened2
+                .get_attachment_data(id, "backup-codes.txt")
+                .unwrap(),
             b"code-1\ncode-2\n"
         );
 
@@ -3401,7 +3433,9 @@ mod tests {
         );
         // Existing entry's attachments in replica_a remain intact.
         assert_eq!(
-            replica_a.get_attachment_data(id, "backup-codes.txt").unwrap(),
+            replica_a
+                .get_attachment_data(id, "backup-codes.txt")
+                .unwrap(),
             b"code-1\ncode-2\n"
         );
 

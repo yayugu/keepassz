@@ -325,8 +325,8 @@ fn avatar_badge_styled(title: &str, size_px: f32, selected: bool, dark: bool) ->
     } else {
         palette_for_title(title, dark)
     };
-    let single_wide = initials.chars().count() == 1
-        && initials.chars().next().is_some_and(is_wide_script);
+    let single_wide =
+        initials.chars().count() == 1 && initials.chars().next().is_some_and(is_wide_script);
     let font_px = if single_wide {
         (size_px * 0.44).clamp(12.0, 22.0)
     } else {
@@ -383,7 +383,11 @@ fn is_wide_script(ch: char) -> bool {
 fn extract_initials(title: &str) -> String {
     let words: Vec<String> = title
         .split_whitespace()
-        .map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>())
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect::<String>()
+        })
         .filter(|w| !w.is_empty())
         .collect();
 
@@ -426,9 +430,9 @@ fn extract_initials(title: &str) -> String {
 }
 
 fn palette_for_title(title: &str, dark: bool) -> (Hsla, Hsla) {
-    let hash: usize = title
-        .bytes()
-        .fold(5381usize, |acc, b| acc.wrapping_mul(33).wrapping_add(b as usize));
+    let hash: usize = title.bytes().fold(5381usize, |acc, b| {
+        acc.wrapping_mul(33).wrapping_add(b as usize)
+    });
     if dark {
         let palettes: [(Hsla, Hsla); 7] = [
             (hsla(0.58, 0.65, 0.56, 0.22), hsla(0.58, 0.85, 0.76, 1.0)), // Blue

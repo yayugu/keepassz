@@ -138,15 +138,9 @@ impl Render for GeneratorDrawer {
                             .items_center()
                             .justify_between()
                             .child(strength_badge(strength))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(SharedString::from(format!(
-                                        "{} chars",
-                                        generated.chars().count()
-                                    ))),
-                            ),
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                SharedString::from(format!("{} chars", generated.chars().count())),
+                            )),
                     ),
             )
             // Action buttons

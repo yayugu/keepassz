@@ -791,8 +791,8 @@ mod windows_server {
     use std::os::windows::ffi::OsStrExt as _;
     use windows::Win32::Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
-        ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-        ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
+        ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
+        GetLastError, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
     };
     use windows::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -884,12 +884,16 @@ mod windows_server {
         if first_instance {
             open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
         }
-        let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+        let pipe_mode =
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
 
         // Restrict access to the current user SID (equivalent to Unix 0600).
-        let sddl_wide: Option<Vec<u16>> = current_user_sid_string()
-            .ok()
-            .map(|sid| format!("D:(A;;GA;;;{sid})").encode_utf16().chain(Some(0)).collect());
+        let sddl_wide: Option<Vec<u16>> = current_user_sid_string().ok().map(|sid| {
+            format!("D:(A;;GA;;;{sid})")
+                .encode_utf16()
+                .chain(Some(0))
+                .collect()
+        });
 
         let mut sd = PSECURITY_DESCRIPTOR::default();
         let mut sa = SECURITY_ATTRIBUTES {
@@ -971,7 +975,10 @@ mod windows_server {
                         Ok(()) => transferred as usize,
                         Err(e) if is_eof_error(e.code()) => {
                             return if read_any {
-                                Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated frame"))
+                                Err(io::Error::new(
+                                    io::ErrorKind::UnexpectedEof,
+                                    "truncated frame",
+                                ))
                             } else {
                                 Ok(false)
                             };
@@ -985,7 +992,10 @@ mod windows_server {
                         Ok(()) => transferred as usize,
                         Err(e) if is_eof_error(e.code()) => {
                             return if read_any {
-                                Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated frame"))
+                                Err(io::Error::new(
+                                    io::ErrorKind::UnexpectedEof,
+                                    "truncated frame",
+                                ))
                             } else {
                                 Ok(false)
                             };
@@ -995,7 +1005,10 @@ mod windows_server {
                 }
                 Err(e) if is_eof_error(e.code()) => {
                     return if read_any {
-                        Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated frame"))
+                        Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "truncated frame",
+                        ))
                     } else {
                         Ok(false)
                     };
@@ -1004,7 +1017,10 @@ mod windows_server {
             };
             if got == 0 {
                 return if read_any {
-                    Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated frame"))
+                    Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "truncated frame",
+                    ))
                 } else {
                     Ok(false)
                 };
@@ -1022,11 +1038,17 @@ mod windows_server {
         }
         let len = u32::from_le_bytes(len_bytes) as usize;
         if len > MAX_FRAME_LEN {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "frame too large",
+            ));
         }
         let mut body = vec![0u8; len];
         if !pipe_read_exact(handle, event, &mut body)? {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated frame"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated frame",
+            ));
         }
         Ok(Some(body))
     }
@@ -1148,15 +1170,21 @@ mod windows_server {
                                 hEvent: connect_event.0,
                                 ..Default::default()
                             };
-                            let connected = match unsafe { ConnectNamedPipe(pipe.0, Some(&mut ov)) } {
+                            let connected = match unsafe { ConnectNamedPipe(pipe.0, Some(&mut ov)) }
+                            {
                                 Ok(()) => true,
                                 Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => true,
                                 Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
                                     let handles = [connect_event.0, stop_event.0];
-                                    let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                                    let wait = unsafe {
+                                        WaitForMultipleObjects(&handles, false, INFINITE)
+                                    };
                                     if wait == WAIT_OBJECT_0 {
                                         let mut dummy = 0u32;
-                                        unsafe { GetOverlappedResult(pipe.0, &ov, &mut dummy, false) }.is_ok()
+                                        unsafe {
+                                            GetOverlappedResult(pipe.0, &ov, &mut dummy, false)
+                                        }
+                                        .is_ok()
                                     } else {
                                         unsafe {
                                             let _ = CancelIoEx(pipe.0, Some(&ov));

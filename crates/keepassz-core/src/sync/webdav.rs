@@ -54,9 +54,7 @@ impl SyncBackend for WebDavBackend {
         if let Some(auth) = self.auth_header() {
             req = req.header("Authorization", &auth);
         }
-        let resp = req
-            .call()
-            .map_err(|e| SyncError::Network(e.to_string()))?;
+        let resp = req.call().map_err(|e| SyncError::Network(e.to_string()))?;
 
         let status = resp.status().as_u16();
         match status {
@@ -103,9 +101,7 @@ impl SyncBackend for WebDavBackend {
         if let Some(auth) = self.auth_header() {
             req = req.header("Authorization", &auth);
         }
-        let mut resp = req
-            .call()
-            .map_err(|e| SyncError::Network(e.to_string()))?;
+        let mut resp = req.call().map_err(|e| SyncError::Network(e.to_string()))?;
 
         let status = resp.status().as_u16();
         match status {

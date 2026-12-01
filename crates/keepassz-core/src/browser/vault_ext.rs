@@ -906,7 +906,12 @@ mod tests {
                 "pw",
                 "https://www.aliexpress.com/item/123.html",
             ),
-            ("Aliexpress JP", "jp@example.com", "pw2", "https://ja.aliexpress.com/"),
+            (
+                "Aliexpress JP",
+                "jp@example.com",
+                "pw2",
+                "https://ja.aliexpress.com/",
+            ),
         ]);
         let q = query(&mut v, "https://ja.aliexpress.com/item/999.html");
         let r = v.browser_find_logins(&q);

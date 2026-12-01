@@ -38,9 +38,7 @@ fn main() {
     // Resource ID 1 is the default executable & GPUI window-class icon (Light palette, legible
     // on both light and dark backgrounds when unlaunched). Resource ID 2 is the Dark taskbar
     // variant applied at runtime via WM_SETICON when SystemUsesLightTheme == 0.
-    let rc_content = format!(
-        "1 ICON \"{light_rc}\"\n2 ICON \"{dark_rc}\"\n"
-    );
+    let rc_content = format!("1 ICON \"{light_rc}\"\n2 ICON \"{dark_rc}\"\n");
     fs::write(&rc_path, rc_content).expect("failed to write keepassz_icons.rc");
 
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();

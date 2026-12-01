@@ -561,9 +561,7 @@ fn is_local_router_host(host: &str) -> bool {
         "asusrouter.com",
         "aterm.me",
     ];
-    ROUTER_DOMAINS
-        .iter()
-        .any(|d| host_matches_suffix(host, d))
+    ROUTER_DOMAINS.iter().any(|d| host_matches_suffix(host, d))
 }
 
 fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
@@ -729,10 +727,7 @@ mod tests {
             resolve_service_icon_id("https://povo-order.au.com/"),
             Some("povo")
         );
-        assert_eq!(
-            resolve_service_icon_id("https://povo.jp/"),
-            Some("povo")
-        );
+        assert_eq!(resolve_service_icon_id("https://povo.jp/"), Some("povo"));
         assert_eq!(
             resolve_service_icon_id("https://connect.auone.jp/"),
             Some("au")
@@ -761,10 +756,7 @@ mod tests {
             resolve_service_icon_id("https://site1.sbisec.co.jp/"),
             Some("sbi-sec")
         );
-        assert_eq!(
-            resolve_service_icon_id("https://cacoo.com/"),
-            Some("nulab")
-        );
+        assert_eq!(resolve_service_icon_id("https://cacoo.com/"), Some("nulab"));
         assert_eq!(
             resolve_service_icon_id("https://cloud.oracle.com/"),
             Some("oracle-cloud")

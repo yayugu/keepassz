@@ -148,8 +148,8 @@ pub fn handle_url(
     {
         return false;
     }
-    let scheme_matches = entry.scheme() == site.scheme()
-        || (entry.scheme() == "http" && site.scheme() == "https");
+    let scheme_matches =
+        entry.scheme() == site.scheme() || (entry.scheme() == "http" && site.scheme() == "https");
     if !scheme_matches {
         return false;
     }
@@ -379,7 +379,10 @@ mod tests {
         assert!(!m("https://example.com", "http://example.com/"));
         // Upgrading an older http entry to https is allowed
         assert!(m("http://example.com", "https://example.com/"));
-        assert!(m("http://s.aliexpress.com/x", "https://ja.aliexpress.com/item/1"));
+        assert!(m(
+            "http://s.aliexpress.com/x",
+            "https://ja.aliexpress.com/item/1"
+        ));
     }
 
     #[test]

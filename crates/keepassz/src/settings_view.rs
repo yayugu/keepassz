@@ -1,8 +1,13 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::brand_icon::{HeroPadlockState, render_hero_padlock};
+use crate::browser::BrowserServerStatus;
+use crate::theme::{MONO_FONT_FAMILY, MONO_FONT_WEIGHT};
+use crate::ui_helpers::strength_badge;
+use crate::window_chrome::{self, TOP_BAR_HEIGHT};
+use crate::workspace::CloseSettings;
 use gpui_kit::assets::IconName;
-use keepassz_core::{DEFAULT_UI_ZOOM_PERCENT, UI_ZOOM_STEPS};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
@@ -18,14 +23,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, hsla,
     prelude::FluentBuilder as _, px,
 };
-use secrecy::SecretString;
-use crate::brand_icon::{HeroPadlockState, render_hero_padlock};
-use crate::browser::BrowserServerStatus;
-use crate::theme::{MONO_FONT_FAMILY, MONO_FONT_WEIGHT};
-use crate::ui_helpers::strength_badge;
-use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 use keepassz_auth::Availability;
-use crate::workspace::CloseSettings;
 use keepassz_core::browser::install::{self, default_proxy_path};
 use keepassz_core::browser::{BrowserAssociation, ManifestStatus, SupportedBrowser};
 use keepassz_core::{
@@ -34,6 +32,8 @@ use keepassz_core::{
     default_dropbox_app_key, default_google_client_id, default_google_client_secret,
     estimate_strength, run_dropbox_oauth, run_google_oauth,
 };
+use keepassz_core::{DEFAULT_UI_ZOOM_PERCENT, UI_ZOOM_STEPS};
+use secrecy::SecretString;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -670,7 +670,8 @@ impl SettingsView {
         self.changing_password = true;
         self.password_error = None;
         self.password_saved = false;
-        self.pending_password_change = Some((SecretString::from(current), SecretString::from(new_pw)));
+        self.pending_password_change =
+            Some((SecretString::from(current), SecretString::from(new_pw)));
         cx.emit(SettingsEvent::ChangeMasterPassword);
         cx.notify();
     }
@@ -749,7 +750,12 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.vault_name_input)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.vault_name_input)),
+                    )
                     .child(
                         Button::new("vault-rename-save")
                             .primary()
@@ -975,7 +981,10 @@ impl SettingsView {
         let ok = hsla(0.40, 0.62, 0.45, 1.0);
         let warn = hsla(0.09, 0.85, 0.52, 1.0);
 
-        let method = self.auth_availability.as_ref().and_then(Availability::method);
+        let method = self
+            .auth_availability
+            .as_ref()
+            .and_then(Availability::method);
         let label = method.map_or("System Authentication", |m| m.label());
         let (status_color, status): (Hsla, String) = match &self.auth_availability {
             None => (muted_fg, "Checking system authentication…".into()),
@@ -1149,46 +1158,42 @@ impl SettingsView {
         };
 
         let enabled = self.browser_enabled;
-        let integration = card()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(div().text_sm().font_medium().child("Browser integration"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .child("Fill and save logins through the KeePassXC-Browser extension."),
-                            ),
-                    )
-                    .child(
-                        Switch::new("browser-enable")
-                            .checked(enabled)
-                            .on_click(cx.listener(|this, v: &bool, _, cx| {
+        let integration =
+            card()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_4()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(div().text_sm().font_medium().child("Browser integration"))
+                                .child(div().text_xs().text_color(muted_fg).child(
+                                    "Fill and save logins through the KeePassXC-Browser extension.",
+                                )),
+                        )
+                        .child(Switch::new("browser-enable").checked(enabled).on_click(
+                            cx.listener(|this, v: &bool, _, cx| {
                                 this.toggle_browser_integration(*v, cx);
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(status_color)
-                    .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(status_color))
-                    .child(SharedString::from(status_text)),
-            )
-            .when(enabled, |c| {
-                c.child(
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(status_color)
+                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(status_color))
+                        .child(SharedString::from(status_text)),
+                )
+                .when(enabled, |c| {
+                    c.child(
                     div()
                         .flex()
                         .flex_col()
@@ -1196,12 +1201,14 @@ impl SettingsView {
                         .pt_1()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child("1. Install “KeePassXC-Browser” from your browser’s extension store.")
+                        .child(
+                            "1. Install “KeePassXC-Browser” from your browser’s extension store.",
+                        )
                         .child("2. Open the extension and click Connect.")
                         .child("3. Approve the connection here in KeePassZ.")
                         .child("Passkeys: turn on “Enable Passkeys” in the extension’s settings."),
                 )
-            });
+                });
 
         let rows: Vec<_> = self
             .browser_rows
@@ -1403,12 +1410,9 @@ impl SettingsView {
                     .flex_col()
                     .gap_0p5()
                     .child(div().text_sm().font_medium().child("Connected browsers"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child("Stored in this vault, so they also work with KeePassXC on the same file."),
-                    ),
+                    .child(div().text_xs().text_color(muted_fg).child(
+                        "Stored in this vault, so they also work with KeePassXC on the same file.",
+                    )),
             )
             .when(no_assoc, |c| {
                 c.child(
@@ -1676,8 +1680,7 @@ impl SettingsView {
                         this.last_error = None;
                     }
                     Err(err) => {
-                        this.last_error =
-                            Some(format!("Failed to list Google Drive files: {err}"));
+                        this.last_error = Some(format!("Failed to list Google Drive files: {err}"));
                     }
                 }
                 cx.notify();

@@ -259,11 +259,7 @@ unsafe extern "system" fn tray_wnd_proc(
     }
 }
 
-unsafe fn add_or_update_tray_icon(
-    hwnd: HWND,
-    state: &mut TrayWindowState,
-    modify: bool,
-) -> bool {
+unsafe fn add_or_update_tray_icon(hwnd: HWND, state: &mut TrayWindowState, modify: bool) -> bool {
     unsafe {
         let (style, theme) = state
             .appearance
@@ -351,10 +347,7 @@ unsafe fn show_context_menu(hwnd: HWND, tx: &async_channel::Sender<TrayEvent>) {
 ///
 /// Returns `(hicon, owned_hicon)` where `owned_hicon` is `Some(hicon)` if the caller must later
 /// call `DestroyIcon`.
-unsafe fn load_tray_icon(
-    style: TrayIconStyle,
-    theme: TrayIconTheme,
-) -> (HICON, Option<HICON>) {
+unsafe fn load_tray_icon(style: TrayIconStyle, theme: TrayIconTheme) -> (HICON, Option<HICON>) {
     unsafe {
         let os_dark = app_icon::is_taskbar_dark();
         let for_dark_panel = icon::resolve_for_dark_panel(theme, os_dark);

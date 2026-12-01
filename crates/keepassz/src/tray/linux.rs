@@ -328,9 +328,10 @@ fn spawn_portal_theme_watcher(handle: Handle<KeePassZTray>, shutdown: Arc<Atomic
                     let Ok(msg) = item else {
                         continue;
                     };
-                    let Ok((ns, key, val)): Result<(String, String, zbus::zvariant::OwnedValue), _> =
-                        msg.body().deserialize()
-                    else {
+                    let Ok((ns, key, val)): Result<
+                        (String, String, zbus::zvariant::OwnedValue),
+                        _,
+                    > = msg.body().deserialize() else {
                         continue;
                     };
                     if ns == APPEARANCE_NAMESPACE
