@@ -3654,7 +3654,7 @@ impl VaultWorkspace {
         let pw_plain = entry.password.expose_secret().to_string();
         let pw_strength = estimate_strength(&pw_plain);
 
-        let row_colors = DetailRowColors::from_theme(theme);
+        let row_colors = DetailRowColors::new(cx);
         let label_color = row_colors.label;
         let tag_chip_bg: gpui_kit::Hsla = if is_dark {
             rgb(0x2a2d35).into()
