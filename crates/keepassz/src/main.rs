@@ -3,6 +3,7 @@
 mod app_icon;
 mod brand_icon;
 mod browser;
+mod detail_row;
 mod entry_icon;
 mod generator;
 mod os_auth;
