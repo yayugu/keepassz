@@ -555,12 +555,9 @@ impl IntoElement for DetailActionRow {
                         cx.stop_propagation();
                     })
                     .child(divider)
-                    .child(
-                        div()
-                            .opacity(0.72)
-                            .group_hover(row_group.clone(), |s| s.opacity(1.0))
-                            .child(btn.into_row_button(&colors)),
-                    );
+                    // No extra resting dim: `button_fg` is already muted, so the always-visible
+                    // Hide icon matches the hover-only Show icon it replaces.
+                    .child(btn.into_row_button(&colors));
 
                 #[cfg(test)]
                 let trailing_wrap = trailing_wrap.debug_selector({
