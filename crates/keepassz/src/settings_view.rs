@@ -25,7 +25,7 @@ use gpui_kit::{
 };
 use keepassz_auth::Availability;
 use keepassz_core::browser::install::{self, default_proxy_path};
-use keepassz_core::browser::{BrowserAssociation, ManifestStatus, SupportedBrowser};
+use keepassz_core::browser::{BrowserAssociation, BrowserSlotState, ManifestStatus};
 use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, RemoteVaultFile,
     SyncBackendConfig, SyncBackendKind, SyncProfile, SyncState, TrayIconStyle, TrayIconTheme,
@@ -72,6 +72,13 @@ pub enum SettingsEvent {
         google_client_secret: String,
     },
     SetBrowserIntegration(bool),
+    SetBrowserAutoRestore(bool),
+    SetBrowserSlotEnabled {
+        slot_id: &'static str,
+        enabled: bool,
+    },
+    ClaimAllConflictSlots,
+    RefreshBrowserSlots,
     RemoveBrowserAssociation(String),
     SetQuickUnlock(bool),
     /// Probe system authentication again (e.g. after installing the polkit policy).
@@ -148,13 +155,16 @@ pub struct SettingsView {
 
     // Browser integration
     browser_enabled: bool,
+    browser_auto_restore: bool,
     browser_status: BrowserServerStatus,
     quick_unlock: bool,
     /// `None` while being probed.
     auth_availability: Option<Availability>,
-    browser_rows: Vec<(SupportedBrowser, ManifestStatus)>,
+    browser_slots: Vec<BrowserSlotState>,
     browser_associations: Vec<BrowserAssociation>,
+    browser_notice: Option<String>,
     browser_error: Option<String>,
+    show_all_browsers: bool,
     proxy_path: Option<PathBuf>,
 }
 
@@ -509,20 +519,32 @@ impl SettingsView {
             pending_password_change: None,
             _input_subs: vec![sub_name, sub_cur, sub_new, sub_confirm],
             browser_enabled: app_config.browser_integration,
+            browser_auto_restore: app_config.browser_auto_restore,
             browser_status: BrowserServerStatus::Disabled,
             quick_unlock: app_config.quick_unlock,
             auth_availability: None,
-            browser_rows: browser_manifest_rows(),
+            browser_slots: install::browser_slot_states(),
             browser_associations: Vec::new(),
+            browser_notice: None,
             browser_error: None,
+            show_all_browsers: false,
             proxy_path: default_proxy_path(),
         }
     }
 
-    pub fn set_browser_status(&mut self, status: BrowserServerStatus, cx: &mut Context<Self>) {
+    pub fn set_browser_state(
+        &mut self,
+        status: BrowserServerStatus,
+        slots: Vec<BrowserSlotState>,
+        notice: Option<String>,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.browser_status = status;
-        // Starting the server (re)installs manifests for detected browsers.
-        self.browser_rows = browser_manifest_rows();
+        self.browser_slots = slots;
+        self.browser_notice = notice;
+        self.browser_error = error;
+        self.proxy_path = default_proxy_path();
         cx.notify();
     }
 
@@ -540,21 +562,6 @@ impl SettingsView {
     ) {
         self.browser_associations = associations;
         cx.notify();
-    }
-
-    fn set_up_browser(&mut self, browser: SupportedBrowser) -> bool {
-        let Some(proxy) = self.proxy_path.clone() else {
-            self.browser_error =
-                Some("keepassz-proxy was not found next to the KeePassZ executable.".into());
-            return false;
-        };
-        match install::install(browser, &proxy) {
-            Ok(_) => true,
-            Err(e) => {
-                self.browser_error = Some(format!("Could not set up {}: {e}", browser.label()));
-                false
-            }
-        }
     }
 
     pub fn set_auth_availability(
@@ -1114,18 +1121,140 @@ impl SettingsView {
     fn toggle_browser_integration(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.browser_enabled = enabled;
         self.browser_error = None;
-        if !enabled {
-            for (browser, status) in browser_manifest_rows() {
-                if matches!(status, ManifestStatus::KeePassZ { .. })
-                    && let Err(e) = install::uninstall(browser)
-                {
-                    self.browser_error = Some(format!("Could not remove {}: {e}", browser.label()));
-                }
-            }
-        }
-        self.browser_rows = browser_manifest_rows();
         cx.emit(SettingsEvent::SetBrowserIntegration(enabled));
         cx.notify();
+    }
+
+    fn toggle_browser_auto_restore(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.browser_auto_restore = enabled;
+        cx.emit(SettingsEvent::SetBrowserAutoRestore(enabled));
+        cx.notify();
+    }
+
+    fn render_browser_slot_row(
+        &self,
+        state: &BrowserSlotState,
+        fg: Hsla,
+        muted_fg: Hsla,
+        ok: Hsla,
+        warn: Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let slot_id = state.slot.id;
+        let label = state.display_label();
+        let shared_hint = state.shared_hint();
+
+        let (badge_bg, badge_fg, status_text, status_color) = match &state.status {
+            ManifestStatus::KeePassZ { .. } => (
+                hsla(0.42, 0.62, 0.45, 0.14),
+                ok,
+                "Using KeePassZ".to_string(),
+                ok,
+            ),
+            ManifestStatus::Other { .. } if state.is_keepassxc() => (
+                hsla(0.09, 0.85, 0.52, 0.14),
+                warn,
+                "Set to KeePassXC Desktop app".to_string(),
+                warn,
+            ),
+            ManifestStatus::Other { .. } => (
+                hsla(0.09, 0.85, 0.52, 0.14),
+                warn,
+                "Set to another app".to_string(),
+                warn,
+            ),
+            ManifestStatus::NotInstalled => (
+                hsla(0.58, 0.18, 0.50, 0.12),
+                muted_fg,
+                if state.is_detected() {
+                    "Off".to_string()
+                } else {
+                    "Not detected".to_string()
+                },
+                muted_fg,
+            ),
+        };
+
+        let subtitle = match shared_hint {
+            Some(hint) => format!("{status_text} · {hint}"),
+            None => status_text,
+        };
+
+        let control = match &state.status {
+            ManifestStatus::Other { .. } => {
+                Button::new(SharedString::from(format!("browser-use-{slot_id}")))
+                    .small()
+                    .primary()
+                    .label("Use KeePassZ")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(SettingsEvent::SetBrowserSlotEnabled {
+                            slot_id,
+                            enabled: true,
+                        });
+                    }))
+                    .into_any_element()
+            }
+            ManifestStatus::KeePassZ { .. } | ManifestStatus::NotInstalled => {
+                let checked = state.is_keepassz();
+                Switch::new(SharedString::from(format!("browser-slot-{slot_id}")))
+                    .checked(checked)
+                    .on_click(cx.listener(move |_, v: &bool, _, cx| {
+                        cx.emit(SettingsEvent::SetBrowserSlotEnabled {
+                            slot_id,
+                            enabled: *v,
+                        });
+                    }))
+                    .into_any_element()
+            }
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .py_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_1()
+                    .gap_3()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded_md()
+                            .bg(badge_bg)
+                            .text_color(badge_fg)
+                            .child(Icon::new(IconName::Globe).size_4()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(fg)
+                                    .truncate()
+                                    .child(SharedString::from(label)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(status_color)
+                                    .child(SharedString::from(subtitle)),
+                            ),
+                    ),
+            )
+            .child(div().flex_shrink_0().child(control))
     }
 
     fn render_browser_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1134,9 +1263,11 @@ impl SettingsView {
         let border = theme.border;
         let muted_fg = theme.muted_foreground;
         let fg = theme.foreground;
-        let ok = hsla(0.40, 0.62, 0.45, 1.0);
-        let warn = hsla(0.09, 0.85, 0.52, 1.0);
+        let list_hover = theme.list_hover;
+        let ok = hsla(0.42, 0.62, 0.44, 1.0);
+        let warn = hsla(0.09, 0.85, 0.50, 1.0);
         let err = hsla(0.0, 0.80, 0.58, 1.0);
+        let info = hsla(0.56, 0.72, 0.52, 1.0);
 
         let card = || {
             div()
@@ -1150,50 +1281,152 @@ impl SettingsView {
                 .border_color(border)
         };
 
-        let (status_text, is_error) = self.browser_status.describe();
-        let status_color = match (&self.browser_status, is_error) {
-            (_, true) => err,
-            (BrowserServerStatus::Listening(_), _) => ok,
-            _ => muted_fg,
+        let enabled = self.browser_enabled;
+        let primary_slots: Vec<&BrowserSlotState> = self
+            .browser_slots
+            .iter()
+            .filter(|s| s.is_detected() || s.is_keepassz())
+            .collect();
+        let other_slots: Vec<&BrowserSlotState> = self
+            .browser_slots
+            .iter()
+            .filter(|s| !s.is_detected() && !s.is_keepassz())
+            .collect();
+
+        let active_names: Vec<String> = primary_slots
+            .iter()
+            .filter(|s| s.is_keepassz())
+            .map(|s| s.display_label())
+            .collect();
+        let conflict_slots: Vec<&BrowserSlotState> = primary_slots
+            .iter()
+            .copied()
+            .filter(|s| s.is_other())
+            .collect();
+        let conflict_names: Vec<String> =
+            conflict_slots.iter().map(|s| s.display_label()).collect();
+        let keepassxc_present = self
+            .browser_slots
+            .iter()
+            .any(|s| s.is_keepassxc() || s.has_backup);
+
+        // Honest overall status combining IPC server, proxy binary, and real browser routing.
+        let (summary_text, summary_color, summary_bg, summary_border) = if !enabled {
+            (
+                "Off — KeePassZ is not accepting browser extension connections.".to_string(),
+                muted_fg,
+                hsla(0.0, 0.0, 0.5, 0.06),
+                border,
+            )
+        } else if let BrowserServerStatus::Error(e) = &self.browser_status {
+            (
+                format!("Connection server error — {e}"),
+                err,
+                hsla(0.0, 0.80, 0.58, 0.10),
+                hsla(0.0, 0.80, 0.58, 0.30),
+            )
+        } else if self.proxy_path.is_none() {
+            (
+                "keepassz-proxy was not found next to KeePassZ — browsers cannot connect."
+                    .to_string(),
+                err,
+                hsla(0.0, 0.80, 0.58, 0.10),
+                hsla(0.0, 0.80, 0.58, 0.30),
+            )
+        } else if active_names.is_empty() && !conflict_names.is_empty() {
+            let names = join_names(&conflict_names);
+            (
+                format!("Action needed — {names} currently set to KeePassXC Desktop app."),
+                warn,
+                hsla(0.09, 0.85, 0.52, 0.10),
+                hsla(0.09, 0.85, 0.52, 0.32),
+            )
+        } else if !active_names.is_empty() && !conflict_names.is_empty() {
+            let active = join_names(&active_names);
+            let conflicts = join_names(&conflict_names);
+            (
+                format!("Active in {active} · {conflicts} still set to KeePassXC Desktop app."),
+                warn,
+                hsla(0.09, 0.85, 0.52, 0.10),
+                hsla(0.09, 0.85, 0.52, 0.30),
+            )
+        } else if !active_names.is_empty() {
+            let active = join_names(&active_names);
+            (
+                format!("Ready — active in {active}."),
+                ok,
+                hsla(0.42, 0.62, 0.45, 0.10),
+                hsla(0.42, 0.62, 0.45, 0.30),
+            )
+        } else {
+            (
+                "No browsers enabled yet — turn on a browser below to start autofilling."
+                    .to_string(),
+                muted_fg,
+                hsla(0.0, 0.0, 0.5, 0.06),
+                border,
+            )
         };
 
-        let enabled = self.browser_enabled;
-        let integration =
-            card()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_4()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_0p5()
-                                .child(div().text_sm().font_medium().child("Browser integration"))
-                                .child(div().text_xs().text_color(muted_fg).child(
-                                    "Fill and save logins through the KeePassXC-Browser extension.",
-                                )),
-                        )
-                        .child(Switch::new("browser-enable").checked(enabled).on_click(
-                            cx.listener(|this, v: &bool, _, cx| {
-                                this.toggle_browser_integration(*v, cx);
-                            }),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(status_color)
-                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(status_color))
-                        .child(SharedString::from(status_text)),
-                )
-                .when(enabled, |c| {
-                    c.child(
+        let integration = card()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_sm().font_medium().child("Browser integration"))
+                            .child(div().text_xs().text_color(muted_fg).child(
+                                "Fill and save logins & passkeys through the KeePassXC-Browser extension.",
+                            )),
+                    )
+                    .child(
+                        div().flex_shrink_0().child(
+                            Switch::new("browser-enable").checked(enabled).on_click(
+                                cx.listener(|this, v: &bool, _, cx| {
+                                    this.toggle_browser_integration(*v, cx);
+                                }),
+                            ),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(summary_bg)
+                    .border_1()
+                    .border_color(summary_border)
+                    .text_xs()
+                    .text_color(summary_color)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(7.0))
+                            .h(px(7.0))
+                            .rounded_full()
+                            .bg(summary_color),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(SharedString::from(summary_text)),
+                    ),
+            )
+            .when(enabled, |c| {
+                c.child(
                     div()
                         .flex()
                         .flex_col()
@@ -1201,138 +1434,190 @@ impl SettingsView {
                         .pt_1()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child(
-                            "1. Install “KeePassXC-Browser” from your browser’s extension store.",
-                        )
-                        .child("2. Open the extension and click Connect.")
-                        .child("3. Approve the connection here in KeePassZ.")
+                        .child("1. Install the “KeePassXC-Browser” extension in your browser.")
+                        .child("2. Make sure your browser is switched to KeePassZ below.")
+                        .child("3. Open the extension popup, click Connect (or Reload), and approve it here.")
                         .child("Passkeys: turn on “Enable Passkeys” in the extension’s settings."),
                 )
-                });
+            });
 
-        let rows: Vec<_> = self
-            .browser_rows
+        let primary_rows: Vec<_> = primary_slots
             .iter()
-            .filter(|(b, st)| b.is_detected() || *st != ManifestStatus::NotInstalled)
-            .map(|(browser, status)| {
-                let browser = *browser;
-                let (sub, sub_color, button) = match status {
-                    ManifestStatus::KeePassZ { .. } => (
-                        "Ready".to_string(),
-                        ok,
-                        Button::new(SharedString::from(format!("browser-rm-{}", browser.key())))
-                            .small()
-                            .outline()
-                            .label("Remove")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.browser_error = None;
-                                if let Err(e) = install::uninstall(browser) {
-                                    this.browser_error =
-                                        Some(format!("Could not remove {}: {e}", browser.label()));
-                                }
-                                this.browser_rows = browser_manifest_rows();
-                                cx.notify();
-                            })),
-                    ),
-                    ManifestStatus::Other { path } => (
-                        if path.contains("keepassxc") {
-                            "Currently connected to KeePassXC".to_string()
-                        } else {
-                            "Currently used by another app".to_string()
-                        },
-                        warn,
-                        Button::new(SharedString::from(format!("browser-use-{}", browser.key())))
-                            .small()
-                            .primary()
-                            .label("Use KeePassZ")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.browser_error = None;
-                                this.set_up_browser(browser);
-                                this.browser_rows = browser_manifest_rows();
-                                cx.notify();
-                            })),
-                    ),
-                    ManifestStatus::NotInstalled => (
-                        "Not set up".to_string(),
-                        muted_fg,
-                        Button::new(SharedString::from(format!("browser-add-{}", browser.key())))
-                            .small()
-                            .primary()
-                            .label("Set Up")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.browser_error = None;
-                                this.set_up_browser(browser);
-                                this.browser_rows = browser_manifest_rows();
-                                cx.notify();
-                            })),
-                    ),
-                };
+            .map(|s| self.render_browser_slot_row(s, fg, muted_fg, ok, warn, cx))
+            .collect();
+        let other_rows: Vec<_> = if self.show_all_browsers {
+            other_slots
+                .iter()
+                .map(|s| self.render_browser_slot_row(s, fg, muted_fg, ok, warn, cx))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let no_detected_browsers = primary_rows.is_empty();
+        let multiple_conflicts = conflict_slots.len() >= 2;
+        let other_count = other_slots.len();
+        let show_all = self.show_all_browsers;
+
+        let browsers = card()
+            .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .justify_between()
                     .gap_3()
-                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_sm().font_medium().child("Browser setup"))
+                            .child(div().text_xs().text_color(muted_fg).child(
+                                "Choose which browsers route KeePassXC-Browser extension requests to KeePassZ.",
+                            )),
+                    )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_3()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .when(multiple_conflicts, |el| {
+                                el.child(
+                                    Button::new("browser-use-all")
+                                        .small()
+                                        .primary()
+                                        .label("Use KeePassZ for All")
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(SettingsEvent::ClaimAllConflictSlots);
+                                        })),
+                                )
+                            })
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .w(px(28.0))
-                                    .h(px(28.0))
-                                    .rounded_md()
-                                    .bg(hsla(0.58, 0.70, 0.55, 0.14))
-                                    .text_color(hsla(0.58, 0.75, 0.58, 1.0))
-                                    .child(Icon::new(IconName::Globe).size_4()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(fg)
-                                            .child(SharedString::from(browser.label())),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(sub_color)
-                                            .child(SharedString::from(sub)),
-                                    ),
+                                Button::new("browser-refresh")
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::RefreshCw)
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(SettingsEvent::RefreshBrowserSlots);
+                                    })),
                             ),
-                    )
-                    .child(button)
-            })
-            .collect();
-        let no_browsers = rows.is_empty();
-        let browsers = card()
-            .child(div().text_sm().font_medium().child("Browsers"))
-            .when(no_browsers, |c| {
+                    ),
+            )
+            .when(no_detected_browsers, |c| {
                 c.child(
                     div()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child("No supported browsers found. Chrome, Chromium, Brave, Vivaldi, Edge, Firefox and LibreWolf are supported."),
+                        .child("No installed browsers were detected automatically. Expand the list below to configure one manually."),
                 )
             })
-            .children(rows)
-            .when(self.proxy_path.is_none(), |c| {
+            .children(primary_rows)
+            .when(other_count > 0, |c| {
+                let toggle_label = if show_all {
+                    "Hide undetected browsers".to_string()
+                } else if other_count == 1 {
+                    "Show 1 other supported browser".to_string()
+                } else {
+                    format!("Show {other_count} other supported browsers")
+                };
                 c.child(
                     div()
+                        .id("browser-toggle-others")
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
                         .text_xs()
-                        .text_color(warn)
-                        .child("keepassz-proxy was not found next to the KeePassZ executable; browsers cannot reach KeePassZ."),
+                        .text_color(muted_fg)
+                        .hover(move |s| s.bg(list_hover).text_color(fg))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_all_browsers = !this.show_all_browsers;
+                            cx.notify();
+                        }))
+                        .child(
+                            Icon::new(if show_all {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size_3p5(),
+                        )
+                        .child(SharedString::from(toggle_label)),
+                )
+            })
+            .children(other_rows)
+            .when_some(self.browser_notice.clone(), |c, notice| {
+                c.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .bg(hsla(0.56, 0.72, 0.52, 0.10))
+                        .border_1()
+                        .border_color(hsla(0.56, 0.72, 0.52, 0.28))
+                        .text_xs()
+                        .text_color(info)
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .pt(px(1.0))
+                                .child(Icon::new(IconName::Info).size_3p5()),
+                        )
+                        .child(div().flex_1().min_w_0().child(SharedString::from(notice))),
                 )
             })
             .when_some(self.browser_error.clone(), |c, e| {
                 c.child(div().text_xs().text_color(err).child(SharedString::from(e)))
+            })
+            .child(div().h(px(1.0)).w_full().bg(border).my_1())
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .child("Keep KeePassZ active if KeePassXC Desktop app launches"),
+                            )
+                            .child(div().text_xs().text_color(muted_fg).child(
+                                "KeePassXC Desktop app overwrites browser settings each time it starts. While KeePassZ is running, it automatically restores your enabled browsers — you don’t need to quit KeePassXC Desktop app.",
+                            )),
+                    )
+                    .child(
+                        div().flex_shrink_0().pt(px(2.0)).child(
+                            Switch::new("browser-auto-restore")
+                                .checked(self.browser_auto_restore)
+                                .on_click(cx.listener(|this, v: &bool, _, cx| {
+                                    this.toggle_browser_auto_restore(*v, cx);
+                                })),
+                        ),
+                    ),
+            )
+            .when(keepassxc_present, |c| {
+                c.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child("Tip: To stop overwrites even while KeePassZ is closed, turn off “Update native messaging manifest files at startup” in KeePassXC Desktop app → Settings → Browser Integration → Advanced."),
+                )
             });
 
         let assoc_rows: Vec<_> = self
@@ -1344,8 +1629,8 @@ impl SettingsView {
                 let created = a
                     .created
                     .clone()
-                    .map(|c| format!("Connected {c}"))
-                    .unwrap_or_else(|| "Connected".to_string());
+                    .map(|c| format!("Paired {c}"))
+                    .unwrap_or_else(|| "Paired".to_string());
                 div()
                     .flex()
                     .items_center()
@@ -1409,9 +1694,9 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .child(div().text_sm().font_medium().child("Connected browsers"))
+                    .child(div().text_sm().font_medium().child("Paired extensions"))
                     .child(div().text_xs().text_color(muted_fg).child(
-                        "Stored in this vault, so they also work with KeePassXC on the same file.",
+                        "Saved inside this vault (.kdbx), so paired browsers also work with KeePassXC Desktop app on the same file.",
                     )),
             )
             .when(no_assoc, |c| {
@@ -1419,7 +1704,7 @@ impl SettingsView {
                     div()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child("No browsers are connected to this vault yet."),
+                        .child("No browser extensions are paired with this vault yet."),
                 )
             })
             .children(assoc_rows);
@@ -1434,12 +1719,9 @@ impl SettingsView {
                     .flex_col()
                     .gap_1()
                     .child(div().text_lg().font_semibold().child("Browser"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child("Autofill in Chrome, Firefox and other browsers using the KeePassXC-Browser extension."),
-                    ),
+                    .child(div().text_xs().text_color(muted_fg).child(
+                        "Autofill logins and passkeys using the KeePassXC-Browser extension.",
+                    )),
             )
             .child(integration)
             .when(enabled, |c| c.child(browsers))
@@ -1857,6 +2139,9 @@ impl SettingsView {
             .when(!active, |el| el.hover(move |s| s.bg(list_hover)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.section = section;
+                if section == SettingsSection::Browser {
+                    cx.emit(SettingsEvent::RefreshBrowserSlots);
+                }
                 cx.notify();
             }))
             .child(
@@ -3072,11 +3357,13 @@ impl SettingsView {
     }
 }
 
-fn browser_manifest_rows() -> Vec<(SupportedBrowser, ManifestStatus)> {
-    SupportedBrowser::ALL
-        .iter()
-        .map(|b| (*b, install::manifest_status(*b)))
-        .collect()
+fn join_names(names: &[String]) -> String {
+    match names.len() {
+        0 => String::new(),
+        1 => names[0].clone(),
+        2 => format!("{} and {}", names[0], names[1]),
+        _ => format!("{} browsers", names.len()),
+    }
 }
 
 fn field_group(label: &str, input: impl IntoElement, muted_fg: Hsla) -> impl IntoElement {

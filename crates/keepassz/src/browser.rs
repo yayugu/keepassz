@@ -77,19 +77,6 @@ pub enum BrowserServerStatus {
     Error(String),
 }
 
-impl BrowserServerStatus {
-    pub fn describe(&self) -> (String, bool) {
-        match self {
-            BrowserServerStatus::Disabled => ("Browser integration is turned off.".into(), false),
-            BrowserServerStatus::Listening(_) => (
-                "Ready — KeePassXC-Browser can connect while KeePassZ is running.".into(),
-                false,
-            ),
-            BrowserServerStatus::Error(e) => (e.clone(), true),
-        }
-    }
-}
-
 /// Bind the IPC socket. Calls arrive on the returned receiver.
 pub fn start_server() -> Result<(BrowserServer, async_channel::Receiver<BrowserCall>), String> {
     let (tx, rx) = async_channel::unbounded();

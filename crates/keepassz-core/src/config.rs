@@ -82,6 +82,18 @@ pub struct AppConfig {
     /// Serve KeePassXC-Browser requests (via `keepassz-proxy`) while the app runs. On by default.
     #[serde(default = "default_true")]
     pub browser_integration: bool,
+    /// Browser manifest slot IDs explicitly enabled for KeePassZ (e.g. `"chromium"`, `"firefox"`,
+    /// or `"chrome"` on Windows where Chrome/Brave/Vivaldi share one slot).
+    #[serde(default)]
+    pub browser_enabled_slots: Vec<String>,
+    /// Browser manifest slot IDs explicitly turned off by the user so KeePassZ never re-enables
+    /// them automatically on startup.
+    #[serde(default)]
+    pub browser_disabled_slots: Vec<String>,
+    /// Automatically restore `browser_enabled_slots` if overwritten by another app (such as
+    /// KeePassXC Desktop app writing its own manifests at startup). On by default.
+    #[serde(default = "default_true")]
+    pub browser_auto_restore: bool,
     /// After a master-password unlock, allow unlocking again with OS authentication
     /// (fingerprint / Touch ID / Windows Hello) until the app quits. On by default; only
     /// takes effect when system authentication is available.
@@ -166,6 +178,9 @@ impl Default for AppConfig {
             oauth_google_client_id: String::new(),
             oauth_google_client_secret: String::new(),
             browser_integration: true,
+            browser_enabled_slots: Vec::new(),
+            browser_disabled_slots: Vec::new(),
+            browser_auto_restore: true,
             quick_unlock: true,
             close_to_tray: true,
             tray_icon_style: TrayIconStyle::default(),
@@ -281,6 +296,37 @@ impl AppConfig {
         let key = Self::vault_key(vault_path);
         self.sync_profiles.remove(&key);
         self.sync_profiles.remove(&vault_path.display().to_string());
+    }
+
+    /// Record a browser manifest slot as enabled for KeePassZ. Returns `true` if config changed.
+    pub fn enable_browser_slot(&mut self, slot_id: &str) -> bool {
+        let mut changed = false;
+        let prev_disabled = self.browser_disabled_slots.len();
+        self.browser_disabled_slots.retain(|s| s != slot_id);
+        if self.browser_disabled_slots.len() != prev_disabled {
+            changed = true;
+        }
+        if !self.browser_enabled_slots.iter().any(|s| s == slot_id) {
+            self.browser_enabled_slots.push(slot_id.to_string());
+            changed = true;
+        }
+        changed
+    }
+
+    /// Record a browser manifest slot as explicitly disabled by the user. Returns `true` if
+    /// config changed.
+    pub fn disable_browser_slot(&mut self, slot_id: &str) -> bool {
+        let mut changed = false;
+        let prev_enabled = self.browser_enabled_slots.len();
+        self.browser_enabled_slots.retain(|s| s != slot_id);
+        if self.browser_enabled_slots.len() != prev_enabled {
+            changed = true;
+        }
+        if !self.browser_disabled_slots.iter().any(|s| s == slot_id) {
+            self.browser_disabled_slots.push(slot_id.to_string());
+            changed = true;
+        }
+        changed
     }
 }
 
