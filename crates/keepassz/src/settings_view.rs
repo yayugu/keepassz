@@ -164,7 +164,6 @@ pub struct SettingsView {
     browser_associations: Vec<BrowserAssociation>,
     browser_notice: Option<String>,
     browser_error: Option<String>,
-    show_all_browsers: bool,
     proxy_path: Option<PathBuf>,
 }
 
@@ -527,7 +526,6 @@ impl SettingsView {
             browser_associations: Vec::new(),
             browser_notice: None,
             browser_error: None,
-            show_all_browsers: false,
             proxy_path: default_proxy_path(),
         }
     }
@@ -1142,7 +1140,6 @@ impl SettingsView {
     ) -> impl IntoElement + use<> {
         let slot_id = state.slot.id;
         let label = state.display_label();
-        let shared_hint = state.shared_hint();
 
         let (badge_bg, badge_fg, status_text, status_color) = match &state.status {
             ManifestStatus::KeePassZ { .. } => (
@@ -1166,18 +1163,9 @@ impl SettingsView {
             ManifestStatus::NotInstalled => (
                 hsla(0.58, 0.18, 0.50, 0.12),
                 muted_fg,
-                if state.is_detected() {
-                    "Off".to_string()
-                } else {
-                    "Not detected".to_string()
-                },
+                "Off".to_string(),
                 muted_fg,
             ),
-        };
-
-        let subtitle = match shared_hint {
-            Some(hint) => format!("{status_text} · {hint}"),
-            None => status_text,
         };
 
         let control = match &state.status {
@@ -1250,7 +1238,7 @@ impl SettingsView {
                                 div()
                                     .text_xs()
                                     .text_color(status_color)
-                                    .child(SharedString::from(subtitle)),
+                                    .child(SharedString::from(status_text)),
                             ),
                     ),
             )
@@ -1263,7 +1251,6 @@ impl SettingsView {
         let border = theme.border;
         let muted_fg = theme.muted_foreground;
         let fg = theme.foreground;
-        let list_hover = theme.list_hover;
         let ok = hsla(0.42, 0.62, 0.44, 1.0);
         let warn = hsla(0.09, 0.85, 0.50, 1.0);
         let err = hsla(0.0, 0.80, 0.58, 1.0);
@@ -1286,11 +1273,6 @@ impl SettingsView {
             .browser_slots
             .iter()
             .filter(|s| s.is_detected() || s.is_keepassz())
-            .collect();
-        let other_slots: Vec<&BrowserSlotState> = self
-            .browser_slots
-            .iter()
-            .filter(|s| !s.is_detected() && !s.is_keepassz())
             .collect();
 
         let active_names: Vec<String> = primary_slots
@@ -1445,18 +1427,8 @@ impl SettingsView {
             .iter()
             .map(|s| self.render_browser_slot_row(s, fg, muted_fg, ok, warn, cx))
             .collect();
-        let other_rows: Vec<_> = if self.show_all_browsers {
-            other_slots
-                .iter()
-                .map(|s| self.render_browser_slot_row(s, fg, muted_fg, ok, warn, cx))
-                .collect()
-        } else {
-            Vec::new()
-        };
         let no_detected_browsers = primary_rows.is_empty();
         let multiple_conflicts = conflict_slots.len() >= 2;
-        let other_count = other_slots.len();
-        let show_all = self.show_all_browsers;
 
         let browsers = card()
             .child(
@@ -1510,47 +1482,10 @@ impl SettingsView {
                     div()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child("No installed browsers were detected automatically. Expand the list below to configure one manually."),
+                        .child("No installed browsers detected yet. Open your browser once, then click Refresh."),
                 )
             })
             .children(primary_rows)
-            .when(other_count > 0, |c| {
-                let toggle_label = if show_all {
-                    "Hide undetected browsers".to_string()
-                } else if other_count == 1 {
-                    "Show 1 other supported browser".to_string()
-                } else {
-                    format!("Show {other_count} other supported browsers")
-                };
-                c.child(
-                    div()
-                        .id("browser-toggle-others")
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(muted_fg)
-                        .hover(move |s| s.bg(list_hover).text_color(fg))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_all_browsers = !this.show_all_browsers;
-                            cx.notify();
-                        }))
-                        .child(
-                            Icon::new(if show_all {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size_3p5(),
-                        )
-                        .child(SharedString::from(toggle_label)),
-                )
-            })
-            .children(other_rows)
             .when_some(self.browser_notice.clone(), |c, notice| {
                 c.child(
                     div()
