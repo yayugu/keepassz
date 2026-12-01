@@ -5,8 +5,8 @@ use gpui_kit::component::{Icon, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Background, ClickEvent, Div, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, hsla, linear_color_stop, linear_gradient, px, rgb,
+    MouseButton, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, div, hsla, linear_color_stop, linear_gradient, px, rgb,
 };
 
 use crate::theme::detail_label_color;
@@ -231,13 +231,12 @@ impl DetailActionRow {
 }
 
 impl IntoElement for DetailActionRow {
-    type Element = Div;
+    type Element = Stateful<Div>;
 
     fn into_element(self) -> Self::Element {
         let colors = self.colors;
         let row_group = detail_row_group(&self.key);
-        let primary_group = SharedString::from(format!("drow-act-{}", self.key));
-        let primary_id = SharedString::from(format!("drow-btn-{}", self.key));
+        let row_id = SharedString::from(format!("drow-{}", self.key));
         let clickable = self.on_primary_click.is_some();
         let has_overlay_btn = self.overlay_button.is_some();
         let has_outside = self.outside_trailing.is_some();
@@ -252,32 +251,29 @@ impl IntoElement for DetailActionRow {
             "std"
         };
         let fade_id = SharedString::from(format!("drow-fade-{}-{variant_tag}", self.key));
-        let strip_id = SharedString::from(format!("drow-strip-{}-{variant_tag}", self.key));
-        let outside_id = SharedString::from(format!("drow-out-{}", self.key));
+        let mask_id = SharedString::from(format!("drow-mask-{}-{variant_tag}", self.key));
 
         let top_r = px(self.top_radius);
         let bot_r = px(self.bottom_radius);
-        let strip_touches_right = !has_outside && !has_inline;
 
         let v_pad = if self.compact_vertical {
             px(8.0)
         } else {
             px(10.0)
         };
-        let body_pr = if has_outside || has_inline {
-            px(8.0)
-        } else {
-            px(16.0)
-        };
-        let strip_pr = if has_overlay_btn {
-            px(6.0)
-        } else if has_outside {
-            px(8.0)
+        // Text ends `body_pr` from `content_col`'s right edge, which is always >= 16px from the
+        // card's right edge (> 11px card inner corner radius / > 8px standalone corner radius).
+        // The text-hiding opaque mask stops at that exact `body_pr` boundary, so it covers 100%
+        // of overflowing text while never touching any rounded corner.
+        let body_pr: f32 = if has_outside {
+            8.0
         } else if has_inline {
-            px(12.0)
+            12.0
         } else {
-            px(16.0)
+            16.0
         };
+        let overlay_right: f32 = if has_overlay_btn { 6.0 } else { body_pr };
+        let mask_right_inset = (body_pr - overlay_right).max(0.0);
 
         let hover_surface = colors.hover_surface;
         let active_surface = colors.active_surface;
@@ -292,7 +288,7 @@ impl IntoElement for DetailActionRow {
                 div()
                     .w_full()
                     .pl_4()
-                    .pr(body_pr)
+                    .pr(px(body_pr))
                     .py(v_pad)
                     .child(self.body),
             )
@@ -315,13 +311,9 @@ impl IntoElement for DetailActionRow {
                     let primary_icon = self.primary_icon;
                     let overlay_button = self.overlay_button;
                     let fade_width = self.fade_width;
-                    let primary_group_fade = primary_group.clone();
-                    let primary_group_strip = primary_group.clone();
 
-                    // Both `fade_cap` and `action_strip` set `.cursor_pointer()` so GPUI's
-                    // `Interactivity::should_insert_hitbox` allocates a hitbox for them;
-                    // without a hitbox, GPUI skips `paint_mouse_listeners` and `.group_active`
-                    // silently never fires.
+                    // Both mask parts set `.cursor_pointer()` so GPUI's `should_insert_hitbox`
+                    // allocates a hitbox and registers their `.group_active` listeners.
                     let fade_cap = div()
                         .id(fade_id)
                         .w(px(fade_width))
@@ -329,7 +321,7 @@ impl IntoElement for DetailActionRow {
                         .flex_shrink_0()
                         .cursor_pointer()
                         .bg(left_fade_gradient(hover_surface))
-                        .group_active(primary_group_fade, move |s| {
+                        .group_active(row_group.clone(), move |s| {
                             s.bg(left_fade_gradient(active_surface))
                         });
 
@@ -339,20 +331,27 @@ impl IntoElement for DetailActionRow {
                         move || format!("drow-fade:{key}")
                     });
 
-                    let action_strip = div()
-                        .id(strip_id)
+                    let opaque_mask = div()
+                        .id(mask_id)
+                        .flex_1()
+                        .h_full()
+                        .cursor_pointer()
+                        .bg(hover_surface)
+                        .group_active(row_group.clone(), move |s| s.bg(active_surface));
+
+                    #[cfg(test)]
+                    let opaque_mask = opaque_mask.debug_selector({
+                        let key = self.key.clone();
+                        move || format!("drow-mask:{key}")
+                    });
+
+                    let actions = div()
+                        .relative()
                         .flex()
                         .items_center()
                         .h_full()
-                        .pl_1()
-                        .pr(strip_pr)
-                        .when(strip_touches_right, |el| {
-                            el.rounded_tr(top_r).rounded_br(bot_r)
-                        })
+                        .pl(px(fade_width + 4.0))
                         .when(has_overlay_btn, |el| el.gap_2())
-                        .cursor_pointer()
-                        .bg(hover_surface)
-                        .group_active(primary_group_strip, move |s| s.bg(active_surface))
                         .child(
                             div()
                                 .flex()
@@ -386,51 +385,63 @@ impl IntoElement for DetailActionRow {
                         });
 
                     #[cfg(test)]
-                    let action_strip = action_strip.debug_selector({
+                    let actions = actions.debug_selector({
                         let key = self.key.clone();
-                        move || format!("drow-strip:{key}")
+                        move || format!("drow-actions:{key}")
                     });
 
                     let overlay = div()
                         .absolute()
-                        .right_0()
+                        .right(px(overlay_right))
                         .top_0()
                         .bottom_0()
                         .flex()
                         .items_stretch()
                         .opacity(0.0)
                         .group_hover(row_group.clone(), |s| s.opacity(1.0))
-                        .child(fade_cap)
-                        .child(action_strip);
-
-                    #[cfg(test)]
-                    let overlay = overlay.debug_selector({
-                        let key = self.key.clone();
-                        move || format!("drow-overlay:{key}")
-                    });
+                        // Text-hiding backdrop: strictly inside the non-curved text area.
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .right(px(mask_right_inset))
+                                .flex()
+                                .items_stretch()
+                                .child(fade_cap)
+                                .child(opaque_mask),
+                        )
+                        .child(actions);
 
                     col.child(overlay)
                 })
             });
 
-        let primary_clickable = div()
-            .id(primary_id)
-            .group(primary_group)
+        let outer = div()
+            .id(row_id)
             .relative()
+            .group(row_group.clone())
             .flex()
             .items_stretch()
-            .flex_1()
-            .min_w_0()
+            .w_full()
+            // Only the row container itself touches the card border, so corner radii live
+            // exclusively here; hover and active fills cover the entire row uniformly.
             .rounded_tl(top_r)
+            .rounded_tr(top_r)
             .rounded_bl(bot_r)
-            .when(!has_outside, |el| el.rounded_tr(top_r).rounded_br(bot_r))
+            .rounded_br(bot_r)
+            .when(self.border_bottom, |el| {
+                el.border_b_1().border_color(colors.border)
+            })
             .when_some(self.on_primary_click, |el, on_click| {
                 el.cursor_pointer()
+                    .hover(move |s| s.bg(hover_surface))
                     .active(move |s| s.bg(active_surface))
                     .on_click(on_click)
             })
             .child(content_col)
-            .when_some(self.inline_trailing, |el, trailing| {
+            .when_some(self.inline_trailing, |row, trailing| {
                 let trailing_wrap = div()
                     .flex()
                     .items_center()
@@ -444,70 +455,32 @@ impl IntoElement for DetailActionRow {
                     move || format!("drow-inline:{key}")
                 });
 
-                el.child(trailing_wrap)
-            });
-
-        #[cfg(test)]
-        let primary_clickable = primary_clickable.debug_selector({
-            let key = self.key.clone();
-            move || format!("drow-primary:{key}")
-        });
-
-        let outer = div()
-            .relative()
-            .group(row_group.clone())
-            .flex()
-            .items_stretch()
-            .w_full()
-            .rounded_tl(top_r)
-            .rounded_tr(top_r)
-            .rounded_bl(bot_r)
-            .rounded_br(bot_r)
-            .when(self.border_bottom, |el| {
-                el.border_b_1().border_color(colors.border)
+                row.child(trailing_wrap)
             })
-            .when(clickable, |el| el.hover(move |s| s.bg(hover_surface)))
-            .child(primary_clickable)
             .when_some(self.outside_trailing, |row, btn| {
-                // Separate outer bg wrapper (responds to `group_active` when primary area is
-                // clicked) from inner mouse-down stopper (prevents clicking Hide itself from
-                // activating or triggering the row). `.cursor_default()` guarantees GPUI
-                // allocates a hitbox so `group_active` listeners register.
                 let trailing_wrap = div()
-                    .id(outside_id)
                     .flex()
-                    .items_stretch()
+                    .items_center()
+                    .gap_1()
+                    .pr_1p5()
                     .flex_shrink_0()
-                    .rounded_tr(top_r)
-                    .rounded_br(bot_r)
                     .cursor_default()
-                    .when(clickable, |el| {
-                        el.group_active(row_group.clone(), move |s| s.bg(active_surface))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
                     })
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .pr_1p5()
-                            .h_full()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .child(
-                                div()
-                                    .w(px(1.0))
-                                    .h(px(22.0))
-                                    .bg(divider_color)
-                                    .opacity(0.0)
-                                    .group_hover(row_group.clone(), |s| s.opacity(1.0)),
-                            )
-                            .child(
-                                div()
-                                    .opacity(0.72)
-                                    .group_hover(row_group.clone(), |s| s.opacity(1.0))
-                                    .child(btn.into_button(34.0)),
-                            ),
+                            .w(px(1.0))
+                            .h(px(22.0))
+                            .bg(divider_color)
+                            .opacity(0.0)
+                            .group_hover(row_group.clone(), |s| s.opacity(1.0)),
+                    )
+                    .child(
+                        div()
+                            .opacity(0.72)
+                            .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                            .child(btn.into_button(34.0)),
                     );
 
                 #[cfg(test)]
@@ -900,17 +873,26 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn active_color_syncs_across_row_fade_and_strip_on_click(cx: &mut TestAppContext) {
+    fn active_color_syncs_across_row_fade_and_mask_on_click(cx: &mut TestAppContext) {
         let (mut cx, colors, primary_clicks, overlay_clicks, _) =
             setup_harness(cx, true, false, false);
 
-        let primary_bounds = selector_bounds(&mut cx, "drow-primary:test");
+        let outer_bounds = selector_bounds(&mut cx, "drow-outer:test");
         let fade_center = selector_center(&mut cx, "drow-fade:test");
-        let strip_bounds = selector_bounds(&mut cx, "drow-strip:test");
+        let mask_bounds = selector_bounds(&mut cx, "drow-mask:test");
         let ov_btn_center = selector_center(&mut cx, "drow-ov-btn:test");
 
-        let left_text_pt = point(primary_bounds.origin.x + px(24.0), primary_bounds.center().y);
-        let copy_label_pt = point(strip_bounds.origin.x + px(14.0), strip_bounds.center().y);
+        // The opaque text mask must stop at least 16px before the row's right edge so it never
+        // touches the 11px card / 8px standalone corner arcs.
+        let right_clearance =
+            f32::from(outer_bounds.right()) - f32::from(mask_bounds.right());
+        assert!(
+            right_clearance >= 15.5,
+            "expected text mask to stay inside right corner safe zone, clearance={right_clearance}"
+        );
+
+        let left_text_pt = point(outer_bounds.origin.x + px(24.0), outer_bounds.center().y);
+        let copy_label_pt = point(mask_bounds.origin.x + px(14.0), mask_bounds.center().y);
 
         // 0. While idle (not hovered), neither the row nor the overlay paints hover_surface.
         assert_ne!(
@@ -918,11 +900,11 @@ mod tests {
             Some(Background::from(colors.hover_surface))
         );
         assert_ne!(
-            quad_background_for(&mut cx, "drow-strip:test"),
+            quad_background_for(&mut cx, "drow-mask:test"),
             Some(Background::from(colors.hover_surface))
         );
 
-        // 1. Hovering the row paints hover_surface across outer row, fade cap, and action strip.
+        // 1. Hovering the row paints hover_surface across outer row, fade cap, and text mask.
         move_mouse(&mut cx, left_text_pt);
         assert_eq!(
             quad_background_for(&mut cx, "drow-outer:test"),
@@ -933,14 +915,14 @@ mod tests {
             Some(left_fade_gradient(colors.hover_surface))
         );
         assert_eq!(
-            quad_background_for(&mut cx, "drow-strip:test"),
+            quad_background_for(&mut cx, "drow-mask:test"),
             Some(Background::from(colors.hover_surface))
         );
 
-        // 2. Pressing on left text updates primary row, fade cap, AND action strip to active_surface.
+        // 2. Pressing on left text updates outer row, fade cap, AND text mask to active_surface.
         mouse_down(&mut cx, left_text_pt);
         assert_eq!(
-            quad_background_for(&mut cx, "drow-primary:test"),
+            quad_background_for(&mut cx, "drow-outer:test"),
             Some(Background::from(colors.active_surface))
         );
         assert_eq!(
@@ -948,27 +930,31 @@ mod tests {
             Some(left_fade_gradient(colors.active_surface))
         );
         assert_eq!(
-            quad_background_for(&mut cx, "drow-strip:test"),
+            quad_background_for(&mut cx, "drow-mask:test"),
             Some(Background::from(colors.active_surface))
         );
         mouse_up(&mut cx, left_text_pt);
         assert_eq!(primary_clicks.get(), 1);
 
-        // 3. After mouse up, fade cap and action strip return to hover_surface.
+        // 3. After mouse up, outer row, fade cap, and text mask return to hover_surface.
+        assert_eq!(
+            quad_background_for(&mut cx, "drow-outer:test"),
+            Some(Background::from(colors.hover_surface))
+        );
         assert_eq!(
             quad_background_for(&mut cx, "drow-fade:test"),
             Some(left_fade_gradient(colors.hover_surface))
         );
         assert_eq!(
-            quad_background_for(&mut cx, "drow-strip:test"),
+            quad_background_for(&mut cx, "drow-mask:test"),
             Some(Background::from(colors.hover_surface))
         );
 
-        // 4. Pressing directly on "Copy" inside the action strip ALSO turns everything active and copies.
+        // 4. Pressing directly on "Copy" ALSO turns everything active and copies.
         move_mouse(&mut cx, copy_label_pt);
         mouse_down(&mut cx, copy_label_pt);
         assert_eq!(
-            quad_background_for(&mut cx, "drow-primary:test"),
+            quad_background_for(&mut cx, "drow-outer:test"),
             Some(Background::from(colors.active_surface))
         );
         assert_eq!(
@@ -976,7 +962,7 @@ mod tests {
             Some(left_fade_gradient(colors.active_surface))
         );
         assert_eq!(
-            quad_background_for(&mut cx, "drow-strip:test"),
+            quad_background_for(&mut cx, "drow-mask:test"),
             Some(Background::from(colors.active_surface))
         );
         mouse_up(&mut cx, copy_label_pt);
@@ -987,7 +973,7 @@ mod tests {
         move_mouse(&mut cx, fade_center);
         mouse_down(&mut cx, fade_center);
         assert_eq!(
-            quad_background_for(&mut cx, "drow-primary:test"),
+            quad_background_for(&mut cx, "drow-outer:test"),
             Some(Background::from(colors.active_surface))
         );
         assert_eq!(
@@ -995,7 +981,7 @@ mod tests {
             Some(left_fade_gradient(colors.active_surface))
         );
         assert_eq!(
-            quad_background_for(&mut cx, "drow-strip:test"),
+            quad_background_for(&mut cx, "drow-mask:test"),
             Some(Background::from(colors.active_surface))
         );
         mouse_up(&mut cx, fade_center);
@@ -1005,20 +991,20 @@ mod tests {
         //    and clicking it fires ONLY Show without flashing the row active or triggering Copy.
         move_mouse(&mut cx, ov_btn_center);
         assert_eq!(
-            quad_background_for(&mut cx, "drow-strip:test"),
+            quad_background_for(&mut cx, "drow-mask:test"),
             Some(Background::from(colors.hover_surface))
         );
         mouse_down(&mut cx, ov_btn_center);
-        assert_ne!(
-            quad_background_for(&mut cx, "drow-primary:test"),
-            Some(Background::from(colors.active_surface))
+        assert_eq!(
+            quad_background_for(&mut cx, "drow-outer:test"),
+            Some(Background::from(colors.hover_surface))
         );
         assert_eq!(
             quad_background_for(&mut cx, "drow-fade:test"),
             Some(left_fade_gradient(colors.hover_surface))
         );
         assert_eq!(
-            quad_background_for(&mut cx, "drow-strip:test"),
+            quad_background_for(&mut cx, "drow-mask:test"),
             Some(Background::from(colors.hover_surface))
         );
         mouse_up(&mut cx, ov_btn_center);
@@ -1032,33 +1018,29 @@ mod tests {
             setup_harness(cx, false, true, false);
 
         let outside_center = selector_center(&mut cx, "drow-outside:test");
-        let primary_bounds = selector_bounds(&mut cx, "drow-primary:test");
-        let left_pt = point(primary_bounds.origin.x + px(24.0), primary_bounds.center().y);
+        let outer_bounds = selector_bounds(&mut cx, "drow-outer:test");
+        let left_pt = point(outer_bounds.origin.x + px(24.0), outer_bounds.center().y);
 
-        // Clicking outside Hide button does NOT activate primary row, Hide backdrop, or copy.
+        // Clicking outside Hide button does NOT activate row or trigger Copy.
         move_mouse(&mut cx, outside_center);
         mouse_down(&mut cx, outside_center);
-        assert_ne!(
-            quad_background_for(&mut cx, "drow-primary:test"),
-            Some(Background::from(colors.active_surface))
-        );
-        assert_ne!(
-            quad_background_for(&mut cx, "drow-outside:test"),
-            Some(Background::from(colors.active_surface))
+        assert_eq!(
+            quad_background_for(&mut cx, "drow-outer:test"),
+            Some(Background::from(colors.hover_surface))
         );
         assert_eq!(
-            quad_background_for(&mut cx, "drow-strip:test"),
+            quad_background_for(&mut cx, "drow-mask:test"),
             Some(Background::from(colors.hover_surface))
         );
         mouse_up(&mut cx, outside_center);
         assert_eq!(outside_clicks.get(), 1);
         assert_eq!(primary_clicks.get(), 0);
 
-        // Clicking primary region activates row + fade + strip + Hide backdrop uniformly and fires Copy.
+        // Clicking primary region activates the entire outer row (including behind Hide) + mask and fires Copy.
         move_mouse(&mut cx, left_pt);
         mouse_down(&mut cx, left_pt);
         assert_eq!(
-            quad_background_for(&mut cx, "drow-primary:test"),
+            quad_background_for(&mut cx, "drow-outer:test"),
             Some(Background::from(colors.active_surface))
         );
         assert_eq!(
@@ -1066,11 +1048,7 @@ mod tests {
             Some(left_fade_gradient(colors.active_surface))
         );
         assert_eq!(
-            quad_background_for(&mut cx, "drow-strip:test"),
-            Some(Background::from(colors.active_surface))
-        );
-        assert_eq!(
-            quad_background_for(&mut cx, "drow-outside:test"),
+            quad_background_for(&mut cx, "drow-mask:test"),
             Some(Background::from(colors.active_surface))
         );
         mouse_up(&mut cx, left_pt);
@@ -1079,7 +1057,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn card_rows_match_inner_corner_radii_without_bleeding(cx: &mut TestAppContext) {
+    fn card_rows_round_only_outer_and_keep_text_mask_inside_safe_zone(cx: &mut TestAppContext) {
         struct CardHarness {
             colors: DetailRowColors,
         }
@@ -1132,36 +1110,37 @@ mod tests {
             })
         };
 
-        // Top row (r0): active primary and right action strip both round top corners to 11px, bottom 0px.
-        let r0_pt = selector_center(&mut cx, "drow-primary:r0");
+        // Top row (r0): outer owns top 11px corners; text mask stays strictly inside (> 11px from right edge).
+        let r0_outer = selector_bounds(&mut cx, "drow-outer:r0");
+        let r0_mask = selector_bounds(&mut cx, "drow-mask:r0");
+        assert!(f32::from(r0_outer.right()) - f32::from(r0_mask.right()) > CARD_INNER_RADIUS);
+        let r0_pt = r0_outer.center();
         move_mouse(&mut cx, r0_pt);
         mouse_down(&mut cx, r0_pt);
         assert_eq!(
-            quad_radii_for(&mut cx, "drow-primary:r0"),
+            quad_radii_for(&mut cx, "drow-outer:r0"),
             Some((CARD_INNER_RADIUS, CARD_INNER_RADIUS, 0.0, 0.0))
         );
         assert_eq!(
-            quad_radii_for(&mut cx, "drow-strip:r0"),
-            Some((0.0, CARD_INNER_RADIUS, 0.0, 0.0))
+            quad_radii_for(&mut cx, "drow-mask:r0"),
+            Some((0.0, 0.0, 0.0, 0.0))
         );
         mouse_up(&mut cx, r0_pt);
 
-        // Bottom row (r1, with Hide): primary rounds bottom-left to 11px, Hide backdrop rounds bottom-right to 11px.
-        let r1_bounds = selector_bounds(&mut cx, "drow-primary:r1");
-        let r1_pt = point(r1_bounds.origin.x + px(24.0), r1_bounds.center().y);
+        // Bottom row (r1, with Hide): single outer quad covers full width (including behind Hide) with bottom 11px corners.
+        let r1_outer = selector_bounds(&mut cx, "drow-outer:r1");
+        let r1_mask = selector_bounds(&mut cx, "drow-mask:r1");
+        assert!(f32::from(r1_outer.right()) - f32::from(r1_mask.right()) > CARD_INNER_RADIUS);
+        let r1_pt = point(r1_outer.origin.x + px(24.0), r1_outer.center().y);
         move_mouse(&mut cx, r1_pt);
         mouse_down(&mut cx, r1_pt);
         assert_eq!(
-            quad_background_for(&mut cx, "drow-outside:r1"),
+            quad_background_for(&mut cx, "drow-outer:r1"),
             Some(Background::from(colors.active_surface))
         );
         assert_eq!(
-            quad_radii_for(&mut cx, "drow-primary:r1"),
-            Some((0.0, 0.0, 0.0, CARD_INNER_RADIUS))
-        );
-        assert_eq!(
-            quad_radii_for(&mut cx, "drow-outside:r1"),
-            Some((0.0, 0.0, CARD_INNER_RADIUS, 0.0))
+            quad_radii_for(&mut cx, "drow-outer:r1"),
+            Some((0.0, 0.0, CARD_INNER_RADIUS, CARD_INNER_RADIUS))
         );
         mouse_up(&mut cx, r1_pt);
     }
@@ -1174,7 +1153,7 @@ mod tests {
         move_mouse(&mut cx, inline_center);
         mouse_down(&mut cx, inline_center);
         assert_eq!(
-            quad_background_for(&mut cx, "drow-primary:test"),
+            quad_background_for(&mut cx, "drow-outer:test"),
             Some(Background::from(colors.active_surface))
         );
         assert_eq!(
@@ -1182,7 +1161,7 @@ mod tests {
             Some(left_fade_gradient(colors.active_surface))
         );
         assert_eq!(
-            quad_background_for(&mut cx, "drow-strip:test"),
+            quad_background_for(&mut cx, "drow-mask:test"),
             Some(Background::from(colors.active_surface))
         );
         mouse_up(&mut cx, inline_center);
