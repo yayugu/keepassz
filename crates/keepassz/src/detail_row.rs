@@ -109,18 +109,24 @@ impl DetailRowButton {
     }
 }
 
+const CARD_OUTER_RADIUS: f32 = 12.0;
+const CARD_INNER_RADIUS: f32 = 11.0;
+const STANDALONE_RADIUS: f32 = 8.0;
+
 /// Unified interactive row for the entry detail pane (`Username`, `Password`,
 /// `One-Time Password`, single-line `Custom Fields`, `Website`, `Attachments`).
 ///
 /// All hover/active surface syncing, transparent-to-opaque left fade caps,
-/// non-occluding overlay secondary buttons (`Show`, `Copy URL`, `Save As…`),
-/// clickable inline trailing accessories (TOTP countdown), and in-flow outside
-/// trailing buttons (`Hide` when revealed) live in this single component.
+/// corner radii clipping, non-occluding overlay secondary buttons (`Show`,
+/// `Copy URL`, `Save As…`), clickable inline trailing accessories (TOTP
+/// countdown), and in-flow outside trailing buttons (`Hide` when revealed)
+/// live in this single component.
 pub struct DetailActionRow {
     key: SharedString,
     colors: DetailRowColors,
     border_bottom: bool,
-    rounded: bool,
+    top_radius: f32,
+    bottom_radius: f32,
     compact_vertical: bool,
     body: AnyElement,
     primary_label: Option<SharedString>,
@@ -139,7 +145,8 @@ impl DetailActionRow {
             key: key.into(),
             colors,
             border_bottom: false,
-            rounded: false,
+            top_radius: 0.0,
+            bottom_radius: 0.0,
             compact_vertical: false,
             body: body.into_any_element(),
             primary_label: None,
@@ -158,9 +165,14 @@ impl DetailActionRow {
         self
     }
 
-    pub fn rounded(mut self, enabled: bool) -> Self {
-        self.rounded = enabled;
+    pub fn corner_radii(mut self, top: f32, bottom: f32) -> Self {
+        self.top_radius = top;
+        self.bottom_radius = bottom;
         self
+    }
+
+    pub fn standalone_rounded(self) -> Self {
+        self.corner_radii(STANDALONE_RADIUS, STANDALONE_RADIUS)
     }
 
     pub fn compact_vertical(mut self, enabled: bool) -> Self {
@@ -241,6 +253,11 @@ impl IntoElement for DetailActionRow {
         };
         let fade_id = SharedString::from(format!("drow-fade-{}-{variant_tag}", self.key));
         let strip_id = SharedString::from(format!("drow-strip-{}-{variant_tag}", self.key));
+        let outside_id = SharedString::from(format!("drow-out-{}", self.key));
+
+        let top_r = px(self.top_radius);
+        let bot_r = px(self.bottom_radius);
+        let strip_touches_right = !has_outside && !has_inline;
 
         let v_pad = if self.compact_vertical {
             px(8.0)
@@ -329,6 +346,9 @@ impl IntoElement for DetailActionRow {
                         .h_full()
                         .pl_1()
                         .pr(strip_pr)
+                        .when(strip_touches_right, |el| {
+                            el.rounded_tr(top_r).rounded_br(bot_r)
+                        })
                         .when(has_overlay_btn, |el| el.gap_2())
                         .cursor_pointer()
                         .bg(hover_surface)
@@ -401,6 +421,9 @@ impl IntoElement for DetailActionRow {
             .items_stretch()
             .flex_1()
             .min_w_0()
+            .rounded_tl(top_r)
+            .rounded_bl(bot_r)
+            .when(!has_outside, |el| el.rounded_tr(top_r).rounded_br(bot_r))
             .when_some(self.on_primary_click, |el, on_click| {
                 el.cursor_pointer()
                     .active(move |s| s.bg(active_surface))
@@ -436,35 +459,55 @@ impl IntoElement for DetailActionRow {
             .flex()
             .items_stretch()
             .w_full()
-            .when(self.rounded, |el| el.rounded_lg().overflow_hidden())
+            .rounded_tl(top_r)
+            .rounded_tr(top_r)
+            .rounded_bl(bot_r)
+            .rounded_br(bot_r)
             .when(self.border_bottom, |el| {
                 el.border_b_1().border_color(colors.border)
             })
             .when(clickable, |el| el.hover(move |s| s.bg(hover_surface)))
             .child(primary_clickable)
             .when_some(self.outside_trailing, |row, btn| {
+                // Separate outer bg wrapper (responds to `group_active` when primary area is
+                // clicked) from inner mouse-down stopper (prevents clicking Hide itself from
+                // activating or triggering the row). `.cursor_default()` guarantees GPUI
+                // allocates a hitbox so `group_active` listeners register.
                 let trailing_wrap = div()
+                    .id(outside_id)
                     .flex()
-                    .items_center()
-                    .gap_1()
-                    .pr_1p5()
+                    .items_stretch()
                     .flex_shrink_0()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
+                    .rounded_tr(top_r)
+                    .rounded_br(bot_r)
+                    .cursor_default()
+                    .when(clickable, |el| {
+                        el.group_active(row_group.clone(), move |s| s.bg(active_surface))
                     })
                     .child(
                         div()
-                            .w(px(1.0))
-                            .h(px(22.0))
-                            .bg(divider_color)
-                            .opacity(0.0)
-                            .group_hover(row_group.clone(), |s| s.opacity(1.0)),
-                    )
-                    .child(
-                        div()
-                            .opacity(0.72)
-                            .group_hover(row_group.clone(), |s| s.opacity(1.0))
-                            .child(btn.into_button(34.0)),
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .pr_1p5()
+                            .h_full()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .child(
+                                div()
+                                    .w(px(1.0))
+                                    .h(px(22.0))
+                                    .bg(divider_color)
+                                    .opacity(0.0)
+                                    .group_hover(row_group.clone(), |s| s.opacity(1.0)),
+                            )
+                            .child(
+                                div()
+                                    .opacity(0.72)
+                                    .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                                    .child(btn.into_button(34.0)),
+                            ),
                     );
 
                 #[cfg(test)]
@@ -483,6 +526,63 @@ impl IntoElement for DetailActionRow {
         });
 
         outer
+    }
+}
+
+/// Bordered rounded card containing stacked `DetailActionRow`s.
+///
+/// Automatically sets `border_bottom` and inner corner radii (`11px` inside the
+/// `12px` outer radius + `1px` border) on the first and last rows so hover and
+/// active backgrounds never bleed outside the card's rounded corners.
+pub struct DetailRowCard {
+    border: Hsla,
+    background: Hsla,
+    rows: Vec<DetailActionRow>,
+}
+
+impl DetailRowCard {
+    pub fn new(border: Hsla, background: Hsla) -> Self {
+        Self {
+            border,
+            background,
+            rows: Vec::new(),
+        }
+    }
+
+    pub fn row(mut self, row: DetailActionRow) -> Self {
+        self.rows.push(row);
+        self
+    }
+
+    pub fn rows(mut self, rows: impl IntoIterator<Item = DetailActionRow>) -> Self {
+        self.rows.extend(rows);
+        self
+    }
+}
+
+impl IntoElement for DetailRowCard {
+    type Element = Div;
+
+    fn into_element(self) -> Self::Element {
+        let count = self.rows.len();
+        let styled_rows = self.rows.into_iter().enumerate().map(|(i, row)| {
+            let is_first = i == 0;
+            let is_last = i + 1 == count;
+            row.border_bottom(!is_last).corner_radii(
+                if is_first { CARD_INNER_RADIUS } else { 0.0 },
+                if is_last { CARD_INNER_RADIUS } else { 0.0 },
+            )
+        });
+
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .rounded(px(CARD_OUTER_RADIUS))
+            .border_1()
+            .border_color(self.border)
+            .bg(self.background)
+            .children(styled_rows)
     }
 }
 
@@ -935,11 +1035,15 @@ mod tests {
         let primary_bounds = selector_bounds(&mut cx, "drow-primary:test");
         let left_pt = point(primary_bounds.origin.x + px(24.0), primary_bounds.center().y);
 
-        // Clicking outside Hide button does NOT activate primary row or copy.
+        // Clicking outside Hide button does NOT activate primary row, Hide backdrop, or copy.
         move_mouse(&mut cx, outside_center);
         mouse_down(&mut cx, outside_center);
         assert_ne!(
             quad_background_for(&mut cx, "drow-primary:test"),
+            Some(Background::from(colors.active_surface))
+        );
+        assert_ne!(
+            quad_background_for(&mut cx, "drow-outside:test"),
             Some(Background::from(colors.active_surface))
         );
         assert_eq!(
@@ -950,7 +1054,7 @@ mod tests {
         assert_eq!(outside_clicks.get(), 1);
         assert_eq!(primary_clicks.get(), 0);
 
-        // Clicking primary region activates row + fade + strip and fires Copy.
+        // Clicking primary region activates row + fade + strip + Hide backdrop uniformly and fires Copy.
         move_mouse(&mut cx, left_pt);
         mouse_down(&mut cx, left_pt);
         assert_eq!(
@@ -965,9 +1069,101 @@ mod tests {
             quad_background_for(&mut cx, "drow-strip:test"),
             Some(Background::from(colors.active_surface))
         );
+        assert_eq!(
+            quad_background_for(&mut cx, "drow-outside:test"),
+            Some(Background::from(colors.active_surface))
+        );
         mouse_up(&mut cx, left_pt);
         assert_eq!(primary_clicks.get(), 1);
         assert_eq!(outside_clicks.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn card_rows_match_inner_corner_radii_without_bleeding(cx: &mut TestAppContext) {
+        struct CardHarness {
+            colors: DetailRowColors,
+        }
+
+        impl Render for CardHarness {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let row0 = DetailActionRow::new("r0", self.colors, div().child("Username"))
+                    .primary_action("Copy", |_, _, _| {});
+                let row1 = DetailActionRow::new("r1", self.colors, div().child("Password"))
+                    .primary_action("Copy", |_, _, _| {})
+                    .outside_trailing(DetailRowButton::new(
+                        "card-hide",
+                        IconName::EyeOff,
+                        18.0,
+                        "Hide",
+                        |_, _, _| {},
+                    ));
+                let card = DetailRowCard::new(self.colors.border, hsla(0.0, 0.0, 1.0, 1.0))
+                    .row(row0)
+                    .row(row1);
+                div().w(px(420.0)).p_4().child(card)
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+        });
+        let colors = test_colors();
+        let window = cx.add_window(move |_, _| CardHarness { colors });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let _ = cx.refresh();
+
+        let quad_radii_for = |cx: &mut VisualTestContext, selector: &'static str| {
+            let bounds = cx.debug_bounds(selector)?;
+            cx.update(|window, _| {
+                let scale = window.scale_factor();
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .rev()
+                    .find(|q| bounds_match(q.bounds, bounds, scale))
+                    .map(|q| {
+                        (
+                            q.corner_radii.top_left.0 / scale,
+                            q.corner_radii.top_right.0 / scale,
+                            q.corner_radii.bottom_right.0 / scale,
+                            q.corner_radii.bottom_left.0 / scale,
+                        )
+                    })
+            })
+        };
+
+        // Top row (r0): active primary and right action strip both round top corners to 11px, bottom 0px.
+        let r0_pt = selector_center(&mut cx, "drow-primary:r0");
+        move_mouse(&mut cx, r0_pt);
+        mouse_down(&mut cx, r0_pt);
+        assert_eq!(
+            quad_radii_for(&mut cx, "drow-primary:r0"),
+            Some((CARD_INNER_RADIUS, CARD_INNER_RADIUS, 0.0, 0.0))
+        );
+        assert_eq!(
+            quad_radii_for(&mut cx, "drow-strip:r0"),
+            Some((0.0, CARD_INNER_RADIUS, 0.0, 0.0))
+        );
+        mouse_up(&mut cx, r0_pt);
+
+        // Bottom row (r1, with Hide): primary rounds bottom-left to 11px, Hide backdrop rounds bottom-right to 11px.
+        let r1_bounds = selector_bounds(&mut cx, "drow-primary:r1");
+        let r1_pt = point(r1_bounds.origin.x + px(24.0), r1_bounds.center().y);
+        move_mouse(&mut cx, r1_pt);
+        mouse_down(&mut cx, r1_pt);
+        assert_eq!(
+            quad_background_for(&mut cx, "drow-outside:r1"),
+            Some(Background::from(colors.active_surface))
+        );
+        assert_eq!(
+            quad_radii_for(&mut cx, "drow-primary:r1"),
+            Some((0.0, 0.0, 0.0, CARD_INNER_RADIUS))
+        );
+        assert_eq!(
+            quad_radii_for(&mut cx, "drow-outside:r1"),
+            Some((0.0, 0.0, CARD_INNER_RADIUS, 0.0))
+        );
+        mouse_up(&mut cx, r1_pt);
     }
 
     #[gpui_kit::test]
