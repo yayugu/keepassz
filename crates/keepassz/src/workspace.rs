@@ -87,6 +87,7 @@ pub enum WorkspaceEvent {
     SyncStatusChanged,
     BrowserAssociationsChanged,
     SortChanged(SortSpec),
+    MasterPasswordChanged(Result<(), String>),
 }
 
 /// Why a cloud sync runs. Only user-visible triggers report their outcome with a toast;
@@ -701,6 +702,125 @@ impl VaultWorkspace {
         cx.emit(WorkspaceEvent::SyncStatusChanged);
         self.show_toast("Sync disconnected", cx);
         cx.notify();
+    }
+
+    pub fn has_keyfile(&self) -> bool {
+        self.unlocked.keyfile.is_some()
+    }
+
+    pub fn rename_vault(
+        &mut self,
+        new_name: String,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        self.note_activity();
+        let trimmed = new_name.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("Vault name cannot be empty.".into());
+        }
+        if self.unlocked.vault.set_name(&trimmed) {
+            self.persist_vault(Some(format!("Renamed vault to “{trimmed}”")), cx);
+        }
+        Ok(self.unlocked.vault.name().to_string())
+    }
+
+    pub fn change_master_password(
+        &mut self,
+        current: SecretString,
+        new_password: SecretString,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        if self.saving || self.syncing {
+            cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(
+                "A save or sync is currently in progress. Please try again in a moment.".into(),
+            )));
+            return;
+        }
+        if !self.verify_master_password(&current) {
+            cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(
+                "Current master password is incorrect.".into(),
+            )));
+            return;
+        }
+        if new_password.expose_secret().is_empty() {
+            cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(
+                "New master password cannot be empty.".into(),
+            )));
+            return;
+        }
+        if self.verify_master_password(&new_password) {
+            cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(
+                "New master password must be different from the current password.".into(),
+            )));
+            return;
+        }
+
+        self.saving = true;
+        self.usage_dirty = false;
+        cx.notify();
+
+        let mut vault_snapshot = self.unlocked.vault.clone();
+        vault_snapshot.mark_master_key_changed();
+        let path = self.unlocked.path.clone();
+        let keyfile = self.unlocked.keyfile.clone();
+        let new_pw_for_save = SecretString::from(new_password.expose_secret().to_string());
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    vault_snapshot.save_file_with_backup(
+                        &path,
+                        &new_pw_for_save,
+                        keyfile.as_deref(),
+                    )
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                match res {
+                    Ok(_) => {
+                        this.unlocked.vault.mark_master_key_changed();
+                        this.unlocked.master_password = new_password;
+                        cx.emit(WorkspaceEvent::MasterPasswordChanged(Ok(())));
+                        if this.save_pending {
+                            this.save_pending = false;
+                            let toast = this
+                                .pending_save_toast
+                                .take()
+                                .or_else(|| Some("Master password updated (backup saved)".into()));
+                            this.persist_vault(toast, cx);
+                            return;
+                        }
+                        this.show_toast("Master password updated (backup saved)", cx);
+                        let after_save = this
+                            .background_sync_enabled()
+                            .then_some(SyncTrigger::AfterSave);
+                        if let Some(trigger) = this.sync_pending.take().max(after_save) {
+                            this.start_sync(trigger, cx);
+                        }
+                    }
+                    Err(err) => {
+                        cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(format!(
+                            "Failed to save vault: {err}"
+                        ))));
+                        if this.save_pending {
+                            this.save_pending = false;
+                            let toast = this.pending_save_toast.take();
+                            this.persist_vault(toast, cx);
+                            return;
+                        }
+                        if let Some(trigger) = this.sync_pending.take() {
+                            this.start_sync(trigger, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn scope_label(&self) -> String {
