@@ -29,6 +29,8 @@ KeePassZ starts by focusing deeply on a great **desktop application** (Linux, ma
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design direction, KDBX compatibility & sync strategy, UI layout guidelines, security practices, and milestone roadmap.
 
+Rust sources are kept `rustfmt`-clean (`cargo fmt --all`). Enable the pre-commit check once per clone with `git config core.hooksPath .githooks`.
+
 ## Status
 
 KeePassZ is in early pre-alpha setup. Core design, tooling, and documentation are being prepared before initial implementation.

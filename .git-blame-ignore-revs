@@ -1,0 +1,5 @@
+# Bulk formatting commits skipped by `git blame` (GitHub applies this file automatically).
+# Locally: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# style: apply cargo fmt to the whole workspace
+e91b6f2827b1f8f4b753b648cddc90924a4c7eb9
