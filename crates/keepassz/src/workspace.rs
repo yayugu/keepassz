@@ -3113,13 +3113,8 @@ impl VaultWorkspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(!collapsed, |el| {
-                        el.opacity(0.0)
-                            .group_hover(sec_group.clone(), |s| s.opacity(0.75))
-                    })
-                    .when(collapsed, |el| {
-                        el.opacity(0.55).group_hover(sec_group, |s| s.opacity(0.90))
-                    })
+                    .opacity(0.0)
+                    .group_hover(sec_group, |s| s.opacity(0.75))
                     .child(Icon::new(chevron).size(px(12.0))),
             )
     }
