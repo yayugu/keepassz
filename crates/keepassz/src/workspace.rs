@@ -2270,7 +2270,10 @@ impl VaultWorkspace {
             attachments: Some(attachments),
             tags,
             favorite: form.favorite,
-            group_id: form.group_id,
+            group_id: Some(
+                form.group_id
+                    .unwrap_or_else(|| self.unlocked.vault.root_group_id()),
+            ),
             icon_choice: form.icon_choice.clone(),
         };
         let editing_id = form.editing_id;
@@ -4102,16 +4105,18 @@ impl VaultWorkspace {
         let pw_strength = estimate_strength(form.password.read(cx).value().as_ref());
         let selected_group = form.group_id;
 
+        let root_id = self.unlocked.vault.root_group_id();
+        let is_root_selected = selected_group.is_none() || selected_group == Some(root_id);
         let group_buttons: Vec<_> = {
             let mut btns = vec![
                 Button::new("ed-grp-root")
                     .xsmall()
-                    .when(selected_group.is_none(), |b| b.primary())
-                    .when(selected_group.is_some(), |b| b.outline())
+                    .when(is_root_selected, |b| b.primary())
+                    .when(!is_root_selected, |b| b.outline())
                     .label(self.unlocked.vault.name().to_string())
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(f) = &mut this.editor {
-                            f.group_id = None;
+                            f.group_id = Some(root_id);
                             cx.notify();
                         }
                     })),

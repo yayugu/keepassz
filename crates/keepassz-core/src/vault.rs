@@ -937,6 +937,7 @@ impl Vault {
                     .db
                     .entry_mut(id.into())
                     .ok_or(VaultError::EntryNotFound(id))?;
+                entry.custom_data.remove(ARCHIVED_FROM_KEY);
                 entry
                     .move_to(GroupId::from_uuid(target_gid))
                     .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
@@ -4094,5 +4095,21 @@ mod tests {
         assert!(!vault.add_tag_to_entry(eid, "DEV").unwrap());
         assert!(vault.add_tag_to_entry(eid, "Passkey").is_err());
         assert_eq!(vault.get_entry(eid).unwrap().tags, vec!["dev"]);
+
+        // Updating an entry with Some(root_group_id()) moves it back to the root group
+        vault
+            .update_entry(
+                eid,
+                EntryDraft {
+                    title: "GitHub".into(),
+                    group_id: Some(vault.root_group_id()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            vault.get_entry(eid).unwrap().group_id,
+            vault.root_group_id()
+        );
     }
 }
