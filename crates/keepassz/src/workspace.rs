@@ -1282,6 +1282,66 @@ impl VaultWorkspace {
         .detach();
     }
 
+    #[cfg(debug_assertions)]
+    pub(crate) fn debug_select_matching(&mut self, needle: &str, cx: &mut Context<Self>) -> bool {
+        let lower = needle.to_ascii_lowercase();
+        let Some((idx, entry)) = self
+            .cached_items
+            .iter()
+            .enumerate()
+            .find(|(_, e)| e.title.to_ascii_lowercase().contains(&lower))
+        else {
+            eprintln!("keepassz[debug]: no entry matched KEEPASSZ_DEBUG_SELECT={needle:?}");
+            return false;
+        };
+        self.selected_id = Some(entry.id);
+        self.reveal_password = false;
+        self.revealed_custom_fields.clear();
+        self.timestamps_expanded = false;
+        self.list_scroll_handle
+            .scroll_to_item(idx, ScrollStrategy::Nearest);
+        cx.notify();
+        true
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn debug_apply_initial_view(
+        &mut self,
+        view: &crate::debug_launch::DebugInitialView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::debug_launch::DebugInitialView;
+        match view {
+            DebugInitialView::Workspace | DebugInitialView::Settings(_) => {
+                let fh = self.focus_handle.clone();
+                window.focus(&fh, cx);
+            }
+            DebugInitialView::Search(query) => {
+                if let Some(q) = query {
+                    self.query = q.clone();
+                    self.search_input
+                        .update(cx, |s, cx| s.set_value(q.clone(), window, cx));
+                    self.refresh_items_cache();
+                }
+                self.search_input.update(cx, |s, cx| s.focus(window, cx));
+                cx.notify();
+            }
+            DebugInitialView::NewItem => {
+                self.open_new_editor(window, cx);
+            }
+            DebugInitialView::Edit => {
+                self.open_edit_selected(window, cx);
+            }
+            DebugInitialView::Generator => {
+                self.show_generator = true;
+                self.generator
+                    .update(cx, |g, cx| g.set_can_apply(self.editor.is_some(), cx));
+                cx.notify();
+            }
+        }
+    }
+
     fn copy_secret(
         &mut self,
         label: &str,
