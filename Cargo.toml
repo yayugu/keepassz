@@ -16,6 +16,8 @@ repository = "https://github.com/yayugu/keepassz"
 
 [workspace.dependencies]
 keepass = { version = "0.17", features = ["save_kdbx4", "totp", "_merge"] }
+# Same crate keepass-rs uses internally; needed for `argon2::Version` in `KdfConfig`.
+rust-argon2 = "3.0"
 gpui-kit = "0.11"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }

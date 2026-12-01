@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::NaiveDateTime;
 use keepass::DatabaseKey;
-use keepass::config::DatabaseVersion;
+use keepass::config::{DatabaseVersion, KdfConfig};
 use keepass::db::{
     CustomDataItem, CustomDataValue, CustomIconId, Database, EntryRef, GroupId, GroupRef, Icon,
     Times, Value, fields,
@@ -26,6 +26,23 @@ pub const ARCHIVE_GROUP_NAME: &str = "Archive";
 const ARCHIVE_ROLE_KEY: &str = "keepassz.role";
 const ARCHIVE_ROLE_VALUE: &str = "archive";
 const ARCHIVED_FROM_KEY: &str = "keepassz.archived_from";
+
+/// KeePassZ's KDF for new vaults and for vaults upgraded from KDBX 3.x / 4.0.
+///
+/// Argon2id, 32 MiB, 3 passes, 2 lanes:
+/// - 32 MiB keeps iOS AutoFill (KeePassium/Strongbox, ~120 MB budget shared with the XML DOM)
+///   working while still forcing a GPU/ASIC attacker to hold 32 MiB per guess.
+/// - 3 passes keeps unlock well under a second on low-end phones (Snapdragon 680 class);
+///   ~30–50 ms on an M1-class desktop.
+/// - 2 lanes: up to ~1.7x faster on multi-core devices, ~5% slower when forced single-threaded.
+pub fn default_kdf_config() -> KdfConfig {
+    KdfConfig::Argon2id {
+        iterations: 3,
+        memory: 32 * 1024 * 1024,
+        parallelism: 2,
+        version: argon2::Version::Version13,
+    }
+}
 
 /// Sidebar navigation filter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,6 +309,7 @@ impl Vault {
     /// Create a brand-new empty KDBX4 vault with Recycle Bin enabled.
     pub fn new(name: impl Into<String>) -> Self {
         let mut db = Database::new();
+        db.config.kdf_config = default_kdf_config();
         db.meta.database_name = Some(name.into());
         db.meta.recyclebin_enabled = Some(true);
         Self { db }
@@ -326,12 +344,16 @@ impl Vault {
     /// - KDBX 3.x is also upgraded in memory so saves and sync merges succeed; the first
     ///   `save_file*` call that overwrites an on-disk KDBX 3.x file backs it up first.
     /// - KeePass 1 (`.kdb`) and newer KDBX 4.2+ files are intentionally NOT auto-converted.
+    /// - Upgraded files also switch to [`default_kdf_config`] unconditionally (legacy AES-KDF with
+    ///   tens of millions of rounds unlocks slowly and is not memory-hard). Existing KDBX 4.1
+    ///   files keep their KDF.
     fn from_opened(mut db: Database) -> Self {
         if matches!(
             db.config.version,
             DatabaseVersion::KDB3(_) | DatabaseVersion::KDB4(0)
         ) {
             db.config.version = DatabaseVersion::KDB4(1);
+            db.config.kdf_config = default_kdf_config();
         }
         Self { db }
     }
@@ -1601,11 +1623,13 @@ mod tests {
         db3.config.version = DatabaseVersion::KDB3(1);
         let v3 = Vault::from_opened(db3);
         assert_eq!(v3.db.config.version, DatabaseVersion::KDB4(1));
+        assert_eq!(v3.db.config.kdf_config, default_kdf_config());
 
         let mut db40 = Database::new();
         db40.config.version = DatabaseVersion::KDB4(0);
         let v40 = Vault::from_opened(db40);
         assert_eq!(v40.db.config.version, DatabaseVersion::KDB4(1));
+        assert_eq!(v40.db.config.kdf_config, default_kdf_config());
 
         let mut db1 = Database::new();
         db1.config.version = DatabaseVersion::KDB(3);
@@ -1616,6 +1640,37 @@ mod tests {
         db42.config.version = DatabaseVersion::KDB4(2);
         let v42 = Vault::from_opened(db42);
         assert_eq!(v42.db.config.version, DatabaseVersion::KDB4(2));
+    }
+
+    #[test]
+    fn kdf_defaults_for_new_and_upgraded_vaults_only() {
+        assert_eq!(Vault::new("x").db.config.kdf_config, default_kdf_config());
+
+        // KDBX 3.1 with legacy AES-KDF switches to Argon2id on upgrade.
+        let mut db3 = Database::new();
+        db3.config.version = DatabaseVersion::KDB3(1);
+        db3.config.kdf_config = KdfConfig::Aes { rounds: 60_000 };
+        assert_eq!(
+            Vault::from_opened(db3).db.config.kdf_config,
+            default_kdf_config()
+        );
+
+        // An existing KDBX 4.1 file keeps whatever KDF it already has.
+        let mut db41 = Database::new();
+        db41.config.version = DatabaseVersion::KDB4(1);
+        db41.config.kdf_config = KdfConfig::Aes { rounds: 60_000 };
+        assert_eq!(
+            Vault::from_opened(db41).db.config.kdf_config,
+            KdfConfig::Aes { rounds: 60_000 }
+        );
+    }
+
+    #[test]
+    fn new_vault_round_trips_with_argon2id_header() {
+        let pw = SecretString::from("pw".to_string());
+        let bytes = Vault::new("x").save_bytes(&pw, None).unwrap();
+        let reopened = Vault::open_bytes(&bytes, &pw, None).unwrap();
+        assert_eq!(reopened.db.config.kdf_config, default_kdf_config());
     }
 
     #[test]
