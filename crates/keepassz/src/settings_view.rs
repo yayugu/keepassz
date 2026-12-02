@@ -20,7 +20,7 @@ use gpui_kit::component::{
     switch::Switch,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    Animation, AnimationExt as _, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, hsla,
     prelude::FluentBuilder as _, px,
@@ -3240,12 +3240,17 @@ impl SettingsView {
         })
         .collect();
 
+        let clip_description = if clipboard_clear_needs_focus(cx) {
+            "Automatically erase copied passwords and codes. On GNOME, only the focused window can \
+             change the clipboard, so a copied value may not be erased while KeePassZ is in the \
+             background."
+        } else {
+            "Automatically erase copied passwords and codes."
+        };
         let timeouts_card = grouped_card(secondary, border)
             .child(setting_row(
                 "Clear clipboard",
-                Some(SharedString::from(
-                    "Automatically erase copied passwords and codes.",
-                )),
+                Some(SharedString::from(clip_description)),
                 segmented_track(is_dark).children(clip_options),
                 fg,
                 muted_fg,
@@ -3564,4 +3569,16 @@ impl Render for SettingsView {
                 |el, delta| el.opacity(delta).top(px(8.0 * (1.0 - delta))),
             )
     }
+}
+
+/// Whether the compositor only lets the focused window change the clipboard, so the timed clear
+/// can fail while KeePassZ is in the background. That is Mutter (GNOME, and Pantheon's Gala,
+/// which is built on it) on Wayland; the other major compositors and X11 accept the change.
+fn clipboard_clear_needs_focus(cx: &App) -> bool {
+    cx.compositor_name() == "Wayland"
+        && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktops| {
+            desktops.split(':').any(|desktop| {
+                desktop.eq_ignore_ascii_case("GNOME") || desktop.eq_ignore_ascii_case("Pantheon")
+            })
+        })
 }

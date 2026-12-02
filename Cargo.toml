@@ -61,6 +61,10 @@ gpui-component = { git = "https://github.com/yayugu/gpui-kit.git", branch = "kee
 gpui-base = { git = "https://github.com/yayugu/gpui-kit.git", branch = "keepassz-zoom" }
 gpui-component-macros = { git = "https://github.com/yayugu/gpui-kit.git", branch = "keepassz-zoom" }
 gpui-kit-assets = { git = "https://github.com/yayugu/gpui-kit.git", branch = "keepassz-zoom" }
+# gpui-pre-linux 0.3.14 + Wayland clipboard writes not gated on window focus, and a cancelled
+# clipboard source no longer reported as the clipboard (so an unfocused app can clear what it
+# copied without clobbering another client's selection).
+gpui-pre-linux = { git = "https://github.com/yayugu/gpui-pre-linux.git", branch = "keepassz-clipboard-clear" }
 
 # Optimize KDBX cryptography, Argon2/AES KDF, decompression, and XML parsing even in `dev` builds
 # so `cargo run` unlocks large vaults at native release speed (~35-50ms instead of seconds).

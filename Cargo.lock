@@ -3135,8 +3135,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-linux"
 version = "0.3.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9515d52d8378c5dda95b3b2536d3d05ea2431bc25d1d8bb4cdeb32f21090f4a1"
+source = "git+https://github.com/yayugu/gpui-pre-linux.git?branch=keepassz-clipboard-clear#8f4e2640e550879c3d0e2e1b001bdded87d3c83b"
 dependencies = [
  "accesskit",
  "accesskit_unix",
