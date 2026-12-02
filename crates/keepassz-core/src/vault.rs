@@ -62,9 +62,10 @@ pub enum SidebarFilter {
     Trash,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SortField {
+    #[default]
     Title,
     Created,
     Modified,
@@ -88,82 +89,6 @@ impl SortField {
             SortField::Modified => "Date Modified",
             SortField::FrequentlyUsed => "Frequently Used",
             SortField::RecentlyUsed => "Recently Used",
-        }
-    }
-
-    pub fn default_direction(self) -> SortDirection {
-        match self {
-            SortField::Title => SortDirection::Ascending,
-            SortField::Created
-            | SortField::Modified
-            | SortField::FrequentlyUsed
-            | SortField::RecentlyUsed => SortDirection::Descending,
-        }
-    }
-
-    /// Direction choices in display order for the sort menu.
-    pub fn direction_choices(self) -> [(SortDirection, &'static str); 2] {
-        match self {
-            SortField::Title => [
-                (SortDirection::Ascending, "A to Z"),
-                (SortDirection::Descending, "Z to A"),
-            ],
-            SortField::Created | SortField::Modified | SortField::RecentlyUsed => [
-                (SortDirection::Descending, "Newest First"),
-                (SortDirection::Ascending, "Oldest First"),
-            ],
-            SortField::FrequentlyUsed => [
-                (SortDirection::Descending, "Most Used"),
-                (SortDirection::Ascending, "Least Used"),
-            ],
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SortDirection {
-    Ascending,
-    Descending,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SortSpec {
-    pub field: SortField,
-    pub direction: SortDirection,
-}
-
-impl Default for SortSpec {
-    fn default() -> Self {
-        Self::title_asc()
-    }
-}
-
-impl SortSpec {
-    pub const fn new(field: SortField, direction: SortDirection) -> Self {
-        Self { field, direction }
-    }
-
-    pub const fn title_asc() -> Self {
-        Self {
-            field: SortField::Title,
-            direction: SortDirection::Ascending,
-        }
-    }
-
-    pub fn for_field(field: SortField) -> Self {
-        Self {
-            field,
-            direction: field.default_direction(),
-        }
-    }
-
-    pub fn direction_label(self) -> &'static str {
-        let choices = self.field.direction_choices();
-        if choices[0].0 == self.direction {
-            choices[0].1
-        } else {
-            choices[1].1
         }
     }
 }
@@ -1281,7 +1206,7 @@ impl Vault {
     /// List all user tags across active (non-trash) entries, excluding internal tags (`Favorite`, `Passkey`).
     pub fn tags(&self) -> Vec<TagSummary> {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for item in self.list_entries(&SidebarFilter::All, "", SortSpec::title_asc()) {
+        for item in self.list_entries(&SidebarFilter::All, "", SortField::Title) {
             for tag in item.tags {
                 if !is_internal_tag(&tag) {
                     *counts.entry(tag).or_insert(0) += 1;
@@ -1295,22 +1220,22 @@ impl Vault {
     }
 
     pub fn active_count(&self) -> usize {
-        self.list_entries(&SidebarFilter::All, "", SortSpec::title_asc())
+        self.list_entries(&SidebarFilter::All, "", SortField::Title)
             .len()
     }
 
     pub fn favorites_count(&self) -> usize {
-        self.list_entries(&SidebarFilter::Favorites, "", SortSpec::title_asc())
+        self.list_entries(&SidebarFilter::Favorites, "", SortField::Title)
             .len()
     }
 
     pub fn archive_count(&self) -> usize {
-        self.list_entries(&SidebarFilter::Archive, "", SortSpec::title_asc())
+        self.list_entries(&SidebarFilter::Archive, "", SortField::Title)
             .len()
     }
 
     pub fn trash_count(&self) -> usize {
-        self.list_entries(&SidebarFilter::Trash, "", SortSpec::title_asc())
+        self.list_entries(&SidebarFilter::Trash, "", SortField::Title)
             .len()
     }
 
@@ -1448,12 +1373,12 @@ impl Vault {
         }
     }
 
-    /// List entries matching the sidebar filter, search query, and sort spec.
+    /// List entries matching the sidebar filter, search query, and sort field.
     pub fn list_entries(
         &self,
         filter: &SidebarFilter,
         query: &str,
-        sort: SortSpec,
+        sort: SortField,
     ) -> Vec<EntrySummary> {
         let q = query.trim().to_lowercase();
         let bin_id = self.recycle_bin_id();
@@ -1508,7 +1433,6 @@ impl Vault {
             }
         }
 
-        let asc = sort.direction == SortDirection::Ascending;
         let cmp_title = |a: &EntrySummary, b: &EntrySummary| {
             a.title
                 .to_lowercase()
@@ -1516,40 +1440,30 @@ impl Vault {
                 .then_with(|| a.id.cmp(&b.id))
         };
 
-        out.sort_by(|a, b| match sort.field {
-            SortField::Title => {
-                let ord = cmp_title(a, b);
-                if asc { ord } else { ord.reverse() }
-            }
-            SortField::Created => {
-                let ord = a.created.cmp(&b.created);
-                let ord = if asc { ord } else { ord.reverse() };
-                ord.then_with(|| cmp_title(a, b))
-            }
-            SortField::Modified => {
-                let ord = a.last_modified.cmp(&b.last_modified);
-                let ord = if asc { ord } else { ord.reverse() };
-                ord.then_with(|| cmp_title(a, b))
-            }
-            SortField::FrequentlyUsed => {
-                let ord = a.usage_count.cmp(&b.usage_count);
-                let ord = if asc { ord } else { ord.reverse() };
-                ord.then_with(|| b.last_access.cmp(&a.last_access))
-                    .then_with(|| cmp_title(a, b))
-            }
-            SortField::RecentlyUsed => {
-                let ord = a.last_access.cmp(&b.last_access);
-                let ord = if asc { ord } else { ord.reverse() };
-                ord.then_with(|| b.usage_count.cmp(&a.usage_count))
-                    .then_with(|| cmp_title(a, b))
-            }
+        out.sort_by(|a, b| match sort {
+            SortField::Title => cmp_title(a, b),
+            SortField::Created => b.created.cmp(&a.created).then_with(|| cmp_title(a, b)),
+            SortField::Modified => b
+                .last_modified
+                .cmp(&a.last_modified)
+                .then_with(|| cmp_title(a, b)),
+            SortField::FrequentlyUsed => b
+                .usage_count
+                .cmp(&a.usage_count)
+                .then_with(|| b.last_access.cmp(&a.last_access))
+                .then_with(|| cmp_title(a, b)),
+            SortField::RecentlyUsed => b
+                .last_access
+                .cmp(&a.last_access)
+                .then_with(|| b.usage_count.cmp(&a.usage_count))
+                .then_with(|| cmp_title(a, b)),
         });
         out
     }
 
     /// Convenience search across all active entries sorted alphabetically.
     pub fn search_entries(&self, query: &str) -> Vec<EntrySummary> {
-        self.list_entries(&SidebarFilter::All, query, SortSpec::title_asc())
+        self.list_entries(&SidebarFilter::All, query, SortField::Title)
     }
 
     /// Retrieve full entry details (including current live TOTP snapshot) by UUID.
@@ -3111,7 +3025,7 @@ mod tests {
         assert!(reopened.search_entries("GitHub").is_empty());
         assert_eq!(
             reopened
-                .list_entries(&SidebarFilter::Archive, "GitHub", SortSpec::title_asc())
+                .list_entries(&SidebarFilter::Archive, "GitHub", SortField::Title)
                 .len(),
             1
         );
@@ -3206,24 +3120,12 @@ mod tests {
             "record_entry_usage must not alter last_modification"
         );
 
-        let freq_desc = vault.list_entries(
-            &SidebarFilter::All,
-            "",
-            SortSpec::new(SortField::FrequentlyUsed, SortDirection::Descending),
-        );
-        let titles: Vec<&str> = freq_desc.iter().map(|e| e.title.as_str()).collect();
+        let freq = vault.list_entries(&SidebarFilter::All, "", SortField::FrequentlyUsed);
+        let titles: Vec<&str> = freq.iter().map(|e| e.title.as_str()).collect();
         assert_eq!(titles, vec!["Beta", "Gamma", "Alpha"]);
-        assert_eq!(freq_desc[0].usage_count, 2);
-        assert_eq!(freq_desc[1].usage_count, 1);
-        assert_eq!(freq_desc[2].usage_count, 0);
-
-        let freq_asc = vault.list_entries(
-            &SidebarFilter::All,
-            "",
-            SortSpec::new(SortField::FrequentlyUsed, SortDirection::Ascending),
-        );
-        assert_eq!(freq_asc[0].title, "Alpha");
-        assert_eq!(freq_asc[2].title, "Beta");
+        assert_eq!(freq[0].usage_count, 2);
+        assert_eq!(freq[1].usage_count, 1);
+        assert_eq!(freq[2].usage_count, 0);
 
         // Save & reopen preserves standard KDBX4 <UsageCount> & <LastAccessTime>.
         let master = SecretString::from("usage-pw".to_string());
@@ -3243,11 +3145,7 @@ mod tests {
             events, 0,
             "usage-only divergence must not trigger merge conflict events"
         );
-        let merged = vault.list_entries(
-            &SidebarFilter::All,
-            "",
-            SortSpec::for_field(SortField::FrequentlyUsed),
-        );
+        let merged = vault.list_entries(&SidebarFilter::All, "", SortField::FrequentlyUsed);
         let counts: Vec<(&str, usize)> = merged
             .iter()
             .map(|e| (e.title.as_str(), e.usage_count))
@@ -3554,7 +3452,7 @@ mod tests {
             ]
         );
         // Subtitle should pick Cardholder (first plain field in display order), not Brand.
-        let summaries = vault.list_entries(&SidebarFilter::All, "", SortSpec::title_asc());
+        let summaries = vault.list_entries(&SidebarFilter::All, "", SortField::Title);
         assert_eq!(summaries[0].subtitle, "TARO YAMADA");
 
         // 2. Entry created with explicit custom order persists that exact order across save/reopen.
@@ -4002,7 +3900,7 @@ mod tests {
         for cat in EntryCategory::ALL {
             assert_eq!(
                 vault
-                    .list_entries(&SidebarFilter::Category(cat), "", SortSpec::title_asc())
+                    .list_entries(&SidebarFilter::Category(cat), "", SortField::Title)
                     .len(),
                 1,
                 "expected exactly 1 entry in category {cat:?}"
@@ -4012,19 +3910,19 @@ mod tests {
         // Others filters return exact matches
         assert_eq!(
             vault
-                .list_entries(&SidebarFilter::Passkeys, "", SortSpec::title_asc())
+                .list_entries(&SidebarFilter::Passkeys, "", SortField::Title)
                 .len(),
             1
         );
         assert_eq!(
             vault
-                .list_entries(&SidebarFilter::Totp, "", SortSpec::title_asc())
+                .list_entries(&SidebarFilter::Totp, "", SortField::Title)
                 .len(),
             1
         );
         assert_eq!(
             vault
-                .list_entries(&SidebarFilter::Attachments, "", SortSpec::title_asc())
+                .list_entries(&SidebarFilter::Attachments, "", SortField::Title)
                 .len(),
             1
         );

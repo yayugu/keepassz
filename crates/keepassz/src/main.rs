@@ -64,11 +64,7 @@ gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
         Archive,
-        ArrowDownAZ,
-        ArrowDownWideNarrow,
-        ArrowDownZA,
         ArrowUpDown,
-        ArrowUpNarrowWide,
         Check,
         Clock,
         Cloud,
