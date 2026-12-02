@@ -384,142 +384,30 @@ impl Vault {
     /// Perform an entry-level KDBX merge from another decrypted vault into `self`.
     /// Returns the number of merged events applied.
     pub fn merge_from(&mut self, other: &Vault) -> Result<usize> {
-        let mut pre_merge_mods: std::collections::HashMap<Uuid, Option<NaiveDateTime>> =
-            std::collections::HashMap::new();
-        {
-            let mut self_ids = Vec::new();
-            collect_entry_ids(self.db.root(), &mut self_ids);
-            for id in self_ids {
-                if let Some(e) = self.db.entry(id.into()) {
-                    pre_merge_mods.insert(id, e.times.last_modification);
-                }
-            }
-        }
-
-        // Our versions of entries the other side changed later: `keepass-rs` replaces them and
-        // files them in history, except when the merged history is still empty.
-        let superseded: Vec<keepass::db::Entry> = self
-            .db
-            .iter_all_entries()
-            .filter(|e| {
-                other
-                    .db
-                    .entry(e.id())
-                    .is_some_and(|o| o.times.last_modification > e.times.last_modification)
-            })
-            .map(|e| {
-                let mut version = e.clone();
-                version.history = None;
-                version
-            })
-            .collect();
-
-        // Groups one side deleted and the other still has. `keepass-rs` deletes such a group
-        // together with everything still in it, and keeps or re-adds it whenever anything
-        // directly in it changed after the deletion (even an entry that is moving out), which
-        // the next merge undoes. Decide like KeePassXC instead: the group stays while it holds
-        // something the deleting side never deleted (added or moved into it concurrently) or was
-        // itself changed afterwards; otherwise it goes.
-        let (keep_there, delete_there) = deleted_group_fates(&other.db, &self.db);
-        let (keep_here, delete_here) = deleted_group_fates(&self.db, &other.db);
-        for id in keep_there {
-            self.db.deleted_objects.remove(&id);
-        }
-        let source = if keep_here.is_empty() {
-            std::borrow::Cow::Borrowed(&other.db)
-        } else {
-            let mut source = other.db.clone();
-            for id in &keep_here {
-                source.deleted_objects.remove(id);
-            }
-            std::borrow::Cow::Owned(source)
-        };
+        // The merge points `Meta/RecycleBinUUID` at the source's bin when the source changed it
+        // later, so remember ours to reconcile the two afterwards.
+        let our_bin = RecycleBin::of(&self.db.meta);
 
         let log = self
             .db
-            .merge(&source)
+            .merge(&other.db)
             .map_err(|e| VaultError::Merge(e.to_string()))?;
 
-        for version in superseded {
-            file_in_history_if_missing(&mut self.db, version);
-        }
-        remove_emptied_groups(&mut self.db, delete_here.into_iter().chain(delete_there));
-
-        // `keepass-rs` ignores `usage_count`, `last_access`, and entry attachments during merges
-        // (and clones raw `AttachmentId`s on newly created entries). Reconcile both here.
-        let mut other_ids = Vec::new();
-        collect_entry_ids(other.db.root(), &mut other_ids);
-        let mut synced_attachments = false;
-        for id in other_ids {
-            let Some(other_entry) = other.db.entry(id.into()) else {
-                continue;
-            };
-            let other_usage = other_entry.times.usage_count;
-            let other_access = other_entry.times.last_access;
-            let other_mod = other_entry.times.last_modification;
-            let was_new = !pre_merge_mods.contains_key(&id);
-            let other_won = was_new || other_mod > pre_merge_mods.get(&id).copied().flatten();
-
-            if let Some(mut dest_entry) = self.db.entry_mut(id.into()) {
-                dest_entry.times.usage_count = match (dest_entry.times.usage_count, other_usage) {
-                    (Some(a), Some(b)) => Some(a.max(b)),
-                    (a, b) => a.or(b),
-                };
-                dest_entry.times.last_access = match (dest_entry.times.last_access, other_access) {
-                    (Some(a), Some(b)) => Some(a.max(b)),
-                    (a, b) => a.or(b),
-                };
-            }
-
-            if other_won && self.db.entry(id.into()).is_some() {
-                let other_atts: Vec<(String, Value<Vec<u8>>)> = other_entry
-                    .attachments_named()
-                    .map(|(n, att)| (n.to_string(), att.data.clone()))
-                    .collect();
-                let dest_names: Vec<String> = self
-                    .db
-                    .entry(id.into())
-                    .map(|e| e.attachments_named().map(|(n, _)| n.to_string()).collect())
-                    .unwrap_or_default();
-
-                if !other_atts.is_empty() || !dest_names.is_empty() {
-                    synced_attachments = true;
-                    if was_new {
-                        if let Some(mut dest_entry) = self.db.entry_mut(id.into()) {
-                            for name in dest_names {
-                                dest_entry.remove_attachment_by_name(&name);
-                            }
-                        }
-                    } else {
-                        for name in dest_names {
-                            remove_entry_attachment_cleanly(&mut self.db, id, &name);
-                        }
-                    }
-                    if let Some(mut dest_entry) = self.db.entry_mut(id.into()) {
-                        for (name, data) in other_atts {
-                            dest_entry.add_attachment(name, data);
-                        }
-                    }
-                }
-            }
-        }
-        if synced_attachments {
-            self.db.remove_unused_attachments();
-        }
-
-        // Carry over deletion records for objects that are gone here too (as KeePassXC does), so
-        // a later merge with an older copy still knows they were deleted.
-        for (uuid, deleted_at) in &other.db.deleted_objects {
-            let alive = self.db.entry((*uuid).into()).is_some()
-                || self.db.group(GroupId::from_uuid(*uuid)).is_some();
-            if !alive {
-                self.db.deleted_objects.entry(*uuid).or_insert(*deleted_at);
+        // `keepass-rs` ignores `usage_count` and `last_access` during merges: keep the higher
+        // count and the later access.
+        for other_entry in other.db.iter_all_entries() {
+            if let Some(mut dest_entry) = self.db.entry_mut(other_entry.id()) {
+                let other_times = &other_entry.times;
+                dest_entry.times.usage_count =
+                    dest_entry.times.usage_count.max(other_times.usage_count);
+                dest_entry.times.last_access =
+                    dest_entry.times.last_access.max(other_times.last_access);
             }
         }
 
-        let meta_changes = merge_meta(&mut self.db.meta, &other.db.meta);
-        let group_changes = reconcile_special_groups(&mut self.db, &other.db.meta)?;
-        Ok(log.events.len() + meta_changes + group_changes)
+        let group_changes =
+            reconcile_special_groups(&mut self.db, our_bin, RecycleBin::of(&other.db.meta))?;
+        Ok(log.events.len() + group_changes)
     }
 
     /// Increment an entry's standard KDBX4 `<UsageCount>` and update `<LastAccessTime>` without
@@ -2801,206 +2689,69 @@ fn move_group_stamped(db: &mut Database, id: GroupId, target: GroupId) -> Result
     Ok(())
 }
 
-/// For each group of `holder` that `deleter` deleted (it has a deletion record and no such
-/// group): keep it if it changed after the deletion or still holds something `deleter` never
-/// deleted (an entry or subgroup added there, or moved there after `deleter` moved it away);
-/// otherwise delete it, with its deletion time.
-#[allow(clippy::type_complexity)]
-fn deleted_group_fates(
-    holder: &Database,
-    deleter: &Database,
-) -> (Vec<Uuid>, Vec<(Uuid, Option<NaiveDateTime>)>) {
-    let mut keep = Vec::new();
-    let mut delete = Vec::new();
-    for group in holder.iter_all_groups() {
-        let id = group.id();
-        let Some(deleted_at) = deleter.deleted_objects.get(&id.uuid()) else {
-            continue;
-        };
-        if deleter.group(id).is_some() {
-            continue;
-        }
-        let updated = group
-            .times
-            .last_modification
-            .or(group.times.location_changed);
-        let changed_after = matches!((deleted_at, updated), (Some(d), Some(u)) if u > *d);
-        if changed_after || holds_survivor(group, deleter) {
-            keep.push(id.uuid());
-        } else {
-            delete.push((id.uuid(), *deleted_at));
+/// A side's `Meta/RecycleBinUUID` before a merge, with the time it was set.
+#[derive(Clone, Copy)]
+struct RecycleBin {
+    uuid: Option<Uuid>,
+    changed: Option<NaiveDateTime>,
+    enabled: Option<bool>,
+}
+
+impl RecycleBin {
+    fn of(meta: &keepass::db::Meta) -> Self {
+        Self {
+            uuid: meta.recyclebin_uuid,
+            changed: meta.recyclebin_changed,
+            enabled: meta.recyclebin_enabled,
         }
     }
-    (keep, delete)
-}
-
-/// Remove the given groups once the merge has emptied them (innermost first), recording their
-/// deletion. A group that still holds anything stays: nothing is ever deleted along with it.
-fn remove_emptied_groups(
-    db: &mut Database,
-    groups: impl IntoIterator<Item = (Uuid, Option<NaiveDateTime>)>,
-) {
-    let mut pending: Vec<_> = groups.into_iter().collect();
-    loop {
-        let before = pending.len();
-        pending.retain(|(id, deleted_at)| {
-            let gid = GroupId::from_uuid(*id);
-            match db.group(gid) {
-                None => false,
-                Some(g) if g.entries().next().is_none() && g.groups().next().is_none() => {
-                    if let Some(group) = db.group_mut(gid) {
-                        group.remove();
-                    }
-                    db.deleted_objects.insert(*id, *deleted_at);
-                    false
-                }
-                Some(_) => true,
-            }
-        });
-        if pending.len() == before {
-            break;
-        }
-    }
-}
-
-fn holds_survivor(group: GroupRef<'_>, deleter: &Database) -> bool {
-    group.entries().any(|e| {
-        let there = deleter.entry(e.id()).map(|d| d.times.location_changed);
-        survives(e.id().uuid(), &e.times, there, deleter)
-    }) || group.groups().any(|g| {
-        let there = deleter.group(g.id()).map(|d| d.times.location_changed);
-        survives(g.id().uuid(), &g.times, there, deleter) || holds_survivor(g, deleter)
-    })
-}
-
-/// Whether an object placed in a group `deleter` deleted outlives that deletion. `there` is the
-/// `LocationChanged` of `deleter`'s copy (`None`: `deleter` has no copy).
-fn survives(
-    id: Uuid,
-    here: &Times,
-    there: Option<Option<NaiveDateTime>>,
-    deleter: &Database,
-) -> bool {
-    match there {
-        // `deleter` moved it out of the group: survives only if moved back in later here (or
-        // the times tie, so no merge would move it out).
-        Some(there_moved) => here.location_changed >= there_moved,
-        None => match deleter.deleted_objects.get(&id) {
-            // New here, so `deleter` never saw it.
-            None => true,
-            // Deleted there too: survives if changed here afterwards (as `keepass-rs` decides).
-            Some(deleted) => {
-                let updated = here.last_modification.or(here.location_changed);
-                matches!((deleted, updated), (Some(d), Some(u)) if u > *d)
-            }
-        },
-    }
-}
-
-/// File `version` (an entry's pre-merge state) in the merged entry's history unless that history
-/// already holds it, keeping the history newest-first.
-fn file_in_history_if_missing(db: &mut Database, version: keepass::db::Entry) {
-    let Some(mut entry) = db.entry_mut(version.id()) else {
-        return;
-    };
-    let already_filed = entry.history.as_ref().is_some_and(|h| {
-        h.get_entries().iter().any(|old| {
-            old.times.last_modification == version.times.last_modification
-                && old.fields == version.fields
-                && old.tags == version.tags
-        })
-    });
-    if already_filed {
-        return;
-    }
-    let mut versions = entry
-        .history
-        .take()
-        .map(|h| h.get_entries().clone())
-        .unwrap_or_default();
-    versions.push(version);
-    versions.sort_by_key(|v| v.times.last_modification);
-    let mut history = keepass::db::History::default();
-    for v in versions {
-        history.add_entry(v);
-    }
-    entry.history = Some(history);
-}
-
-/// Merge the `Meta` fields `keepass-rs` leaves alone (it keeps the destination's `Meta`
-/// wholesale). Returns the number of changes applied.
-///
-/// - Name, description, and default username: the side whose `*Changed` time is newer wins.
-/// - `CustomData` (browser associations, ...): per key, the newer item wins and keys only the
-///   source has are added. Removals don't propagate, like KeePassXC, which never removes
-///   `KPXC_BROWSER_*` keys in a merge either.
-fn merge_meta(dest: &mut keepass::db::Meta, source: &keepass::db::Meta) -> usize {
-    let mut changes = 0;
-    macro_rules! newer_wins {
-        ($value:ident, $changed:ident) => {
-            if source.$changed > dest.$changed && source.$value != dest.$value {
-                dest.$value = source.$value.clone();
-                dest.$changed = source.$changed;
-                changes += 1;
-            }
-        };
-    }
-    newer_wins!(database_name, database_name_changed);
-    newer_wins!(database_description, database_description_changed);
-    newer_wins!(default_username, default_username_changed);
-
-    for (key, item) in &source.custom_data {
-        match dest.custom_data.get(key) {
-            Some(existing)
-                if existing.value == item.value
-                    || item.last_modification_time <= existing.last_modification_time => {}
-            _ => {
-                dest.custom_data.insert(key.clone(), item.clone());
-                changes += 1;
-            }
-        }
-    }
-    changes
 }
 
 /// After a merge, make sure `Meta/RecycleBinUUID` points at a recycle bin group, and that the
 /// vault has at most one recycle bin and one Archive.
 ///
-/// - Only the source had a recycle bin (it trashed something first): adopt it. Otherwise the
-///   merged-in bin would be an ordinary group and its entries would leave Trash.
+/// - Only one side's bin is left (e.g. only the source trashed something yet): use it. Otherwise
+///   it would be an ordinary group and its entries would leave Trash.
 /// - Both sides created their own (each trashed or archived something for the first time
 ///   before syncing): keep the older one (ties: smaller UUID, so every copy picks the same),
 ///   move the other's contents into it, and delete the other with a `DeletedObjects` record.
 ///
 /// Returns the number of changes applied.
-fn reconcile_special_groups(db: &mut Database, source_meta: &keepass::db::Meta) -> Result<usize> {
+fn reconcile_special_groups(
+    db: &mut Database,
+    ours: RecycleBin,
+    theirs: RecycleBin,
+) -> Result<usize> {
     let mut changes = 0;
-    let existing_bin = |db: &Database, uuid: Option<Uuid>| {
-        uuid.filter(|u| u != &db.root().id().uuid() && db.group(GroupId::from_uuid(*u)).is_some())
+    let exists = |db: &Database, bin: &RecycleBin| {
+        bin.uuid.is_some_and(|u| {
+            u != db.root().id().uuid() && db.group(GroupId::from_uuid(u)).is_some()
+        })
     };
-    let dest_bin = existing_bin(db, db.meta.recyclebin_uuid);
-    let source_bin = existing_bin(db, source_meta.recyclebin_uuid);
-    match (dest_bin, source_bin) {
-        (None, Some(bin)) => {
-            db.meta.recyclebin_uuid = Some(bin);
-            db.meta.recyclebin_changed = source_meta.recyclebin_changed;
-            db.meta.recyclebin_enabled = source_meta.recyclebin_enabled.or(Some(true));
-            changes += 1;
-        }
-        (Some(ours), Some(theirs)) if ours != theirs => {
-            let ours_key = (db.meta.recyclebin_changed, ours);
-            let theirs_key = (source_meta.recyclebin_changed, theirs);
-            let (keep, keep_changed, drop) = if theirs_key < ours_key {
-                (theirs, source_meta.recyclebin_changed, ours)
+    let keep = match (exists(db, &ours), exists(db, &theirs)) {
+        (true, true) if ours.uuid != theirs.uuid => {
+            let (keep, drop) = if (theirs.changed, theirs.uuid) < (ours.changed, ours.uuid) {
+                (theirs, ours)
             } else {
-                (ours, db.meta.recyclebin_changed, theirs)
+                (ours, theirs)
             };
-            consolidate_group_into(db, GroupId::from_uuid(drop), GroupId::from_uuid(keep))?;
-            db.meta.recyclebin_uuid = Some(keep);
-            db.meta.recyclebin_changed = keep_changed;
-            changes += 1;
+            if let (Some(from), Some(into)) = (drop.uuid, keep.uuid) {
+                consolidate_group_into(db, GroupId::from_uuid(from), GroupId::from_uuid(into))?;
+                changes += 1;
+            }
+            Some(keep)
         }
-        _ => {}
+        (true, _) => Some(ours),
+        (false, true) => Some(theirs),
+        (false, false) => None,
+    };
+    if let Some(keep) = keep
+        && db.meta.recyclebin_uuid != keep.uuid
+    {
+        db.meta.recyclebin_uuid = keep.uuid;
+        db.meta.recyclebin_changed = keep.changed;
+        db.meta.recyclebin_enabled = keep.enabled.or(Some(true));
+        changes += 1;
     }
 
     let bin = db.meta.recyclebin_uuid.map(GroupId::from_uuid);
