@@ -32,7 +32,6 @@ pub use sync::{
 pub use vault::{
     AttachmentInfo, CategorySummary, CustomField, DraftAttachment, EntryDetail, EntryDraft,
     EntrySummary, FAVORITE_TAG, FIELD_ORDER_CUSTOM_DATA_KEY, GroupSummary, PasskeySummary,
-    SaveReport, SidebarFilter, SidebarSnapshot, SortDirection, SortField, SortSpec, TagSummary,
-    TotpSnapshot, Vault, is_internal_tag, normalize_totp_uri, sort_custom_fields,
-    unique_attachment_name,
+    SaveReport, SidebarFilter, SidebarSnapshot, SortField, TagSummary, TotpSnapshot, Vault,
+    is_internal_tag, normalize_totp_uri, sort_custom_fields, unique_attachment_name,
 };

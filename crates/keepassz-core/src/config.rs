@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, VaultError};
 use crate::sync::SyncProfile;
-use crate::vault::SortSpec;
+use crate::vault::SortField;
 
 /// Persisted main-window geometry restored across restarts and tray reopens.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -125,9 +125,9 @@ pub struct AppConfig {
     /// Last saved main-window size, maximized state, and (on Windows) position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<SavedWindowBounds>,
-    /// Preferred item list sort field and direction.
-    #[serde(default)]
-    pub sort: SortSpec,
+    /// Preferred item list sort field.
+    #[serde(default, deserialize_with = "deserialize_sort_field")]
+    pub sort: SortField,
     /// UI zoom in percent (`Ctrl` + `+` / `-` / `0`), one of [`UI_ZOOM_STEPS`].
     #[serde(default = "default_ui_zoom_percent")]
     pub ui_zoom_percent: u32,
@@ -169,6 +169,21 @@ pub fn step_ui_zoom_percent(current: u32, zoom_in: bool) -> u32 {
     }
 }
 
+fn deserialize_sort_field<'de, D>(deserializer: D) -> std::result::Result<SortField, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SortFieldCompat {
+        Field(SortField),
+        Legacy { field: SortField },
+    }
+    match SortFieldCompat::deserialize(deserializer)? {
+        SortFieldCompat::Field(field) | SortFieldCompat::Legacy { field } => Ok(field),
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -202,7 +217,7 @@ impl Default for AppConfig {
             tray_icon_style: TrayIconStyle::default(),
             tray_icon_theme: TrayIconTheme::default(),
             window_bounds: None,
-            sort: SortSpec::default(),
+            sort: SortField::default(),
             ui_zoom_percent: DEFAULT_UI_ZOOM_PERCENT,
             sidebar_collapsed: SidebarCollapsed::default(),
         }
@@ -403,5 +418,20 @@ mod tests {
         assert_eq!(legacy.tray_icon_style, TrayIconStyle::Monochrome);
         #[cfg(not(target_os = "macos"))]
         assert_eq!(legacy.tray_icon_style, TrayIconStyle::Color);
+    }
+
+    #[test]
+    fn sort_field_deserializes_new_and_legacy_config_formats() {
+        let legacy: AppConfig =
+            serde_json::from_str(r#"{"sort": {"field": "modified", "direction": "descending"}}"#)
+                .expect("parse legacy sort object");
+        assert_eq!(legacy.sort, SortField::Modified);
+
+        let modern: AppConfig =
+            serde_json::from_str(r#"{"sort": "frequently_used"}"#).expect("parse sort string");
+        assert_eq!(modern.sort, SortField::FrequentlyUsed);
+
+        let json = serde_json::to_string(&modern).expect("serialize config");
+        assert!(json.contains(r#""sort":"frequently_used""#));
     }
 }

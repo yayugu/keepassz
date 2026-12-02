@@ -28,9 +28,9 @@ use gpui_kit::{
 };
 use keepassz_core::{
     AppConfig, CustomField, DraftAttachment, EntryCategory, EntryDetail, EntryDraft, EntryIcon,
-    EntryIconChoice, EntrySummary, SidebarCollapsed, SidebarFilter, SidebarSnapshot, SortDirection,
-    SortField, SortSpec, SyncBackendConfig, SyncProfile, SyncState, build_backend,
-    estimate_strength, is_internal_tag, resolve_entry_icon, sync_vault, unique_attachment_name,
+    EntryIconChoice, EntrySummary, SidebarCollapsed, SidebarFilter, SidebarSnapshot, SortField,
+    SyncBackendConfig, SyncProfile, SyncState, build_backend, estimate_strength, is_internal_tag,
+    resolve_entry_icon, sync_vault, unique_attachment_name,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
@@ -92,7 +92,7 @@ pub enum WorkspaceEvent {
     SyncProfileChanged,
     SyncStatusChanged,
     BrowserAssociationsChanged,
-    SortChanged(SortSpec),
+    SortChanged(SortField),
     SidebarCollapsedChanged(SidebarCollapsed),
     MasterPasswordChanged(Result<(), String>),
 }
@@ -298,7 +298,7 @@ pub struct VaultWorkspace {
     inner_resizable: Entity<ResizableState>,
     list_scroll_handle: UniformListScrollHandle,
     filter: SidebarFilter,
-    sort: SortSpec,
+    sort: SortField,
     search_input: Entity<InputState>,
     query: String,
     selected_id: Option<Uuid>,
@@ -1434,7 +1434,7 @@ impl VaultWorkspace {
         if self.unlocked.vault.record_entry_usage(id) {
             self.usage_dirty = true;
             if matches!(
-                self.sort.field,
+                self.sort,
                 SortField::FrequentlyUsed | SortField::RecentlyUsed
             ) {
                 self.refresh_items_cache();
@@ -2598,19 +2598,8 @@ impl VaultWorkspace {
     fn set_sort_field(&mut self, field: SortField, cx: &mut Context<Self>) {
         self.note_activity();
         self.show_sort_menu = false;
-        if self.sort.field != field {
-            self.sort = SortSpec::for_field(field);
-            self.refresh_items_cache();
-            cx.emit(WorkspaceEvent::SortChanged(self.sort));
-        }
-        cx.notify();
-    }
-
-    fn set_sort_direction(&mut self, direction: SortDirection, cx: &mut Context<Self>) {
-        self.note_activity();
-        self.show_sort_menu = false;
-        if self.sort.direction != direction {
-            self.sort.direction = direction;
+        if self.sort != field {
+            self.sort = field;
             self.refresh_items_cache();
             cx.emit(WorkspaceEvent::SortChanged(self.sort));
         }
@@ -3479,7 +3468,7 @@ impl VaultWorkspace {
             .children(window_chrome::trailing_controls_reserve(window, cx))
     }
 
-    /// Middle Pane: clean borderless sort strip (or tinted search-results bar) + virtualized list.
+    /// Middle Pane: hover-revealed floating sort control (or tinted search-results bar) + virtualized list.
     fn render_item_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let is_dark = theme.is_dark();
@@ -3487,16 +3476,9 @@ impl VaultWorkspace {
         let is_trash = self.filter == SidebarFilter::Trash;
         let query_trimmed = self.query.trim().to_string();
         let is_searching = !query_trimmed.is_empty();
+        let has_trash_bar = !is_searching && is_trash && item_count > 0;
 
-        let sort_icon = match self.sort.direction {
-            SortDirection::Descending => IconName::ArrowDownWideNarrow,
-            SortDirection::Ascending => IconName::ArrowUpNarrowWide,
-        };
-        let sort_tooltip = format!(
-            "Sort: {} ({})",
-            self.sort.field.label(),
-            self.sort.direction_label()
-        );
+        let sort_tooltip = format!("Sort: {}", self.sort.label());
         let sort_active_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.24 } else { 0.16 });
         let sort_fg = if self.show_sort_menu {
             if is_dark {
@@ -3519,7 +3501,11 @@ impl VaultWorkspace {
                     .w(px(28.0))
                     .h(px(28.0))
                     .tooltip(sort_tooltip)
-                    .icon(Icon::new(sort_icon).size(px(15.0)).text_color(sort_fg))
+                    .icon(
+                        Icon::new(IconName::ArrowUpDown)
+                            .size(px(15.0))
+                            .text_color(sort_fg),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.note_activity();
                         this.show_menu = false;
@@ -3535,16 +3521,20 @@ impl VaultWorkspace {
         } else {
             theme.foreground
         };
-        let float_pill_bg = if self.show_sort_menu {
-            sort_active_bg
+        let float_pill_border = if self.show_sort_menu {
+            hsla(0.475, 0.55, 0.44, if is_dark { 0.45 } else { 0.32 })
         } else {
-            let mut c = theme.background;
-            c.a = 0.88;
-            c
+            theme.border
         };
-        let list_top_pad = px(38.0);
+        let list_top_pad = if is_searching || has_trash_bar {
+            px(38.0)
+        } else {
+            px(8.0)
+        };
 
         div()
+            .id("item-list-pane")
+            .group("item-list-pane")
             .relative()
             .flex()
             .flex_col()
@@ -3552,19 +3542,18 @@ impl VaultWorkspace {
             .min_w_0()
             .bg(theme.background)
             // Virtualized item rows + vertical scrollbar on scroll.
-            // Uses a constant 38px top padding so row 0 rests cleanly below the floating sort
-            // button (or search banner) initially, scrolls smoothly up behind the float button,
-            // and never shifts vertically when typing or clearing search text.
+            // Outside search (and non-empty Trash), the floating sort button is only revealed on
+            // hover so the list starts directly at the top with compact 8px padding.
             .when(item_count == 0, |el| {
                 el.child(
                     div()
                         .flex()
                         .flex_col()
                         .flex_1()
-                        .pt(list_top_pad)
                         .items_center()
                         .justify_center()
                         .p_6()
+                        .when(is_searching, |d| d.pt(px(38.0 + 24.0)))
                         .gap_3()
                         .text_center()
                         .child(
@@ -3917,17 +3906,27 @@ impl VaultWorkspace {
                     )
                     .into_any_element()
             } else {
+                let float_top = if has_trash_bar { px(4.0) } else { px(12.0) };
                 div()
+                    .id("sort-float-pill")
                     .absolute()
-                    .top(px(4.0))
+                    .top(float_top)
                     .right(px(12.0))
                     .rounded_md()
-                    .bg(float_pill_bg)
-                    .occlude()
+                    .bg(theme.popover)
+                    .border_1()
+                    .border_color(float_pill_border)
+                    .shadow_xs()
+                    .block_mouse_except_scroll()
+                    .when(!self.show_sort_menu, |el| {
+                        el.opacity(0.0)
+                            .group_hover("item-list-pane", |s| s.opacity(1.0))
+                            .hover(|s| s.opacity(1.0))
+                    })
                     .child(sort_btn)
                     .into_any_element()
             })
-            .when(!is_searching && is_trash && item_count > 0, |el| {
+            .when(has_trash_bar, |el| {
                 let mut pill_bg = theme.background;
                 pill_bg.a = 0.88;
                 el.child(
@@ -6217,14 +6216,21 @@ impl VaultWorkspace {
             .filter(|w| *w > 0.0)
             .unwrap_or(LIST_PANE_DEFAULT_WIDTH);
 
-        let menu_w = 220.0_f32;
+        let menu_w = 200.0_f32;
         // Right-align the popover with the floating sort button at the right edge of the middle pane.
-        let left_x = (sidebar_w + list_w - menu_w - 10.0).max(sidebar_w + 8.0);
-        let top_y = TOP_BAR_HEIGHT + 36.0;
+        let left_x = (sidebar_w + list_w - menu_w - 12.0).max(sidebar_w + 8.0);
+        let is_searching = !self.query.trim().is_empty();
+        let has_trash_bar =
+            !is_searching && self.filter == SidebarFilter::Trash && !self.cached_items.is_empty();
+        let top_y = TOP_BAR_HEIGHT
+            + if is_searching || has_trash_bar {
+                36.0
+            } else {
+                46.0
+            };
         let slide_y = -6.0 * (1.0 - progress);
 
-        let current_field = self.sort.field;
-        let current_dir = self.sort.direction;
+        let current_field = self.sort;
 
         let field_rows: Vec<_> = SortField::ALL
             .into_iter()
@@ -6247,34 +6253,6 @@ impl VaultWorkspace {
                         this.set_sort_field(field, cx);
                     }))
                     .child(SharedString::from(field.label()))
-                    .when(active, |el| {
-                        el.child(Icon::new(IconName::Check).size_4().text_color(check_color))
-                    })
-            })
-            .collect();
-
-        let dir_rows: Vec<_> = current_field
-            .direction_choices()
-            .into_iter()
-            .map(|(dir, label)| {
-                let active = dir == current_dir;
-                div()
-                    .id(SharedString::from(format!("sort-dir-{label}")))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_2p5()
-                    .py_1p5()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_sm()
-                    .text_color(fg)
-                    .hover(move |s| s.bg(hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_sort_direction(dir, cx);
-                    }))
-                    .child(SharedString::from(label))
                     .when(active, |el| {
                         el.child(Icon::new(IconName::Check).size_4().text_color(check_color))
                     })
@@ -6313,9 +6291,7 @@ impl VaultWorkspace {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
-                    .children(field_rows)
-                    .child(div().h(px(1.0)).my_1().bg(border))
-                    .children(dir_rows),
+                    .children(field_rows),
             )
     }
 
