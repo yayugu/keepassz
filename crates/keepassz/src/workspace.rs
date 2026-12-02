@@ -1,8 +1,9 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,19 +13,19 @@ use gpui_kit::base::{
     Disableable as _, Easing, Presence, SelectableText, StyledExt as _, Transition,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _,
+    ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, App, AppContext as _, ClipboardItem, Context, Entity,
+    Animation, AnimationExt as _, App, AppContext as _, Bounds, ClipboardItem, Context, Entity,
     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, PathPromptOptions, Pixels, Render, RenderImage, ScrollStrategy,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
-    UniformListScrollHandle, Window, actions, div, hsla, img, prelude::FluentBuilder as _, px,
-    relative, rgb, uniform_list,
+    UniformListScrollHandle, Window, actions, canvas, div, hsla, img, prelude::FluentBuilder as _,
+    px, relative, rgb, uniform_list,
 };
 use keepassz_core::{
     AppConfig, CustomField, DraftAttachment, EntryCategory, EntryDetail, EntryDraft, EntryIcon,
@@ -314,6 +315,7 @@ pub struct VaultWorkspace {
     // 1Password-style popovers: vertical app menu, sort menu, and item more-actions menu
     show_menu: bool,
     show_sort_menu: bool,
+    sort_btn_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     show_item_menu: bool,
     timestamps_expanded: bool,
     sidebar_collapsed: SidebarCollapsed,
@@ -543,6 +545,7 @@ impl VaultWorkspace {
             search_placeholder: "Search in All Items...".to_string(),
             show_menu: false,
             show_sort_menu: false,
+            sort_btn_bounds: Rc::new(Cell::new(None)),
             show_item_menu: false,
             timestamps_expanded: false,
             sidebar_collapsed: initial_sidebar_collapsed,
@@ -3362,6 +3365,7 @@ impl VaultWorkspace {
         // is far below its usable size by then.
         let hide_search = visible_w < 330.0;
         let theme = cx.theme();
+        let is_dark = theme.is_dark();
         let radii = gpui_kit::component::window_corner_radii(window, cx);
         let search_focused = self
             .search_input
@@ -3374,13 +3378,25 @@ impl VaultWorkspace {
         } else {
             "Ctrl+K"
         };
-        let hint_bg = if theme.is_dark() {
+        let hint_bg = if is_dark {
             hsla(0.0, 0.0, 1.0, 0.06)
         } else {
             hsla(0.0, 0.0, 0.0, 0.05)
         };
         let hint_border = theme.border;
         let hint_fg = theme.muted_foreground;
+        let sort_tooltip = format!("Sort: {}", self.sort.label());
+        let sort_active_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.24 } else { 0.16 });
+        let sort_fg = if self.show_sort_menu {
+            if is_dark {
+                hsla(0.475, 0.72, 0.70, 1.0)
+            } else {
+                theme.primary
+            }
+        } else {
+            theme.muted_foreground
+        };
+        let sort_bounds = self.sort_btn_bounds.clone();
 
         div()
             .flex()
@@ -3403,34 +3419,109 @@ impl VaultWorkspace {
             .when(!hide_search, |bar| {
                 bar.child(
                     div()
-                        // 4px padding around the input keeps its 3px outer focus ring inside
-                        // the `overflow_hidden` clip so its rounded corners aren't sliced off.
-                        .w(px(468.0))
+                        // 4px padding around the unified search + sort bar keeps its 3px outer
+                        // focus ring inside the `overflow_hidden` clip.
+                        .w(px(480.0))
                         .min_w(px(0.0))
-                        .max_w(px(548.0))
+                        .max_w(px(560.0))
                         .p(px(4.0))
                         .flex_shrink(1.0)
                         .overflow_hidden()
                         .child(
-                            Input::new(&self.search_input)
-                                .cleanable(true)
-                                .prefix(Icon::new(IconName::Search).size_4())
-                                .when(show_shortcut_hint, |input| {
-                                    input.suffix(
-                                        div()
-                                            .px_1p5()
-                                            .py(px(1.0))
-                                            .rounded(px(4.0))
-                                            .bg(hint_bg)
-                                            .border_1()
-                                            .border_color(hint_border)
-                                            .text_size(px(10.5))
-                                            .line_height(px(14.0))
-                                            .text_color(hint_fg)
-                                            .opacity(0.85)
-                                            .child(shortcut_label),
-                                    )
-                                }),
+                            div()
+                                .flex()
+                                .items_center()
+                                .w_full()
+                                .h_8()
+                                .bg(theme.input_background())
+                                .rounded(theme.radius)
+                                .border_1()
+                                .border_color(if search_focused {
+                                    theme.ring
+                                } else {
+                                    theme.input
+                                })
+                                .when(search_focused, |el| el.focus_ring_style(window, cx))
+                                .child(
+                                    div().flex_1().min_w_0().h_full().child(
+                                        Input::new(&self.search_input)
+                                            .appearance(false)
+                                            .h_full()
+                                            .cleanable(true)
+                                            .prefix(Icon::new(IconName::Search).size_4())
+                                            .when(show_shortcut_hint, |input| {
+                                                input.suffix(
+                                                    div()
+                                                        .px_1p5()
+                                                        .py(px(1.0))
+                                                        .rounded(px(4.0))
+                                                        .bg(hint_bg)
+                                                        .border_1()
+                                                        .border_color(hint_border)
+                                                        .text_size(px(10.5))
+                                                        .line_height(px(14.0))
+                                                        .text_color(hint_fg)
+                                                        .opacity(0.85)
+                                                        .child(shortcut_label),
+                                                )
+                                            }),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(1.0))
+                                        .h(px(16.0))
+                                        .flex_shrink_0()
+                                        .bg(theme.border),
+                                )
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex_shrink_0()
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
+                                        .px(px(2.0))
+                                        .child(
+                                            canvas(
+                                                move |bounds, _, _| {
+                                                    sort_bounds.set(Some(bounds));
+                                                },
+                                                |_, _, _, _| {},
+                                            )
+                                            .absolute()
+                                            .inset_0(),
+                                        )
+                                        .child(
+                                            div()
+                                                .rounded(px(4.0))
+                                                .when(self.show_sort_menu, |el| {
+                                                    el.bg(sort_active_bg)
+                                                })
+                                                .child(
+                                                    Button::new("sort-menu-btn")
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .tab_stop(false)
+                                                        .w(px(26.0))
+                                                        .h(px(26.0))
+                                                        .tooltip(sort_tooltip)
+                                                        .icon(
+                                                            Icon::new(IconName::ArrowUpDown)
+                                                                .size(px(14.5))
+                                                                .text_color(sort_fg),
+                                                        )
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.note_activity();
+                                                            this.show_menu = false;
+                                                            this.show_item_menu = false;
+                                                            this.show_sort_menu =
+                                                                !this.show_sort_menu;
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                        ),
+                                ),
                         ),
                 )
             })
@@ -3468,7 +3559,7 @@ impl VaultWorkspace {
             .children(window_chrome::trailing_controls_reserve(window, cx))
     }
 
-    /// Middle Pane: hover-revealed floating sort control (or tinted search-results bar) + virtualized list.
+    /// Middle Pane: clean virtualized item list (plus tinted search-results bar when searching).
     fn render_item_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let is_dark = theme.is_dark();
@@ -3478,53 +3569,11 @@ impl VaultWorkspace {
         let is_searching = !query_trimmed.is_empty();
         let has_trash_bar = !is_searching && is_trash && item_count > 0;
 
-        let sort_tooltip = format!("Sort: {}", self.sort.label());
-        let sort_active_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.24 } else { 0.16 });
-        let sort_fg = if self.show_sort_menu {
-            if is_dark {
-                hsla(0.475, 0.72, 0.70, 1.0)
-            } else {
-                theme.primary
-            }
-        } else {
-            theme.muted_foreground
-        };
-
-        let sort_btn = div()
-            .flex_shrink_0()
-            .rounded_md()
-            .when(self.show_sort_menu, |el| el.bg(sort_active_bg))
-            .child(
-                Button::new("sort-menu-btn")
-                    .ghost()
-                    .xsmall()
-                    .w(px(28.0))
-                    .h(px(28.0))
-                    .tooltip(sort_tooltip)
-                    .icon(
-                        Icon::new(IconName::ArrowUpDown)
-                            .size(px(15.0))
-                            .text_color(sort_fg),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.note_activity();
-                        this.show_menu = false;
-                        this.show_item_menu = false;
-                        this.show_sort_menu = !this.show_sort_menu;
-                        cx.notify();
-                    })),
-            );
-
         let search_banner_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.18 } else { 0.11 });
         let search_banner_fg = if is_dark {
             hsla(0.475, 0.40, 0.92, 1.0)
         } else {
             theme.foreground
-        };
-        let float_pill_border = if self.show_sort_menu {
-            hsla(0.475, 0.55, 0.44, if is_dark { 0.45 } else { 0.32 })
-        } else {
-            theme.border
         };
         let list_top_pad = if is_searching || has_trash_bar {
             px(38.0)
@@ -3533,8 +3582,6 @@ impl VaultWorkspace {
         };
 
         div()
-            .id("item-list-pane")
-            .group("item-list-pane")
             .relative()
             .flex()
             .flex_col()
@@ -3542,8 +3589,6 @@ impl VaultWorkspace {
             .min_w_0()
             .bg(theme.background)
             // Virtualized item rows + vertical scrollbar on scroll.
-            // Outside search (and non-empty Trash), the floating sort button is only revealed on
-            // hover so the list starts directly at the top with compact 8px padding.
             .when(item_count == 0, |el| {
                 el.child(
                     div()
@@ -3845,51 +3890,47 @@ impl VaultWorkspace {
                         .vertical_scrollbar(&self.list_scroll_handle),
                 )
             })
-            // Floating top overlay:
-            // - Searching: opaque-backed tinted search-results bar (34px tall) + clear `×` + sort
-            // - Normal: small floating sort button at top-right (+ floating Empty Trash in Trash)
-            .child(if is_searching {
+            // Floating top overlays:
+            // - Searching: opaque-backed tinted search-results bar (34px tall) + clear `×`
+            // - Non-empty Trash: floating Empty Trash pill at top-left
+            .when(is_searching, |el| {
                 let summary = match item_count {
                     0 => format!("No results for “{query_trimmed}”"),
                     1 => format!("1 result for “{query_trimmed}”"),
                     n => format!("{n} results for “{query_trimmed}”"),
                 };
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(34.0))
-                    .bg(theme.background)
-                    .occlude()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .size_full()
-                            .px_3()
-                            .bg(search_banner_bg)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(search_banner_fg)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(SharedString::from(summary)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .flex_shrink_0()
-                                    .child(
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(34.0))
+                        .bg(theme.background)
+                        .occlude()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .size_full()
+                                .px_3()
+                                .bg(search_banner_bg)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(search_banner_fg)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(SharedString::from(summary)),
+                                )
+                                .child(
+                                    div().flex_shrink_0().child(
                                         Button::new("clear-search-banner-btn")
                                             .ghost()
                                             .xsmall()
@@ -3900,31 +3941,10 @@ impl VaultWorkspace {
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.clear_search(window, cx);
                                             })),
-                                    )
-                                    .child(sort_btn),
-                            ),
-                    )
-                    .into_any_element()
-            } else {
-                let float_top = if has_trash_bar { px(4.0) } else { px(12.0) };
-                div()
-                    .id("sort-float-pill")
-                    .absolute()
-                    .top(float_top)
-                    .right(px(12.0))
-                    .rounded_md()
-                    .bg(theme.popover)
-                    .border_1()
-                    .border_color(float_pill_border)
-                    .shadow_xs()
-                    .block_mouse_except_scroll()
-                    .when(!self.show_sort_menu, |el| {
-                        el.opacity(0.0)
-                            .group_hover("item-list-pane", |s| s.opacity(1.0))
-                            .hover(|s| s.opacity(1.0))
-                    })
-                    .child(sort_btn)
-                    .into_any_element()
+                                    ),
+                                ),
+                        ),
+                )
             })
             .when(has_trash_bar, |el| {
                 let mut pill_bg = theme.background;
@@ -6193,8 +6213,13 @@ impl VaultWorkspace {
             )
     }
 
-    /// 1Password-style Sort popover menu anchored beneath the middle pane's sort button.
-    fn render_sort_menu(&self, progress: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Sort popover menu anchored directly beneath the top bar's Search | Sort button.
+    fn render_sort_menu(
+        &self,
+        progress: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let border = theme.border;
         let popover = theme.popover;
@@ -6206,28 +6231,17 @@ impl VaultWorkspace {
             theme.primary
         };
 
-        let sidebar_w = self.sidebar_width(cx);
-        let list_w = self
-            .inner_resizable
-            .read(cx)
-            .sizes()
-            .first()
-            .map(|p| f32::from(*p))
-            .filter(|w| *w > 0.0)
-            .unwrap_or(LIST_PANE_DEFAULT_WIDTH);
-
         let menu_w = 200.0_f32;
-        // Right-align the popover with the floating sort button at the right edge of the middle pane.
-        let left_x = (sidebar_w + list_w - menu_w - 12.0).max(sidebar_w + 8.0);
-        let is_searching = !self.query.trim().is_empty();
-        let has_trash_bar =
-            !is_searching && self.filter == SidebarFilter::Trash && !self.cached_items.is_empty();
-        let top_y = TOP_BAR_HEIGHT
-            + if is_searching || has_trash_bar {
-                36.0
-            } else {
-                46.0
-            };
+        let viewport_w = f32::from(window.viewport_size().width);
+        let (left_x, top_y) = if let Some(b) = self.sort_btn_bounds.get() {
+            let right_edge = f32::from(b.right()) + 1.0;
+            let x = (right_edge - menu_w).clamp(8.0, (viewport_w - menu_w - 8.0).max(8.0));
+            let y = f32::from(b.bottom()) + 6.0;
+            (x, y)
+        } else {
+            let sidebar_w = self.sidebar_width(cx);
+            (sidebar_w + 16.0, TOP_BAR_HEIGHT + 4.0)
+        };
         let slide_y = -6.0 * (1.0 - progress);
 
         let current_field = self.sort;
@@ -7553,9 +7567,9 @@ impl Render for VaultWorkspace {
             .when(menu_presence.should_render(), |el| {
                 el.child(self.render_app_menu(menu_presence.progress, cx))
             })
-            // Animated 1Password-style sort popover menu
+            // Animated sort popover menu anchored below the top bar's Search | Sort control
             .when(sort_menu_presence.should_render(), |el| {
-                el.child(self.render_sort_menu(sort_menu_presence.progress, cx))
+                el.child(self.render_sort_menu(sort_menu_presence.progress, window, cx))
             })
             // Animated item-level `⋯` more actions menu
             .when(item_menu_presence.should_render(), |el| {
