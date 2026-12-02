@@ -23,7 +23,7 @@ use gpui_kit::{
     Animation, AnimationExt as _, App, AppContext as _, Bounds, ClipboardItem, Context, Entity,
     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, PathPromptOptions, Pixels, Render, RenderImage, ScrollStrategy,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, TextRun,
     UniformListScrollHandle, Window, actions, canvas, div, hsla, img, prelude::FluentBuilder as _,
     px, relative, rgb, uniform_list,
 };
@@ -131,6 +131,34 @@ const LIST_PANE_DEFAULT_WIDTH: f32 = 340.0;
 pub const LIST_PANE_MIN_WIDTH: f32 = 240.0;
 const LIST_PANE_MAX_WIDTH: f32 = 560.0;
 pub const DETAIL_PANE_MIN_WIDTH: f32 = 300.0;
+
+// Detail-pane title hero (icon + title, with the icon-only header actions beside it).
+const HERO_ICON: f32 = 48.0;
+const HERO_GAP: f32 = 14.0;
+const HERO_TITLE_SIZE: f32 = 19.5;
+/// Narrowest title block (icon + gap + text) kept beside the header actions before they wrap.
+const HERO_TITLE_BLOCK_MIN_W: f32 = 220.0;
+
+/// One-line rendered width of a detail hero title (UI font, semibold, `HERO_TITLE_SIZE`).
+fn hero_title_width(title: &str, window: &Window) -> f32 {
+    let text = SharedString::from(title.replace(['\r', '\n'], " "));
+    let run = TextRun {
+        len: text.len(),
+        font: gpui_kit::Font {
+            weight: gpui_kit::FontWeight::SEMIBOLD,
+            ..crate::theme::ui_font()
+        },
+        color: gpui_kit::Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text, px(HERO_TITLE_SIZE), &[run], None)
+        .width
+        .into()
+}
 
 const MAX_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
 
@@ -3992,11 +4020,17 @@ impl VaultWorkspace {
             })
     }
 
-    fn render_right_pane(&self, scale_factor: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_right_pane(
+        &self,
+        scale_factor: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         if self.editor.is_some() {
             return self.render_editor(scale_factor, cx).into_any_element();
         }
-        self.render_detail(scale_factor, cx).into_any_element()
+        self.render_detail(scale_factor, window, cx)
+            .into_any_element()
     }
 
     fn render_editor_group_picker(
@@ -5173,7 +5207,12 @@ impl VaultWorkspace {
             )
     }
 
-    fn render_detail(&self, scale_factor: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_detail(
+        &self,
+        scale_factor: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let is_dark = theme.is_dark();
         let detail: Option<EntryDetail> = self
@@ -5569,6 +5608,14 @@ impl VaultWorkspace {
                 )
             });
 
+        // Width the title block must keep before the header actions wrap below it: the title's
+        // one-line width (so a short title never collides with the actions), capped so a long
+        // title first breaks onto its second line and only then pushes the actions down.
+        let hero_min_w = {
+            let title_w = hero_title_width(&entry.title, window);
+            px((HERO_ICON + HERO_GAP + title_w.ceil() + 1.0).min(HERO_TITLE_BLOCK_MIN_W))
+        };
+
         // Stable content-keyed ElementId so SelectableText refreshes its handle after edits.
         let notes_el_id = {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -5596,13 +5643,13 @@ impl VaultWorkspace {
                         .gap_5()
                         // Entry Title Hero + uniform icon-only actions (19.5px, vertically centered, up to 2 lines).
                         // In a narrow detail pane the actions wrap onto their own right-aligned row
-                        // above the title (1Password-style) instead of squeezing the title until it
-                        // breaks mid-word: wrap-reverse puts the wrapped line on top, and the title
-                        // block's zero basis + min width decides when that happens.
+                        // *below* the title, so the icon + title never move. The title block's zero
+                        // basis + min width (see `hero_min_w`) decides when that happens: short
+                        // titles keep the actions inline as long as they don't collide.
                         .child(
                             div()
                                 .flex()
-                                .flex_wrap_reverse()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_end()
                                 .gap_3()
@@ -5612,21 +5659,21 @@ impl VaultWorkspace {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_3p5()
+                                        .gap(px(HERO_GAP))
                                         .flex_1()
                                         .flex_basis(px(0.0))
-                                        .min_w(px(220.0))
+                                        .min_w(hero_min_w)
                                         .child(render_entry_icon(
                                             &entry.icon,
                                             &entry.title,
-                                            48.0,
+                                            HERO_ICON,
                                             scale_factor,
                                             is_dark,
                                             false,
                                             self.custom_image_for_entry_icon(
                                                 &entry.icon,
                                                 entry.custom_icon_id,
-                                                48.0,
+                                                HERO_ICON,
                                                 scale_factor,
                                                 is_dark,
                                                 false,
@@ -5636,7 +5683,7 @@ impl VaultWorkspace {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_size(px(19.5))
+                                                .text_size(px(HERO_TITLE_SIZE))
                                                 .line_height(px(24.5))
                                                 .font_semibold()
                                                 .text_color(theme.foreground)
@@ -8020,12 +8067,11 @@ impl Render for VaultWorkspace {
                                                         .size_range(
                                                             px(DETAIL_PANE_MIN_WIDTH)..Pixels::MAX,
                                                         )
-                                                        .child(
-                                                            self.render_right_pane(
-                                                                scale_factor,
-                                                                cx,
-                                                            ),
-                                                        ),
+                                                        .child(self.render_right_pane(
+                                                            scale_factor,
+                                                            window,
+                                                            cx,
+                                                        )),
                                                 ),
                                         ),
                                     ),
