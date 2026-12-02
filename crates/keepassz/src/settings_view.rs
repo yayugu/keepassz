@@ -3185,29 +3185,32 @@ impl SettingsView {
         let os_auth_card = self.render_os_auth_card(cx);
 
         let clip_secs = self.clipboard_clear_secs;
-        let clip_options: Vec<_> = [(15u64, "15s"), (30, "30s"), (60, "60s"), (0, "Never")]
-            .into_iter()
-            .map(|(val, label)| {
-                segmented_option(
-                    format!("sec-clip-{val}"),
-                    label,
-                    None,
-                    clip_secs == val,
-                    false,
-                    is_dark,
-                    fg,
-                    muted_fg,
-                    cx.listener(move |this, _, _, cx| {
-                        this.clipboard_clear_secs = val;
-                        cx.emit(SettingsEvent::SetSecurity {
-                            clipboard_clear_secs: this.clipboard_clear_secs,
-                            auto_lock_minutes: this.auto_lock_minutes,
-                        });
-                        cx.notify();
-                    }),
-                )
-            })
-            .collect();
+        let clip_options: Vec<_> = [
+            (keepassz_core::config::CLIPBOARD_CLEAR_SECS, "90s"),
+            (0, "Never"),
+        ]
+        .into_iter()
+        .map(|(val, label)| {
+            segmented_option(
+                format!("sec-clip-{val}"),
+                label,
+                None,
+                clip_secs == val,
+                false,
+                is_dark,
+                fg,
+                muted_fg,
+                cx.listener(move |this, _, _, cx| {
+                    this.clipboard_clear_secs = val;
+                    cx.emit(SettingsEvent::SetSecurity {
+                        clipboard_clear_secs: this.clipboard_clear_secs,
+                        auto_lock_minutes: this.auto_lock_minutes,
+                    });
+                    cx.notify();
+                }),
+            )
+        })
+        .collect();
 
         let lock_mins = self.auto_lock_minutes;
         let lock_options: Vec<_> = [

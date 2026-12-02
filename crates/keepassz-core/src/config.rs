@@ -188,8 +188,11 @@ fn default_true() -> bool {
     true
 }
 
+/// The only clipboard auto-clear delay offered (besides never, stored as `0`).
+pub const CLIPBOARD_CLEAR_SECS: u64 = 90;
+
 fn default_clipboard_clear_secs() -> u64 {
-    30
+    CLIPBOARD_CLEAR_SECS
 }
 
 fn default_auto_lock_minutes() -> u64 {
@@ -274,7 +277,13 @@ impl AppConfig {
 
     pub fn load_from(path: &Path) -> Result<Self> {
         let raw = fs::read_to_string(path)?;
-        serde_json::from_str(&raw).map_err(|e| VaultError::Config(e.to_string()))
+        let mut config: Self =
+            serde_json::from_str(&raw).map_err(|e| VaultError::Config(e.to_string()))?;
+        // Earlier versions offered 15/30/60s; any non-zero delay now means the standard one.
+        if config.clipboard_clear_secs != 0 {
+            config.clipboard_clear_secs = CLIPBOARD_CLEAR_SECS;
+        }
+        Ok(config)
     }
 
     pub fn save(&self) -> Result<()> {
