@@ -3,8 +3,11 @@ use std::time::Duration;
 
 use crate::brand_icon::{HeroPadlockState, render_hero_padlock};
 use crate::browser::BrowserServerStatus;
-use crate::theme::{MONO_FONT_FAMILY, MONO_FONT_WEIGHT};
-use crate::ui_helpers::strength_badge;
+use crate::theme::{MONO_FONT_FAMILY, MONO_FONT_WEIGHT, detail_label_color, tabular_font_features};
+use crate::ui_helpers::{
+    grouped_card, grouped_divider, segmented_option, segmented_track, setting_row,
+    settings_group_label, strength_indicator,
+};
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 use crate::workspace::CloseSettings;
 use gpui_kit::assets::IconName;
@@ -12,7 +15,6 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
     switch::Switch,
@@ -148,6 +150,7 @@ pub struct SettingsView {
     new_pw_input: Entity<InputState>,
     confirm_pw_input: Entity<InputState>,
     changing_password: bool,
+    show_password_form: bool,
     password_error: Option<String>,
     password_saved: bool,
     pending_password_change: Option<(SecretString, SecretString)>,
@@ -513,6 +516,7 @@ impl SettingsView {
             new_pw_input,
             confirm_pw_input,
             changing_password: false,
+            show_password_form: false,
             password_error: None,
             password_saved: false,
             pending_password_change: None,
@@ -614,6 +618,7 @@ impl SettingsView {
                     .update(cx, |s, cx| s.set_value(String::new(), window, cx));
                 self.password_error = None;
                 self.password_saved = true;
+                self.show_password_form = false;
             }
             Err(err) => {
                 self.password_error = Some(err);
@@ -683,23 +688,10 @@ impl SettingsView {
 
     fn render_vault_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let bg = theme.background;
         let secondary = theme.secondary;
         let border = theme.border;
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
-
-        let card = || {
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .p_4()
-                .rounded_xl()
-                .bg(secondary)
-                .border_1()
-                .border_color(border)
-        };
 
         let name_val = self.vault_name_input.read(cx).value().trim().to_string();
         let can_rename = !name_val.is_empty() && name_val != self.vault_name;
@@ -712,220 +704,183 @@ impl SettingsView {
             && !current_val.is_empty()
             && !new_val.is_empty()
             && !confirm_val.is_empty();
+        let show_pw_form = self.show_password_form || self.password_error.is_some();
 
         let path_display = self.vault_path.display().to_string();
         let path_to_reveal = self.vault_path.clone();
 
-        let rename_card = card()
+        let details_card = grouped_card(secondary, border)
+            // Row 1: Vault Name
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_0p5()
+                    .gap_2()
+                    .px_4()
+                    .py_3p5()
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_2()
-                            .child(div().text_sm().font_medium().child("Vault Name"))
-                            .when(self.rename_saved, |row| {
-                                row.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(hsla(0.41, 0.72, 0.46, 1.0))
-                                        .child(Icon::new(IconName::Check).size_3p5())
-                                        .child("Saved"),
-                                )
-                            }),
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_medium()
+                                                    .text_color(fg)
+                                                    .child("Vault Name"),
+                                            )
+                                            .when(self.rename_saved, |row| {
+                                                row.child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .text_xs()
+                                                        .font_medium()
+                                                        .text_color(hsla(0.41, 0.72, 0.46, 1.0))
+                                                        .child(Icon::new(IconName::Check).size_3())
+                                                        .child("Saved"),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted_fg)
+                                            .child("Shown in the sidebar and browser prompts."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .flex_shrink_0()
+                                    .child(
+                                        div()
+                                            .w(px(210.0))
+                                            .child(Input::new(&self.vault_name_input)),
+                                    )
+                                    .when(can_rename, |row| {
+                                        row.child(
+                                            Button::new("vault-rename-save")
+                                                .primary()
+                                                .small()
+                                                .label("Save")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.submit_rename(cx);
+                                                })),
+                                        )
+                                    }),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child("Shown in the sidebar and browser connection prompts."),
-                    ),
+                    .when_some(self.rename_error.clone(), |c, err| {
+                        c.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .bg(hsla(0.0, 0.78, 0.50, 0.14))
+                                .border_1()
+                                .border_color(hsla(0.0, 0.72, 0.50, 0.40))
+                                .text_xs()
+                                .text_color(hsla(0.0, 0.80, 0.58, 1.0))
+                                .child(SharedString::from(err)),
+                        )
+                    }),
             )
+            .child(grouped_divider(border))
+            // Row 2: Vault File Location
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.vault_name_input)),
-                    )
-                    .child(
-                        Button::new("vault-rename-save")
-                            .primary()
-                            .small()
-                            .label("Save")
-                            .disabled(!can_rename)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.submit_rename(cx);
-                            })),
-                    ),
-            )
-            .when_some(self.rename_error.clone(), |c, err| {
-                c.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(hsla(0.0, 0.78, 0.50, 0.14))
-                        .border_1()
-                        .border_color(hsla(0.0, 0.72, 0.50, 0.40))
-                        .text_xs()
-                        .text_color(hsla(0.0, 0.80, 0.58, 1.0))
-                        .child(SharedString::from(err)),
-                )
-            });
-
-        let location_card = card()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(div().text_sm().font_medium().child("Vault Location"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child("Your encrypted .kdbx database file on disk."),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px_3()
-                            .py_2()
-                            .rounded_lg()
-                            .bg(bg)
-                            .border_1()
-                            .border_color(border)
-                            .text_xs()
-                            .font_family(MONO_FONT_FAMILY)
-                            .font_weight(MONO_FONT_WEIGHT)
-                            .text_color(fg)
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(SharedString::from(path_display)),
-                    )
-                    .child(
-                        Button::new("vault-open-folder")
-                            .outline()
-                            .small()
-                            .icon(IconName::FolderOpen)
-                            .label("Open Folder")
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                let target = std::fs::canonicalize(&path_to_reveal)
-                                    .unwrap_or_else(|_| path_to_reveal.clone());
-                                cx.reveal_path(&target);
-                            })),
-                    ),
-            );
-
-        let password_card = card()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(div().text_sm().font_medium().child("Master Password"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child("Re-encrypts this vault with a new password. A backup of the previous file is saved automatically."),
-                    ),
-            )
-            .when(self.has_keyfile, |c| {
-                c.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted_fg)
-                        .child("Your current keyfile will remain attached to this vault."),
-                )
-            })
-            .when(self.sync_configured, |c| {
-                c.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted_fg)
-                        .child("Sync is enabled — make sure other devices are synced first so remote changes aren't left under the old password."),
-                )
-            })
-            .child(field_group(
-                "Current Password",
-                Input::new(&self.current_pw_input).mask_toggle(),
-                muted_fg,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
+                    .justify_between()
+                    .gap_4()
+                    .px_4()
+                    .py_3p5()
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
+                            .flex_col()
+                            .gap_0p5()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .text_color(fg)
+                                    .child("Database File"),
+                            )
                             .child(
                                 div()
                                     .text_xs()
-                                    .font_medium()
+                                    .font_family(MONO_FONT_FAMILY)
+                                    .font_weight(MONO_FONT_WEIGHT)
                                     .text_color(muted_fg)
-                                    .child("New Password"),
-                            )
-                            .when_some(new_strength, |row, s| row.child(strength_badge(s))),
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(SharedString::from(path_display)),
+                            ),
                     )
-                    .child(Input::new(&self.new_pw_input).mask_toggle()),
-            )
-            .child(field_group(
-                "Confirm New Password",
-                Input::new(&self.confirm_pw_input).mask_toggle(),
+                    .child(
+                        div().flex_shrink_0().child(
+                            Button::new("vault-open-folder")
+                                .outline()
+                                .small()
+                                .icon(IconName::FolderOpen)
+                                .label("Reveal File")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    let target = std::fs::canonicalize(&path_to_reveal)
+                                        .unwrap_or_else(|_| path_to_reveal.clone());
+                                    cx.reveal_path(&target);
+                                })),
+                        ),
+                    ),
+            );
+
+        let password_card = grouped_card(secondary, border)
+            .child(setting_row(
+                "Master Password",
+                Some(SharedString::from(
+                    "Re-encrypt this vault with a new password. A backup of the previous file is saved automatically.",
+                )),
+                Button::new("vault-pw-toggle")
+                    .outline()
+                    .small()
+                    .label(if show_pw_form { "Cancel" } else { "Change…" })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_password_form = !this.show_password_form;
+                        this.password_error = None;
+                        cx.notify();
+                    })),
+                fg,
                 muted_fg,
             ))
-            .when_some(self.password_error.clone(), |c, err| {
-                c.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(hsla(0.0, 0.78, 0.50, 0.14))
-                        .border_1()
-                        .border_color(hsla(0.0, 0.72, 0.50, 0.40))
-                        .text_xs()
-                        .text_color(hsla(0.0, 0.80, 0.58, 1.0))
-                        .child(SharedString::from(err)),
-                )
-            })
-            .when(self.password_saved, |c| {
-                c.child(
+            .when(self.password_saved && !show_pw_form, |c| {
+                c.child(grouped_divider(border)).child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .px_3()
-                        .py_2()
-                        .rounded_lg()
-                        .bg(hsla(0.41, 0.65, 0.45, 0.16))
-                        .border_1()
-                        .border_color(hsla(0.41, 0.65, 0.45, 0.36))
+                        .px_4()
+                        .py_2p5()
                         .text_xs()
                         .font_medium()
                         .text_color(hsla(0.41, 0.72, 0.46, 1.0))
@@ -933,27 +888,102 @@ impl SettingsView {
                         .child("Master password updated. Previous file backed up."),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .pt_1()
-                    .child(
-                        Button::new("vault-pw-save")
-                            .primary()
-                            .small()
-                            .icon(IconName::KeyRound)
-                            .label(if self.changing_password {
-                                "Updating..."
-                            } else {
-                                "Change Master Password"
-                            })
-                            .disabled(!can_change_pw)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.submit_password_change(cx);
-                            })),
-                    ),
-            );
+            .when(show_pw_form, |c| {
+                c.child(grouped_divider(border)).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .px_4()
+                        .py_3p5()
+                        .when(self.has_keyfile, |el| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child("Your current keyfile will remain attached to this vault."),
+                            )
+                        })
+                        .when(self.sync_configured, |el| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child("Sync is enabled — make sure other devices are synced first so remote changes aren't left under the old password."),
+                            )
+                        })
+                        .child(field_group(
+                            "Current Password",
+                            Input::new(&self.current_pw_input).mask_toggle(),
+                            muted_fg,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_medium()
+                                                .text_color(muted_fg)
+                                                .child("New Password"),
+                                        )
+                                        .when_some(new_strength, |row, s| {
+                                            row.child(strength_indicator(s, muted_fg))
+                                        }),
+                                )
+                                .child(Input::new(&self.new_pw_input).mask_toggle()),
+                        )
+                        .child(field_group(
+                            "Confirm New Password",
+                            Input::new(&self.confirm_pw_input).mask_toggle(),
+                            muted_fg,
+                        ))
+                        .when_some(self.password_error.clone(), |el, err| {
+                            el.child(
+                                div()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(hsla(0.0, 0.78, 0.50, 0.14))
+                                    .border_1()
+                                    .border_color(hsla(0.0, 0.72, 0.50, 0.40))
+                                    .text_xs()
+                                    .text_color(hsla(0.0, 0.80, 0.58, 1.0))
+                                    .child(SharedString::from(err)),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .pt_1()
+                                .child(
+                                    Button::new("vault-pw-save")
+                                        .primary()
+                                        .small()
+                                        .icon(IconName::KeyRound)
+                                        .label(if self.changing_password {
+                                            "Updating..."
+                                        } else {
+                                            "Update Master Password"
+                                        })
+                                        .disabled(!can_change_pw)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.submit_password_change(cx);
+                                        })),
+                                ),
+                        ),
+                )
+            });
 
         div()
             .flex()
@@ -969,12 +999,25 @@ impl SettingsView {
                         div()
                             .text_xs()
                             .text_color(muted_fg)
-                            .child("Manage your vault name, file location, and master password."),
+                            .child("Manage your vault name, database file, and master password."),
                     ),
             )
-            .child(rename_card)
-            .child(location_card)
-            .child(password_card)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(settings_group_label("Vault Details", muted_fg))
+                    .child(details_card),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(settings_group_label("Encryption", muted_fg))
+                    .child(password_card),
+            )
     }
 
     /// Settings → Security: Quick Unlock / passkey verification through the OS.
@@ -2052,21 +2095,27 @@ impl SettingsView {
         section: SettingsSection,
         label: &str,
         icon: IconName,
-        badge_bg: Hsla,
-        badge_fg: Hsla,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let active = self.section == section;
-        let sidebar_accent = cx.theme().sidebar_accent;
-        let list_hover = cx.theme().list_hover;
-        let fg = cx.theme().foreground;
+        let theme = cx.theme();
+        let is_dark = theme.is_dark();
+        let sidebar_accent = theme.sidebar_accent;
+        let list_hover = theme.list_hover;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let icon_color = if active {
+            detail_label_color(is_dark)
+        } else {
+            muted_fg
+        };
 
         div()
             .id(SharedString::from(id.to_string()))
             .flex()
             .items_center()
             .gap_2p5()
-            .px_2p5()
+            .px_3()
             .py_2()
             .rounded_lg()
             .cursor_pointer()
@@ -2080,21 +2129,16 @@ impl SettingsView {
                 cx.notify();
             }))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(26.0))
-                    .h(px(26.0))
-                    .rounded_md()
-                    .bg(badge_bg)
-                    .text_color(badge_fg)
-                    .child(Icon::new(icon).size_4()),
+                Icon::new(icon)
+                    .size(px(15.0))
+                    .flex_shrink_0()
+                    .text_color(icon_color),
             )
             .child(
                 div()
                     .text_sm()
-                    .text_color(fg)
+                    .when(active, |el| el.font_medium().text_color(fg))
+                    .when(!active, |el| el.text_color(muted_fg))
                     .child(SharedString::from(label.to_string())),
             )
     }
@@ -2118,368 +2162,339 @@ impl SettingsView {
                             .child("Customize appearance, list density, and system tray behavior."),
                     ),
             )
-            .child(self.render_general_theme_card(cx))
-            .child(self.render_general_zoom_card(cx))
-            .child(self.render_general_density_card(cx))
-            .child(self.render_general_tray_card(cx))
-    }
-
-    fn render_general_theme_card(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let secondary = cx.theme().secondary;
-        let border = cx.theme().border;
-        let is_dark = self.dark_mode;
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .rounded_xl()
-            .bg(secondary)
-            .border_1()
-            .border_color(border)
-            .child(div().text_sm().font_medium().child("Theme"))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        Button::new("theme-light-btn")
-                            .small()
-                            .icon(IconName::Sun)
-                            .when(!is_dark, |b| b.primary())
-                            .when(is_dark, |b| b.outline())
-                            .label("Light")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dark_mode = false;
-                                cx.emit(SettingsEvent::SetDarkMode(false));
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("theme-dark-btn")
-                            .small()
-                            .icon(IconName::Moon)
-                            .when(is_dark, |b| b.primary())
-                            .when(!is_dark, |b| b.outline())
-                            .label("Dark")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dark_mode = true;
-                                cx.emit(SettingsEvent::SetDarkMode(true));
-                                cx.notify();
-                            })),
-                    ),
-            )
-    }
-
-    fn render_general_zoom_card(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let secondary = cx.theme().secondary;
-        let border = cx.theme().border;
-        let muted_fg = cx.theme().muted_foreground;
-        let zoom_percent = self.ui_zoom_percent;
-        let zoom_hint = if cfg!(target_os = "macos") {
-            "Scale the whole interface. Shortcuts: ⌘+ / ⌘− / ⌘0"
-        } else {
-            "Scale the whole interface. Shortcuts: Ctrl+ / Ctrl− / Ctrl+0"
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .rounded_xl()
-            .bg(secondary)
-            .border_1()
-            .border_color(border)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_0p5()
-                    .child(div().text_sm().font_medium().child("Zoom"))
-                    .child(div().text_xs().text_color(muted_fg).child(zoom_hint)),
+                    .gap_2()
+                    .child(settings_group_label("Appearance", muted_fg))
+                    .child(self.render_general_appearance_card(cx)),
             )
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap_2()
-                    .child(
-                        Button::new("zoom-out-btn")
-                            .small()
-                            .outline()
-                            .icon(IconName::Minus)
-                            .tooltip("Zoom Out")
-                            .disabled(zoom_percent <= UI_ZOOM_STEPS[0])
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.step_ui_zoom(false, cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .w(px(56.0))
-                            .text_center()
-                            .text_sm()
-                            .font_medium()
-                            .child(format!("{zoom_percent}%")),
-                    )
-                    .child(
-                        Button::new("zoom-in-btn")
-                            .small()
-                            .outline()
-                            .icon(IconName::Plus)
-                            .tooltip("Zoom In")
-                            .disabled(zoom_percent >= UI_ZOOM_STEPS[UI_ZOOM_STEPS.len() - 1])
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.step_ui_zoom(true, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("zoom-reset-btn")
-                            .small()
-                            .ghost()
-                            .label("Reset")
-                            .disabled(zoom_percent == DEFAULT_UI_ZOOM_PERCENT)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_ui_zoom(DEFAULT_UI_ZOOM_PERCENT, cx);
-                            })),
-                    ),
+                    .child(settings_group_label("System Tray", muted_fg))
+                    .child(self.render_general_tray_card(cx)),
             )
     }
 
-    fn render_general_density_card(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let secondary = cx.theme().secondary;
-        let border = cx.theme().border;
+    fn render_general_appearance_card(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let is_dark_theme = theme.is_dark();
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+
+        let is_dark = self.dark_mode;
         let is_compact = self.compact_density;
-        div()
+        let zoom_percent = self.ui_zoom_percent;
+        let zoom_hint = if cfg!(target_os = "macos") {
+            "Scale the whole interface (⌘+ / ⌘− / ⌘0)"
+        } else {
+            "Scale the whole interface (Ctrl+ / Ctrl− / Ctrl+0)"
+        };
+
+        let theme_control = segmented_track(is_dark_theme)
+            .child(segmented_option(
+                "theme-light-btn",
+                "Light",
+                Some(IconName::Sun),
+                !is_dark,
+                false,
+                is_dark_theme,
+                fg,
+                muted_fg,
+                cx.listener(|this, _, _, cx| {
+                    this.dark_mode = false;
+                    cx.emit(SettingsEvent::SetDarkMode(false));
+                    cx.notify();
+                }),
+            ))
+            .child(segmented_option(
+                "theme-dark-btn",
+                "Dark",
+                Some(IconName::Moon),
+                is_dark,
+                false,
+                is_dark_theme,
+                fg,
+                muted_fg,
+                cx.listener(|this, _, _, cx| {
+                    this.dark_mode = true;
+                    cx.emit(SettingsEvent::SetDarkMode(true));
+                    cx.notify();
+                }),
+            ));
+
+        let zoom_control = div()
             .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .rounded_xl()
-            .bg(secondary)
-            .border_1()
-            .border_color(border)
-            .child(div().text_sm().font_medium().child("List Density"))
+            .items_center()
+            .gap_1p5()
+            .when(zoom_percent != DEFAULT_UI_ZOOM_PERCENT, |el| {
+                el.child(
+                    Button::new("zoom-reset-btn")
+                        .ghost()
+                        .xsmall()
+                        .label("Reset")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_ui_zoom(DEFAULT_UI_ZOOM_PERCENT, cx);
+                        })),
+                )
+            })
+            .child(
+                Button::new("zoom-out-btn")
+                    .outline()
+                    .xsmall()
+                    .icon(IconName::Minus)
+                    .tooltip("Zoom Out")
+                    .disabled(zoom_percent <= UI_ZOOM_STEPS[0])
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.step_ui_zoom(false, cx);
+                    })),
+            )
             .child(
                 div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        Button::new("density-comfort")
-                            .small()
-                            .when(!is_compact, |b| b.primary())
-                            .when(is_compact, |b| b.outline())
-                            .label("Comfortable")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.compact_density = false;
-                                cx.emit(SettingsEvent::SetCompactDensity(false));
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("density-compact")
-                            .small()
-                            .when(is_compact, |b| b.primary())
-                            .when(!is_compact, |b| b.outline())
-                            .label("Compact")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.compact_density = true;
-                                cx.emit(SettingsEvent::SetCompactDensity(true));
-                                cx.notify();
-                            })),
-                    ),
+                    .w(px(46.0))
+                    .text_center()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(fg)
+                    .font_features(tabular_font_features())
+                    .child(format!("{zoom_percent}%")),
             )
+            .child(
+                Button::new("zoom-in-btn")
+                    .outline()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .tooltip("Zoom In")
+                    .disabled(zoom_percent >= UI_ZOOM_STEPS[UI_ZOOM_STEPS.len() - 1])
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.step_ui_zoom(true, cx);
+                    })),
+            );
+
+        let density_control = segmented_track(is_dark_theme)
+            .child(segmented_option(
+                "density-comfort",
+                "Comfortable",
+                None,
+                !is_compact,
+                false,
+                is_dark_theme,
+                fg,
+                muted_fg,
+                cx.listener(|this, _, _, cx| {
+                    this.compact_density = false;
+                    cx.emit(SettingsEvent::SetCompactDensity(false));
+                    cx.notify();
+                }),
+            ))
+            .child(segmented_option(
+                "density-compact",
+                "Compact",
+                None,
+                is_compact,
+                false,
+                is_dark_theme,
+                fg,
+                muted_fg,
+                cx.listener(|this, _, _, cx| {
+                    this.compact_density = true;
+                    cx.emit(SettingsEvent::SetCompactDensity(true));
+                    cx.notify();
+                }),
+            ));
+
+        grouped_card(secondary, border)
+            .child(setting_row("Theme", None, theme_control, fg, muted_fg))
+            .child(grouped_divider(border))
+            .child(setting_row(
+                "Interface Zoom",
+                Some(SharedString::from(zoom_hint)),
+                zoom_control,
+                fg,
+                muted_fg,
+            ))
+            .child(grouped_divider(border))
+            .child(setting_row(
+                "List Density",
+                Some(SharedString::from(
+                    "Adjust item row height in the vault list.",
+                )),
+                density_control,
+                fg,
+                muted_fg,
+            ))
     }
 
-    fn render_general_tray_style_buttons(
+    fn render_general_tray_style_control(
         &self,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let tray_icon_style = self.tray_icon_style;
-        div()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .child(
-                Button::new("tray-style-color")
-                    .small()
-                    .when(tray_icon_style == TrayIconStyle::Color, |b| b.primary())
-                    .when(tray_icon_style != TrayIconStyle::Color, |b| b.outline())
-                    .label("Color")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tray_icon_style = TrayIconStyle::Color;
-                        cx.emit(SettingsEvent::SetTrayIconAppearance {
-                            style: this.tray_icon_style,
-                            theme: this.tray_icon_theme,
-                        });
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("tray-style-mono")
-                    .small()
-                    .when(tray_icon_style == TrayIconStyle::Monochrome, |b| {
-                        b.primary()
-                    })
-                    .when(tray_icon_style != TrayIconStyle::Monochrome, |b| {
-                        b.outline()
-                    })
-                    .label("Monochrome")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tray_icon_style = TrayIconStyle::Monochrome;
-                        cx.emit(SettingsEvent::SetTrayIconAppearance {
-                            style: this.tray_icon_style,
-                            theme: this.tray_icon_theme,
-                        });
-                        cx.notify();
-                    })),
-            )
+        let theme = cx.theme();
+        let is_dark = theme.is_dark();
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let style = self.tray_icon_style;
+
+        segmented_track(is_dark)
+            .child(segmented_option(
+                "tray-style-color",
+                "Color",
+                None,
+                style == TrayIconStyle::Color,
+                false,
+                is_dark,
+                fg,
+                muted_fg,
+                cx.listener(|this, _, _, cx| {
+                    this.tray_icon_style = TrayIconStyle::Color;
+                    cx.emit(SettingsEvent::SetTrayIconAppearance {
+                        style: this.tray_icon_style,
+                        theme: this.tray_icon_theme,
+                    });
+                    cx.notify();
+                }),
+            ))
+            .child(segmented_option(
+                "tray-style-mono",
+                "Monochrome",
+                None,
+                style == TrayIconStyle::Monochrome,
+                false,
+                is_dark,
+                fg,
+                muted_fg,
+                cx.listener(|this, _, _, cx| {
+                    this.tray_icon_style = TrayIconStyle::Monochrome;
+                    cx.emit(SettingsEvent::SetTrayIconAppearance {
+                        style: this.tray_icon_style,
+                        theme: this.tray_icon_theme,
+                    });
+                    cx.notify();
+                }),
+            ))
     }
 
-    fn render_general_tray_theme_buttons(
+    fn render_general_tray_theme_control(
         &self,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let tray_icon_theme = self.tray_icon_theme;
-        div()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .child(
-                Button::new("tray-theme-system")
-                    .small()
-                    .when(tray_icon_theme == TrayIconTheme::System, |b| b.primary())
-                    .when(tray_icon_theme != TrayIconTheme::System, |b| b.outline())
-                    .label("System")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tray_icon_theme = TrayIconTheme::System;
-                        cx.emit(SettingsEvent::SetTrayIconAppearance {
-                            style: this.tray_icon_style,
-                            theme: this.tray_icon_theme,
-                        });
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("tray-theme-light")
-                    .small()
-                    .icon(IconName::Sun)
-                    .when(tray_icon_theme == TrayIconTheme::Light, |b| b.primary())
-                    .when(tray_icon_theme != TrayIconTheme::Light, |b| b.outline())
-                    .label("Light")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tray_icon_theme = TrayIconTheme::Light;
-                        cx.emit(SettingsEvent::SetTrayIconAppearance {
-                            style: this.tray_icon_style,
-                            theme: this.tray_icon_theme,
-                        });
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("tray-theme-dark")
-                    .small()
-                    .icon(IconName::Moon)
-                    .when(tray_icon_theme == TrayIconTheme::Dark, |b| b.primary())
-                    .when(tray_icon_theme != TrayIconTheme::Dark, |b| b.outline())
-                    .label("Dark")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tray_icon_theme = TrayIconTheme::Dark;
-                        cx.emit(SettingsEvent::SetTrayIconAppearance {
-                            style: this.tray_icon_style,
-                            theme: this.tray_icon_theme,
-                        });
-                        cx.notify();
-                    })),
-            )
+        let theme = cx.theme();
+        let is_dark = theme.is_dark();
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let icon_theme = self.tray_icon_theme;
+
+        segmented_track(is_dark)
+            .child(segmented_option(
+                "tray-theme-system",
+                "System",
+                None,
+                icon_theme == TrayIconTheme::System,
+                false,
+                is_dark,
+                fg,
+                muted_fg,
+                cx.listener(|this, _, _, cx| {
+                    this.tray_icon_theme = TrayIconTheme::System;
+                    cx.emit(SettingsEvent::SetTrayIconAppearance {
+                        style: this.tray_icon_style,
+                        theme: this.tray_icon_theme,
+                    });
+                    cx.notify();
+                }),
+            ))
+            .child(segmented_option(
+                "tray-theme-light",
+                "Light",
+                Some(IconName::Sun),
+                icon_theme == TrayIconTheme::Light,
+                false,
+                is_dark,
+                fg,
+                muted_fg,
+                cx.listener(|this, _, _, cx| {
+                    this.tray_icon_theme = TrayIconTheme::Light;
+                    cx.emit(SettingsEvent::SetTrayIconAppearance {
+                        style: this.tray_icon_style,
+                        theme: this.tray_icon_theme,
+                    });
+                    cx.notify();
+                }),
+            ))
+            .child(segmented_option(
+                "tray-theme-dark",
+                "Dark",
+                Some(IconName::Moon),
+                icon_theme == TrayIconTheme::Dark,
+                false,
+                is_dark,
+                fg,
+                muted_fg,
+                cx.listener(|this, _, _, cx| {
+                    this.tray_icon_theme = TrayIconTheme::Dark;
+                    cx.emit(SettingsEvent::SetTrayIconAppearance {
+                        style: this.tray_icon_style,
+                        theme: this.tray_icon_theme,
+                    });
+                    cx.notify();
+                }),
+            ))
     }
 
     fn render_general_tray_card(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let secondary = cx.theme().secondary;
-        let border = cx.theme().border;
-        let muted_fg = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
         let close_to_tray = self.close_to_tray;
         let tray_available = self.tray_available;
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .rounded_xl()
-            .bg(secondary)
-            .border_1()
-            .border_color(border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_medium()
-                                    .child("Keep running in system tray"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .child(
-                                        "Closing the window leaves KeePassZ in the system tray so browser integration and sync stay active. Turn off to quit when the window closes.",
-                                    ),
-                            ),
-                    )
-                    .child(
-                        Switch::new("close-to-tray-toggle")
-                            .checked(close_to_tray)
-                            .on_click(cx.listener(|this, v: &bool, _, cx| {
-                                this.close_to_tray = *v;
-                                cx.emit(SettingsEvent::SetCloseToTray(*v));
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(div().h(px(1.0)).w_full().bg(border))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2p5()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(div().text_sm().font_medium().child("Tray icon"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .child(
-                                        "Choose color or monochrome. System automatically follows your OS light and dark theme.",
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_4()
-                            .child(self.render_general_tray_style_buttons(cx))
-                            .child(self.render_general_tray_theme_buttons(cx)),
-                    ),
-            )
+
+        grouped_card(secondary, border)
+            .child(setting_row(
+                "Keep running in system tray",
+                Some(SharedString::from(
+                    "Closing the window leaves KeePassZ active for browser autofill and background sync.",
+                )),
+                Switch::new("close-to-tray-toggle")
+                    .checked(close_to_tray)
+                    .on_click(cx.listener(|this, v: &bool, _, cx| {
+                        this.close_to_tray = *v;
+                        cx.emit(SettingsEvent::SetCloseToTray(*v));
+                        cx.notify();
+                    })),
+                fg,
+                muted_fg,
+            ))
+            .child(grouped_divider(border))
+            .child(setting_row(
+                "Tray icon style",
+                None,
+                self.render_general_tray_style_control(cx),
+                fg,
+                muted_fg,
+            ))
+            .child(grouped_divider(border))
+            .child(setting_row(
+                "Tray icon theme",
+                Some(SharedString::from(
+                    "System automatically follows your OS light and dark theme.",
+                )),
+                self.render_general_tray_theme_control(cx),
+                fg,
+                muted_fg,
+            ))
             .when(!tray_available, |card| {
-                card.child(
+                card.child(grouped_divider(border)).child(
                     div()
+                        .px_4()
+                        .py_2p5()
                         .text_xs()
                         .text_color(muted_fg)
                         .child(
@@ -2567,7 +2582,7 @@ impl SettingsView {
                     .gap_2()
                     .child(
                         Button::new("set-dbx-oauth")
-                            .primary()
+                            .outline()
                             .small()
                             .icon(IconName::ExternalLink)
                             .label(if self.oauth_in_progress {
@@ -2758,7 +2773,7 @@ impl SettingsView {
                     .gap_2()
                     .child(
                         Button::new("set-gd-oauth")
-                            .primary()
+                            .outline()
                             .small()
                             .icon(IconName::ExternalLink)
                             .label(if self.oauth_in_progress {
@@ -2934,12 +2949,15 @@ impl SettingsView {
     }
 
     fn render_sync_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let secondary = cx.theme().secondary;
-        let border = cx.theme().border;
-        let muted_fg = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let is_dark = theme.is_dark();
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
         let current_kind = self.sync_kind;
 
-        let provider_buttons: Vec<_> = [
+        let provider_options: Vec<_> = [
             SyncBackendKind::Dropbox,
             SyncBackendKind::GoogleDrive,
             SyncBackendKind::WebDav,
@@ -2949,17 +2967,22 @@ impl SettingsView {
         .into_iter()
         .map(|k| {
             let active = k == current_kind;
-            Button::new(SharedString::from(format!("set-sync-kind-{}", k.label())))
-                .small()
-                .when(active, |b| b.primary())
-                .when(!active, |b| b.outline())
-                .label(k.label())
-                .on_click(cx.listener(move |this, _, _, cx| {
+            segmented_option(
+                format!("set-sync-kind-{}", k.label()),
+                k.label(),
+                None,
+                active,
+                true,
+                is_dark,
+                fg,
+                muted_fg,
+                cx.listener(move |this, _, _, cx| {
                     this.sync_kind = k;
                     this.last_error = None;
                     this.remote_files.clear();
                     cx.notify();
-                }))
+                }),
+            )
         })
         .collect();
 
@@ -3004,15 +3027,12 @@ impl SettingsView {
             )
             .when(self.sync_configured || self.last_state.last_synced_at.is_some(), |c| {
                 c.child(
-                    div()
-                        .flex()
+                    grouped_card(secondary, border)
+                        .flex_row()
                         .items_center()
                         .justify_between()
-                        .p_3p5()
-                        .rounded_xl()
-                        .bg(secondary)
-                        .border_1()
-                        .border_color(border)
+                        .px_4()
+                        .py_3()
                         .child(
                             div()
                                 .flex()
@@ -3021,7 +3041,8 @@ impl SettingsView {
                                 .child(
                                     div()
                                         .text_sm()
-                                        .font_semibold()
+                                        .font_medium()
+                                        .text_color(fg)
                                         .child(SharedString::from(summary)),
                                 )
                                 .child(
@@ -3038,10 +3059,10 @@ impl SettingsView {
                                 .px_2p5()
                                 .py_1()
                                 .rounded_full()
-                                .bg(hsla(0.58, 0.78, 0.54, 0.16))
+                                .bg(hsla(0.475, 0.55, 0.45, 0.14))
                                 .text_xs()
                                 .font_medium()
-                                .text_color(hsla(0.58, 0.85, 0.62, 1.0))
+                                .text_color(detail_label_color(is_dark))
                                 .child(SharedString::from(self.sync_kind.label())),
                         ),
                 )
@@ -3050,155 +3071,196 @@ impl SettingsView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_4()
-                    .p_4()
-                    .rounded_xl()
-                    .bg(secondary)
-                    .border_1()
-                    .border_color(border)
+                    .gap_2()
+                    .child(settings_group_label("Sync Backend", muted_fg))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
+                        grouped_card(secondary, border)
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(muted_fg)
-                                    .child("Provider"),
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3p5()
+                                    .p_4()
+                                    .child(segmented_track(is_dark).w_full().children(provider_options))
+                                    .child(provider_fields),
                             )
+                            .child(grouped_divider(border))
+                            .child(setting_row(
+                                "Automatic background sync",
+                                Some(SharedString::from(
+                                    "Sync on unlock, on focus, after saving, and every few minutes.",
+                                )),
+                                Switch::new("set-auto-sync")
+                                    .checked(self.auto_sync)
+                                    .on_click(cx.listener(|this, v: &bool, _, cx| {
+                                        this.auto_sync = *v;
+                                        cx.notify();
+                                    })),
+                                fg,
+                                muted_fg,
+                            ))
+                            .when_some(self.last_error.clone(), |c, err| {
+                                c.child(
+                                    div()
+                                        .px_4()
+                                        .pb_3()
+                                        .child(
+                                            div()
+                                                .px_3()
+                                                .py_2()
+                                                .rounded_md()
+                                                .bg(hsla(0.0, 0.78, 0.50, 0.14))
+                                                .border_1()
+                                                .border_color(hsla(0.0, 0.72, 0.50, 0.40))
+                                                .text_xs()
+                                                .text_color(hsla(0.0, 0.80, 0.58, 1.0))
+                                                .child(SharedString::from(err)),
+                                        ),
+                                )
+                            })
+                            .child(grouped_divider(border))
                             .child(
                                 div()
                                     .flex()
                                     .flex_wrap()
-                                    .gap_1p5()
-                                    .children(provider_buttons),
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .px_4()
+                                    .py_3()
+                                    .child(div().when(self.sync_configured, |row| {
+                                        row.child(
+                                            Button::new("set-sync-disconnect")
+                                                .ghost()
+                                                .small()
+                                                .icon(IconName::Unlink)
+                                                .label("Disconnect")
+                                                .on_click(cx.listener(|_, _, _, cx| {
+                                                    cx.emit(SettingsEvent::DisconnectSync);
+                                                })),
+                                        )
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                Button::new("set-sync-save")
+                                                    .outline()
+                                                    .small()
+                                                    .label("Save")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.save_sync_clicked(false, cx);
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("set-sync-save-now")
+                                                    .primary()
+                                                    .small()
+                                                    .icon(IconName::RefreshCw)
+                                                    .label(if self.syncing {
+                                                        "Syncing..."
+                                                    } else {
+                                                        "Save & Sync Now"
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if !this.syncing {
+                                                            this.save_sync_clicked(true, cx);
+                                                        }
+                                                    })),
+                                            ),
+                                    ),
                             ),
-                    )
-                    .child(provider_fields)
-                    .child(
-                        Checkbox::new("set-auto-sync")
-                            .label("Automatically sync in the background (on unlock, on focus, every few minutes, and after saving)")
-                            .checked(self.auto_sync)
-                            .on_change(cx.listener(|this, v, _, cx| {
-                                this.auto_sync = *v;
-                                cx.notify();
-                            })),
-                    )
-                    .when_some(self.last_error.clone(), |c, err| {
-                        c.child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .bg(hsla(0.0, 0.78, 0.50, 0.14))
-                                .border_1()
-                                .border_color(hsla(0.0, 0.72, 0.50, 0.40))
-                                .text_xs()
-                                .text_color(hsla(0.0, 0.80, 0.58, 1.0))
-                                .child(SharedString::from(err)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .pt_1()
-                            .child(
-                                Button::new("set-sync-save-now")
-                                    .primary()
-                                    .small()
-                                    .icon(IconName::RefreshCw)
-                                    .label(if self.syncing {
-                                        "Syncing..."
-                                    } else {
-                                        "Save & Sync Now"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if !this.syncing {
-                                            this.save_sync_clicked(true, cx);
-                                        }
-                                    })),
-                            )
-                            .child(
-                                Button::new("set-sync-save")
-                                    .outline()
-                                    .small()
-                                    .label("Save")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_sync_clicked(false, cx);
-                                    })),
-                            )
-                            .when(self.sync_configured, |row| {
-                                row.child(
-                                    Button::new("set-sync-disconnect")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Unlink)
-                                        .label("Disconnect")
-                                        .on_click(cx.listener(|_, _, _, cx| {
-                                            cx.emit(SettingsEvent::DisconnectSync);
-                                        })),
-                                )
-                            }),
                     ),
             )
     }
 
     fn render_security_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let secondary = cx.theme().secondary;
-        let border = cx.theme().border;
-        let muted_fg = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let is_dark = theme.is_dark();
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
         let os_auth_card = self.render_os_auth_card(cx);
 
         let clip_secs = self.clipboard_clear_secs;
-        let clip_buttons: Vec<_> = [(15u64, "15s"), (30, "30s"), (60, "60s"), (0, "Never")]
+        let clip_options: Vec<_> = [(15u64, "15s"), (30, "30s"), (60, "60s"), (0, "Never")]
             .into_iter()
             .map(|(val, label)| {
-                Button::new(SharedString::from(format!("sec-clip-{val}")))
-                    .small()
-                    .when(clip_secs == val, |b| b.primary())
-                    .when(clip_secs != val, |b| b.outline())
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                segmented_option(
+                    format!("sec-clip-{val}"),
+                    label,
+                    None,
+                    clip_secs == val,
+                    false,
+                    is_dark,
+                    fg,
+                    muted_fg,
+                    cx.listener(move |this, _, _, cx| {
                         this.clipboard_clear_secs = val;
                         cx.emit(SettingsEvent::SetSecurity {
                             clipboard_clear_secs: this.clipboard_clear_secs,
                             auto_lock_minutes: this.auto_lock_minutes,
                         });
                         cx.notify();
-                    }))
+                    }),
+                )
             })
             .collect();
 
         let lock_mins = self.auto_lock_minutes;
-        let lock_buttons: Vec<_> = [
-            (5u64, "5 min"),
-            (15, "15 min"),
-            (30, "30 min"),
-            (60, "60 min"),
+        let lock_options: Vec<_> = [
+            (5u64, "5m"),
+            (15, "15m"),
+            (30, "30m"),
+            (60, "60m"),
             (0, "Never"),
         ]
         .into_iter()
         .map(|(val, label)| {
-            Button::new(SharedString::from(format!("sec-lock-{val}")))
-                .small()
-                .when(lock_mins == val, |b| b.primary())
-                .when(lock_mins != val, |b| b.outline())
-                .label(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
+            segmented_option(
+                format!("sec-lock-{val}"),
+                label,
+                None,
+                lock_mins == val,
+                false,
+                is_dark,
+                fg,
+                muted_fg,
+                cx.listener(move |this, _, _, cx| {
                     this.auto_lock_minutes = val;
                     cx.emit(SettingsEvent::SetSecurity {
                         clipboard_clear_secs: this.clipboard_clear_secs,
                         auto_lock_minutes: this.auto_lock_minutes,
                     });
                     cx.notify();
-                }))
+                }),
+            )
         })
         .collect();
+
+        let timeouts_card = grouped_card(secondary, border)
+            .child(setting_row(
+                "Clear clipboard",
+                Some(SharedString::from(
+                    "Automatically erase copied passwords and codes.",
+                )),
+                segmented_track(is_dark).children(clip_options),
+                fg,
+                muted_fg,
+            ))
+            .child(grouped_divider(border))
+            .child(setting_row(
+                "Auto-lock on inactivity",
+                Some(SharedString::from(
+                    "Lock the vault automatically after being idle.",
+                )),
+                segmented_track(is_dark).children(lock_options),
+                fg,
+                muted_fg,
+            ));
 
         div()
             .flex()
@@ -3217,77 +3279,98 @@ impl SettingsView {
                             .child("Protect sensitive secrets in memory and on your clipboard."),
                     ),
             )
-            .child(os_auth_card)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .p_4()
-                    .rounded_xl()
-                    .bg(secondary)
-                    .border_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_medium()
-                            .child("Clear Copied Passwords After"),
-                    )
-                    .child(div().flex().flex_wrap().gap_2().children(clip_buttons)),
+                    .gap_2()
+                    .child(settings_group_label("Quick Unlock", muted_fg))
+                    .child(os_auth_card),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .p_4()
-                    .rounded_xl()
-                    .bg(secondary)
-                    .border_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_medium()
-                            .child("Auto-Lock Vault After Inactivity"),
-                    )
-                    .child(div().flex().flex_wrap().gap_2().children(lock_buttons)),
+                    .gap_2()
+                    .child(settings_group_label("Clipboard & Auto-Lock", muted_fg))
+                    .child(timeouts_card),
             )
     }
 
     fn render_about_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let secondary = cx.theme().secondary;
-        let border = cx.theme().border;
-        let muted_fg = cx.theme().muted_foreground;
-        let is_dark = cx.theme().is_dark();
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let is_dark = theme.is_dark();
+
+        let info_row = |label: &'static str, value: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .px_4()
+                .py_3()
+                .child(div().text_xs().text_color(muted_fg).child(label))
+                .child(div().text_xs().font_medium().text_color(fg).child(value))
+        };
+
         div()
             .flex()
+            .flex_col()
             .items_center()
-            .gap_3()
-            .p_5()
-            .rounded_xl()
-            .bg(secondary)
-            .border_1()
-            .border_color(border)
-            .child(render_hero_padlock(
-                44.0,
-                false,
-                secondary,
-                is_dark,
-                HeroPadlockState::Static,
-            ))
+            .w_full()
+            .pt_6()
+            .gap_6()
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .child(div().text_lg().font_semibold().child("KeePassZ"))
+                    .items_center()
+                    .gap_2p5()
+                    .child(render_hero_padlock(
+                        56.0,
+                        false,
+                        bg,
+                        is_dark,
+                        HeroPadlockState::Static,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_1()
+                            .child(div().text_xl().font_semibold().text_color(fg).child("KeePassZ"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .font_features(tabular_font_features())
+                                    .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+                            ),
+                    )
                     .child(
                         div()
                             .text_xs()
                             .text_color(muted_fg)
-                            .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+                            .text_center()
+                            .max_w(px(360.0))
+                            .child("Fast, local-first KDBX4 password manager with built-in conflict-safe sync and browser passkeys."),
                     ),
+            )
+            .child(
+                grouped_card(secondary, border)
+                    .w_full()
+                    .max_w(px(440.0))
+                    .child(info_row("Vault format", "KDBX 4.1 (Argon2id)"))
+                    .child(grouped_divider(border))
+                    .child(info_row("Browser protocol", "KeePassXC-Browser compatible"))
+                    .child(grouped_divider(border))
+                    .child(info_row("License", "MIT Open Source")),
             )
     }
 }
@@ -3329,8 +3412,6 @@ impl Render for SettingsView {
             SettingsSection::General,
             "General",
             IconName::Settings,
-            hsla(0.92, 0.72, 0.56, 0.18),
-            hsla(0.92, 0.78, 0.62, 1.0),
             cx,
         );
         let nav_vault = self.nav_item(
@@ -3338,8 +3419,6 @@ impl Render for SettingsView {
             SettingsSection::Vault,
             "Vault",
             IconName::KeyRound,
-            hsla(0.48, 0.65, 0.45, 0.18),
-            hsla(0.48, 0.72, 0.48, 1.0),
             cx,
         );
         let nav_sync = self.nav_item(
@@ -3347,8 +3426,6 @@ impl Render for SettingsView {
             SettingsSection::Sync,
             "Sync",
             IconName::Cloud,
-            hsla(0.58, 0.78, 0.54, 0.18),
-            hsla(0.58, 0.82, 0.60, 1.0),
             cx,
         );
         let nav_browser = self.nav_item(
@@ -3356,8 +3433,6 @@ impl Render for SettingsView {
             SettingsSection::Browser,
             "Browser",
             IconName::Puzzle,
-            hsla(0.75, 0.60, 0.58, 0.18),
-            hsla(0.75, 0.66, 0.66, 1.0),
             cx,
         );
         let nav_security = self.nav_item(
@@ -3365,8 +3440,6 @@ impl Render for SettingsView {
             SettingsSection::Security,
             "Security",
             IconName::Lock,
-            hsla(0.10, 0.82, 0.52, 0.18),
-            hsla(0.10, 0.85, 0.56, 1.0),
             cx,
         );
         let nav_about = self.nav_item(
@@ -3374,8 +3447,6 @@ impl Render for SettingsView {
             SettingsSection::About,
             "About",
             IconName::Info,
-            hsla(0.42, 0.65, 0.46, 0.18),
-            hsla(0.42, 0.70, 0.50, 1.0),
             cx,
         );
 
@@ -3443,7 +3514,7 @@ impl Render for SettingsView {
                             .h_full()
                             .min_w_0()
                             .pl_3()
-                            .child(div().text_base().font_semibold().child("Settings")),
+                            .child(div().text_sm().font_semibold().child("Settings")),
                     ))
                     .children(window_chrome::trailing_controls_reserve(window, cx)),
             )
@@ -3470,7 +3541,7 @@ impl Render for SettingsView {
                             })
                             .when(!narrow, |el| {
                                 el.flex_col()
-                                    .w(px(230.0))
+                                    .w(px(212.0))
                                     .h_full()
                                     .border_r_1()
                                     .border_color(sidebar_border)
@@ -3496,13 +3567,14 @@ impl Render for SettingsView {
                             .min_w_0()
                             .h_full()
                             .overflow_y_scrollbar()
-                            .p_6()
+                            .px_8()
+                            .py_6()
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
                                     .w_full()
-                                    .max_w(px(640.0))
+                                    .max_w(px(660.0))
                                     .gap_5()
                                     .child(active_section),
                             ),

@@ -1,25 +1,34 @@
 use std::ops::Range;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::Icon;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    HighlightStyle, Hsla, IntoElement, ParentElement as _, Rgba, SharedString, Styled as _, canvas,
-    div, hsla, px, rgb,
+    App, ClickEvent, Div, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Rgba, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, canvas, div, hsla, px, relative, rgb,
 };
 use keepassz_core::PasswordStrength;
 
 use crate::entry_icon::build_apple_squircle_gpui_path;
 
-/// Subtle, low-noise password strength indicator for detail views (muted label + tiny colored ring).
-/// Placed on the right side of the Password row (like 1Password) when not hovered.
-pub fn strength_indicator(strength: PasswordStrength, muted_fg: Hsla) -> impl IntoElement {
-    let dot = match strength {
+/// Semantic color for a password strength level, shared across detail rings and strength bars.
+pub fn strength_color(strength: PasswordStrength) -> Hsla {
+    match strength {
         PasswordStrength::Empty => hsla(0.0, 0.0, 0.55, 0.7),
         PasswordStrength::Weak => hsla(0.0, 0.78, 0.55, 1.0),
         PasswordStrength::Fair => hsla(0.08, 0.85, 0.52, 1.0),
         PasswordStrength::Good => hsla(0.24, 0.62, 0.46, 1.0),
         PasswordStrength::Strong => hsla(0.39, 0.65, 0.44, 1.0),
         PasswordStrength::Fantastic => hsla(0.39, 0.72, 0.42, 1.0),
-    };
+    }
+}
+
+/// Subtle, low-noise password strength indicator for detail & edit views (muted label + tiny colored ring).
+/// Placed on the right side of the Password row (like 1Password) when not hovered.
+pub fn strength_indicator(strength: PasswordStrength, muted_fg: Hsla) -> impl IntoElement {
+    let dot = strength_color(strength);
 
     div()
         .flex()
@@ -40,6 +49,175 @@ pub fn strength_indicator(strength: PasswordStrength, muted_fg: Hsla) -> impl In
                 .border_2()
                 .border_color(dot),
         )
+}
+
+/// Slim 1Password-style horizontal strength bar (3px tall) for password generator previews.
+pub fn strength_bar(strength: PasswordStrength, dark: bool) -> impl IntoElement {
+    let ratio = match strength {
+        PasswordStrength::Empty => 0.0,
+        PasswordStrength::Weak => 0.22,
+        PasswordStrength::Fair => 0.44,
+        PasswordStrength::Good => 0.66,
+        PasswordStrength::Strong => 0.84,
+        PasswordStrength::Fantastic => 1.0,
+    };
+    let track_bg = if dark {
+        hsla(0.0, 0.0, 1.0, 0.08)
+    } else {
+        hsla(0.0, 0.0, 0.0, 0.07)
+    };
+    let fill = strength_color(strength);
+
+    div()
+        .w_full()
+        .h(px(3.0))
+        .rounded_full()
+        .bg(track_bg)
+        .when(ratio > 0.0, |el| {
+            el.child(div().h_full().w(relative(ratio)).rounded_full().bg(fill))
+        })
+}
+
+/// Recessed neutral track for macOS / Linear-style segmented controls.
+/// Keeps active selection calm and elevated without burning the primary teal accent.
+pub fn segmented_track(dark: bool) -> Div {
+    let (track_bg, track_border): (Hsla, Hsla) = if dark {
+        (rgb(0x191a1e).into(), hsla(0.0, 0.0, 1.0, 0.06))
+    } else {
+        (rgb(0xecefF4).into(), hsla(0.0, 0.0, 0.0, 0.06))
+    };
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(3.0))
+        .rounded(px(9.0))
+        .bg(track_bg)
+        .border_1()
+        .border_color(track_border)
+}
+
+/// Single tab option inside `segmented_track`.
+#[allow(clippy::too_many_arguments)]
+pub fn segmented_option(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    icon: Option<IconName>,
+    active: bool,
+    equal_width: bool,
+    dark: bool,
+    fg: Hsla,
+    muted_fg: Hsla,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (active_bg, active_border, hover_bg): (Hsla, Hsla, Hsla) = if dark {
+        (
+            rgb(0x32353f).into(),
+            hsla(0.0, 0.0, 1.0, 0.08),
+            hsla(0.0, 0.0, 1.0, 0.04),
+        )
+    } else {
+        (
+            rgb(0xffffff).into(),
+            hsla(0.0, 0.0, 0.0, 0.08),
+            hsla(0.0, 0.0, 0.0, 0.03),
+        )
+    };
+
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_1p5()
+        .h(px(26.0))
+        .px_2p5()
+        .rounded(px(6.0))
+        .border_1()
+        .cursor_pointer()
+        .text_xs()
+        .whitespace_nowrap()
+        .when(equal_width, |el| el.flex_1())
+        .when(active, |el| {
+            el.bg(active_bg)
+                .border_color(active_border)
+                .text_color(fg)
+                .font_medium()
+                .when(!dark, |el| el.shadow_xs())
+        })
+        .when(!active, |el| {
+            el.border_color(hsla(0.0, 0.0, 0.0, 0.0))
+                .text_color(muted_fg)
+                .hover(move |s| s.bg(hover_bg).text_color(fg))
+        })
+        .when_some(icon, |el, ic| {
+            el.child(Icon::new(ic).size(px(13.0)).flex_shrink_0())
+        })
+        .child(label.into())
+        .on_click(on_click)
+}
+
+/// Grouped container card with 12px radius matching Detail's visual rhythm.
+pub fn grouped_card(bg: Hsla, border: Hsla) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(12.0))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+}
+
+/// Hairline separator between rows inside a `grouped_card`.
+pub fn grouped_divider(border: Hsla) -> Div {
+    div().h(px(1.0)).w_full().bg(with_alpha(border, 0.72))
+}
+
+/// Quiet uppercase-free section label placed above a `grouped_card` in Settings.
+pub fn settings_group_label(title: impl Into<SharedString>, muted_fg: Hsla) -> Div {
+    div()
+        .px_1()
+        .text_xs()
+        .font_medium()
+        .text_color(muted_fg)
+        .child(title.into())
+}
+
+/// Two-column horizontal setting row (left title + optional description, right control).
+pub fn setting_row(
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    control: impl IntoElement,
+    fg: Hsla,
+    muted_fg: Hsla,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .px_4()
+        .py_3()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(fg)
+                        .child(title.into()),
+                )
+                .when_some(description, |el, desc| {
+                    el.child(div().text_xs().text_color(muted_fg).child(desc))
+                }),
+        )
+        .child(div().flex_shrink_0().child(control))
 }
 
 /// Three-tier typography classification for detail-pane field values:
