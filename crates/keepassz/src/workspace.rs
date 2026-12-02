@@ -5006,7 +5006,6 @@ impl VaultWorkspace {
             .flex_shrink_0()
             .child(
                 Button::new("editor-cancel")
-                    .ghost()
                     .label("Cancel")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.cancel_editor(window, cx);
