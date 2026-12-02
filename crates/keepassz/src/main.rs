@@ -432,6 +432,10 @@ impl KeePassZApp {
         self.quitting = true;
         self.flush_window_bounds();
         self.sync_quit_mode(cx);
+        // Before the platform hands the clipboard to an X11 clipboard manager on exit.
+        if let Some(ws) = &self.workspace {
+            ws.update(cx, |w, cx| w.clear_copied_secret(cx));
+        }
         // Dropping `VaultWorkspace` flushes deferred `usage_dirty` updates to disk.
         self._workspace_sub = None;
         self.workspace = None;
@@ -1078,7 +1082,11 @@ impl KeePassZApp {
         // Flush deferred KDBX usage_count/last_access updates locally in the background without
         // blocking the lock transition or triggering cloud sync.
         if let Some(ws) = &self.workspace {
-            ws.update(cx, |w, cx| w.flush_usage_in_background(cx));
+            ws.update(cx, |w, cx| {
+                w.flush_usage_in_background(cx);
+                // Dropping the workspace below would cancel its clear timer.
+                w.clear_copied_secret(cx);
+            });
         }
         // Keep the master password sealed in memory for Quick Unlock (never written to disk).
         self.quick_unlock = match (
