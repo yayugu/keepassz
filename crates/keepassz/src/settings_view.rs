@@ -737,7 +737,11 @@ impl SettingsView {
                                             .items_center()
                                             .gap_2()
                                             .child(
-                                                div().text_sm().text_color(fg).child("Vault Name"),
+                                                div()
+                                                    .text_sm()
+                                                    .font_medium()
+                                                    .text_color(fg)
+                                                    .child("Vault Name"),
                                             )
                                             .when(self.rename_saved, |row| {
                                                 row.child(
@@ -816,7 +820,13 @@ impl SettingsView {
                             .gap_0p5()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_sm().text_color(fg).child("Database File"))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .text_color(fg)
+                                    .child("Database File"),
+                            )
                             .child(
                                 div()
                                     .text_xs()
@@ -921,6 +931,7 @@ impl SettingsView {
                                         .child(
                                             div()
                                                 .text_xs()
+                                                .font_medium()
                                                 .text_color(muted_fg)
                                                 .child("New Password"),
                                         )
@@ -1087,6 +1098,7 @@ impl SettingsView {
                                     .child(
                                         div()
                                             .text_sm()
+                                            .font_medium()
                                             .child(SharedString::from(format!("Unlock with {label}"))),
                                     )
                                     .child(
@@ -2088,20 +2100,9 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let active = self.section == section;
-        let theme = cx.theme();
-        let is_dark = theme.is_dark();
-        let active_bg = if is_dark {
-            hsla(0.0, 0.0, 1.0, 0.075)
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.06)
-        };
-        let hover_bg = if is_dark {
-            hsla(0.0, 0.0, 1.0, 0.04)
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.035)
-        };
-        let fg = theme.foreground;
-        let muted_fg = theme.muted_foreground;
+        let sidebar_accent = cx.theme().sidebar_accent;
+        let list_hover = cx.theme().list_hover;
+        let fg = cx.theme().foreground;
 
         div()
             .id(SharedString::from(id.to_string()))
@@ -2109,11 +2110,11 @@ impl SettingsView {
             .items_center()
             .gap_2p5()
             .px_2p5()
-            .py_1p5()
-            .rounded(px(7.0))
+            .py_2()
+            .rounded_lg()
             .cursor_pointer()
-            .when(active, |el| el.bg(active_bg))
-            .when(!active, |el| el.hover(move |s| s.bg(hover_bg)))
+            .when(active, |el| el.bg(sidebar_accent))
+            .when(!active, |el| el.hover(move |s| s.bg(list_hover)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.section = section;
                 if section == SettingsSection::Browser {
@@ -2126,17 +2127,17 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .w(px(24.0))
-                    .h(px(24.0))
-                    .rounded(px(6.0))
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded_md()
                     .bg(badge_bg)
                     .text_color(badge_fg)
-                    .child(Icon::new(icon).size(px(14.0))),
+                    .child(Icon::new(icon).size_4()),
             )
             .child(
                 div()
-                    .text_size(px(13.0))
-                    .text_color(if active { fg } else { muted_fg })
+                    .text_sm()
+                    .text_color(fg)
                     .child(SharedString::from(label.to_string())),
             )
     }
@@ -2258,6 +2259,7 @@ impl SettingsView {
                     .w(px(46.0))
                     .text_center()
                     .text_xs()
+                    .font_medium()
                     .text_color(fg)
                     .font_features(tabular_font_features())
                     .child(format!("{zoom_percent}%")),
@@ -3356,6 +3358,7 @@ fn field_group(label: &str, input: impl IntoElement, muted_fg: Hsla) -> impl Int
         .child(
             div()
                 .text_xs()
+                .font_medium()
                 .text_color(muted_fg)
                 .child(SharedString::from(label.to_string())),
         )

@@ -282,8 +282,6 @@ pub fn apply_keepassz_theme(dark: bool, window: Option<&mut Window>, cx: &mut Ap
 
         colors.ring = ring_teal;
         colors.caret = ring_teal;
-        colors.slider_bar = primary;
-        colors.slider_thumb = white;
         colors.selection = hsla(0.475, 0.65, 0.44, 0.28);
         colors.link = rgb(0x4fd1be).into();
         colors.link_hover = rgb(0x7be2d3).into();
@@ -339,8 +337,6 @@ pub fn apply_keepassz_theme(dark: bool, window: Option<&mut Window>, cx: &mut Ap
 
         colors.ring = primary;
         colors.caret = primary;
-        colors.slider_bar = primary;
-        colors.slider_thumb = white;
         colors.link = primary;
         colors.link_hover = primary_hover;
         colors.scrollbar_thumb = hsla(0.0, 0.0, 0.35, 0.28);

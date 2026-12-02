@@ -322,6 +322,7 @@ pub struct VaultWorkspace {
     show_menu: bool,
     show_sort_menu: bool,
     sort_btn_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    edit_gen_btn_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     show_item_menu: bool,
     timestamps_expanded: bool,
     sidebar_collapsed: SidebarCollapsed,
@@ -556,6 +557,7 @@ impl VaultWorkspace {
             show_menu: false,
             show_sort_menu: false,
             sort_btn_bounds: Rc::new(Cell::new(None)),
+            edit_gen_btn_bounds: Rc::new(Cell::new(None)),
             show_item_menu: false,
             timestamps_expanded: false,
             sidebar_collapsed: initial_sidebar_collapsed,
@@ -4175,7 +4177,11 @@ impl VaultWorkspace {
                             }
                         }))
                         .child(Icon::new(IconName::Folder).size(px(13.0)).text_color(muted))
-                        .child(SharedString::from(current_group_name))
+                        .child(
+                            div()
+                                .font_medium()
+                                .child(SharedString::from(current_group_name)),
+                        )
                         .child(
                             Icon::new(IconName::ChevronDown)
                                 .size(px(12.0))
@@ -4278,7 +4284,7 @@ impl VaultWorkspace {
         let pw_strength = estimate_strength(pw_val.as_ref());
         let show_gen = form.show_inline_generator;
         let show_totp = form.show_totp;
-        let inline_gen_bg = with_alpha(theme.secondary, if is_dark { 0.55 } else { 0.75 });
+        let gen_bounds = self.edit_gen_btn_bounds.clone();
 
         grouped_card(theme.background, border)
             // Row 1: Username
@@ -4300,7 +4306,7 @@ impl VaultWorkspace {
                     ),
             )
             .child(grouped_divider(border))
-            // Row 2: Password + quiet inline strength indicator + inline generator toggle
+            // Row 2: Password + quiet inline strength indicator + generator popover trigger
             .child(
                 div()
                     .flex()
@@ -4336,44 +4342,49 @@ impl VaultWorkspace {
                                 ),
                             )
                             .child(
-                                Button::new("editor-open-gen")
-                                    .when(show_gen, |b| b.secondary())
-                                    .when(!show_gen, |b| b.ghost())
-                                    .xsmall()
-                                    .icon(IconName::Sparkles)
-                                    .tooltip("Generate password")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.note_activity();
-                                        this.show_generator = false;
-                                        let opening = if let Some(f) = &mut this.editor {
-                                            f.show_inline_generator = !f.show_inline_generator;
-                                            f.show_inline_generator
-                                        } else {
-                                            false
-                                        };
-                                        if opening {
-                                            this.generator.update(cx, |g, cx| {
-                                                g.set_inline(true, cx);
-                                                g.set_can_apply(true, cx);
-                                                g.regenerate(cx);
-                                            });
-                                        }
-                                        cx.notify();
-                                    })),
+                                div()
+                                    .relative()
+                                    .flex_shrink_0()
+                                    .child(
+                                        canvas(
+                                            move |bounds, _, _| {
+                                                gen_bounds.set(Some(bounds));
+                                            },
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
+                                    .child(
+                                        Button::new("editor-open-gen")
+                                            .when(show_gen, |b| b.secondary())
+                                            .when(!show_gen, |b| b.ghost())
+                                            .xsmall()
+                                            .icon(IconName::Sparkles)
+                                            .tooltip("Generate password")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.note_activity();
+                                                this.show_generator = false;
+                                                let opening = if let Some(f) = &mut this.editor {
+                                                    f.show_inline_generator =
+                                                        !f.show_inline_generator;
+                                                    f.show_inline_generator
+                                                } else {
+                                                    false
+                                                };
+                                                if opening {
+                                                    this.generator.update(cx, |g, cx| {
+                                                        g.set_inline(true, cx);
+                                                        g.set_can_apply(true, cx);
+                                                        g.regenerate(cx);
+                                                    });
+                                                }
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     ),
             )
-            // Inline Password Generator drawer nested directly under Password
-            .when(show_gen, |card| {
-                card.child(grouped_divider(border)).child(
-                    div()
-                        .px_3()
-                        .py_2p5()
-                        .bg(inline_gen_bg)
-                        .when(!show_totp, |el| el.rounded_b(px(11.0)))
-                        .child(self.generator.clone()),
-                )
-            })
             // Row 3 (progressive disclosure): One-Time Password
             .when(show_totp, |card| {
                 card.child(grouped_divider(border)).child(
@@ -4985,6 +4996,9 @@ impl VaultWorkspace {
         };
         let title_surface = theme.secondary;
 
+        let is_editing = form.editing_id.is_some();
+        let edit_banner_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.14 } else { 0.09 });
+
         let header_actions = div()
             .flex()
             .items_center()
@@ -4993,7 +5007,6 @@ impl VaultWorkspace {
             .child(
                 Button::new("editor-cancel")
                     .ghost()
-                    .small()
                     .label("Cancel")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.cancel_editor(window, cx);
@@ -5002,7 +5015,6 @@ impl VaultWorkspace {
             .child(
                 Button::new("editor-save")
                     .primary()
-                    .small()
                     .icon(IconName::Check)
                     .label("Save")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -5017,13 +5029,41 @@ impl VaultWorkspace {
             .child(div().text_xs().text_color(label_color).child("Notes"))
             .child(Textarea::new(&form.notes).appearance(false).px_0().py_0());
 
-        // Matches render_detail's exact outer scroll padding & hero layout for seamless in-place editing
+        // 1Password-style fixed top Editing bar (matching Search results banner) so Cancel / Save
+        // stay stably pinned across all pane widths without ever wrapping against the Hero row.
         div()
             .flex()
             .flex_col()
             .size_full()
             .min_w_0()
             .bg(theme.background)
+            .child(
+                div()
+                    .h(px(48.0))
+                    .flex_shrink_0()
+                    .w_full()
+                    .bg(theme.background)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .size_full()
+                            .px_7()
+                            .bg(edit_banner_bg)
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(label_color)
+                                    .child(if is_editing { "Editing" } else { "New Item" }),
+                            )
+                            .child(header_actions),
+                    ),
+            )
             .child(
                 div()
                     .id("editor-scroll")
@@ -5040,110 +5080,90 @@ impl VaultWorkspace {
                             .flex()
                             .flex_col()
                             .w_full()
-                            .gap_5()
-                            // In-place Entry Hero + right-aligned Cancel / Save actions
+                            .max_w(px(680.0))
+                            .gap_4()
+                            // Clean Hero row (icon + full-width title input, never squeezed by buttons)
                             .child(
                                 div()
                                     .flex()
-                                    .flex_wrap_reverse()
                                     .items_center()
-                                    .justify_end()
-                                    .gap_3()
+                                    .gap_3p5()
                                     .w_full()
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_3p5()
-                                            .flex_1()
-                                            .flex_basis(px(0.0))
-                                            .min_w(px(220.0))
+                                            .id("editor-icon-btn")
+                                            .relative()
+                                            .cursor_pointer()
+                                            .flex_shrink_0()
+                                            .rounded(px(12.0))
+                                            .hover(|s| s.opacity(0.90))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_icon_picker(window, cx);
+                                            }))
+                                            .child(render_entry_icon(
+                                                &preview_icon,
+                                                if preview_title.trim().is_empty() {
+                                                    "?"
+                                                } else {
+                                                    &preview_title
+                                                },
+                                                48.0,
+                                                scale_factor,
+                                                is_dark,
+                                                false,
+                                                preview_custom_img,
+                                            ))
                                             .child(
                                                 div()
-                                                    .id("editor-icon-btn")
-                                                    .relative()
-                                                    .cursor_pointer()
-                                                    .flex_shrink_0()
-                                                    .rounded(px(12.0))
-                                                    .hover(|s| s.opacity(0.90))
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.open_icon_picker(window, cx);
-                                                    }))
-                                                    .child(render_entry_icon(
-                                                        &preview_icon,
-                                                        if preview_title.trim().is_empty() {
-                                                            "?"
-                                                        } else {
-                                                            &preview_title
-                                                        },
-                                                        48.0,
-                                                        scale_factor,
-                                                        is_dark,
-                                                        false,
-                                                        preview_custom_img,
-                                                    ))
-                                                    .child(
-                                                        div()
-                                                            .absolute()
-                                                            .bottom(px(-4.0))
-                                                            .right(px(-4.0))
-                                                            .w(px(20.0))
-                                                            .h(px(20.0))
-                                                            .rounded_full()
-                                                            .bg(icon_badge_bg)
-                                                            .border_1()
-                                                            .border_color(theme.border)
-                                                            .shadow_xs()
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .child(
-                                                                Icon::new(IconName::Pencil)
-                                                                    .size(px(11.0))
-                                                                    .text_color(theme.foreground),
-                                                            ),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .px_3()
-                                                    .py_1p5()
-                                                    .rounded(px(10.0))
-                                                    .bg(title_surface)
+                                                    .absolute()
+                                                    .bottom(px(-4.0))
+                                                    .right(px(-4.0))
+                                                    .w(px(20.0))
+                                                    .h(px(20.0))
+                                                    .rounded_full()
+                                                    .bg(icon_badge_bg)
                                                     .border_1()
                                                     .border_color(theme.border)
+                                                    .shadow_xs()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
                                                     .child(
-                                                        Input::new(&form.title)
-                                                            .appearance(false)
-                                                            .px_0()
-                                                            .py_0()
-                                                            .h(px(28.0))
-                                                            .text_size(px(17.5))
-                                                            .font_semibold(),
+                                                        Icon::new(IconName::Pencil)
+                                                            .size(px(11.0))
+                                                            .text_color(theme.foreground),
                                                     ),
                                             ),
                                     )
-                                    .child(header_actions),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .px_3()
+                                            .py_1p5()
+                                            .rounded(px(10.0))
+                                            .bg(title_surface)
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .child(
+                                                Input::new(&form.title)
+                                                    .appearance(false)
+                                                    .px_0()
+                                                    .py_0()
+                                                    .h(px(28.0))
+                                                    .text_size(px(17.5))
+                                                    .font_semibold(),
+                                            ),
+                                    ),
                             )
-                            // Content column (same max_w(680px) left-aligned rhythm as Detail)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .w_full()
-                                    .max_w(px(680.0))
-                                    .gap_4()
-                                    .child(group_picker)
-                                    .child(creds_card)
-                                    .child(details_card)
-                                    .when_some(custom_fields_card, |col, card| col.child(card))
-                                    .child(notes_card)
-                                    .when_some(attachments_card, |col, card| col.child(card))
-                                    .child(add_bar),
-                            )
+                            .child(group_picker)
+                            .child(creds_card)
+                            .child(details_card)
+                            .when_some(custom_fields_card, |col, card| col.child(card))
+                            .child(notes_card)
+                            .when_some(attachments_card, |col, card| col.child(card))
+                            .child(add_bar)
                             .with_animation(
                                 "editor-form-enter",
                                 Animation::new(Duration::from_millis(140))
@@ -6614,6 +6634,57 @@ impl VaultWorkspace {
             )
     }
 
+    /// Floating Password Generator popover anchored beneath the Edit screen's Password row.
+    fn render_edit_generator_popover(
+        &self,
+        progress: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let popover_w = 360.0_f32;
+        let est_h = 440.0_f32;
+        let vp = window.viewport_size();
+        let viewport_w = f32::from(vp.width);
+        let viewport_h = f32::from(vp.height);
+
+        let (left_x, top_y) = if let Some(b) = self.edit_gen_btn_bounds.get() {
+            let right_edge = f32::from(b.right()) + 16.0;
+            let x = (right_edge - popover_w).clamp(12.0, (viewport_w - popover_w - 12.0).max(12.0));
+            let y =
+                (f32::from(b.bottom()) + 12.0).clamp(12.0, (viewport_h - est_h - 12.0).max(12.0));
+            (x, y)
+        } else {
+            (
+                (viewport_w - popover_w - 28.0).max(12.0),
+                TOP_BAR_HEIGHT + 64.0,
+            )
+        };
+        let slide_y = -6.0 * (1.0 - progress);
+
+        div()
+            .id("edit-gen-popover-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(f) = &mut this.editor {
+                        f.show_inline_generator = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(left_x))
+                    .top(px(top_y + slide_y))
+                    .opacity(progress)
+                    .child(self.generator.clone()),
+            )
+    }
+
     /// Sort popover menu anchored directly beneath the top bar's Search | Sort button.
     fn render_sort_menu(
         &self,
@@ -7780,6 +7851,13 @@ impl Render for VaultWorkspace {
         let gen_presence = Presence::new("gen-modal-presence", self.show_generator)
             .transition(Transition::new(Duration::from_millis(160)).easing(Easing::EaseOut))
             .sample(window, cx);
+        let show_edit_gen = self
+            .editor
+            .as_ref()
+            .is_some_and(|f| f.show_inline_generator);
+        let edit_gen_presence = Presence::new("edit-gen-popover-presence", show_edit_gen)
+            .transition(Transition::new(Duration::from_millis(140)).easing(Easing::EaseOut))
+            .sample(window, cx);
         let icon_picker_presence = Presence::new("icon-picker-presence", self.show_icon_picker)
             .transition(Transition::new(Duration::from_millis(160)).easing(Easing::EaseOut))
             .sample(window, cx);
@@ -7974,6 +8052,10 @@ impl Render for VaultWorkspace {
             // Animated sort popover menu anchored below the top bar's Search | Sort control
             .when(sort_menu_presence.should_render(), |el| {
                 el.child(self.render_sort_menu(sort_menu_presence.progress, window, cx))
+            })
+            // Animated floating Password Generator popover anchored below Edit's Password row
+            .when(edit_gen_presence.should_render(), |el| {
+                el.child(self.render_edit_generator_popover(edit_gen_presence.progress, window, cx))
             })
             // Animated item-level `⋯` more actions menu
             .when(item_menu_presence.should_render(), |el| {
