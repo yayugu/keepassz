@@ -3358,7 +3358,6 @@ impl VaultWorkspace {
         // client-side shadow insets, so this overestimates slightly; the bar's real width comes
         // from its absolute placement (see `render`), where search shrinks to whatever is left.
         let visible_w = (f32::from(window.viewport_size().width) - self.sidebar_width(cx)).max(0.0);
-        let compact = visible_w < 600.0;
         let icon_only_new = visible_w < 460.0;
         let hide_new = visible_w < 250.0;
         // Below this a squeezed search field is just a sliver of border, so drop it. The window
@@ -3372,19 +3371,6 @@ impl VaultWorkspace {
             .read(cx)
             .focus_handle(cx)
             .is_focused(window);
-        let show_shortcut_hint = self.query.is_empty() && !search_focused && !compact;
-        let shortcut_label = if cfg!(target_os = "macos") {
-            "⌘K"
-        } else {
-            "Ctrl+K"
-        };
-        let hint_bg = if is_dark {
-            hsla(0.0, 0.0, 1.0, 0.06)
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.05)
-        };
-        let hint_border = theme.border;
-        let hint_fg = theme.muted_foreground;
         let sort_tooltip = format!("Sort: {}", self.sort.label());
         let sort_active_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.24 } else { 0.16 });
         let sort_fg = if self.show_sort_menu {
@@ -3448,23 +3434,7 @@ impl VaultWorkspace {
                                             .appearance(false)
                                             .h_full()
                                             .cleanable(true)
-                                            .prefix(Icon::new(IconName::Search).size_4())
-                                            .when(show_shortcut_hint, |input| {
-                                                input.suffix(
-                                                    div()
-                                                        .px_1p5()
-                                                        .py(px(1.0))
-                                                        .rounded(px(4.0))
-                                                        .bg(hint_bg)
-                                                        .border_1()
-                                                        .border_color(hint_border)
-                                                        .text_size(px(10.5))
-                                                        .line_height(px(14.0))
-                                                        .text_color(hint_fg)
-                                                        .opacity(0.85)
-                                                        .child(shortcut_label),
-                                                )
-                                            }),
+                                            .prefix(Icon::new(IconName::Search).size_4()),
                                     ),
                                 )
                                 .child(
