@@ -138,6 +138,11 @@ const HERO_GAP: f32 = 14.0;
 const HERO_TITLE_SIZE: f32 = 19.5;
 /// Narrowest title block (icon + gap + text) kept beside the header actions before they wrap.
 const HERO_TITLE_BLOCK_MIN_W: f32 = 220.0;
+/// Header action buttons: 32px ghost hit box around a 17px icon.
+const HERO_ACTION_BOX: f32 = 32.0;
+const HERO_ACTION_GLYPH: f32 = 17.0;
+/// Space between the title line and the action icons when the actions wrap below it.
+const HERO_ACTIONS_ROW_GAP: f32 = 8.0;
 
 /// One-line rendered width of a detail hero title (UI font, semibold, `HERO_TITLE_SIZE`).
 fn hero_title_width(title: &str, window: &Window) -> f32 {
@@ -5492,10 +5497,10 @@ impl VaultWorkspace {
                 el.child(
                     Button::new("detail-edit")
                         .ghost()
-                        .w(px(32.0))
-                        .h(px(32.0))
+                        .w(px(HERO_ACTION_BOX))
+                        .h(px(HERO_ACTION_BOX))
                         .tooltip("Edit")
-                        .icon(Icon::new(IconName::Pencil).size(px(17.0)))
+                        .icon(Icon::new(IconName::Pencil).size(px(HERO_ACTION_GLYPH)))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.show_item_menu = false;
                             this.open_edit_selected(window, cx);
@@ -5504,8 +5509,8 @@ impl VaultWorkspace {
                 .child(
                     Button::new("detail-fav")
                         .ghost()
-                        .w(px(32.0))
-                        .h(px(32.0))
+                        .w(px(HERO_ACTION_BOX))
+                        .h(px(HERO_ACTION_BOX))
                         .tooltip(if entry.favorite {
                             "Remove from Favorites"
                         } else {
@@ -5517,7 +5522,7 @@ impl VaultWorkspace {
                             } else {
                                 IconName::Star
                             })
-                            .size(px(17.0))
+                            .size(px(HERO_ACTION_GLYPH))
                             .when(entry.favorite, |i| {
                                 i.text_color(hsla(0.11, 0.90, 0.50, 1.0))
                             }),
@@ -5537,10 +5542,10 @@ impl VaultWorkspace {
                     Button::new("detail-more")
                         .when(self.show_item_menu, |b| b.secondary())
                         .when(!self.show_item_menu, |b| b.ghost())
-                        .w(px(32.0))
-                        .h(px(32.0))
+                        .w(px(HERO_ACTION_BOX))
+                        .h(px(HERO_ACTION_BOX))
                         .tooltip("More actions")
-                        .icon(Icon::new(IconName::Ellipsis).size(px(17.0)))
+                        .icon(Icon::new(IconName::Ellipsis).size(px(HERO_ACTION_GLYPH)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.note_activity();
                             this.show_menu = false;
@@ -5553,10 +5558,10 @@ impl VaultWorkspace {
                 el.child(
                     Button::new("detail-unarchive")
                         .ghost()
-                        .w(px(32.0))
-                        .h(px(32.0))
+                        .w(px(HERO_ACTION_BOX))
+                        .h(px(HERO_ACTION_BOX))
                         .tooltip("Unarchive")
-                        .icon(Icon::new(IconName::RotateCcw).size(px(17.0)))
+                        .icon(Icon::new(IconName::RotateCcw).size(px(HERO_ACTION_GLYPH)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.unlocked.vault.unarchive_entry(entry_id).is_ok() {
                                 this.persist_vault(Some("Restored from Archive".into()), cx);
@@ -5567,10 +5572,10 @@ impl VaultWorkspace {
                     Button::new("detail-more-arch")
                         .when(self.show_item_menu, |b| b.secondary())
                         .when(!self.show_item_menu, |b| b.ghost())
-                        .w(px(32.0))
-                        .h(px(32.0))
+                        .w(px(HERO_ACTION_BOX))
+                        .h(px(HERO_ACTION_BOX))
                         .tooltip("More actions")
-                        .icon(Icon::new(IconName::Ellipsis).size(px(17.0)))
+                        .icon(Icon::new(IconName::Ellipsis).size(px(HERO_ACTION_GLYPH)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.note_activity();
                             this.show_menu = false;
@@ -5583,10 +5588,10 @@ impl VaultWorkspace {
                 el.child(
                     Button::new("detail-restore")
                         .ghost()
-                        .w(px(32.0))
-                        .h(px(32.0))
+                        .w(px(HERO_ACTION_BOX))
+                        .h(px(HERO_ACTION_BOX))
                         .tooltip("Restore")
-                        .icon(Icon::new(IconName::RotateCcw).size(px(17.0)))
+                        .icon(Icon::new(IconName::RotateCcw).size(px(HERO_ACTION_GLYPH)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.unlocked.vault.restore_from_trash(entry_id).is_ok() {
                                 this.persist_vault(Some("Restored item".into()), cx);
@@ -5596,10 +5601,10 @@ impl VaultWorkspace {
                 .child(
                     Button::new("detail-delete-forever")
                         .ghost()
-                        .w(px(32.0))
-                        .h(px(32.0))
+                        .w(px(HERO_ACTION_BOX))
+                        .h(px(HERO_ACTION_BOX))
                         .tooltip("Delete permanently")
-                        .icon(Icon::new(IconName::Trash).size(px(17.0)))
+                        .icon(Icon::new(IconName::Trash).size(px(HERO_ACTION_GLYPH)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.unlocked.vault.delete_permanently(entry_id).is_ok() {
                                 this.persist_vault(Some("Permanently deleted".into()), cx);
@@ -5646,13 +5651,18 @@ impl VaultWorkspace {
                         // *below* the title, so the icon + title never move. The title block's zero
                         // basis + min width (see `hero_min_w`) decides when that happens: short
                         // titles keep the actions inline as long as they don't collide.
+                        // The actions are laid out at their visible glyph height (the 32px hit boxes
+                        // overflow it symmetrically, so inline centering is unchanged); a wrapped
+                        // row then sits `HERO_ACTIONS_ROW_GAP` below the title and keeps the usual
+                        // hero-to-content gap below its icons, instead of floating in ~50px of space.
                         .child(
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
                                 .justify_end()
-                                .gap_3()
+                                .gap_x_3()
+                                .gap_y(px(HERO_ACTIONS_ROW_GAP))
                                 .w_full()
                                 .min_w_0()
                                 .child(
@@ -5693,7 +5703,9 @@ impl VaultWorkspace {
                                                 .child(SharedString::from(entry.title.clone())),
                                         ),
                                 )
-                                .child(header_actions),
+                                .child(header_actions.my(px(
+                                    -(HERO_ACTION_BOX - HERO_ACTION_GLYPH) / 2.0,
+                                ))),
                         )
                         // Content column (left-aligned with comfortable max reading width)
                         .child(
