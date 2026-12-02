@@ -4328,6 +4328,7 @@ dependencies = [
  "hex",
  "keepass",
  "p256",
+ "proptest",
  "psl",
  "rand_core 0.6.4",
  "rsa",

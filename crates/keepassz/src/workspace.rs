@@ -29,9 +29,9 @@ use gpui_kit::{
 };
 use keepassz_core::{
     AppConfig, CustomField, DraftAttachment, EntryCategory, EntryDetail, EntryDraft, EntryIcon,
-    EntryIconChoice, EntrySummary, SidebarCollapsed, SidebarFilter, SidebarSnapshot, SortField,
-    SyncBackendConfig, SyncProfile, SyncState, build_backend, estimate_strength, is_internal_tag,
-    resolve_entry_icon, sync_vault, unique_attachment_name,
+    EntryIconChoice, EntrySummary, SaveReport, SidebarCollapsed, SidebarFilter, SidebarSnapshot,
+    SortField, SyncBackendConfig, SyncProfile, SyncState, Vault, build_backend, estimate_strength,
+    is_internal_tag, resolve_entry_icon, sync_vault, unique_attachment_name,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
@@ -410,10 +410,11 @@ impl Drop for VaultWorkspace {
         // (lock_vault already flushes asynchronously and clears `usage_dirty`).
         if self.usage_dirty {
             self.usage_dirty = false;
-            let _ = self.unlocked.vault.save_file(
+            let _ = self.unlocked.vault.save_file_merging(
                 &self.unlocked.path,
                 &self.unlocked.master_password,
                 self.unlocked.keyfile.as_deref(),
+                self.unlocked.disk_sha256.as_deref(),
             );
         }
     }
@@ -1049,24 +1050,31 @@ impl VaultWorkspace {
         vault_snapshot.mark_master_key_changed();
         let path = self.unlocked.path.clone();
         let keyfile = self.unlocked.keyfile.clone();
+        let known_sha256 = self.unlocked.disk_sha256.clone();
+        let current_pw = SecretString::from(current.expose_secret().to_string());
         let new_pw_for_save = SecretString::from(new_password.expose_secret().to_string());
 
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    vault_snapshot.save_file_with_backup(
-                        &path,
-                        &new_pw_for_save,
-                        keyfile.as_deref(),
-                    )
+                    vault_snapshot
+                        .save_file_merging_with_new_password(
+                            &path,
+                            &current_pw,
+                            &new_pw_for_save,
+                            keyfile.as_deref(),
+                            known_sha256.as_deref(),
+                        )
+                        .map(|report| (vault_snapshot, report))
                 })
                 .await;
 
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
                 match res {
-                    Ok(_) => {
+                    Ok((saved_vault, report)) => {
+                        this.adopt_saved(saved_vault, &report);
                         this.unlocked.vault.mark_master_key_changed();
                         this.unlocked.master_password = new_password;
                         cx.emit(WorkspaceEvent::MasterPasswordChanged(Ok(())));
@@ -1355,6 +1363,8 @@ impl VaultWorkspace {
                         }
                     }
                     self.unlocked.vault = updated_vault;
+                    // The sync rewrote the local file with exactly this (pulled / merged) vault.
+                    self.unlocked.disk_sha256 = res.state.last_local_sha256.clone();
                     self.refresh_all_caches();
                 }
                 let mut state_changed = token_refreshed;
@@ -1416,6 +1426,25 @@ impl VaultWorkspace {
         cx.notify();
     }
 
+    /// Take in a finished save: remember the file's new hash and, if the save had to merge in
+    /// changes another app wrote meanwhile, switch to the merged vault (keeping edits made while
+    /// the save ran). Returns whether such a merge happened.
+    fn adopt_saved(&mut self, mut saved_vault: Vault, report: &SaveReport) -> bool {
+        if report.merged_external.is_none() {
+            self.unlocked.disk_sha256 = Some(report.sha256.clone());
+            return false;
+        }
+        // Edits made while the save ran go on top of the merged vault. If that fails, keep the
+        // in-memory vault and the old hash: the next save merges the file in again.
+        if self.save_pending && saved_vault.merge_from(&self.unlocked.vault).is_err() {
+            return true;
+        }
+        self.unlocked.vault = saved_vault;
+        self.unlocked.disk_sha256 = Some(report.sha256.clone());
+        self.refresh_all_caches();
+        true
+    }
+
     fn persist_vault(&mut self, done_toast: Option<String>, cx: &mut Context<Self>) {
         self.note_activity();
         self.refresh_all_caches();
@@ -1434,24 +1463,41 @@ impl VaultWorkspace {
         self.usage_dirty = false;
         cx.notify();
 
-        let vault_snapshot = self.unlocked.vault.clone();
+        let mut vault_snapshot = self.unlocked.vault.clone();
         let path = self.unlocked.path.clone();
         let password =
             SecretString::from(self.unlocked.master_password.expose_secret().to_string());
         let keyfile = self.unlocked.keyfile.clone();
+        let known_sha256 = self.unlocked.disk_sha256.clone();
 
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    vault_snapshot.save_file_with_report(&path, &password, keyfile.as_deref())
+                    vault_snapshot
+                        .save_file_merging(
+                            &path,
+                            &password,
+                            keyfile.as_deref(),
+                            known_sha256.as_deref(),
+                        )
+                        .map(|report| (vault_snapshot, report))
                 })
                 .await;
 
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
                 match res {
-                    Ok(report) => {
+                    Ok((saved_vault, report)) => {
+                        let merged_external = this.adopt_saved(saved_vault, &report);
+                        let done_toast = if merged_external {
+                            Some(match done_toast {
+                                Some(msg) => format!("{msg} (merged changes from another app)"),
+                                None => "Merged changes from another app".to_string(),
+                            })
+                        } else {
+                            done_toast
+                        };
                         let toast = if let Some(from) = report.upgraded_from {
                             Some(match done_toast {
                                 Some(msg) => {
@@ -1519,14 +1565,20 @@ impl VaultWorkspace {
             return;
         }
         self.usage_dirty = false;
-        let vault_snapshot = self.unlocked.vault.clone();
+        let mut vault_snapshot = self.unlocked.vault.clone();
         let path = self.unlocked.path.clone();
         let password =
             SecretString::from(self.unlocked.master_password.expose_secret().to_string());
         let keyfile = self.unlocked.keyfile.clone();
+        let known_sha256 = self.unlocked.disk_sha256.clone();
         cx.background_executor()
             .spawn(async move {
-                let _ = vault_snapshot.save_file(&path, &password, keyfile.as_deref());
+                let _ = vault_snapshot.save_file_merging(
+                    &path,
+                    &password,
+                    keyfile.as_deref(),
+                    known_sha256.as_deref(),
+                );
             })
             .detach();
     }

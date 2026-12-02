@@ -21,6 +21,7 @@ use crate::entry_icon::{
 };
 use crate::error::{Result, VaultError};
 use crate::passkey::{PASSKEY_TAG, entry_has_passkey, is_passkey_field};
+use crate::sync::engine::sha256_hex;
 
 pub const FAVORITE_TAG: &str = "Favorite";
 pub const ARCHIVE_GROUP_NAME: &str = "Archive";
@@ -268,9 +269,19 @@ pub struct SaveReport {
     /// Original format label (e.g. `"KDBX 3.1"`) when this save upgraded an on-disk
     /// KDBX 3.x vault to KDBX 4.1.
     pub upgraded_from: Option<String>,
-    /// Automatic backup created in `.keepassz-backups/` before upgrading, if any.
+    /// Automatic backup created in `.keepassz-backups/` before upgrading or merging, if any.
     pub backup_path: Option<PathBuf>,
+    /// SHA-256 (hex) of the bytes now on disk. Pass it as `known_sha256` to the next
+    /// [`Vault::save_file_merging`] call.
+    pub sha256: String,
+    /// `Some(merge events)` when another app had rewritten the file since it was opened or last
+    /// saved, and its changes were merged into this vault before writing.
+    pub merged_external: Option<usize>,
 }
+
+/// Rewrites of the file between our check and our rename that a merging save absorbs before
+/// giving up (another app saving several times within one KDF run).
+const MAX_MERGING_SAVE_ATTEMPTS: usize = 3;
 
 /// In-memory unlocked KeePassZ vault backed by `keepass-rs`.
 #[derive(Clone)]
@@ -298,6 +309,18 @@ impl Vault {
         let key = build_database_key(password, keyfile)?;
         let db = Database::open(&mut file, key)?;
         Ok(Self::from_opened(db))
+    }
+
+    /// Like [`Vault::open_file`], also returning the SHA-256 (hex) of the bytes that were read,
+    /// for the `known_sha256` of a later [`Vault::save_file_merging`].
+    pub fn open_file_with_sha256(
+        path: impl AsRef<Path>,
+        password: &SecretString,
+        keyfile: Option<&Path>,
+    ) -> Result<(Self, String)> {
+        let bytes = fs::read(path)?;
+        let vault = Self::open_bytes(&bytes, password, keyfile)?;
+        Ok((vault, sha256_hex(&bytes)))
     }
 
     /// Open a `.kdbx` database directly from encrypted bytes in memory.
@@ -373,10 +396,54 @@ impl Vault {
             }
         }
 
+        // Our versions of entries the other side changed later: `keepass-rs` replaces them and
+        // files them in history, except when the merged history is still empty.
+        let superseded: Vec<keepass::db::Entry> = self
+            .db
+            .iter_all_entries()
+            .filter(|e| {
+                other
+                    .db
+                    .entry(e.id())
+                    .is_some_and(|o| o.times.last_modification > e.times.last_modification)
+            })
+            .map(|e| {
+                let mut version = e.clone();
+                version.history = None;
+                version
+            })
+            .collect();
+
+        // Groups one side deleted and the other still has. `keepass-rs` deletes such a group
+        // together with everything still in it, and keeps or re-adds it whenever anything
+        // directly in it changed after the deletion (even an entry that is moving out), which
+        // the next merge undoes. Decide like KeePassXC instead: the group stays while it holds
+        // something the deleting side never deleted (added or moved into it concurrently) or was
+        // itself changed afterwards; otherwise it goes.
+        let (keep_there, delete_there) = deleted_group_fates(&other.db, &self.db);
+        let (keep_here, delete_here) = deleted_group_fates(&self.db, &other.db);
+        for id in keep_there {
+            self.db.deleted_objects.remove(&id);
+        }
+        let source = if keep_here.is_empty() {
+            std::borrow::Cow::Borrowed(&other.db)
+        } else {
+            let mut source = other.db.clone();
+            for id in &keep_here {
+                source.deleted_objects.remove(id);
+            }
+            std::borrow::Cow::Owned(source)
+        };
+
         let log = self
             .db
-            .merge(&other.db)
+            .merge(&source)
             .map_err(|e| VaultError::Merge(e.to_string()))?;
+
+        for version in superseded {
+            file_in_history_if_missing(&mut self.db, version);
+        }
+        remove_emptied_groups(&mut self.db, delete_here.into_iter().chain(delete_there));
 
         // `keepass-rs` ignores `usage_count`, `last_access`, and entry attachments during merges
         // (and clones raw `AttachmentId`s on newly created entries). Reconcile both here.
@@ -440,7 +507,19 @@ impl Vault {
             self.db.remove_unused_attachments();
         }
 
-        Ok(log.events.len())
+        // Carry over deletion records for objects that are gone here too (as KeePassXC does), so
+        // a later merge with an older copy still knows they were deleted.
+        for (uuid, deleted_at) in &other.db.deleted_objects {
+            let alive = self.db.entry((*uuid).into()).is_some()
+                || self.db.group(GroupId::from_uuid(*uuid)).is_some();
+            if !alive {
+                self.db.deleted_objects.entry(*uuid).or_insert(*deleted_at);
+            }
+        }
+
+        let meta_changes = merge_meta(&mut self.db.meta, &other.db.meta);
+        let group_changes = reconcile_special_groups(&mut self.db, &other.db.meta)?;
+        Ok(log.events.len() + meta_changes + group_changes)
     }
 
     /// Increment an entry's standard KDBX4 `<UsageCount>` and update `<LastAccessTime>` without
@@ -469,32 +548,123 @@ impl Vault {
     }
 
     /// Like [`Vault::save_file`], returning details if this save upgraded an on-disk KDBX 3.x file.
+    /// Overwrites whatever is on disk: an open vault saves with [`Vault::save_file_merging`].
     pub fn save_file_with_report(
         &self,
         path: impl AsRef<Path>,
         password: &SecretString,
         keyfile: Option<&Path>,
     ) -> Result<SaveReport> {
-        self.save_file_inner(path.as_ref(), password, keyfile, false)
+        self.save_file_inner(path.as_ref(), password, keyfile, false, None)
     }
 
-    /// Atomically save the vault to disk, always copying the previous on-disk `.kdbx` into
-    /// `.keepassz-backups/` first (used for sensitive operations like changing the master password).
-    pub fn save_file_with_backup(
-        &self,
+    /// Save over `path` without losing what another app (KeePassXC, a phone syncing the file
+    /// through Syncthing / Dropbox, a second KeePassZ) wrote since this vault last saw the file.
+    ///
+    /// `known_sha256` is the file's hash as this vault last saw it
+    /// ([`Vault::open_file_with_sha256`] or the previous [`SaveReport::sha256`]). When the file no
+    /// longer matches, it is backed up to `.keepassz-backups/`, decrypted with the same
+    /// credentials, and merged into `self` before writing, so `self` ends up holding the merged
+    /// vault ([`SaveReport::merged_external`]). `None`, or a file that no longer exists, writes
+    /// unconditionally. A changed file that can't be decrypted is never overwritten
+    /// ([`VaultError::ExternalChangeUnreadable`]).
+    pub fn save_file_merging(
+        &mut self,
         path: impl AsRef<Path>,
         password: &SecretString,
         keyfile: Option<&Path>,
+        known_sha256: Option<&str>,
     ) -> Result<SaveReport> {
-        self.save_file_inner(path.as_ref(), password, keyfile, true)
+        self.save_merging_inner(
+            path.as_ref(),
+            password,
+            password,
+            keyfile,
+            known_sha256,
+            false,
+        )
     }
 
+    /// [`Vault::save_file_merging`] for a master password change: the file on disk is read with
+    /// `current_password`, the vault is written with `new_password`, and the previous file is
+    /// always backed up to `.keepassz-backups/` first.
+    pub fn save_file_merging_with_new_password(
+        &mut self,
+        path: impl AsRef<Path>,
+        current_password: &SecretString,
+        new_password: &SecretString,
+        keyfile: Option<&Path>,
+        known_sha256: Option<&str>,
+    ) -> Result<SaveReport> {
+        self.save_merging_inner(
+            path.as_ref(),
+            current_password,
+            new_password,
+            keyfile,
+            known_sha256,
+            true,
+        )
+    }
+
+    fn save_merging_inner(
+        &mut self,
+        path: &Path,
+        disk_password: &SecretString,
+        password: &SecretString,
+        keyfile: Option<&Path>,
+        known_sha256: Option<&str>,
+        always_backup: bool,
+    ) -> Result<SaveReport> {
+        let mut known = known_sha256.map(str::to_owned);
+        let mut merged_external: Option<usize> = None;
+        let mut merge_backup: Option<PathBuf> = None;
+        for _ in 0..MAX_MERGING_SAVE_ATTEMPTS {
+            // Hash the file must still have right before our rename (`None`: no check).
+            let mut on_disk = None;
+            if let Some(known_sha) = &known {
+                match fs::read(path) {
+                    Ok(disk) => {
+                        let disk_sha = sha256_hex(&disk);
+                        if &disk_sha != known_sha {
+                            let theirs = Vault::open_bytes(&disk, disk_password, keyfile)
+                                .map_err(|e| VaultError::ExternalChangeUnreadable(e.to_string()))?;
+                            if merge_backup.is_none() {
+                                merge_backup = crate::sync::engine::backup_file_io(path)?;
+                            }
+                            *merged_external.get_or_insert(0) += self.merge_from(&theirs)?;
+                        }
+                        on_disk = Some(disk_sha);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            let backup = always_backup && merge_backup.is_none();
+            match self.save_file_inner(path, password, keyfile, backup, on_disk.as_deref()) {
+                // Rewritten again while we encrypted: merge that version too, then retry.
+                Err(VaultError::ExternalChangeRace) => known = on_disk,
+                Ok(mut report) => {
+                    report.merged_external = merged_external;
+                    if report.backup_path.is_none() {
+                        report.backup_path = merge_backup;
+                    }
+                    return Ok(report);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(VaultError::ExternalChangeRace)
+    }
+
+    /// Write atomically (temp file in the same directory, fsync, rename). With `expect_on_disk`,
+    /// the rename only happens while the file still has that hash (else `ExternalChangeRace`).
     fn save_file_inner(
         &self,
         path: &Path,
         password: &SecretString,
         keyfile: Option<&Path>,
         always_backup: bool,
+        expect_on_disk: Option<&str>,
     ) -> Result<SaveReport> {
         self.ensure_writable_version()?;
         let parent = path
@@ -508,7 +678,7 @@ impl Vault {
             .unwrap_or("vault.kdbx");
         let tmp_path = parent.join(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
 
-        let key = build_database_key(password, keyfile)?;
+        let bytes = self.save_bytes(password, keyfile)?;
         let written = (|| -> Result<SaveReport> {
             let mut tmp_file = File::create(&tmp_path)?;
             // Keep the vault's existing permissions (owner-only for new vaults) instead of the
@@ -525,10 +695,19 @@ impl Vault {
             if let Ok(meta) = fs::metadata(path) {
                 tmp_file.set_permissions(meta.permissions())?;
             }
-            self.db.save(&mut tmp_file, key)?;
+            tmp_file.write_all(&bytes)?;
             tmp_file.flush()?;
             tmp_file.sync_all()?;
             drop(tmp_file);
+
+            if let Some(expected) = expect_on_disk {
+                match fs::read(path) {
+                    Ok(disk) if sha256_hex(&disk) == expected => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Ok(_) => return Err(VaultError::ExternalChangeRace),
+                    Err(e) => return Err(e.into()),
+                }
+            }
 
             // Back up the previous on-disk file when requested (e.g. master password change) or
             // once before upgrading an on-disk KDBX 3.x file to KDBX 4.1.
@@ -541,6 +720,8 @@ impl Vault {
             let report = SaveReport {
                 upgraded_from,
                 backup_path,
+                sha256: sha256_hex(&bytes),
+                merged_external: None,
             };
 
             fs::rename(&tmp_path, path)?;
@@ -707,16 +888,19 @@ impl Vault {
             };
             let now = Times::now();
             for eid in entry_ids {
+                move_entry_stamped(&mut self.db, eid, dest)?;
                 if let Some(mut entry) = self.db.entry_mut(eid.into()) {
-                    entry
-                        .move_to(dest)
-                        .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
                     entry.times.last_modification = Some(now);
                 }
             }
         }
-        if let Some(group) = self.db.group_mut(target) {
-            group.remove();
+        // Tracked removal records the group (and any empty subgroups) in `DeletedObjects`, so a
+        // merge with a copy that still has it deletes it there instead of bringing it back.
+        if let Some(mut group) = self.db.group_mut(target) {
+            group
+                .track_changes()
+                .remove()
+                .map_err(|e| VaultError::InvalidInput(e.to_string()))?;
         }
         Ok(moved)
     }
@@ -858,14 +1042,12 @@ impl Vault {
         if let Some(target_gid) = draft.group_id {
             let current_parent = self.db.entry(id.into()).map(|e| e.parent().id().uuid());
             if current_parent != Some(target_gid) {
-                let mut entry = self
-                    .db
+                self.db
                     .entry_mut(id.into())
-                    .ok_or(VaultError::EntryNotFound(id))?;
-                entry.custom_data.remove(ARCHIVED_FROM_KEY);
-                entry
-                    .move_to(GroupId::from_uuid(target_gid))
-                    .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
+                    .ok_or(VaultError::EntryNotFound(id))?
+                    .custom_data
+                    .remove(ARCHIVED_FROM_KEY);
+                move_entry_stamped(&mut self.db, id, GroupId::from_uuid(target_gid))?;
             }
         }
         Ok(())
@@ -1007,6 +1189,7 @@ impl Vault {
         entry
             .move_to(target)
             .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
+        entry.times.location_changed = Some(now);
         Ok(true)
     }
 
@@ -1066,6 +1249,7 @@ impl Vault {
         entry
             .move_to(archive_id)
             .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
+        entry.times.location_changed = Some(now);
         Ok(())
     }
 
@@ -1098,6 +1282,7 @@ impl Vault {
         entry
             .move_to(target_id)
             .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
+        entry.times.location_changed = Some(now);
         Ok(())
     }
 
@@ -1107,36 +1292,24 @@ impl Vault {
             return self.delete_permanently(id);
         }
         let bin_id = self.ensure_recycle_bin();
-        let mut entry = self
-            .db
-            .entry_mut(id.into())
-            .ok_or(VaultError::EntryNotFound(id))?;
-        entry
-            .move_to(bin_id)
-            .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
-        Ok(())
+        move_entry_stamped(&mut self.db, id, bin_id)
     }
 
     /// Restore an entry from the Recycle Bin back to the root group.
     pub fn restore_from_trash(&mut self, id: Uuid) -> Result<()> {
         let root_id = self.db.root().id();
-        let mut entry = self
-            .db
-            .entry_mut(id.into())
-            .ok_or(VaultError::EntryNotFound(id))?;
-        entry
-            .move_to(root_id)
-            .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
-        Ok(())
+        move_entry_stamped(&mut self.db, id, root_id)
     }
 
-    /// Permanently delete an entry from the database.
+    /// Permanently delete an entry from the database, recording it in `DeletedObjects` so a
+    /// merge with a copy that still has it deletes it there too instead of bringing it back.
     pub fn delete_permanently(&mut self, id: Uuid) -> Result<()> {
         let entry = self
             .db
             .entry_mut(id.into())
             .ok_or(VaultError::EntryNotFound(id))?;
         entry.remove();
+        self.db.deleted_objects.insert(id, Some(Times::now()));
         Ok(())
     }
 
@@ -2602,6 +2775,277 @@ fn collect_entry_ids(group: GroupRef<'_>, out: &mut Vec<Uuid>) {
     }
 }
 
+/// Move an entry and stamp `LocationChanged`. `EntryMut::move_to` leaves the timestamp alone,
+/// which hides the move from every KDBX merge (ours, KeePassXC's, KeePassDX's): they only apply
+/// a move from the side whose `LocationChanged` is newer.
+fn move_entry_stamped(db: &mut Database, id: Uuid, target: GroupId) -> Result<()> {
+    let mut entry = db
+        .entry_mut(id.into())
+        .ok_or(VaultError::EntryNotFound(id))?;
+    entry
+        .move_to(target)
+        .map_err(|e| VaultError::MoveEntry(e.to_string()))?;
+    entry.times.location_changed = Some(Times::now());
+    Ok(())
+}
+
+/// Move a group and stamp `LocationChanged` (see [`move_entry_stamped`]).
+fn move_group_stamped(db: &mut Database, id: GroupId, target: GroupId) -> Result<()> {
+    let mut group = db
+        .group_mut(id)
+        .ok_or(VaultError::GroupNotFound(id.uuid()))?;
+    group
+        .move_to(target)
+        .map_err(|e| VaultError::InvalidInput(e.to_string()))?;
+    group.times.location_changed = Some(Times::now());
+    Ok(())
+}
+
+/// For each group of `holder` that `deleter` deleted (it has a deletion record and no such
+/// group): keep it if it changed after the deletion or still holds something `deleter` never
+/// deleted (an entry or subgroup added there, or moved there after `deleter` moved it away);
+/// otherwise delete it, with its deletion time.
+#[allow(clippy::type_complexity)]
+fn deleted_group_fates(
+    holder: &Database,
+    deleter: &Database,
+) -> (Vec<Uuid>, Vec<(Uuid, Option<NaiveDateTime>)>) {
+    let mut keep = Vec::new();
+    let mut delete = Vec::new();
+    for group in holder.iter_all_groups() {
+        let id = group.id();
+        let Some(deleted_at) = deleter.deleted_objects.get(&id.uuid()) else {
+            continue;
+        };
+        if deleter.group(id).is_some() {
+            continue;
+        }
+        let updated = group
+            .times
+            .last_modification
+            .or(group.times.location_changed);
+        let changed_after = matches!((deleted_at, updated), (Some(d), Some(u)) if u > *d);
+        if changed_after || holds_survivor(group, deleter) {
+            keep.push(id.uuid());
+        } else {
+            delete.push((id.uuid(), *deleted_at));
+        }
+    }
+    (keep, delete)
+}
+
+/// Remove the given groups once the merge has emptied them (innermost first), recording their
+/// deletion. A group that still holds anything stays: nothing is ever deleted along with it.
+fn remove_emptied_groups(
+    db: &mut Database,
+    groups: impl IntoIterator<Item = (Uuid, Option<NaiveDateTime>)>,
+) {
+    let mut pending: Vec<_> = groups.into_iter().collect();
+    loop {
+        let before = pending.len();
+        pending.retain(|(id, deleted_at)| {
+            let gid = GroupId::from_uuid(*id);
+            match db.group(gid) {
+                None => false,
+                Some(g) if g.entries().next().is_none() && g.groups().next().is_none() => {
+                    if let Some(group) = db.group_mut(gid) {
+                        group.remove();
+                    }
+                    db.deleted_objects.insert(*id, *deleted_at);
+                    false
+                }
+                Some(_) => true,
+            }
+        });
+        if pending.len() == before {
+            break;
+        }
+    }
+}
+
+fn holds_survivor(group: GroupRef<'_>, deleter: &Database) -> bool {
+    group.entries().any(|e| {
+        let there = deleter.entry(e.id()).map(|d| d.times.location_changed);
+        survives(e.id().uuid(), &e.times, there, deleter)
+    }) || group.groups().any(|g| {
+        let there = deleter.group(g.id()).map(|d| d.times.location_changed);
+        survives(g.id().uuid(), &g.times, there, deleter) || holds_survivor(g, deleter)
+    })
+}
+
+/// Whether an object placed in a group `deleter` deleted outlives that deletion. `there` is the
+/// `LocationChanged` of `deleter`'s copy (`None`: `deleter` has no copy).
+fn survives(
+    id: Uuid,
+    here: &Times,
+    there: Option<Option<NaiveDateTime>>,
+    deleter: &Database,
+) -> bool {
+    match there {
+        // `deleter` moved it out of the group: survives only if moved back in later here (or
+        // the times tie, so no merge would move it out).
+        Some(there_moved) => here.location_changed >= there_moved,
+        None => match deleter.deleted_objects.get(&id) {
+            // New here, so `deleter` never saw it.
+            None => true,
+            // Deleted there too: survives if changed here afterwards (as `keepass-rs` decides).
+            Some(deleted) => {
+                let updated = here.last_modification.or(here.location_changed);
+                matches!((deleted, updated), (Some(d), Some(u)) if u > *d)
+            }
+        },
+    }
+}
+
+/// File `version` (an entry's pre-merge state) in the merged entry's history unless that history
+/// already holds it, keeping the history newest-first.
+fn file_in_history_if_missing(db: &mut Database, version: keepass::db::Entry) {
+    let Some(mut entry) = db.entry_mut(version.id()) else {
+        return;
+    };
+    let already_filed = entry.history.as_ref().is_some_and(|h| {
+        h.get_entries().iter().any(|old| {
+            old.times.last_modification == version.times.last_modification
+                && old.fields == version.fields
+                && old.tags == version.tags
+        })
+    });
+    if already_filed {
+        return;
+    }
+    let mut versions = entry
+        .history
+        .take()
+        .map(|h| h.get_entries().clone())
+        .unwrap_or_default();
+    versions.push(version);
+    versions.sort_by_key(|v| v.times.last_modification);
+    let mut history = keepass::db::History::default();
+    for v in versions {
+        history.add_entry(v);
+    }
+    entry.history = Some(history);
+}
+
+/// Merge the `Meta` fields `keepass-rs` leaves alone (it keeps the destination's `Meta`
+/// wholesale). Returns the number of changes applied.
+///
+/// - Name, description, and default username: the side whose `*Changed` time is newer wins.
+/// - `CustomData` (browser associations, ...): per key, the newer item wins and keys only the
+///   source has are added. Removals don't propagate, like KeePassXC, which never removes
+///   `KPXC_BROWSER_*` keys in a merge either.
+fn merge_meta(dest: &mut keepass::db::Meta, source: &keepass::db::Meta) -> usize {
+    let mut changes = 0;
+    macro_rules! newer_wins {
+        ($value:ident, $changed:ident) => {
+            if source.$changed > dest.$changed && source.$value != dest.$value {
+                dest.$value = source.$value.clone();
+                dest.$changed = source.$changed;
+                changes += 1;
+            }
+        };
+    }
+    newer_wins!(database_name, database_name_changed);
+    newer_wins!(database_description, database_description_changed);
+    newer_wins!(default_username, default_username_changed);
+
+    for (key, item) in &source.custom_data {
+        match dest.custom_data.get(key) {
+            Some(existing)
+                if existing.value == item.value
+                    || item.last_modification_time <= existing.last_modification_time => {}
+            _ => {
+                dest.custom_data.insert(key.clone(), item.clone());
+                changes += 1;
+            }
+        }
+    }
+    changes
+}
+
+/// After a merge, make sure `Meta/RecycleBinUUID` points at a recycle bin group, and that the
+/// vault has at most one recycle bin and one Archive.
+///
+/// - Only the source had a recycle bin (it trashed something first): adopt it. Otherwise the
+///   merged-in bin would be an ordinary group and its entries would leave Trash.
+/// - Both sides created their own (each trashed or archived something for the first time
+///   before syncing): keep the older one (ties: smaller UUID, so every copy picks the same),
+///   move the other's contents into it, and delete the other with a `DeletedObjects` record.
+///
+/// Returns the number of changes applied.
+fn reconcile_special_groups(db: &mut Database, source_meta: &keepass::db::Meta) -> Result<usize> {
+    let mut changes = 0;
+    let existing_bin = |db: &Database, uuid: Option<Uuid>| {
+        uuid.filter(|u| u != &db.root().id().uuid() && db.group(GroupId::from_uuid(*u)).is_some())
+    };
+    let dest_bin = existing_bin(db, db.meta.recyclebin_uuid);
+    let source_bin = existing_bin(db, source_meta.recyclebin_uuid);
+    match (dest_bin, source_bin) {
+        (None, Some(bin)) => {
+            db.meta.recyclebin_uuid = Some(bin);
+            db.meta.recyclebin_changed = source_meta.recyclebin_changed;
+            db.meta.recyclebin_enabled = source_meta.recyclebin_enabled.or(Some(true));
+            changes += 1;
+        }
+        (Some(ours), Some(theirs)) if ours != theirs => {
+            let ours_key = (db.meta.recyclebin_changed, ours);
+            let theirs_key = (source_meta.recyclebin_changed, theirs);
+            let (keep, keep_changed, drop) = if theirs_key < ours_key {
+                (theirs, source_meta.recyclebin_changed, ours)
+            } else {
+                (ours, db.meta.recyclebin_changed, theirs)
+            };
+            consolidate_group_into(db, GroupId::from_uuid(drop), GroupId::from_uuid(keep))?;
+            db.meta.recyclebin_uuid = Some(keep);
+            db.meta.recyclebin_changed = keep_changed;
+            changes += 1;
+        }
+        _ => {}
+    }
+
+    let bin = db.meta.recyclebin_uuid.map(GroupId::from_uuid);
+    let mut archives: Vec<(Option<NaiveDateTime>, Uuid)> = db
+        .root()
+        .groups()
+        .filter(|g| Some(g.id()) != bin)
+        .filter(|g| {
+            custom_data_str(&g.custom_data, ARCHIVE_ROLE_KEY).as_deref() == Some(ARCHIVE_ROLE_VALUE)
+        })
+        .map(|g| (g.times.creation, g.id().uuid()))
+        .collect();
+    archives.sort();
+    if let Some(&(_, keep)) = archives.first() {
+        for &(_, drop) in &archives[1..] {
+            consolidate_group_into(db, GroupId::from_uuid(drop), GroupId::from_uuid(keep))?;
+            changes += 1;
+        }
+    }
+    Ok(changes)
+}
+
+/// Move every entry and subgroup of `from` into `into` (stamping `LocationChanged`), then delete
+/// `from` with a `DeletedObjects` record.
+fn consolidate_group_into(db: &mut Database, from: GroupId, into: GroupId) -> Result<()> {
+    let Some(group) = db.group(from) else {
+        return Ok(());
+    };
+    let entries: Vec<Uuid> = group.entries().map(|e| e.id().uuid()).collect();
+    let groups: Vec<GroupId> = group.groups().map(|g| g.id()).collect();
+    for id in entries {
+        move_entry_stamped(db, id, into)?;
+    }
+    for id in groups {
+        move_group_stamped(db, id, into)?;
+    }
+    if let Some(mut group) = db.group_mut(from) {
+        group
+            .track_changes()
+            .remove()
+            .map_err(|e| VaultError::InvalidInput(e.to_string()))?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_entries(
     group: GroupRef<'_>,
@@ -2747,6 +3191,9 @@ fn collect_entries(
 }
 
 #[cfg(test)]
+mod merge_tests;
+
+#[cfg(test)]
 mod tests {
     #[cfg(unix)]
     #[test]
@@ -2890,7 +3337,9 @@ mod tests {
 
         // Second save sees KDBX 4.1 on disk: no duplicate backup or upgrade notice.
         let report2 = vault.save_file_with_report(&path, &pw, None).unwrap();
-        assert_eq!(report2, SaveReport::default());
+        assert_eq!(report2.upgraded_from, None);
+        assert_eq!(report2.backup_path, None);
+        assert_eq!(report2.sha256, sha256_hex(&fs::read(&path).unwrap()));
         let backup_dir = dir.path().join(".keepassz-backups");
         assert_eq!(fs::read_dir(&backup_dir).unwrap().count(), 1);
     }
@@ -2912,7 +3361,8 @@ mod tests {
         let vault = Vault::from_opened(db);
 
         let report = vault.save_file_with_report(&path, &pw, None).unwrap();
-        assert_eq!(report, SaveReport::default());
+        assert_eq!(report.upgraded_from, None);
+        assert_eq!(report.backup_path, None);
         assert!(!dir.path().join(".keepassz-backups").exists());
         let saved_bytes = fs::read(&path).unwrap();
         assert_eq!(
@@ -3375,7 +3825,7 @@ mod tests {
     }
 
     #[test]
-    fn save_file_with_backup_reencrypts_master_password_and_backs_up_previous() {
+    fn new_password_save_reencrypts_master_password_and_backs_up_previous() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("creds.kdbx");
         let old_pw = SecretString::from("old-secret".to_string());
@@ -3390,10 +3840,13 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        vault.save_file(&path, &old_pw, None).unwrap();
+        let saved = vault.save_file_with_report(&path, &old_pw, None).unwrap();
 
         vault.mark_master_key_changed();
-        let report = vault.save_file_with_backup(&path, &new_pw, None).unwrap();
+        let report = vault
+            .save_file_merging_with_new_password(&path, &old_pw, &new_pw, None, Some(&saved.sha256))
+            .unwrap();
+        assert_eq!(report.merged_external, None);
         let backup = report
             .backup_path
             .expect("backup should be created before replacing vault");

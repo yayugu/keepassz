@@ -29,6 +29,18 @@ pub enum VaultError {
     #[error("failed to merge databases: {0}")]
     Merge(String),
 
+    /// Another app rewrote the vault file, and it can't be read with the current credentials
+    /// (e.g. its master password was changed elsewhere). The file is left untouched.
+    #[error(
+        "the vault file was changed by another app and can't be opened with the current master \
+         password or key file ({0}); it was not overwritten"
+    )]
+    ExternalChangeUnreadable(String),
+
+    /// The file kept changing while saving; nothing was overwritten.
+    #[error("the vault file kept changing while saving; it was not overwritten, try again")]
+    ExternalChangeRace,
+
     #[error("config error: {0}")]
     Config(String),
 
