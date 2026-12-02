@@ -66,6 +66,9 @@ enum UnlockScreen {
 pub struct UnlockedVault {
     pub path: PathBuf,
     pub vault: Vault,
+    /// SHA-256 of the file as `vault` last saw it (opened, saved, or synced). Saves merge in
+    /// whatever another app wrote when the file no longer matches.
+    pub disk_sha256: Option<String>,
     pub master_password: SecretString,
     pub keyfile: Option<PathBuf>,
     /// Optional sync profile automatically attached (e.g., when opened via cloud setup).
@@ -964,6 +967,7 @@ impl UnlockView {
                     Ok::<UnlockedVault, keepassz_core::SyncError>(UnlockedVault {
                         path: local_path,
                         vault,
+                        disk_sha256: Some(sha256_hex(&bytes)),
                         master_password: master,
                         keyfile: None,
                         initial_sync_profile: Some(profile),
@@ -1199,10 +1203,12 @@ impl UnlockView {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let vault = Vault::open_file(&path, &password, keyfile.as_deref())?;
+                    let (vault, disk_sha256) =
+                        Vault::open_file_with_sha256(&path, &password, keyfile.as_deref())?;
                     Ok::<UnlockedVault, keepassz_core::VaultError>(UnlockedVault {
                         path,
                         vault,
+                        disk_sha256: Some(disk_sha256),
                         master_password: password,
                         keyfile,
                         initial_sync_profile: None,
@@ -1320,10 +1326,11 @@ impl UnlockView {
                 .background_executor()
                 .spawn(async move {
                     let vault = Vault::new(vault_name);
-                    vault.save_file(&path, &master, None)?;
+                    let saved = vault.save_file_with_report(&path, &master, None)?;
                     Ok::<UnlockedVault, keepassz_core::VaultError>(UnlockedVault {
                         path,
                         vault,
+                        disk_sha256: Some(saved.sha256),
                         master_password: master,
                         keyfile: None,
                         initial_sync_profile: None,

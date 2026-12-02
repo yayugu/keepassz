@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b752314e4a8f0bc88213291a0a063b13a6fdabf6a421fe73c736c460070cf1a1 # shrinks to steps = [(false, DeleteGroup { group: 5, to_root: false }), (true, EditPassword { entry: 4 })]
+cc 753c13264d08cc1acac031b2e1c1bd3879bac81c134230e23e1e9d7ab48967f0 # shrinks to steps = [(false, DeleteGroup { group: 0, to_root: false })]

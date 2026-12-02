@@ -96,10 +96,11 @@ impl DebugLaunchOptions {
             eprintln!("keepassz[debug]: KEEPASSZ_DEBUG_PASSWORD set, but no vault path provided");
             return None;
         };
-        match Vault::open_file(path, password, self.keyfile.as_deref()) {
-            Ok(vault) => Some(UnlockedVault {
+        match Vault::open_file_with_sha256(path, password, self.keyfile.as_deref()) {
+            Ok((vault, disk_sha256)) => Some(UnlockedVault {
                 path: path.to_path_buf(),
                 vault,
+                disk_sha256: Some(disk_sha256),
                 master_password: password.clone(),
                 keyfile: self.keyfile.clone(),
                 initial_sync_profile: None,
