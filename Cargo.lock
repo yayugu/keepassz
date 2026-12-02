@@ -4240,9 +4240,8 @@ dependencies = [
 
 [[package]]
 name = "keepass"
-version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8025344cf174f72cccbac2a99640a8d1e82cf46922d57e06a45a32e49edfed16"
+version = "0.18.5"
+source = "git+https://github.com/yayugu/keepass-rs.git?branch=keepassz-merge-fixes#9ce54d17c29c14d01de829d1be94c4d2ff8364d9"
 dependencies = [
  "aes 0.9.4",
  "base32",

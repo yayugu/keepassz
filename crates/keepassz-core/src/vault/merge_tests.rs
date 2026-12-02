@@ -737,7 +737,7 @@ enum Op {
     DeleteGroup { group: usize, to_root: bool },
 }
 
-/// Number of [`Op`] kinds; the last one ([`Op::DeleteGroup`]) can be left out.
+/// Number of [`Op`] kinds.
 const OP_KINDS: u8 = 18;
 
 impl Op {
@@ -975,25 +975,13 @@ fn check_merges(
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 1024, ..ProptestConfig::default() })]
 
-    /// Without group deletions, both merge directions end up identical.
+    /// Both merge directions end up identical, group deletions included.
     #[test]
-    fn concurrent_changes_merge_to_the_same_vault(steps in steps(OP_KINDS - 1)) {
+    fn concurrent_changes_merge_to_the_same_vault(steps in steps(OP_KINDS)) {
         let (a, b, k) = diverge(&steps);
         let (ab, ba) = check_merges(&a, &b, k)?;
         prop_assert_eq!(snapshot(&ab), snapshot(&ba));
-    }
-
-    /// With group deletions, a group can survive on one side (it still holds an entry the other
-    /// side never deleted), so only the entries themselves have to agree.
-    #[test]
-    fn concurrent_changes_with_group_deletions_lose_nothing(steps in steps(OP_KINDS)) {
-        let (a, b, k) = diverge(&steps);
-        let (ab, ba) = check_merges(&a, &b, k)?;
-        let contents = |m: &Vault| -> BTreeMap<Uuid, EntryContent> {
-            entry_ids(m).into_iter().map(|id| (id, entry_content(m, id))).collect()
-        };
-        prop_assert_eq!(contents(&ab), contents(&ba));
     }
 }
