@@ -136,8 +136,10 @@ pub const DETAIL_PANE_MIN_WIDTH: f32 = 300.0;
 const HERO_ICON: f32 = 48.0;
 const HERO_GAP: f32 = 14.0;
 const HERO_TITLE_SIZE: f32 = 19.5;
-/// Narrowest title block (icon + gap + text) kept beside the header actions before they wrap.
-const HERO_TITLE_BLOCK_MIN_W: f32 = 220.0;
+/// Narrowest title text kept beside the header actions before they wrap below it. Only a
+/// near-minimum-width detail pane (< ~334px) gets there; above that a long title is clamped to two
+/// lines and ellipsized instead (roughly one long word, e.g. "Workspace", still fits).
+const HERO_TITLE_MIN_TEXT_W: f32 = 100.0;
 /// Header action buttons: 32px ghost hit box around a 17px icon.
 const HERO_ACTION_BOX: f32 = 32.0;
 const HERO_ACTION_GLYPH: f32 = 17.0;
@@ -5614,11 +5616,11 @@ impl VaultWorkspace {
             });
 
         // Width the title block must keep before the header actions wrap below it: the title's
-        // one-line width (so a short title never collides with the actions), capped so a long
-        // title first breaks onto its second line and only then pushes the actions down.
+        // one-line width (so a short title never collides with the actions), capped at
+        // `HERO_TITLE_MIN_TEXT_W` so a long title gets ellipsized rather than pushing them down.
         let hero_min_w = {
             let title_w = hero_title_width(&entry.title, window);
-            px((HERO_ICON + HERO_GAP + title_w.ceil() + 1.0).min(HERO_TITLE_BLOCK_MIN_W))
+            px(HERO_ICON + HERO_GAP + (title_w.ceil() + 1.0).min(HERO_TITLE_MIN_TEXT_W))
         };
 
         // Stable content-keyed ElementId so SelectableText refreshes its handle after edits.
@@ -5650,7 +5652,8 @@ impl VaultWorkspace {
                         // In a narrow detail pane the actions wrap onto their own right-aligned row
                         // *below* the title, so the icon + title never move. The title block's zero
                         // basis + min width (see `hero_min_w`) decides when that happens: short
-                        // titles keep the actions inline as long as they don't collide.
+                        // titles keep the actions inline as long as they don't collide, long ones
+                        // only wrap in a near-minimum-width pane.
                         // The actions are laid out at their visible glyph height (the 32px hit boxes
                         // overflow it symmetrically, so inline centering is unchanged); a wrapped
                         // row then sits `HERO_ACTIONS_ROW_GAP` below the title and keeps the usual
