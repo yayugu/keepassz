@@ -737,11 +737,7 @@ impl SettingsView {
                                             .items_center()
                                             .gap_2()
                                             .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_medium()
-                                                    .text_color(fg)
-                                                    .child("Vault Name"),
+                                                div().text_sm().text_color(fg).child("Vault Name"),
                                             )
                                             .when(self.rename_saved, |row| {
                                                 row.child(
@@ -820,13 +816,7 @@ impl SettingsView {
                             .gap_0p5()
                             .flex_1()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_medium()
-                                    .text_color(fg)
-                                    .child("Database File"),
-                            )
+                            .child(div().text_sm().text_color(fg).child("Database File"))
                             .child(
                                 div()
                                     .text_xs()
@@ -931,7 +921,6 @@ impl SettingsView {
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .font_medium()
                                                 .text_color(muted_fg)
                                                 .child("New Password"),
                                         )
@@ -1098,7 +1087,6 @@ impl SettingsView {
                                     .child(
                                         div()
                                             .text_sm()
-                                            .font_medium()
                                             .child(SharedString::from(format!("Unlock with {label}"))),
                                     )
                                     .child(
@@ -2095,32 +2083,37 @@ impl SettingsView {
         section: SettingsSection,
         label: &str,
         icon: IconName,
+        badge_bg: Hsla,
+        badge_fg: Hsla,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let active = self.section == section;
         let theme = cx.theme();
         let is_dark = theme.is_dark();
-        let sidebar_accent = theme.sidebar_accent;
-        let list_hover = theme.list_hover;
+        let active_bg = if is_dark {
+            hsla(0.0, 0.0, 1.0, 0.075)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.06)
+        };
+        let hover_bg = if is_dark {
+            hsla(0.0, 0.0, 1.0, 0.04)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.035)
+        };
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
-        let icon_color = if active {
-            detail_label_color(is_dark)
-        } else {
-            muted_fg
-        };
 
         div()
             .id(SharedString::from(id.to_string()))
             .flex()
             .items_center()
             .gap_2p5()
-            .px_3()
-            .py_2()
-            .rounded_lg()
+            .px_2p5()
+            .py_1p5()
+            .rounded(px(7.0))
             .cursor_pointer()
-            .when(active, |el| el.bg(sidebar_accent))
-            .when(!active, |el| el.hover(move |s| s.bg(list_hover)))
+            .when(active, |el| el.bg(active_bg))
+            .when(!active, |el| el.hover(move |s| s.bg(hover_bg)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.section = section;
                 if section == SettingsSection::Browser {
@@ -2129,16 +2122,21 @@ impl SettingsView {
                 cx.notify();
             }))
             .child(
-                Icon::new(icon)
-                    .size(px(15.0))
-                    .flex_shrink_0()
-                    .text_color(icon_color),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .rounded(px(6.0))
+                    .bg(badge_bg)
+                    .text_color(badge_fg)
+                    .child(Icon::new(icon).size(px(14.0))),
             )
             .child(
                 div()
-                    .text_sm()
-                    .when(active, |el| el.font_medium().text_color(fg))
-                    .when(!active, |el| el.text_color(muted_fg))
+                    .text_size(px(13.0))
+                    .text_color(if active { fg } else { muted_fg })
                     .child(SharedString::from(label.to_string())),
             )
     }
@@ -2260,7 +2258,6 @@ impl SettingsView {
                     .w(px(46.0))
                     .text_center()
                     .text_xs()
-                    .font_medium()
                     .text_color(fg)
                     .font_features(tabular_font_features())
                     .child(format!("{zoom_percent}%")),
@@ -3300,77 +3297,44 @@ impl SettingsView {
     fn render_about_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let bg = theme.background;
-        let secondary = theme.secondary;
-        let border = theme.border;
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
         let is_dark = theme.is_dark();
-
-        let info_row = |label: &'static str, value: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .px_4()
-                .py_3()
-                .child(div().text_xs().text_color(muted_fg).child(label))
-                .child(div().text_xs().font_medium().text_color(fg).child(value))
-        };
 
         div()
             .flex()
             .flex_col()
             .items_center()
             .w_full()
-            .pt_6()
-            .gap_6()
+            .pt_12()
+            .gap_3()
+            .child(render_hero_padlock(
+                52.0,
+                false,
+                bg,
+                is_dark,
+                HeroPadlockState::Static,
+            ))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap_2p5()
-                    .child(render_hero_padlock(
-                        56.0,
-                        false,
-                        bg,
-                        is_dark,
-                        HeroPadlockState::Static,
-                    ))
+                    .gap_1()
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap_1()
-                            .child(div().text_xl().font_semibold().text_color(fg).child("KeePassZ"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .font_features(tabular_font_features())
-                                    .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
-                            ),
+                            .text_lg()
+                            .font_semibold()
+                            .text_color(fg)
+                            .child("KeePassZ"),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(muted_fg)
-                            .text_center()
-                            .max_w(px(360.0))
-                            .child("Fast, local-first KDBX4 password manager with built-in conflict-safe sync and browser passkeys."),
+                            .font_features(tabular_font_features())
+                            .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
                     ),
-            )
-            .child(
-                grouped_card(secondary, border)
-                    .w_full()
-                    .max_w(px(440.0))
-                    .child(info_row("Vault format", "KDBX 4.1 (Argon2id)"))
-                    .child(grouped_divider(border))
-                    .child(info_row("Browser protocol", "KeePassXC-Browser compatible"))
-                    .child(grouped_divider(border))
-                    .child(info_row("License", "MIT Open Source")),
             )
     }
 }
@@ -3392,7 +3356,6 @@ fn field_group(label: &str, input: impl IntoElement, muted_fg: Hsla) -> impl Int
         .child(
             div()
                 .text_xs()
-                .font_medium()
                 .text_color(muted_fg)
                 .child(SharedString::from(label.to_string())),
         )
@@ -3412,6 +3375,8 @@ impl Render for SettingsView {
             SettingsSection::General,
             "General",
             IconName::Settings,
+            hsla(0.92, 0.72, 0.56, 0.16),
+            hsla(0.92, 0.78, 0.62, 1.0),
             cx,
         );
         let nav_vault = self.nav_item(
@@ -3419,6 +3384,8 @@ impl Render for SettingsView {
             SettingsSection::Vault,
             "Vault",
             IconName::KeyRound,
+            hsla(0.48, 0.65, 0.45, 0.16),
+            hsla(0.48, 0.72, 0.48, 1.0),
             cx,
         );
         let nav_sync = self.nav_item(
@@ -3426,6 +3393,8 @@ impl Render for SettingsView {
             SettingsSection::Sync,
             "Sync",
             IconName::Cloud,
+            hsla(0.58, 0.78, 0.54, 0.16),
+            hsla(0.58, 0.82, 0.60, 1.0),
             cx,
         );
         let nav_browser = self.nav_item(
@@ -3433,6 +3402,8 @@ impl Render for SettingsView {
             SettingsSection::Browser,
             "Browser",
             IconName::Puzzle,
+            hsla(0.75, 0.60, 0.58, 0.16),
+            hsla(0.75, 0.66, 0.66, 1.0),
             cx,
         );
         let nav_security = self.nav_item(
@@ -3440,6 +3411,8 @@ impl Render for SettingsView {
             SettingsSection::Security,
             "Security",
             IconName::Lock,
+            hsla(0.10, 0.82, 0.52, 0.16),
+            hsla(0.10, 0.85, 0.56, 1.0),
             cx,
         );
         let nav_about = self.nav_item(
@@ -3447,6 +3420,8 @@ impl Render for SettingsView {
             SettingsSection::About,
             "About",
             IconName::Info,
+            hsla(0.42, 0.65, 0.46, 0.16),
+            hsla(0.42, 0.70, 0.50, 1.0),
             cx,
         );
 

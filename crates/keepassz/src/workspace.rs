@@ -4149,13 +4149,17 @@ impl VaultWorkspace {
                         .id("editor-group-trigger")
                         .flex()
                         .items_center()
-                        .gap_1p5()
-                        .px_2p5()
-                        .py_1()
+                        .gap_2()
+                        .px_3()
+                        .py_1p5()
                         .rounded_lg()
                         .bg(theme.secondary)
                         .border_1()
-                        .border_color(if show_menu { accent } else { border })
+                        .border_color(if show_menu {
+                            accent
+                        } else {
+                            with_alpha(border, 0.75)
+                        })
                         .cursor_pointer()
                         .text_xs()
                         .text_color(fg)
@@ -4171,11 +4175,7 @@ impl VaultWorkspace {
                             }
                         }))
                         .child(Icon::new(IconName::Folder).size(px(13.0)).text_color(muted))
-                        .child(
-                            div()
-                                .font_medium()
-                                .child(SharedString::from(current_group_name)),
-                        )
+                        .child(SharedString::from(current_group_name))
                         .child(
                             Icon::new(IconName::ChevronDown)
                                 .size(px(12.0))
@@ -4839,12 +4839,11 @@ impl VaultWorkspace {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let is_dark = theme.is_dark();
-        let border = theme.border;
         let accent = detail_label_color(is_dark);
         let hover_bg = theme.list_hover;
         let show_totp_btn = !form.show_totp;
 
-        let pill = |id: &'static str, icon: IconName, label: &'static str| {
+        let action_btn = |id: &'static str, icon: IconName, label: &'static str| {
             div()
                 .id(id)
                 .flex()
@@ -4853,11 +4852,8 @@ impl VaultWorkspace {
                 .px_3()
                 .py_1p5()
                 .rounded_lg()
-                .border_1()
-                .border_color(border)
                 .cursor_pointer()
                 .text_xs()
-                .font_medium()
                 .text_color(accent)
                 .hover(move |s| s.bg(hover_bg))
                 .child(Icon::new(icon).size(px(13.0)))
@@ -4868,10 +4864,10 @@ impl VaultWorkspace {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_2()
+            .gap_1p5()
             .when(show_totp_btn, |row| {
                 row.child(
-                    pill("editor-add-totp", IconName::Clock, "One-Time Password").on_click(
+                    action_btn("editor-add-totp", IconName::Clock, "One-Time Password").on_click(
                         cx.listener(|this, _, window, cx| {
                             this.note_activity();
                             if let Some(f) = &mut this.editor {
@@ -4884,14 +4880,14 @@ impl VaultWorkspace {
                 )
             })
             .child(
-                pill("editor-add-custom-field", IconName::Plus, "Custom Field").on_click(
+                action_btn("editor-add-custom-field", IconName::Plus, "Custom Field").on_click(
                     cx.listener(|this, _, window, cx| {
                         this.add_editor_custom_field(window, cx);
                     }),
                 ),
             )
             .child(
-                pill("editor-attach-file", IconName::Paperclip, "Attach File…").on_click(
+                action_btn("editor-attach-file", IconName::Paperclip, "Attach File…").on_click(
                     cx.listener(|this, _, _, cx| {
                         this.pick_editor_attachments(cx);
                     }),

@@ -78,27 +78,26 @@ pub fn strength_bar(strength: PasswordStrength, dark: bool) -> impl IntoElement 
         })
 }
 
-/// Recessed neutral track for macOS / Linear-style segmented controls.
-/// Keeps active selection calm and elevated without burning the primary teal accent.
+/// Subtle neutral track for segmented controls.
+/// Uses a low-contrast recessed tint without heavy borders so active selection stays light and calm.
 pub fn segmented_track(dark: bool) -> Div {
-    let (track_bg, track_border): (Hsla, Hsla) = if dark {
-        (rgb(0x191a1e).into(), hsla(0.0, 0.0, 1.0, 0.06))
+    let track_bg: Hsla = if dark {
+        hsla(0.0, 0.0, 0.0, 0.24)
     } else {
-        (rgb(0xecefF4).into(), hsla(0.0, 0.0, 0.0, 0.06))
+        hsla(0.0, 0.0, 0.0, 0.045)
     };
 
     div()
         .flex()
         .items_center()
         .gap(px(2.0))
-        .p(px(3.0))
-        .rounded(px(9.0))
+        .p(px(2.0))
+        .rounded(px(8.0))
         .bg(track_bg)
-        .border_1()
-        .border_color(track_border)
 }
 
-/// Single tab option inside `segmented_track`.
+/// Single option inside `segmented_track`.
+/// Keeps Regular font weight, generous horizontal breathing room, and a sleek understated active pill.
 #[allow(clippy::too_many_arguments)]
 pub fn segmented_option(
     id: impl Into<SharedString>,
@@ -113,14 +112,14 @@ pub fn segmented_option(
 ) -> Stateful<Div> {
     let (active_bg, active_border, hover_bg): (Hsla, Hsla, Hsla) = if dark {
         (
-            rgb(0x32353f).into(),
-            hsla(0.0, 0.0, 1.0, 0.08),
+            hsla(0.0, 0.0, 1.0, 0.10),
+            hsla(0.0, 0.0, 1.0, 0.06),
             hsla(0.0, 0.0, 1.0, 0.04),
         )
     } else {
         (
             rgb(0xffffff).into(),
-            hsla(0.0, 0.0, 0.0, 0.08),
+            hsla(0.0, 0.0, 0.0, 0.06),
             hsla(0.0, 0.0, 0.0, 0.03),
         )
     };
@@ -131,28 +130,26 @@ pub fn segmented_option(
         .items_center()
         .justify_center()
         .gap_1p5()
-        .h(px(26.0))
-        .px_2p5()
+        .h(px(24.0))
+        .px_3()
         .rounded(px(6.0))
-        .border_1()
         .cursor_pointer()
         .text_xs()
         .whitespace_nowrap()
         .when(equal_width, |el| el.flex_1())
         .when(active, |el| {
             el.bg(active_bg)
+                .border_1()
                 .border_color(active_border)
                 .text_color(fg)
-                .font_medium()
                 .when(!dark, |el| el.shadow_xs())
         })
         .when(!active, |el| {
-            el.border_color(hsla(0.0, 0.0, 0.0, 0.0))
-                .text_color(muted_fg)
+            el.text_color(muted_fg)
                 .hover(move |s| s.bg(hover_bg).text_color(fg))
         })
         .when_some(icon, |el, ic| {
-            el.child(Icon::new(ic).size(px(13.0)).flex_shrink_0())
+            el.child(Icon::new(ic).size(px(12.0)).flex_shrink_0())
         })
         .child(label.into())
         .on_click(on_click)
@@ -174,12 +171,11 @@ pub fn grouped_divider(border: Hsla) -> Div {
     div().h(px(1.0)).w_full().bg(with_alpha(border, 0.72))
 }
 
-/// Quiet uppercase-free section label placed above a `grouped_card` in Settings.
+/// Quiet section label placed above a `grouped_card` in Settings.
 pub fn settings_group_label(title: impl Into<SharedString>, muted_fg: Hsla) -> Div {
     div()
         .px_1()
         .text_xs()
-        .font_medium()
         .text_color(muted_fg)
         .child(title.into())
 }
@@ -198,7 +194,7 @@ pub fn setting_row(
         .justify_between()
         .gap_4()
         .px_4()
-        .py_3()
+        .py_3p5()
         .child(
             div()
                 .flex()
@@ -206,13 +202,7 @@ pub fn setting_row(
                 .gap_0p5()
                 .flex_1()
                 .min_w_0()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_medium()
-                        .text_color(fg)
-                        .child(title.into()),
-                )
+                .child(div().text_sm().text_color(fg).child(title.into()))
                 .when_some(description, |el, desc| {
                     el.child(div().text_xs().text_color(muted_fg).child(desc))
                 }),
