@@ -9,6 +9,7 @@ mod detail_row;
 mod entry_icon;
 mod generator;
 mod os_auth;
+mod secret_clipboard;
 mod settings_view;
 mod theme;
 mod tray;

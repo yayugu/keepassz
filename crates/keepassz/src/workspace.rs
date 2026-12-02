@@ -1679,7 +1679,14 @@ impl VaultWorkspace {
 
     fn copy_secret(&mut self, label: &str, value: String, sensitive: bool, cx: &mut Context<Self>) {
         self.note_activity();
-        cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+        if sensitive {
+            if !crate::secret_clipboard::write(&value, cx) {
+                self.show_toast(format!("Couldn't copy {label}"), cx);
+                return;
+            }
+        } else {
+            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+        }
         self.clipboard_generation += 1;
         if sensitive && self.clipboard_clear_secs > 0 {
             let secs = self.clipboard_clear_secs;
@@ -1706,17 +1713,11 @@ impl VaultWorkspace {
 
     /// Empties the clipboard now if it still holds the secret whose clearing is pending. Called
     /// by the clear timer, and on lock and quit, which drop this workspace and with it the timer.
-    ///
-    /// Replaces the contents rather than releasing the selection: on release, GNOME (Mutter) and
-    /// KDE (Klipper) put back the copy they kept, which would be the secret.
     pub fn clear_copied_secret(&mut self, cx: &mut App) {
         let Some(secret) = self.copied_secret.take() else {
             return;
         };
-        let current = cx.read_from_clipboard().and_then(|item| item.text());
-        if current.as_deref() == Some(secret.as_str()) {
-            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-        }
+        crate::secret_clipboard::clear_if_holds(&secret, cx);
     }
 
     fn custom_icon_image(
