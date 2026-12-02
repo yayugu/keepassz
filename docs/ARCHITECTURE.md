@@ -126,7 +126,7 @@ KeePassXC-Browser ⇄ native messaging (stdio) ⇄ keepassz-proxy ⇄ Unix socke
 ## Security, Memory & Performance Hygiene
 
 - **Zeroization**: Master passwords and secrets are held in `secrecy::SecretString` / `zeroize` types; locking drops `VaultWorkspace` and releases the decrypted vault from memory.
-- **Auto-Lock & Clipboard Hygiene**: Configurable idle auto-lock and sensitive clipboard auto-clear (only clearing if the clipboard still matches the copied secret).
+- **Auto-Lock & Clipboard Hygiene**: Configurable idle auto-lock and sensitive clipboard auto-clear (only clearing if the clipboard still matches the copied secret). On Windows, secrets are written with the `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0` and `CanUploadToCloudClipboard = 0` formats so they stay out of Clipboard History (Win+V) and cloud clipboard sync (`secret_clipboard.rs`).
 - **Atomic Local Saves**: Write `.kdbx` to a temp file in the same directory, flush, and atomically rename over the target (after merging in any change another app made to it; see *Saves never clobber other apps*).
 - **Fast Crypto in Dev & Release**: ARMv8 AES (`aes_armv8`) / x86 AES-NI plus `[profile.dev.package.*] opt-level = 3` for Argon2/AES/XML crates keep KDBX unlock responsive (~35–50ms), executed off the UI thread on GPUI's background executor.
 
