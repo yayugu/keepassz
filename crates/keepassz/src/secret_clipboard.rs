@@ -85,7 +85,11 @@ mod win {
 
     /// The three marker formats, each holding a DWORD `0` ("no").
     pub(super) fn marker_formats() -> [u32; 3] {
-        [*EXCLUDE_FROM_MONITOR, *CAN_INCLUDE_IN_HISTORY, *CAN_UPLOAD_TO_CLOUD]
+        [
+            *EXCLUDE_FROM_MONITOR,
+            *CAN_INCLUDE_IN_HISTORY,
+            *CAN_UPLOAD_TO_CLOUD,
+        ]
     }
 
     /// `CF_UNICODETEXT` for `text`: NUL-terminated, so embedded NULs become spaces, with the CRLF

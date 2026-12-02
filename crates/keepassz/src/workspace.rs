@@ -1692,7 +1692,6 @@ impl VaultWorkspace {
             let secs = self.clipboard_clear_secs;
             let generation = self.clipboard_generation;
             self.copied_secret = Some(value);
-            self.show_toast(format!("Copied {label} (clears in {secs}s)"), cx);
 
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
@@ -1707,8 +1706,8 @@ impl VaultWorkspace {
             .detach();
         } else {
             self.copied_secret = None;
-            self.show_toast(format!("Copied {label}"), cx);
         }
+        self.show_toast(format!("Copied {label}"), cx);
     }
 
     /// Empties the clipboard now if it still holds the secret whose clearing is pending. Called
