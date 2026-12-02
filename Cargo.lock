@@ -2484,7 +2484,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "0.11.0"
-source = "git+https://github.com/yayugu/gpui-kit.git?branch=keepassz-zoom#9af2f97d16bb8fdac1d20c185dd3dcea2ef58da8"
+source = "git+https://github.com/yayugu/gpui-kit.git?branch=keepassz-zoom#b6dbb3d6b2237a090bd49587ed18192482c39b2d"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2528,7 +2528,7 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "0.11.0"
-source = "git+https://github.com/yayugu/gpui-kit.git?branch=keepassz-zoom#9af2f97d16bb8fdac1d20c185dd3dcea2ef58da8"
+source = "git+https://github.com/yayugu/gpui-kit.git?branch=keepassz-zoom#b6dbb3d6b2237a090bd49587ed18192482c39b2d"
 dependencies = [
  "anyhow",
  "core-text",
@@ -2575,7 +2575,7 @@ dependencies = [
 [[package]]
 name = "gpui-component-macros"
 version = "0.11.0"
-source = "git+https://github.com/yayugu/gpui-kit.git?branch=keepassz-zoom#9af2f97d16bb8fdac1d20c185dd3dcea2ef58da8"
+source = "git+https://github.com/yayugu/gpui-kit.git?branch=keepassz-zoom#b6dbb3d6b2237a090bd49587ed18192482c39b2d"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2919,7 +2919,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit"
 version = "0.11.0"
-source = "git+https://github.com/yayugu/gpui-kit.git?branch=keepassz-zoom#9af2f97d16bb8fdac1d20c185dd3dcea2ef58da8"
+source = "git+https://github.com/yayugu/gpui-kit.git?branch=keepassz-zoom#b6dbb3d6b2237a090bd49587ed18192482c39b2d"
 dependencies = [
  "gpui-base",
  "gpui-component",
@@ -2935,7 +2935,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit-assets"
 version = "0.11.0"
-source = "git+https://github.com/yayugu/gpui-kit.git?branch=keepassz-zoom#9af2f97d16bb8fdac1d20c185dd3dcea2ef58da8"
+source = "git+https://github.com/yayugu/gpui-kit.git?branch=keepassz-zoom#b6dbb3d6b2237a090bd49587ed18192482c39b2d"
 dependencies = [
  "anyhow",
  "gpui-pre",

@@ -1,13 +1,17 @@
 use std::ops::Range;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{
+    LogicalStyledExt as _, Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack,
+    StyledExt as _,
+};
 use gpui_kit::component::Icon;
+use gpui_kit::component::slider::SliderState;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ClickEvent, Div, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rgba, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, canvas, div, hsla, px, relative, rgb,
+    App, Axis, ClickEvent, Div, ElementId, Entity, HighlightStyle, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Rgba, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, hsla, px, relative, rgb,
 };
 use keepassz_core::PasswordStrength;
 
@@ -79,25 +83,25 @@ pub fn strength_bar(strength: PasswordStrength, dark: bool) -> impl IntoElement 
 }
 
 /// Subtle neutral track for segmented controls.
-/// Uses a low-contrast recessed tint without heavy borders so active selection stays light and calm.
+/// Uses a clean neutral recessed track so active selection stays calm without burning the accent color.
 pub fn segmented_track(dark: bool) -> Div {
     let track_bg: Hsla = if dark {
-        hsla(0.0, 0.0, 0.0, 0.24)
+        rgb(0x1b1c20).into()
     } else {
-        hsla(0.0, 0.0, 0.0, 0.045)
+        rgb(0xedeff3).into()
     };
 
     div()
         .flex()
         .items_center()
         .gap(px(2.0))
-        .p(px(2.0))
-        .rounded(px(8.0))
+        .p(px(3.0))
+        .rounded(px(9.0))
         .bg(track_bg)
 }
 
-/// Single option inside `segmented_track`.
-/// Keeps Regular font weight, generous horizontal breathing room, and a sleek understated active pill.
+/// Single tab option inside `segmented_track`.
+/// Uses an opaque active surface (avoiding translucent-on-translucent border seams).
 #[allow(clippy::too_many_arguments)]
 pub fn segmented_option(
     id: impl Into<SharedString>,
@@ -110,18 +114,10 @@ pub fn segmented_option(
     muted_fg: Hsla,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let (active_bg, active_border, hover_bg): (Hsla, Hsla, Hsla) = if dark {
-        (
-            hsla(0.0, 0.0, 1.0, 0.10),
-            hsla(0.0, 0.0, 1.0, 0.06),
-            hsla(0.0, 0.0, 1.0, 0.04),
-        )
+    let (active_bg, hover_bg): (Hsla, Hsla) = if dark {
+        (rgb(0x32353f).into(), hsla(0.0, 0.0, 1.0, 0.04))
     } else {
-        (
-            rgb(0xffffff).into(),
-            hsla(0.0, 0.0, 0.0, 0.06),
-            hsla(0.0, 0.0, 0.0, 0.03),
-        )
+        (rgb(0xffffff).into(), hsla(0.0, 0.0, 0.0, 0.03))
     };
 
     div()
@@ -130,7 +126,7 @@ pub fn segmented_option(
         .items_center()
         .justify_center()
         .gap_1p5()
-        .h(px(24.0))
+        .h(px(26.0))
         .px_3()
         .rounded(px(6.0))
         .cursor_pointer()
@@ -139,9 +135,8 @@ pub fn segmented_option(
         .when(equal_width, |el| el.flex_1())
         .when(active, |el| {
             el.bg(active_bg)
-                .border_1()
-                .border_color(active_border)
                 .text_color(fg)
+                .font_medium()
                 .when(!dark, |el| el.shadow_xs())
         })
         .when(!active, |el| {
@@ -149,10 +144,203 @@ pub fn segmented_option(
                 .hover(move |s| s.bg(hover_bg).text_color(fg))
         })
         .when_some(icon, |el, ic| {
-            el.child(Icon::new(ic).size(px(12.0)).flex_shrink_0())
+            el.child(Icon::new(ic).size(px(13.0)).flex_shrink_0())
         })
         .child(label.into())
         .on_click(on_click)
+}
+
+#[derive(Default)]
+struct SliderThumbPointer {
+    hovered: bool,
+    pressed: bool,
+}
+
+/// Range slider that applies the accent color strictly to the active filled portion,
+/// keeping the remaining track neutral gray and the thumb a clean neutral white circle
+/// at rest, with clear hover and mouse-down/drag visual feedback on the thumb.
+pub fn accent_slider(
+    state: &Entity<SliderState>,
+    dark: bool,
+    accent: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let percentage = state.read(cx).percentage();
+    let entity_id = state.entity_id();
+    let pointer = window.use_keyed_state(
+        ElementId::from(("accent-slider-pointer", entity_id)),
+        cx,
+        |_, _| SliderThumbPointer::default(),
+    );
+    let (hovered, pressed) = {
+        let p = pointer.read(cx);
+        (p.hovered, p.pressed)
+    };
+
+    let track_bg: Hsla = if dark {
+        hsla(0.0, 0.0, 1.0, 0.14)
+    } else {
+        hsla(0.0, 0.0, 0.0, 0.12)
+    };
+    let thumb_bg: Hsla = rgb(0xffffff).into();
+    let thumb_border: Hsla = if pressed {
+        accent
+    } else if dark {
+        hsla(0.0, 0.0, 0.0, 0.35)
+    } else {
+        hsla(0.0, 0.0, 0.0, 0.18)
+    };
+    let thumb_size = if pressed { 18.0 } else { 16.0 };
+    let thumb_top = -(thumb_size - 4.0) / 2.0;
+    let thumb_half = thumb_size / 2.0;
+    let halo_width = if pressed {
+        3.0
+    } else if hovered {
+        2.0
+    } else {
+        0.0
+    };
+    let halo_color = if pressed {
+        with_alpha(accent, 0.28)
+    } else {
+        with_alpha(
+            if dark {
+                hsla(0.0, 0.0, 1.0, 1.0)
+            } else {
+                hsla(0.0, 0.0, 0.0, 1.0)
+            },
+            0.12,
+        )
+    };
+
+    let set_pressed = |pointer: Entity<SliderThumbPointer>, value: bool| {
+        move |event: &gpui_kit::MouseDownEvent, window: &mut Window, cx: &mut App| {
+            if event.button != MouseButton::Left {
+                return;
+            }
+            let changed = pointer.update(cx, |p, cx| {
+                if p.pressed != value {
+                    p.pressed = value;
+                    cx.notify();
+                    true
+                } else {
+                    false
+                }
+            });
+            if changed {
+                window.refresh();
+            }
+        }
+    };
+    let clear_pressed = |pointer: Entity<SliderThumbPointer>| {
+        move |_: &gpui_kit::MouseUpEvent, window: &mut Window, cx: &mut App| {
+            let changed = pointer.update(cx, |p, cx| {
+                if p.pressed {
+                    p.pressed = false;
+                    cx.notify();
+                    true
+                } else {
+                    false
+                }
+            });
+            if changed {
+                window.refresh();
+            }
+        }
+    };
+
+    div()
+        .flex()
+        .flex_1()
+        .w_full()
+        .items_center()
+        .when(pressed, |el| el.cursor_grabbing())
+        .when(!pressed, |el| el.cursor_pointer())
+        .capture_any_mouse_down(set_pressed(pointer.clone(), true))
+        .capture_any_mouse_up(clear_pressed(pointer.clone()))
+        .on_mouse_up_out(MouseButton::Left, clear_pressed(pointer.clone()))
+        .child(
+            BaseSlider::new(state)
+                .axis(Axis::Horizontal)
+                .flex()
+                .flex_1()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .child(
+                    SliderTrack::new(state)
+                        .axis(Axis::Horizontal)
+                        .flex()
+                        .items_center()
+                        .h_6()
+                        .w_full()
+                        .flex_shrink_0()
+                        .child(
+                            SliderIndicator::new(state)
+                                .relative()
+                                .w_full()
+                                .h(px(4.0))
+                                .rounded_full()
+                                .bg(track_bg)
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .h_full()
+                                        .inset_s(relative(percentage.start), cx)
+                                        .inset_e(relative(1.0 - percentage.end), cx)
+                                        .rounded_full()
+                                        .bg(accent),
+                                )
+                                .child(
+                                    SliderThumb::new(state)
+                                        .axis(Axis::Horizontal)
+                                        .absolute()
+                                        .top(px(thumb_top))
+                                        .inset_s(relative(percentage.end), cx)
+                                        .ms(-px(thumb_half), cx)
+                                        .size(px(thumb_size))
+                                        .rounded_full()
+                                        .bg(thumb_bg)
+                                        .border_1()
+                                        .border_color(thumb_border)
+                                        .shadow_xs()
+                                        .on_hover({
+                                            let pointer = pointer.clone();
+                                            move |entered, window, cx| {
+                                                let entered = *entered;
+                                                let changed = pointer.update(cx, |p, cx| {
+                                                    if p.hovered != entered {
+                                                        p.hovered = entered;
+                                                        cx.notify();
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                });
+                                                if changed {
+                                                    window.refresh();
+                                                }
+                                            }
+                                        })
+                                        .when(halo_width > 0.0, |el| {
+                                            el.child(
+                                                div()
+                                                    .flex_none()
+                                                    .absolute()
+                                                    .top(-px(halo_width + 1.0))
+                                                    .left(-px(halo_width + 1.0))
+                                                    .right(-px(halo_width + 1.0))
+                                                    .bottom(-px(halo_width + 1.0))
+                                                    .rounded_full()
+                                                    .border(px(halo_width))
+                                                    .border_color(halo_color),
+                                            )
+                                        }),
+                                ),
+                        ),
+                ),
+        )
 }
 
 /// Grouped container card with 12px radius matching Detail's visual rhythm.
@@ -176,6 +364,7 @@ pub fn settings_group_label(title: impl Into<SharedString>, muted_fg: Hsla) -> D
     div()
         .px_1()
         .text_xs()
+        .font_medium()
         .text_color(muted_fg)
         .child(title.into())
 }
@@ -194,7 +383,7 @@ pub fn setting_row(
         .justify_between()
         .gap_4()
         .px_4()
-        .py_3p5()
+        .py_3()
         .child(
             div()
                 .flex()
@@ -202,7 +391,13 @@ pub fn setting_row(
                 .gap_0p5()
                 .flex_1()
                 .min_w_0()
-                .child(div().text_sm().text_color(fg).child(title.into()))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(fg)
+                        .child(title.into()),
+                )
                 .when_some(description, |el, desc| {
                     el.child(div().text_xs().text_color(muted_fg).child(desc))
                 }),
