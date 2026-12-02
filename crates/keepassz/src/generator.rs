@@ -21,12 +21,6 @@ use crate::ui_helpers::{
     strength_bar, strength_color,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GeneratorMode {
-    Password,
-    Passphrase,
-}
-
 pub enum GeneratorEvent {
     Close,
     Copy(String),
@@ -34,7 +28,7 @@ pub enum GeneratorEvent {
 }
 
 pub struct GeneratorDrawer {
-    mode: GeneratorMode,
+    pronounceable: bool,
     pw_opts: PasswordOptions,
     phrase_opts: PassphraseOptions,
     current: String,
@@ -91,7 +85,7 @@ impl GeneratorDrawer {
         });
 
         Self {
-            mode: GeneratorMode::Password,
+            pronounceable: false,
             pw_opts,
             phrase_opts,
             current,
@@ -114,9 +108,10 @@ impl GeneratorDrawer {
     }
 
     pub fn regenerate(&mut self, cx: &mut Context<Self>) {
-        self.current = match self.mode {
-            GeneratorMode::Password => generate_password(&self.pw_opts),
-            GeneratorMode::Passphrase => generate_passphrase(&self.phrase_opts),
+        self.current = if self.pronounceable {
+            generate_passphrase(&self.phrase_opts)
+        } else {
+            generate_password(&self.pw_opts)
         };
         cx.notify();
     }
@@ -136,16 +131,15 @@ impl GeneratorDrawer {
             .items_center()
             .justify_between()
             .gap_3()
-            .px_3p5()
-            .when(compact, |el| el.py_1p5())
-            .when(!compact, |el| el.py_2())
+            .when(compact, |el| el.px_3p5().py_2())
+            .when(!compact, |el| el.px_4().py_2p5())
             .child(
                 div()
                     .flex()
                     .items_baseline()
-                    .gap_1p5()
+                    .gap_2()
                     .min_w_0()
-                    .child(div().text_xs().font_medium().text_color(fg).child(label))
+                    .child(div().text_size(px(13.0)).text_color(fg).child(label))
                     .when_some(hint, |el, h| {
                         el.child(div().text_xs().text_color(muted_fg).child(h))
                     }),
@@ -157,235 +151,209 @@ impl GeneratorDrawer {
             )
     }
 
-    fn render_random_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let fg = theme.foreground;
-        let muted_fg = theme.muted_foreground;
-        let border = theme.border;
-        let len = self.pw_opts.length;
-        let compact = self.inline;
-
-        grouped_card(theme.secondary, border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_3p5()
-                    .when(compact, |el| el.py_2())
-                    .when(!compact, |el| el.py_2p5())
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(fg)
-                            .flex_shrink_0()
-                            .child("Length"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .py_1()
-                            .child(Slider::new(&self.length_slider)),
-                    )
-                    .child(
-                        div()
-                            .w(px(26.0))
-                            .text_right()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(fg)
-                            .font_features(tabular_font_features())
-                            .child(SharedString::from(len.to_string())),
-                    ),
-            )
-            .child(grouped_divider(border))
-            .child(Self::render_switch_row(
-                "gen-upper",
-                "Uppercase",
-                Some("A–Z"),
-                self.pw_opts.uppercase,
-                compact,
-                fg,
-                muted_fg,
-                cx.listener(|this, v: &bool, _, cx| {
-                    this.pw_opts.uppercase = *v;
-                    this.regenerate(cx);
-                }),
-            ))
-            .child(grouped_divider(border))
-            .child(Self::render_switch_row(
-                "gen-lower",
-                "Lowercase",
-                Some("a–z"),
-                self.pw_opts.lowercase,
-                compact,
-                fg,
-                muted_fg,
-                cx.listener(|this, v: &bool, _, cx| {
-                    this.pw_opts.lowercase = *v;
-                    this.regenerate(cx);
-                }),
-            ))
-            .child(grouped_divider(border))
-            .child(Self::render_switch_row(
-                "gen-digits",
-                "Numbers",
-                Some("0–9"),
-                self.pw_opts.digits,
-                compact,
-                fg,
-                muted_fg,
-                cx.listener(|this, v: &bool, _, cx| {
-                    this.pw_opts.digits = *v;
-                    this.regenerate(cx);
-                }),
-            ))
-            .child(grouped_divider(border))
-            .child(Self::render_switch_row(
-                "gen-symbols",
-                "Symbols",
-                Some("!@#$…"),
-                self.pw_opts.symbols,
-                compact,
-                fg,
-                muted_fg,
-                cx.listener(|this, v: &bool, _, cx| {
-                    this.pw_opts.symbols = *v;
-                    this.regenerate(cx);
-                }),
-            ))
-            .child(grouped_divider(border))
-            .child(Self::render_switch_row(
-                "gen-ambig",
-                "Exclude ambiguous",
-                Some("0 O 1 l I"),
-                self.pw_opts.exclude_ambiguous,
-                compact,
-                fg,
-                muted_fg,
-                cx.listener(|this, v: &bool, _, cx| {
-                    this.pw_opts.exclude_ambiguous = *v;
-                    this.regenerate(cx);
-                }),
-            ))
-    }
-
-    fn render_passphrase_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_options_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let is_dark = theme.is_dark();
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
         let border = theme.border;
-        let words = self.phrase_opts.word_count;
-        let sep = self.phrase_opts.separator.clone();
         let compact = self.inline;
+        let pronounceable = self.pronounceable;
 
-        let sep_options: Vec<_> = [("-", "-"), (".", "."), ("_", "_"), (" ", "Space")]
-            .into_iter()
-            .map(|(val, label)| {
-                let active = sep == val;
-                let val_s = val.to_string();
-                segmented_option(
-                    format!("sep-{label}"),
-                    label,
-                    None,
-                    active,
-                    false,
-                    is_dark,
-                    fg,
-                    muted_fg,
-                    cx.listener(move |this, _, _, cx| {
-                        this.phrase_opts.separator = val_s.clone();
-                        this.regenerate(cx);
-                    }),
-                )
-            })
-            .collect();
+        let slider_label = if pronounceable { "Words" } else { "Length" };
+        let slider_value = if pronounceable {
+            self.phrase_opts.word_count
+        } else {
+            self.pw_opts.length
+        };
 
-        grouped_card(theme.secondary, border)
+        let mut card = grouped_card(theme.secondary, border)
+            // Row 1: Length / Words slider
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .px_3p5()
-                    .when(compact, |el| el.py_2())
-                    .when(!compact, |el| el.py_2p5())
+                    .gap_3p5()
+                    .when(compact, |el| el.px_3p5().py_2())
+                    .when(!compact, |el| el.px_4().py_2p5())
                     .child(
                         div()
-                            .text_xs()
-                            .font_medium()
+                            .text_size(px(13.0))
                             .text_color(fg)
                             .flex_shrink_0()
-                            .child("Words"),
+                            .child(slider_label),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .py_1()
-                            .child(Slider::new(&self.words_slider)),
-                    )
+                    .child(div().flex_1().min_w_0().py_1().child(if pronounceable {
+                        Slider::new(&self.words_slider)
+                    } else {
+                        Slider::new(&self.length_slider)
+                    }))
                     .child(
                         div()
                             .w(px(26.0))
                             .text_right()
-                            .text_xs()
-                            .font_semibold()
+                            .text_size(px(13.0))
                             .text_color(fg)
                             .font_features(tabular_font_features())
-                            .child(SharedString::from(words.to_string())),
+                            .child(SharedString::from(slider_value.to_string())),
                     ),
             )
             .child(grouped_divider(border))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .px_3p5()
-                    .when(compact, |el| el.py_1p5())
-                    .when(!compact, |el| el.py_2())
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(fg)
-                            .child("Separator"),
+            // Row 2: Enpass-style Pronounceable toggle
+            .child(Self::render_switch_row(
+                "gen-pronounceable",
+                "Pronounceable",
+                None,
+                pronounceable,
+                compact,
+                fg,
+                muted_fg,
+                cx.listener(|this, v: &bool, _, cx| {
+                    this.pronounceable = *v;
+                    this.regenerate(cx);
+                }),
+            ));
+
+        if !pronounceable {
+            card = card
+                .child(grouped_divider(border))
+                .child(Self::render_switch_row(
+                    "gen-upper",
+                    "Uppercase",
+                    Some("A–Z"),
+                    self.pw_opts.uppercase,
+                    compact,
+                    fg,
+                    muted_fg,
+                    cx.listener(|this, v: &bool, _, cx| {
+                        this.pw_opts.uppercase = *v;
+                        this.regenerate(cx);
+                    }),
+                ))
+                .child(grouped_divider(border))
+                .child(Self::render_switch_row(
+                    "gen-lower",
+                    "Lowercase",
+                    Some("a–z"),
+                    self.pw_opts.lowercase,
+                    compact,
+                    fg,
+                    muted_fg,
+                    cx.listener(|this, v: &bool, _, cx| {
+                        this.pw_opts.lowercase = *v;
+                        this.regenerate(cx);
+                    }),
+                ))
+                .child(grouped_divider(border))
+                .child(Self::render_switch_row(
+                    "gen-digits",
+                    "Numbers",
+                    Some("0–9"),
+                    self.pw_opts.digits,
+                    compact,
+                    fg,
+                    muted_fg,
+                    cx.listener(|this, v: &bool, _, cx| {
+                        this.pw_opts.digits = *v;
+                        this.regenerate(cx);
+                    }),
+                ))
+                .child(grouped_divider(border))
+                .child(Self::render_switch_row(
+                    "gen-symbols",
+                    "Symbols",
+                    Some("!@#$…"),
+                    self.pw_opts.symbols,
+                    compact,
+                    fg,
+                    muted_fg,
+                    cx.listener(|this, v: &bool, _, cx| {
+                        this.pw_opts.symbols = *v;
+                        this.regenerate(cx);
+                    }),
+                ))
+                .child(grouped_divider(border))
+                .child(Self::render_switch_row(
+                    "gen-ambig",
+                    "Exclude ambiguous",
+                    Some("0 O 1 l I"),
+                    self.pw_opts.exclude_ambiguous,
+                    compact,
+                    fg,
+                    muted_fg,
+                    cx.listener(|this, v: &bool, _, cx| {
+                        this.pw_opts.exclude_ambiguous = *v;
+                        this.regenerate(cx);
+                    }),
+                ));
+        } else {
+            let sep = self.phrase_opts.separator.clone();
+            let sep_options: Vec<_> = [("-", "-"), (".", "."), ("_", "_"), (" ", "Space")]
+                .into_iter()
+                .map(|(val, label)| {
+                    let active = sep == val;
+                    let val_s = val.to_string();
+                    segmented_option(
+                        format!("sep-{label}"),
+                        label,
+                        None,
+                        active,
+                        false,
+                        is_dark,
+                        fg,
+                        muted_fg,
+                        cx.listener(move |this, _, _, cx| {
+                            this.phrase_opts.separator = val_s.clone();
+                            this.regenerate(cx);
+                        }),
                     )
-                    .child(segmented_track(is_dark).children(sep_options)),
-            )
-            .child(grouped_divider(border))
-            .child(Self::render_switch_row(
-                "phrase-cap",
-                "Capitalize words",
-                None,
-                self.phrase_opts.capitalize,
-                compact,
-                fg,
-                muted_fg,
-                cx.listener(|this, v: &bool, _, cx| {
-                    this.phrase_opts.capitalize = *v;
-                    this.regenerate(cx);
-                }),
-            ))
-            .child(grouped_divider(border))
-            .child(Self::render_switch_row(
-                "phrase-num",
-                "Include a number",
-                None,
-                self.phrase_opts.include_number,
-                compact,
-                fg,
-                muted_fg,
-                cx.listener(|this, v: &bool, _, cx| {
-                    this.phrase_opts.include_number = *v;
-                    this.regenerate(cx);
-                }),
-            ))
+                })
+                .collect();
+
+            card = card
+                .child(grouped_divider(border))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .when(compact, |el| el.px_3p5().py_2())
+                        .when(!compact, |el| el.px_4().py_2p5())
+                        .child(div().text_size(px(13.0)).text_color(fg).child("Separator"))
+                        .child(segmented_track(is_dark).children(sep_options)),
+                )
+                .child(grouped_divider(border))
+                .child(Self::render_switch_row(
+                    "phrase-cap",
+                    "Capitalize words",
+                    None,
+                    self.phrase_opts.capitalize,
+                    compact,
+                    fg,
+                    muted_fg,
+                    cx.listener(|this, v: &bool, _, cx| {
+                        this.phrase_opts.capitalize = *v;
+                        this.regenerate(cx);
+                    }),
+                ))
+                .child(grouped_divider(border))
+                .child(Self::render_switch_row(
+                    "phrase-num",
+                    "Include a number",
+                    None,
+                    self.phrase_opts.include_number,
+                    compact,
+                    fg,
+                    muted_fg,
+                    cx.listener(|this, v: &bool, _, cx| {
+                        this.phrase_opts.include_number = *v;
+                        this.regenerate(cx);
+                    }),
+                ));
+        }
+
+        card
     }
 }
 
@@ -397,7 +365,6 @@ impl Render for GeneratorDrawer {
         let muted_fg = theme.muted_foreground;
         let strength = estimate_strength(&self.current);
         let generated = self.current.clone();
-        let is_pw = self.mode == GeneratorMode::Password;
         let highlights = password_highlights(&generated, is_dark);
         let char_count = generated.chars().count();
         let surface_bg = if self.inline {
@@ -432,7 +399,7 @@ impl Render for GeneratorDrawer {
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
-            // Header
+            // Header (standalone modal only; inline popover embeds close icon cleanly in preview row)
             .when(!self.inline, |el| {
                 el.child(
                     div()
@@ -442,7 +409,7 @@ impl Render for GeneratorDrawer {
                         .child(
                             div()
                                 .text_sm()
-                                .font_semibold()
+                                .font_medium()
                                 .text_color(fg)
                                 .child("Password Generator"),
                         )
@@ -458,65 +425,10 @@ impl Render for GeneratorDrawer {
                         ),
                 )
             })
-            // Mode selector (restrained segmented control — no primary teal flood)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        segmented_track(is_dark)
-                            .flex_1()
-                            .child(segmented_option(
-                                "gen-mode-pw",
-                                "Random",
-                                None,
-                                is_pw,
-                                true,
-                                is_dark,
-                                fg,
-                                muted_fg,
-                                cx.listener(|this, _, _, cx| {
-                                    if this.mode != GeneratorMode::Password {
-                                        this.mode = GeneratorMode::Password;
-                                        this.regenerate(cx);
-                                    }
-                                }),
-                            ))
-                            .child(segmented_option(
-                                "gen-mode-phrase",
-                                "Passphrase",
-                                None,
-                                !is_pw,
-                                true,
-                                is_dark,
-                                fg,
-                                muted_fg,
-                                cx.listener(|this, _, _, cx| {
-                                    if this.mode != GeneratorMode::Passphrase {
-                                        this.mode = GeneratorMode::Passphrase;
-                                        this.regenerate(cx);
-                                    }
-                                }),
-                            )),
-                    )
-                    .when(self.inline, |el| {
-                        el.child(
-                            Button::new("gen-close-inline")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::X)
-                                .tooltip("Close (Esc)")
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(GeneratorEvent::Close);
-                                })),
-                        )
-                    }),
-            )
             // Hero syntax-colored password preview with integrated regenerate button & slim strength bar
             .child(
                 grouped_card(theme.secondary, theme.border)
-                    .p_3()
+                    .p_3p5()
                     .gap_2p5()
                     .child(
                         div()
@@ -531,7 +443,7 @@ impl Render for GeneratorDrawer {
                                     .font_family(theme.mono_font_family.clone())
                                     .font_weight(MONO_FONT_WEIGHT)
                                     .text_size(px(15.0))
-                                    .line_height(px(22.0))
+                                    .line_height(px(23.0))
                                     .text_color(fg)
                                     .child(
                                         StyledText::new(SharedString::from(generated.clone()))
@@ -539,15 +451,33 @@ impl Render for GeneratorDrawer {
                                     ),
                             )
                             .child(
-                                Button::new("gen-regenerate")
-                                    .ghost()
-                                    .xsmall()
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_0p5()
                                     .flex_shrink_0()
-                                    .icon(IconName::RefreshCw)
-                                    .tooltip("Regenerate")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.regenerate(cx);
-                                    })),
+                                    .child(
+                                        Button::new("gen-regenerate")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::RefreshCw)
+                                            .tooltip("Regenerate")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.regenerate(cx);
+                                            })),
+                                    )
+                                    .when(self.inline, |el| {
+                                        el.child(
+                                            Button::new("gen-close-inline")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::X)
+                                                .tooltip("Close (Esc)")
+                                                .on_click(cx.listener(|_, _, _, cx| {
+                                                    cx.emit(GeneratorEvent::Close);
+                                                })),
+                                        )
+                                    }),
                             ),
                     )
                     .child(strength_bar(strength, is_dark))
@@ -584,12 +514,8 @@ impl Render for GeneratorDrawer {
                             ),
                     ),
             )
-            // Grouped options card
-            .child(if is_pw {
-                self.render_random_options(cx).into_any_element()
-            } else {
-                self.render_passphrase_options(cx).into_any_element()
-            })
+            // Grouped options card (Slider + Pronounceable toggle + contextual switches)
+            .child(self.render_options_card(cx))
             // Footer actions: single primary CTA
             .child(if self.can_apply {
                 let pw_copy = generated.clone();
