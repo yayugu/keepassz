@@ -5,6 +5,7 @@ pub mod error;
 pub mod passkey;
 pub mod password;
 pub mod sync;
+pub mod template;
 pub mod vault;
 
 pub use config::{
@@ -13,8 +14,10 @@ pub use config::{
 };
 pub use entry_icon::{
     AUTO_CATEGORY_ICON_IDS, ENTRY_ICON_CUSTOM_DATA_KEY, EntryCategory, EntryIcon, EntryIconChoice,
-    MAPPED_SERVICE_ICON_IDS, classify_entry_category, detect_card_brand_icon,
-    detect_category_icon_id, is_card_number_field, resolve_entry_icon, resolve_service_icon_id,
+    MAPPED_SERVICE_ICON_IDS, classify_entry_category, classify_entry_category_with_template,
+    detect_card_brand_icon, detect_category_icon_id, detect_category_icon_id_with_template,
+    is_card_number_field, resolve_entry_icon, resolve_entry_icon_with_template,
+    resolve_service_icon_id,
 };
 pub use error::{Result, VaultError};
 pub use password::{
@@ -28,6 +31,10 @@ pub use sync::{
     SyncResult, SyncState, WebDavBackend, build_backend, default_dropbox_app_key,
     default_google_client_id, default_google_client_secret, run_dropbox_oauth, run_google_oauth,
     sync_vault,
+};
+pub use template::{
+    ENTRY_TEMPLATE_CUSTOM_DATA_KEY, EntryTemplate, TemplateEditorField, TemplateFieldSpec,
+    same_semantic_field,
 };
 pub use vault::{
     AttachmentInfo, CategorySummary, CustomField, DraftAttachment, EntryDetail, EntryDraft,

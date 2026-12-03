@@ -11,12 +11,15 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::{
-    AnyElement, IntoElement as _, PathBuilder, RenderImage, Styled as _, div, img, point, px,
+    AnyElement, IntoElement as _, ParentElement as _, PathBuilder, RenderImage, Styled as _,
+    canvas, div, img, point, px, rgb,
 };
 use image::imageops::FilterType;
 use image::{DynamicImage, Frame, GenericImageView as _, ImageBuffer, Rgba, RgbaImage};
-use keepassz_core::EntryIcon;
+use keepassz_core::{EntryIcon, EntryTemplate};
 
 use crate::ui_helpers::{avatar_badge, avatar_badge_selected};
 
@@ -2088,6 +2091,54 @@ pub fn render_custom_entry_icon(image: Arc<RenderImage>, size_px: f32) -> AnyEle
         .w(px(size_px))
         .h(px(size_px))
         .flex_shrink_0()
+        .into_any_element()
+}
+
+/// Render a squircle badge for an [`EntryTemplate`] (used in the 2×4 New Item picker modal).
+pub fn render_template_icon_tile(
+    template: EntryTemplate,
+    size_px: f32,
+    scale_factor: f32,
+    dark: bool,
+) -> AnyElement {
+    if let Some(id) = template.builtin_icon_id()
+        && let Some(spec) = find_entry_icon(id)
+    {
+        return render_builtin_entry_icon(spec, size_px, scale_factor, dark, false);
+    }
+
+    // Login: vivid indigo squircle with crisp white Globe glyph (matches TileTone::Vivid).
+    let fill = if dark { rgb(0x554CE8) } else { rgb(0x4F46E5) };
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .w(px(size_px))
+        .h(px(size_px))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    if let Some(path) = build_apple_squircle_gpui_path(
+                        f32::from(bounds.origin.x),
+                        f32::from(bounds.origin.y),
+                        f32::from(bounds.size.width),
+                        f32::from(bounds.size.height),
+                    ) {
+                        window.paint_path(path, fill);
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .child(
+            Icon::new(IconName::Globe)
+                .size(px(size_px * 0.54))
+                .text_color(rgb(0xFFFFFF)),
+        )
         .into_any_element()
 }
 

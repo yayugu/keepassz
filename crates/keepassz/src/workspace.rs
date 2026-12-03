@@ -21,17 +21,18 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Animation, AnimationExt as _, App, AppContext as _, Bounds, ClipboardItem, Context, Entity,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, PathPromptOptions, Pixels, Render, RenderImage, ScrollStrategy,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, TextRun,
-    UniformListScrollHandle, Window, actions, canvas, div, hsla, img, prelude::FluentBuilder as _,
-    px, relative, rgb, uniform_list,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, PathPromptOptions, Pixels, Render, RenderImage,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
+    Subscription, TextRun, UniformListScrollHandle, Window, actions, canvas, div, hsla, img,
+    prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
 };
 use keepassz_core::{
     AppConfig, CustomField, DraftAttachment, EntryCategory, EntryDetail, EntryDraft, EntryIcon,
-    EntryIconChoice, EntrySummary, SaveReport, SidebarCollapsed, SidebarFilter, SidebarSnapshot,
-    SortField, SyncBackendConfig, SyncProfile, SyncState, Vault, build_backend, estimate_strength,
-    is_internal_tag, resolve_entry_icon, sync_vault, unique_attachment_name,
+    EntryIconChoice, EntrySummary, EntryTemplate, SaveReport, SidebarCollapsed, SidebarFilter,
+    SidebarSnapshot, SortField, SyncBackendConfig, SyncProfile, SyncState, Vault, build_backend,
+    estimate_strength, is_internal_tag, resolve_entry_icon_with_template, sync_vault,
+    unique_attachment_name,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
@@ -44,7 +45,7 @@ use crate::detail_row::{
 use crate::entry_icon::{
     ENTRY_ICON_CATALOG, EntryIconKind, custom_render_image_from_kdbx_bytes, icon_device_px,
     normalize_local_image_to_png, rasterize_builtin_to_png, render_builtin_entry_icon,
-    render_entry_icon,
+    render_entry_icon, render_template_icon_tile,
 };
 use crate::generator::{GeneratorDrawer, GeneratorEvent};
 use crate::settings_view::SettingsSection;
@@ -298,12 +299,29 @@ fn category_icon(cat: EntryCategory) -> IconName {
         EntryCategory::Note => IconName::StickyNote,
         EntryCategory::Password => IconName::KeyRound,
         EntryCategory::Wifi => IconName::Wifi,
+        EntryCategory::BankAccount => IconName::Landmark,
+        EntryCategory::License => IconName::Award,
+        EntryCategory::Identity => IconName::IdCard,
         EntryCategory::Server => IconName::Server,
+    }
+}
+
+fn template_icon(tpl: EntryTemplate) -> IconName {
+    match tpl {
+        EntryTemplate::Login => IconName::Globe,
+        EntryTemplate::CreditCard => IconName::CreditCard,
+        EntryTemplate::Note => IconName::StickyNote,
+        EntryTemplate::Password => IconName::KeyRound,
+        EntryTemplate::Wifi => IconName::Wifi,
+        EntryTemplate::BankAccount => IconName::Landmark,
+        EntryTemplate::License => IconName::Award,
+        EntryTemplate::Identity => IconName::IdCard,
     }
 }
 
 struct EditorForm {
     editing_id: Option<Uuid>,
+    template: EntryTemplate,
     favorite: bool,
     group_id: Option<Uuid>,
     title: Entity<InputState>,
@@ -321,8 +339,13 @@ struct EditorForm {
     original_explicit_builtin: Option<String>,
     original_custom_icon_id: Option<Uuid>,
     icon_choice: EntryIconChoice,
+    show_username: bool,
+    show_password: bool,
+    show_url: bool,
     show_totp: bool,
     show_group_menu: bool,
+    show_template_menu: bool,
+    show_add_field_menu: bool,
     show_inline_generator: bool,
     tag_input_focused: bool,
     _subscriptions: Vec<Subscription>,
@@ -367,6 +390,9 @@ pub struct VaultWorkspace {
     pending_group_delete: Option<PendingGroupDelete>,
 
     editor: Option<EditorForm>,
+    show_new_item_picker: bool,
+    new_item_picker_index: usize,
+    new_item_picker_focus: FocusHandle,
     show_icon_picker: bool,
     icon_picker_search: Entity<InputState>,
     icon_picker_query: String,
@@ -519,6 +545,7 @@ impl VaultWorkspace {
             }
             GeneratorEvent::UsePassword(pw) => {
                 if let Some(form) = &mut this.editor {
+                    form.show_password = true;
                     form.password
                         .update(cx, |s, cx| s.set_value(pw.clone(), window, cx));
                     form.show_inline_generator = false;
@@ -568,6 +595,7 @@ impl VaultWorkspace {
         });
 
         let focus_handle = cx.focus_handle();
+        let new_item_picker_focus = cx.focus_handle();
         window.focus(&focus_handle, cx);
 
         let should_auto_sync = sync_profile.as_ref().is_some_and(|p| p.auto_sync);
@@ -604,6 +632,9 @@ impl VaultWorkspace {
             rename_sidebar_input,
             pending_group_delete: None,
             editor: None,
+            show_new_item_picker: false,
+            new_item_picker_index: 0,
+            new_item_picker_focus,
             show_icon_picker: false,
             icon_picker_search,
             icon_picker_query: String::new(),
@@ -794,9 +825,10 @@ impl VaultWorkspace {
                 })
                 .collect();
 
+            let tpl = old.template;
             let title = cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("e.g. GitHub, JCB Card")
+                    .placeholder(tpl.title_placeholder())
                     .default_value(title_val)
             });
             let username = cx.new(|cx| {
@@ -807,7 +839,7 @@ impl VaultWorkspace {
             let password = cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("Password")
+                    .placeholder(tpl.password_placeholder())
                     .default_value(password_val)
             });
             let totp = cx.new(|cx| {
@@ -817,36 +849,44 @@ impl VaultWorkspace {
             });
             let url = cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("https://example.com")
+                    .placeholder(tpl.url_placeholder())
                     .default_value(url_val)
             });
             let tag_input = cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Add tag (Enter or comma)...")
+                    .placeholder("Add tag…")
                     .default_value(tag_input_val)
             });
             let notes = cx.new(|cx| {
+                let (min_rows, max_rows) = if tpl.prominent_notes() {
+                    (6, 14)
+                } else {
+                    (3, 8)
+                };
                 TextareaState::new(window, cx)
-                    .auto_grow(3, 8)
-                    .placeholder("Additional notes...")
+                    .auto_grow(min_rows, max_rows)
+                    .placeholder("Add notes…")
                     .default_value(notes_val)
             });
             let custom_fields = cf_vals
                 .into_iter()
-                .map(|(row_id, name_val, value_val, protected)| CustomFieldRow {
-                    row_id,
-                    name: cx.new(|cx| {
-                        InputState::new(window, cx)
-                            .placeholder("Field name")
-                            .default_value(name_val)
-                    }),
-                    value: cx.new(|cx| {
-                        InputState::new(window, cx)
-                            .masked(protected)
-                            .placeholder("Value")
-                            .default_value(value_val)
-                    }),
-                    protected,
+                .map(|(row_id, name_val, value_val, protected)| {
+                    let placeholder = tpl.placeholder_for_field(&name_val).unwrap_or("Value");
+                    CustomFieldRow {
+                        row_id,
+                        name: cx.new(|cx| {
+                            InputState::new(window, cx)
+                                .placeholder("Field name")
+                                .default_value(name_val)
+                        }),
+                        value: cx.new(|cx| {
+                            InputState::new(window, cx)
+                                .masked(protected)
+                                .placeholder(placeholder)
+                                .default_value(value_val)
+                        }),
+                        protected,
+                    }
                 })
                 .collect();
 
@@ -894,6 +934,7 @@ impl VaultWorkspace {
 
             self.editor = Some(EditorForm {
                 editing_id: old.editing_id,
+                template: old.template,
                 favorite: old.favorite,
                 group_id: old.group_id,
                 title,
@@ -911,8 +952,13 @@ impl VaultWorkspace {
                 original_explicit_builtin: old.original_explicit_builtin,
                 original_custom_icon_id: old.original_custom_icon_id,
                 icon_choice: old.icon_choice,
+                show_username: old.show_username,
+                show_password: old.show_password,
+                show_url: old.show_url,
                 show_totp: old.show_totp,
                 show_group_menu: false,
+                show_template_menu: false,
+                show_add_field_menu: false,
                 show_inline_generator: false,
                 tag_input_focused: false,
                 _subscriptions: vec![sub_pw, sub_title, sub_url, sub_tag_input],
@@ -1661,7 +1707,10 @@ impl VaultWorkspace {
                 cx.notify();
             }
             DebugInitialView::NewItem => {
-                self.open_new_editor(window, cx);
+                self.open_new_item_picker(window, cx);
+            }
+            DebugInitialView::NewItemTemplate(tpl) => {
+                self.open_new_editor_for_template(*tpl, window, cx);
             }
             DebugInitialView::Edit => {
                 self.open_edit_selected(window, cx);
@@ -1854,7 +1903,7 @@ impl VaultWorkspace {
         }
     }
 
-    fn open_new_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_new_item_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // An open editor (new or existing item) must be saved or cancelled first; starting another
         // one would silently drop its draft. The `New Item` buttons and menu row show this as
         // disabled, and this also covers `Ctrl+N`.
@@ -1863,6 +1912,50 @@ impl VaultWorkspace {
         }
         self.note_activity();
         self.show_menu = false;
+        self.show_sort_menu = false;
+        self.show_item_menu = false;
+        self.sidebar_menu = None;
+        self.show_icon_picker = false;
+        self.show_generator = false;
+        self.attachment_preview = None;
+        let preferred_tpl = match &self.filter {
+            SidebarFilter::Category(cat) => cat.to_template(),
+            _ => EntryTemplate::Login,
+        };
+        self.new_item_picker_index = EntryTemplate::ALL
+            .iter()
+            .position(|&t| t == preferred_tpl)
+            .unwrap_or(0);
+        self.show_new_item_picker = true;
+        let fh = self.new_item_picker_focus.clone();
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    fn close_new_item_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.show_new_item_picker {
+            return;
+        }
+        self.show_new_item_picker = false;
+        let fh = self.focus_handle.clone();
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    fn open_new_editor_for_template(
+        &mut self,
+        template: EntryTemplate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.is_some() {
+            return;
+        }
+        self.note_activity();
+        self.show_new_item_picker = false;
+        self.show_menu = false;
+        self.show_sort_menu = false;
+        self.show_item_menu = false;
         self.sidebar_menu = None;
         self.show_icon_picker = false;
         self.attachment_preview = None;
@@ -1874,32 +1967,13 @@ impl VaultWorkspace {
             SidebarFilter::Tag(tag) => vec![tag.clone()],
             _ => Vec::new(),
         };
-        let default_custom_fields = match &self.filter {
-            SidebarFilter::Category(EntryCategory::CreditCard) => vec![
-                CustomField {
-                    name: "Card Number".into(),
-                    value: String::new(),
-                    protected: true,
-                },
-                CustomField {
-                    name: "Expiry".into(),
-                    value: String::new(),
-                    protected: false,
-                },
-                CustomField {
-                    name: "CVV".into(),
-                    value: String::new(),
-                    protected: true,
-                },
-            ],
-            _ => Vec::new(),
-        };
         self.open_editor_with(
             None,
+            template,
             EntryDraft {
                 group_id: default_group,
                 tags: default_tags,
-                custom_fields: default_custom_fields,
+                template: Some(template),
                 ..Default::default()
             },
             Vec::new(),
@@ -1912,6 +1986,7 @@ impl VaultWorkspace {
 
     fn open_edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
+        self.show_new_item_picker = false;
         self.show_menu = false;
         self.show_icon_picker = false;
         self.attachment_preview = None;
@@ -1922,6 +1997,7 @@ impl VaultWorkspace {
         let orig_builtin = detail.explicit_builtin_icon.clone();
         let orig_custom = detail.custom_icon_id;
         let existing_attachments = detail.attachments;
+        let template = detail.template;
         let draft = EntryDraft {
             title: detail.title,
             username: detail.username,
@@ -1933,10 +2009,12 @@ impl VaultWorkspace {
             tags: detail.tags,
             favorite: detail.favorite,
             group_id: Some(detail.group_id),
+            template: Some(template),
             ..Default::default()
         };
         self.open_editor_with(
             Some(id),
+            template,
             draft,
             existing_attachments,
             orig_builtin,
@@ -1950,6 +2028,7 @@ impl VaultWorkspace {
     fn open_editor_with(
         &mut self,
         editing_id: Option<Uuid>,
+        template: EntryTemplate,
         draft: EntryDraft,
         existing_attachments: Vec<keepassz_core::AttachmentInfo>,
         original_explicit_builtin: Option<String>,
@@ -1957,9 +2036,14 @@ impl VaultWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let show_username = template.has_username() || !draft.username.trim().is_empty();
+        let show_password = template.has_password() || !draft.password.is_empty();
+        let show_url = template.has_url() || !draft.url.trim().is_empty();
+        let show_totp = !draft.totp_uri.trim().is_empty();
+
         let title = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("e.g. GitHub, JCB Card")
+                .placeholder(template.title_placeholder())
                 .default_value(draft.title)
         });
         let username = cx.new(|cx| {
@@ -1970,10 +2054,9 @@ impl VaultWorkspace {
         let password = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Password")
+                .placeholder(template.password_placeholder())
                 .default_value(draft.password)
         });
-        let show_totp = !draft.totp_uri.trim().is_empty();
         let totp = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Base32 secret or otpauth://totp/...")
@@ -1981,38 +2064,44 @@ impl VaultWorkspace {
         });
         let url = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("https://example.com")
+                .placeholder(template.url_placeholder())
                 .default_value(draft.url)
         });
         let tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add tag…"));
         let notes = cx.new(|cx| {
+            let (min_rows, max_rows) = if template.prominent_notes() {
+                (6, 14)
+            } else {
+                (3, 8)
+            };
             TextareaState::new(window, cx)
-                .auto_grow(3, 8)
+                .auto_grow(min_rows, max_rows)
                 .placeholder("Add notes…")
                 .default_value(draft.notes)
         });
 
-        let mut custom_fields = Vec::with_capacity(draft.custom_fields.len());
+        let merged_customs = template.merge_editor_custom_fields(draft.custom_fields);
+        let mut custom_fields = Vec::with_capacity(merged_customs.len());
         let mut next_custom_row_id = 1u64;
-        for cf in draft.custom_fields {
+        for row in merged_customs {
             let row_id = next_custom_row_id;
             next_custom_row_id += 1;
             let name_input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("Field name")
-                    .default_value(cf.name)
+                    .default_value(row.field.name)
             });
             let value_input = cx.new(|cx| {
                 InputState::new(window, cx)
-                    .masked(cf.protected)
-                    .placeholder("Value")
-                    .default_value(cf.value)
+                    .masked(row.field.protected)
+                    .placeholder(row.placeholder)
+                    .default_value(row.field.value)
             });
             custom_fields.push(CustomFieldRow {
                 row_id,
                 name: name_input,
                 value: value_input,
-                protected: cf.protected,
+                protected: row.field.protected,
             });
         }
 
@@ -2077,6 +2166,7 @@ impl VaultWorkspace {
 
         self.editor = Some(EditorForm {
             editing_id,
+            template,
             favorite: draft.favorite,
             group_id: draft.group_id,
             title,
@@ -2094,12 +2184,114 @@ impl VaultWorkspace {
             original_explicit_builtin,
             original_custom_icon_id,
             icon_choice: EntryIconChoice::Unchanged,
+            show_username,
+            show_password,
+            show_url,
             show_totp,
             show_group_menu: false,
+            show_template_menu: false,
+            show_add_field_menu: false,
             show_inline_generator: false,
             tag_input_focused: false,
             _subscriptions: vec![sub_pw, sub_title, sub_url, sub_tag_input],
         });
+        cx.notify();
+    }
+
+    fn switch_editor_template(
+        &mut self,
+        new_template: EntryTemplate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        let Some(form) = &self.editor else { return };
+        let old_template = form.template;
+        if old_template == new_template {
+            if let Some(f) = &mut self.editor {
+                f.show_template_menu = false;
+            }
+            cx.notify();
+            return;
+        }
+
+        let has_username = !form.username.read(cx).value().trim().is_empty();
+        let has_password = !form.password.read(cx).value().is_empty();
+        let has_url = !form.url.read(cx).value().trim().is_empty();
+
+        // Keep every populated custom field plus any non-template custom field; drop unfilled
+        // boilerplate slots from the old template before merging slots from `new_template`.
+        let retained_customs: Vec<CustomField> = form
+            .custom_fields
+            .iter()
+            .filter_map(|row| {
+                let name = row.name.read(cx).value().trim().to_string();
+                let value = row.value.read(cx).value().to_string();
+                if value.trim().is_empty()
+                    && (name.is_empty() || old_template.owns_custom_field(&name))
+                {
+                    return None;
+                }
+                Some(CustomField {
+                    name,
+                    value,
+                    protected: row.protected,
+                })
+            })
+            .collect();
+
+        let merged = new_template.merge_editor_custom_fields(retained_customs);
+        let title_entity = form.title.clone();
+        let password_entity = form.password.clone();
+        let url_entity = form.url.clone();
+        let mut next_id = form.next_custom_row_id;
+        let mut new_rows = Vec::with_capacity(merged.len());
+        for item in merged {
+            let row_id = next_id;
+            next_id += 1;
+            let name_input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Field name")
+                    .default_value(item.field.name)
+            });
+            let value_input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(item.field.protected)
+                    .placeholder(item.placeholder)
+                    .default_value(item.field.value)
+            });
+            new_rows.push(CustomFieldRow {
+                row_id,
+                name: name_input,
+                value: value_input,
+                protected: item.field.protected,
+            });
+        }
+
+        title_entity.update(cx, |s, cx| {
+            s.set_placeholder(new_template.title_placeholder(), window, cx)
+        });
+        password_entity.update(cx, |s, cx| {
+            s.set_placeholder(new_template.password_placeholder(), window, cx)
+        });
+        url_entity.update(cx, |s, cx| {
+            s.set_placeholder(new_template.url_placeholder(), window, cx)
+        });
+
+        if let Some(f) = &mut self.editor {
+            f.template = new_template;
+            f.show_template_menu = false;
+            f.show_group_menu = false;
+            f.show_add_field_menu = false;
+            f.show_username = new_template.has_username() || has_username;
+            f.show_password = new_template.has_password() || has_password;
+            f.show_url = new_template.has_url() || has_url;
+            if !f.show_password {
+                f.show_inline_generator = false;
+            }
+            f.custom_fields = new_rows;
+            f.next_custom_row_id = next_id;
+        }
         cx.notify();
     }
 
@@ -2392,12 +2584,16 @@ impl VaultWorkspace {
             .iter()
             .filter_map(|row| {
                 let name = row.name.read(cx).value().trim().to_string();
-                if name.is_empty() {
+                let value = row.value.read(cx).value().to_string();
+                // Omit blank custom fields (including unfilled template slots) so Detail view and
+                // other KeePass clients stay free of empty placeholder rows; Edit re-surfaces any
+                // missing slots from `form.template`.
+                if name.is_empty() || value.trim().is_empty() {
                     return None;
                 }
                 Some(CustomField {
                     name,
-                    value: row.value.read(cx).value().to_string(),
+                    value,
                     protected: row.protected,
                 })
             })
@@ -2422,10 +2618,26 @@ impl VaultWorkspace {
 
         let draft = EntryDraft {
             title,
-            username: form.username.read(cx).value().to_string(),
-            password: form.password.read(cx).value().to_string(),
-            url: form.url.read(cx).value().to_string(),
-            totp_uri: form.totp.read(cx).value().to_string(),
+            username: if form.show_username {
+                form.username.read(cx).value().to_string()
+            } else {
+                String::new()
+            },
+            password: if form.show_password {
+                form.password.read(cx).value().to_string()
+            } else {
+                String::new()
+            },
+            url: if form.show_url {
+                form.url.read(cx).value().to_string()
+            } else {
+                String::new()
+            },
+            totp_uri: if form.show_totp {
+                form.totp.read(cx).value().to_string()
+            } else {
+                String::new()
+            },
             notes: form.notes.read(cx).value().to_string(),
             custom_fields,
             attachments: Some(attachments),
@@ -2436,6 +2648,7 @@ impl VaultWorkspace {
                     .unwrap_or_else(|| self.unlocked.vault.root_group_id()),
             ),
             icon_choice: form.icon_choice.clone(),
+            template: Some(form.template),
         };
         let editing_id = form.editing_id;
 
@@ -3692,7 +3905,7 @@ impl VaultWorkspace {
                                     }
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_new_editor(window, cx);
+                                    this.open_new_item_picker(window, cx);
                                 })),
                         ),
                 )
@@ -3764,7 +3977,7 @@ impl VaultWorkspace {
                                     .label("New Item")
                                     .disabled(editing)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_new_editor(window, cx);
+                                        this.open_new_item_picker(window, cx);
                                     })),
                             )
                         }),
@@ -4269,54 +4482,172 @@ impl VaultWorkspace {
             }
         }
 
+        let show_template_menu = form.show_template_menu;
+        let current_template = form.template;
+        let template_rows: Vec<gpui_kit::AnyElement> = if show_template_menu {
+            EntryTemplate::ALL
+                .into_iter()
+                .map(|tpl| {
+                    let active = tpl == current_template;
+                    div()
+                        .id(SharedString::from(format!("ed-tpl-{}", tpl.id())))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_3()
+                        .py_1p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(fg)
+                        .hover(move |s| s.bg(list_hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.switch_editor_template(tpl, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .child(
+                                    Icon::new(template_icon(tpl))
+                                        .size(px(13.0))
+                                        .flex_shrink_0()
+                                        .text_color(muted),
+                                )
+                                .child(
+                                    div()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .when(active, |el| el.font_medium())
+                                        .child(tpl.label()),
+                                ),
+                        )
+                        .when(active, |el| {
+                            el.child(
+                                Icon::new(IconName::Check)
+                                    .size(px(13.0))
+                                    .flex_shrink_0()
+                                    .text_color(accent),
+                            )
+                        })
+                        .into_any_element()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(
-                div().flex().items_center().gap_2().child(
-                    div()
-                        .id("editor-group-trigger")
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .py_1p5()
-                        .rounded_lg()
-                        .bg(theme.secondary)
-                        .border_1()
-                        .border_color(if show_menu {
-                            accent
-                        } else {
-                            with_alpha(border, 0.75)
-                        })
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(fg)
-                        .hover(move |s| s.bg(list_hover))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.note_activity();
-                            if let Some(f) = &mut this.editor {
-                                f.show_group_menu = !f.show_group_menu;
-                                if !f.show_group_menu {
-                                    this.adding_group = false;
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("editor-group-trigger")
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .py_1p5()
+                            .rounded_lg()
+                            .bg(theme.secondary)
+                            .border_1()
+                            .border_color(if show_menu {
+                                accent
+                            } else {
+                                with_alpha(border, 0.75)
+                            })
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(fg)
+                            .hover(move |s| s.bg(list_hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.note_activity();
+                                if let Some(f) = &mut this.editor {
+                                    f.show_group_menu = !f.show_group_menu;
+                                    f.show_template_menu = false;
+                                    if !f.show_group_menu {
+                                        this.adding_group = false;
+                                    }
+                                    cx.notify();
                                 }
-                                cx.notify();
-                            }
-                        }))
-                        .child(Icon::new(IconName::Folder).size(px(13.0)).text_color(muted))
-                        .child(
-                            div()
-                                .font_medium()
-                                .child(SharedString::from(current_group_name)),
-                        )
-                        .child(
-                            Icon::new(IconName::ChevronDown)
-                                .size(px(12.0))
-                                .text_color(muted),
-                        ),
-                ),
+                            }))
+                            .child(Icon::new(IconName::Folder).size(px(13.0)).text_color(muted))
+                            .child(
+                                div()
+                                    .font_medium()
+                                    .child(SharedString::from(current_group_name)),
+                            )
+                            .child(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(px(12.0))
+                                    .text_color(muted),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("editor-template-trigger")
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .py_1p5()
+                            .rounded_lg()
+                            .bg(theme.secondary)
+                            .border_1()
+                            .border_color(if show_template_menu {
+                                accent
+                            } else {
+                                with_alpha(border, 0.75)
+                            })
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(fg)
+                            .hover(move |s| s.bg(list_hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.note_activity();
+                                if let Some(f) = &mut this.editor {
+                                    f.show_template_menu = !f.show_template_menu;
+                                    f.show_group_menu = false;
+                                    this.adding_group = false;
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                Icon::new(template_icon(current_template))
+                                    .size(px(13.0))
+                                    .text_color(muted),
+                            )
+                            .child(div().font_medium().child(current_template.label()))
+                            .child(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(px(12.0))
+                                    .text_color(muted),
+                            ),
+                    ),
             )
+            .when(show_template_menu, |el| {
+                el.child(
+                    grouped_card(theme.popover, border)
+                        .w_full()
+                        .max_w(px(260.0))
+                        .p_1p5()
+                        .gap_0p5()
+                        .shadow_lg()
+                        .occlude()
+                        .children(template_rows),
+                )
+            })
             .when(show_menu, |el| {
                 el.child(
                     grouped_card(theme.popover, border)
@@ -4400,7 +4731,10 @@ impl VaultWorkspace {
         &self,
         form: &EditorForm,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Option<impl IntoElement + use<>> {
+        if !form.show_username && !form.show_password && !form.show_totp && !form.show_url {
+            return None;
+        }
         let theme = cx.theme();
         let is_dark = theme.is_dark();
         let border = theme.border;
@@ -4411,19 +4745,44 @@ impl VaultWorkspace {
         let has_pw = !pw_val.is_empty();
         let pw_strength = estimate_strength(pw_val.as_ref());
         let show_gen = form.show_inline_generator;
-        let show_totp = form.show_totp;
         let gen_bounds = self.edit_gen_btn_bounds.clone();
 
-        grouped_card(theme.background, border)
-            // Row 1: Username
-            .child(
+        let mut card = grouped_card(theme.background, border);
+        let mut has_prev = false;
+
+        if form.show_username {
+            has_prev = true;
+            card = card.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_0p5()
                     .px_4()
                     .py_2p5()
-                    .child(div().text_xs().text_color(label_color).child("Username"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().text_xs().text_color(label_color).child("Username"))
+                            .child(
+                                Button::new("editor-remove-username")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .tooltip("Remove Username")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.note_activity();
+                                        if let Some(f) = &mut this.editor {
+                                            f.username
+                                                .update(cx, |s, cx| s.set_value("", window, cx));
+                                            f.show_username = false;
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    )
                     .child(
                         Input::new(&form.username)
                             .appearance(false)
@@ -4432,10 +4791,15 @@ impl VaultWorkspace {
                             .h(px(24.0))
                             .text_size(px(14.0)),
                     ),
-            )
-            .child(grouped_divider(border))
-            // Row 2: Password + quiet inline strength indicator + generator popover trigger
-            .child(
+            );
+        }
+
+        if form.show_password {
+            if has_prev {
+                card = card.child(grouped_divider(border));
+            }
+            has_prev = true;
+            card = card.child(
                 div()
                     .flex()
                     .flex_col()
@@ -4449,9 +4813,33 @@ impl VaultWorkspace {
                             .justify_between()
                             .gap_2()
                             .child(div().text_xs().text_color(label_color).child("Password"))
-                            .when(has_pw, |row| {
-                                row.child(strength_indicator(pw_strength, muted))
-                            }),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .when(has_pw, |row| {
+                                        row.child(strength_indicator(pw_strength, muted))
+                                    })
+                                    .child(
+                                        Button::new("editor-remove-password")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::X)
+                                            .tooltip("Remove Password")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.note_activity();
+                                                if let Some(f) = &mut this.editor {
+                                                    f.password.update(cx, |s, cx| {
+                                                        s.set_value("", window, cx)
+                                                    });
+                                                    f.show_password = false;
+                                                    f.show_inline_generator = false;
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -4512,59 +4900,109 @@ impl VaultWorkspace {
                                     ),
                             ),
                     ),
-            )
-            // Row 3 (progressive disclosure): One-Time Password
-            .when(show_totp, |card| {
-                card.child(grouped_divider(border)).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .px_4()
-                        .py_2p5()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(label_color)
-                                        .child("One-Time Password"),
-                                )
-                                .child(
-                                    Button::new("editor-remove-totp")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::X)
-                                        .tooltip("Remove One-Time Password")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.note_activity();
-                                            if let Some(f) = &mut this.editor {
-                                                f.totp.update(cx, |s, cx| {
-                                                    s.set_value("", window, cx)
-                                                });
-                                                f.show_totp = false;
-                                                cx.notify();
-                                            }
-                                        })),
-                                ),
-                        )
-                        .child(
-                            Input::new(&form.totp)
-                                .appearance(false)
-                                .px_0()
-                                .py_0()
-                                .h(px(24.0))
-                                .text_size(px(14.0)),
-                        ),
-                )
-            })
+            );
+        }
+
+        if form.show_totp {
+            if has_prev {
+                card = card.child(grouped_divider(border));
+            }
+            has_prev = true;
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .px_4()
+                    .py_2p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(label_color)
+                                    .child("One-Time Password"),
+                            )
+                            .child(
+                                Button::new("editor-remove-totp")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .tooltip("Remove One-Time Password")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.note_activity();
+                                        if let Some(f) = &mut this.editor {
+                                            f.totp.update(cx, |s, cx| s.set_value("", window, cx));
+                                            f.show_totp = false;
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    )
+                    .child(
+                        Input::new(&form.totp)
+                            .appearance(false)
+                            .px_0()
+                            .py_0()
+                            .h(px(24.0))
+                            .text_size(px(14.0)),
+                    ),
+            );
+        }
+
+        if form.show_url {
+            if has_prev {
+                card = card.child(grouped_divider(border));
+            }
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .px_4()
+                    .py_2p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().text_xs().text_color(label_color).child("Website"))
+                            .child(
+                                Button::new("editor-remove-url")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .tooltip("Remove Website")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.note_activity();
+                                        if let Some(f) = &mut this.editor {
+                                            f.url.update(cx, |s, cx| s.set_value("", window, cx));
+                                            f.show_url = false;
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    )
+                    .child(
+                        Input::new(&form.url)
+                            .appearance(false)
+                            .px_0()
+                            .py_0()
+                            .h(px(24.0))
+                            .text_size(px(14.0)),
+                    ),
+            );
+        }
+
+        Some(card)
     }
 
-    fn render_editor_details_card(
+    fn render_editor_tags_card(
         &self,
         form: &EditorForm,
         cx: &mut Context<Self>,
@@ -4682,25 +5120,6 @@ impl VaultWorkspace {
             .collect();
 
         grouped_card(theme.background, border)
-            // Website row
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .px_4()
-                    .py_2p5()
-                    .child(div().text_xs().text_color(label_color).child("Website"))
-                    .child(
-                        Input::new(&form.url)
-                            .appearance(false)
-                            .px_0()
-                            .py_0()
-                            .h(px(24.0))
-                            .text_size(px(14.0)),
-                    ),
-            )
-            .child(grouped_divider(border))
             // Tags row (inline chips + borderless input; suggestions appear only on focus/typing)
             .child(
                 div()
@@ -4980,7 +5399,37 @@ impl VaultWorkspace {
         let is_dark = theme.is_dark();
         let accent = detail_label_color(is_dark);
         let hover_bg = theme.list_hover;
-        let show_totp_btn = !form.show_totp;
+        let fg = theme.foreground;
+        let muted = theme.muted_foreground;
+        let border = theme.border;
+
+        #[derive(Clone, Copy)]
+        enum MissingStdField {
+            Username,
+            Password,
+            Website,
+            Totp,
+        }
+        let mut missing_std: Vec<(MissingStdField, IconName, &'static str)> = Vec::new();
+        if !form.show_username {
+            missing_std.push((MissingStdField::Username, IconName::User, "Username"));
+        }
+        if !form.show_password {
+            missing_std.push((MissingStdField::Password, IconName::KeyRound, "Password"));
+        }
+        if !form.show_url {
+            missing_std.push((MissingStdField::Website, IconName::Globe, "Website"));
+        }
+        if !form.show_totp {
+            missing_std.push((MissingStdField::Totp, IconName::Clock, "One-Time Password"));
+        }
+        let single_missing = if missing_std.len() == 1 {
+            Some(missing_std[0])
+        } else {
+            None
+        };
+        let multi_missing = missing_std.len() > 1;
+        let show_add_menu = multi_missing && form.show_add_field_menu;
 
         let action_btn = |id: &'static str, icon: IconName, label: &'static str| {
             div()
@@ -4999,46 +5448,144 @@ impl VaultWorkspace {
                 .child(label)
         };
 
+        let activate_std = |kind: MissingStdField,
+                            this: &mut Self,
+                            window: &mut Window,
+                            cx: &mut Context<Self>| {
+            this.note_activity();
+            if let Some(f) = &mut this.editor {
+                f.show_add_field_menu = false;
+                match kind {
+                    MissingStdField::Username => {
+                        f.show_username = true;
+                        f.username.update(cx, |s, cx| s.focus(window, cx));
+                    }
+                    MissingStdField::Password => {
+                        f.show_password = true;
+                        f.password.update(cx, |s, cx| s.focus(window, cx));
+                    }
+                    MissingStdField::Website => {
+                        f.show_url = true;
+                        f.url.update(cx, |s, cx| s.focus(window, cx));
+                    }
+                    MissingStdField::Totp => {
+                        f.show_totp = true;
+                        f.totp.update(cx, |s, cx| s.focus(window, cx));
+                    }
+                }
+                cx.notify();
+            }
+        };
+
+        let add_menu_rows: Vec<_> = if show_add_menu {
+            missing_std
+                .iter()
+                .map(|&(kind, icon, label)| {
+                    div()
+                        .id(SharedString::from(format!("editor-add-std-{label}")))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(fg)
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            activate_std(kind, this, window, cx);
+                        }))
+                        .child(Icon::new(icon).size(px(13.0)).text_color(muted))
+                        .child(label)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         div()
             .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1p5()
-            .when(show_totp_btn, |row| {
-                row.child(
-                    action_btn("editor-add-totp", IconName::Clock, "One-Time Password").on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.note_activity();
-                            if let Some(f) = &mut this.editor {
-                                f.show_totp = true;
-                                f.totp.update(cx, |s, cx| s.focus(window, cx));
-                                cx.notify();
-                            }
-                        }),
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .when_some(single_missing, |row, (kind, icon, label)| {
+                        row.child(action_btn("editor-add-single-std", icon, label).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                activate_std(kind, this, window, cx);
+                            }),
+                        ))
+                    })
+                    .child(
+                        action_btn("editor-add-custom-field", IconName::Plus, "Custom Field")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(f) = &mut this.editor {
+                                    f.show_add_field_menu = false;
+                                }
+                                this.add_editor_custom_field(window, cx);
+                            })),
+                    )
+                    .when(multi_missing, |row| {
+                        row.child(
+                            div()
+                                .id("editor-add-more-std")
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .px_3()
+                                .py_1p5()
+                                .rounded_lg()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(accent)
+                                .when(show_add_menu, |el| el.bg(hover_bg))
+                                .hover(move |s| s.bg(hover_bg))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.note_activity();
+                                    if let Some(f) = &mut this.editor {
+                                        f.show_add_field_menu = !f.show_add_field_menu;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(Icon::new(IconName::Plus).size(px(13.0)))
+                                .child("More Fields")
+                                .child(Icon::new(IconName::ChevronDown).size(px(11.5))),
+                        )
+                    })
+                    .child(
+                        action_btn("editor-attach-file", IconName::Paperclip, "Attach File…")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(f) = &mut this.editor {
+                                    f.show_add_field_menu = false;
+                                }
+                                this.pick_editor_attachments(cx);
+                            })),
                     ),
+            )
+            .when(show_add_menu, |el| {
+                el.child(
+                    grouped_card(theme.popover, border)
+                        .w_full()
+                        .max_w(px(220.0))
+                        .p_1p5()
+                        .gap_0p5()
+                        .shadow_lg()
+                        .occlude()
+                        .children(add_menu_rows),
                 )
             })
-            .child(
-                action_btn("editor-add-custom-field", IconName::Plus, "Custom Field").on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.add_editor_custom_field(window, cx);
-                    }),
-                ),
-            )
-            .child(
-                action_btn("editor-attach-file", IconName::Paperclip, "Attach File…").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.pick_editor_attachments(cx);
-                    }),
-                ),
-            )
     }
 
     fn render_editor(&self, scale_factor: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let form = self.editor.as_ref().expect("editor checked");
         let group_picker = self.render_editor_group_picker(form, cx);
         let creds_card = self.render_editor_credentials_card(form, cx);
-        let details_card = self.render_editor_details_card(form, cx);
+        let tags_card = self.render_editor_tags_card(form, cx);
         let has_custom_fields = !form.custom_fields.is_empty();
         let custom_fields_card =
             has_custom_fields.then(|| self.render_editor_custom_fields_card(form, cx));
@@ -5053,9 +5600,18 @@ impl VaultWorkspace {
         let label_color = detail_label_color(is_dark);
 
         let preview_title = form.title.read(cx).value().to_string();
-        let preview_url = form.url.read(cx).value().to_string();
-        let preview_username = form.username.read(cx).value().to_string();
-        let preview_has_pw = !form.password.read(cx).value().is_empty();
+        let preview_url = if form.show_url {
+            form.url.read(cx).value().to_string()
+        } else {
+            String::new()
+        };
+        let preview_username = if form.show_username {
+            form.username.read(cx).value().to_string()
+        } else {
+            String::new()
+        };
+        let preview_has_pw = form.show_password && !form.password.read(cx).value().is_empty();
+        let preview_template = form.template;
         let preview_custom_fields: Vec<CustomField> = form
             .custom_fields
             .iter()
@@ -5085,9 +5641,10 @@ impl VaultWorkspace {
             ),
             EntryIconChoice::BuiltIn { id, .. } => (EntryIcon::BuiltIn(id.clone()), None),
             EntryIconChoice::Automatic => (
-                resolve_entry_icon(
+                resolve_entry_icon_with_template(
                     None,
                     None,
+                    Some(preview_template),
                     &preview_title,
                     &preview_url,
                     &preview_username,
@@ -5097,9 +5654,10 @@ impl VaultWorkspace {
                 None,
             ),
             EntryIconChoice::Unchanged => {
-                let resolved = resolve_entry_icon(
+                let resolved = resolve_entry_icon_with_template(
                     form.original_explicit_builtin.as_deref(),
                     form.original_custom_icon_id,
+                    Some(preview_template),
                     &preview_title,
                     &preview_url,
                     &preview_username,
@@ -5125,6 +5683,11 @@ impl VaultWorkspace {
         let title_surface = theme.secondary;
 
         let is_editing = form.editing_id.is_some();
+        let banner_title: SharedString = if is_editing {
+            "Editing".into()
+        } else {
+            format!("New {}", form.template.label()).into()
+        };
         let edit_banner_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.14 } else { 0.09 });
 
         let header_actions = div()
@@ -5186,7 +5749,7 @@ impl VaultWorkspace {
                                     .text_sm()
                                     .font_semibold()
                                     .text_color(label_color)
-                                    .child(if is_editing { "Editing" } else { "New Item" }),
+                                    .child(banner_title),
                             )
                             .child(header_actions),
                     ),
@@ -5285,10 +5848,10 @@ impl VaultWorkspace {
                                     ),
                             )
                             .child(group_picker)
-                            .child(creds_card)
-                            .child(details_card)
+                            .when_some(creds_card, |col, card| col.child(card))
                             .when_some(custom_fields_card, |col, card| col.child(card))
                             .child(notes_card)
+                            .child(tags_card)
                             .when_some(attachments_card, |col, card| col.child(card))
                             .child(add_bar)
                             .with_animation(
@@ -6681,7 +7244,7 @@ impl VaultWorkspace {
             "New Item",
             Some("Ctrl+N"),
             self.editor.is_none(),
-            |this, window, cx| this.open_new_editor(window, cx),
+            |this, window, cx| this.open_new_item_picker(window, cx),
             cx,
         );
         let m_gen = self.menu_item(
@@ -7390,6 +7953,234 @@ impl VaultWorkspace {
             )
     }
 
+    fn render_new_item_picker_modal(
+        &self,
+        progress: f32,
+        scale_factor: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let is_dark = theme.is_dark();
+        let modal_bg = theme.popover;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted = theme.muted_foreground;
+        let hover_bg = theme.list_hover;
+        let card_bg = theme.secondary;
+        let primary = theme.primary;
+        let active_idx = self.new_item_picker_index;
+        let active_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.18 } else { 0.10 });
+        let idle_border = with_alpha(border, 0.72);
+
+        let rows: Vec<_> = EntryTemplate::ALL
+            .chunks(2)
+            .enumerate()
+            .map(|(row_idx, pair)| {
+                let cells: Vec<_> = pair
+                    .iter()
+                    .enumerate()
+                    .map(|(col_idx, &tpl)| {
+                        let idx = row_idx * 2 + col_idx;
+                        let is_active = idx == active_idx;
+                        div()
+                            .id(SharedString::from(format!("new-tpl-{}", tpl.id())))
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .px_3()
+                            .py_2p5()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .border_1()
+                            .when(is_active, |el| el.bg(active_bg).border_color(primary))
+                            .when(!is_active, |el| {
+                                el.bg(card_bg)
+                                    .border_color(idle_border)
+                                    .hover(move |s| s.bg(hover_bg))
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_new_editor_for_template(tpl, window, cx);
+                            }))
+                            .child(render_template_icon_tile(tpl, 36.0, scale_factor, is_dark))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(fg)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(tpl.label()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(tpl.description()),
+                                    ),
+                            )
+                    })
+                    .collect();
+
+                div().flex().items_stretch().gap_2p5().children(cells)
+            })
+            .collect();
+
+        div()
+            .id("new-item-picker-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .bg(hsla(0.0, 0.0, 0.0, 0.48 * progress))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_new_item_picker(window, cx);
+                }),
+            )
+            .child(
+                div()
+                    .id("new-item-picker-modal")
+                    .track_focus(&self.new_item_picker_focus)
+                    .relative()
+                    .top(px(14.0 * (1.0 - progress)))
+                    .opacity(progress)
+                    .w_full()
+                    .max_w(px(580.0))
+                    .rounded_xl()
+                    .bg(modal_bg)
+                    .border_1()
+                    .border_color(border)
+                    .shadow_lg()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        let key = ev.keystroke.key.as_str();
+                        let len = EntryTemplate::ALL.len();
+                        match key {
+                            "escape" => {
+                                cx.stop_propagation();
+                                this.close_new_item_picker(window, cx);
+                            }
+                            "enter" | "space" => {
+                                cx.stop_propagation();
+                                let tpl = EntryTemplate::ALL[this.new_item_picker_index % len];
+                                this.open_new_editor_for_template(tpl, window, cx);
+                            }
+                            "right" => {
+                                cx.stop_propagation();
+                                this.new_item_picker_index = (this.new_item_picker_index + 1) % len;
+                                cx.notify();
+                            }
+                            "left" => {
+                                cx.stop_propagation();
+                                this.new_item_picker_index =
+                                    (this.new_item_picker_index + len - 1) % len;
+                                cx.notify();
+                            }
+                            "down" => {
+                                cx.stop_propagation();
+                                this.new_item_picker_index = (this.new_item_picker_index + 2) % len;
+                                cx.notify();
+                            }
+                            "up" => {
+                                cx.stop_propagation();
+                                this.new_item_picker_index =
+                                    (this.new_item_picker_index + len - 2) % len;
+                                cx.notify();
+                            }
+                            "tab" => {
+                                cx.stop_propagation();
+                                if ev.keystroke.modifiers.shift {
+                                    this.new_item_picker_index =
+                                        (this.new_item_picker_index + len - 1) % len;
+                                } else {
+                                    this.new_item_picker_index =
+                                        (this.new_item_picker_index + 1) % len;
+                                }
+                                cx.notify();
+                            }
+                            _ => {}
+                        }
+                    }))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_5()
+                            .pt_4()
+                            .pb_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(fg)
+                                            .child("New Item"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child("Choose a template to get started"),
+                                    ),
+                            )
+                            .child(
+                                Button::new("new-item-picker-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .tooltip("Close")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_new_item_picker(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2p5()
+                            .px_5()
+                            .pb_4()
+                            .children(rows),
+                    )
+                    .child(
+                        div()
+                            .px_5()
+                            .pb_3p5()
+                            .text_size(px(11.0))
+                            .text_color(with_alpha(muted, 0.8))
+                            .child("Arrows to move · Enter to create · Esc to cancel"),
+                    ),
+            )
+    }
+
     fn render_icon_picker_modal(
         &self,
         progress: f32,
@@ -8028,6 +8819,10 @@ impl Render for VaultWorkspace {
         let edit_gen_presence = Presence::new("edit-gen-popover-presence", show_edit_gen)
             .transition(Transition::new(Duration::from_millis(140)).easing(Easing::EaseOut))
             .sample(window, cx);
+        let new_item_picker_presence =
+            Presence::new("new-item-picker-presence", self.show_new_item_picker)
+                .transition(Transition::new(Duration::from_millis(160)).easing(Easing::EaseOut))
+                .sample(window, cx);
         let icon_picker_presence = Presence::new("icon-picker-presence", self.show_icon_picker)
             .transition(Transition::new(Duration::from_millis(160)).easing(Easing::EaseOut))
             .sample(window, cx);
@@ -8045,7 +8840,7 @@ impl Render for VaultWorkspace {
                 this.search_input.update(cx, |s, cx| s.focus(window, cx));
             }))
             .on_action(cx.listener(|this, _: &NewItem, window, cx| {
-                this.open_new_editor(window, cx);
+                this.open_new_item_picker(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleGenerator, _, cx| {
                 this.note_activity();
@@ -8081,10 +8876,22 @@ impl Render for VaultWorkspace {
                 this.trigger_sync(cx);
             }))
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| {
-                this.select_delta(-1, cx);
+                if this.show_new_item_picker {
+                    let len = EntryTemplate::ALL.len();
+                    this.new_item_picker_index = (this.new_item_picker_index + len - 2) % len;
+                    cx.notify();
+                } else {
+                    this.select_delta(-1, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
-                this.select_delta(1, cx);
+                if this.show_new_item_picker {
+                    let len = EntryTemplate::ALL.len();
+                    this.new_item_picker_index = (this.new_item_picker_index + 2) % len;
+                    cx.notify();
+                } else {
+                    this.select_delta(1, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &CancelEdit, window, cx| {
                 if this.pending_group_delete.is_some() {
@@ -8108,6 +8915,8 @@ impl Render for VaultWorkspace {
                 } else if this.show_menu {
                     this.show_menu = false;
                     cx.notify();
+                } else if this.show_new_item_picker {
+                    this.close_new_item_picker(window, cx);
                 } else if this.show_icon_picker {
                     this.show_icon_picker = false;
                     cx.notify();
@@ -8129,6 +8938,16 @@ impl Render for VaultWorkspace {
                 } else if this.editor.as_ref().is_some_and(|f| f.show_group_menu) {
                     if let Some(f) = &mut this.editor {
                         f.show_group_menu = false;
+                    }
+                    cx.notify();
+                } else if this.editor.as_ref().is_some_and(|f| f.show_template_menu) {
+                    if let Some(f) = &mut this.editor {
+                        f.show_template_menu = false;
+                    }
+                    cx.notify();
+                } else if this.editor.as_ref().is_some_and(|f| f.show_add_field_menu) {
+                    if let Some(f) = &mut this.editor {
+                        f.show_add_field_menu = false;
                     }
                     cx.notify();
                 } else if this.editor.is_some() {
@@ -8273,6 +9092,14 @@ impl Render for VaultWorkspace {
                                 .child(self.generator.clone()),
                         ),
                 )
+            })
+            // Animated centered New Item template picker modal overlay
+            .when(new_item_picker_presence.should_render(), |el| {
+                el.child(self.render_new_item_picker_modal(
+                    new_item_picker_presence.progress,
+                    scale_factor,
+                    cx,
+                ))
             })
             // Animated centered Entry Icon Picker modal overlay
             .when(icon_picker_presence.should_render(), |el| {
