@@ -188,6 +188,7 @@ fn draft_of(v: &Vault, id: Uuid) -> EntryDraft {
         username: d.username,
         password: d.password.expose_secret().to_string(),
         url: d.url,
+        additional_urls: d.additional_urls,
         totp_uri: d.totp_uri,
         notes: d.notes,
         custom_fields: d.custom_fields,

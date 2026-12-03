@@ -482,6 +482,7 @@ impl Vault {
             username: login.to_string(),
             password: password.to_string(),
             url: detail.url,
+            additional_urls: detail.additional_urls,
             totp_uri: detail.totp_uri,
             notes: detail.notes,
             custom_fields: detail.custom_fields,

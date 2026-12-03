@@ -34,6 +34,15 @@ const ARCHIVED_FROM_KEY: &str = "keepassz.archived_from";
 /// KDBX4 `Entry/CustomData` key storing the ordered JSON array of custom field names.
 pub const FIELD_ORDER_CUSTOM_DATA_KEY: &str = "keepassz.field_order";
 
+/// Prefix for KeePassXC / KeePass2Android / KeePassium / KeePassDX additional URL string fields
+/// (`KP2A_URL`, `KP2A_URL_1`, `KP2A_URL_2`, ...).
+pub const ADDITIONAL_URL_PREFIX: &str = "KP2A_URL";
+
+/// True when a KDBX `<String>` field key represents an additional browser-matching URL.
+pub fn is_additional_url_field(key: &str) -> bool {
+    key.starts_with(ADDITIONAL_URL_PREFIX)
+}
+
 /// KeePassZ's KDF for new vaults and for vaults upgraded from KDBX 3.x / 4.0.
 ///
 /// Argon2id, 32 MiB, 3 passes, 2 lanes:
@@ -197,6 +206,8 @@ pub struct EntryDraft {
     pub username: String,
     pub password: String,
     pub url: String,
+    /// Additional URLs persisted in KDBX4 `KP2A_URL_1`, `KP2A_URL_2`, ... fields (browser autofill).
+    pub additional_urls: Vec<String>,
     pub totp_uri: String,
     pub notes: String,
     pub custom_fields: Vec<CustomField>,
@@ -230,6 +241,8 @@ pub struct EntryDetail {
     pub username: String,
     pub password: SecretString,
     pub url: String,
+    /// Additional URLs read from KDBX4 `KP2A_URL*` fields in natural key order.
+    pub additional_urls: Vec<String>,
     pub totp_uri: String,
     pub totp: Option<TotpSnapshot>,
     pub notes: String,
@@ -1563,10 +1576,13 @@ impl Vault {
             .collect();
 
         let explicit_order = parse_field_order(&entry.custom_data);
+        let additional_urls = extract_additional_urls(&entry);
         let mut custom_fields: Vec<CustomField> = entry
             .fields
             .iter()
-            .filter(|(k, _)| !is_standard_field(k) && !is_passkey_field(k))
+            .filter(|(k, _)| {
+                !is_standard_field(k) && !is_passkey_field(k) && !is_additional_url_field(k)
+            })
             .map(|(k, v)| match v {
                 Value::Unprotected(s) => CustomField {
                     name: k.clone(),
@@ -1645,6 +1661,7 @@ impl Vault {
             username,
             password: SecretString::from(password_str),
             url,
+            additional_urls,
             totp_uri,
             totp,
             notes: entry.get(fields::NOTES).unwrap_or_default().to_string(),
@@ -1771,10 +1788,21 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: N
         entry.set_protected(fields::PASSWORD, draft.password.clone());
     }
 
-    if draft.url.trim().is_empty() {
-        entry.fields.remove(fields::URL);
+    let mut all_urls: Vec<&str> = Vec::with_capacity(1 + draft.additional_urls.len());
+    let primary_url = draft.url.trim();
+    if !primary_url.is_empty() {
+        all_urls.push(primary_url);
+    }
+    for extra in &draft.additional_urls {
+        let trimmed = extra.trim();
+        if !trimmed.is_empty() {
+            all_urls.push(trimmed);
+        }
+    }
+    if let Some((&first, _)) = all_urls.split_first() {
+        entry.set_unprotected(fields::URL, first);
     } else {
-        entry.set_unprotected(fields::URL, draft.url.trim());
+        entry.fields.remove(fields::URL);
     }
 
     if draft.notes.is_empty() {
@@ -1795,10 +1823,17 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: N
     entry
         .fields
         .retain(|k, _| is_standard_field(k) || is_passkey_field(k));
+    for (idx, extra_url) in all_urls.iter().skip(1).enumerate() {
+        entry.set_unprotected(&format!("{ADDITIONAL_URL_PREFIX}_{}", idx + 1), *extra_url);
+    }
     let mut ordered_custom_names: Vec<String> = Vec::with_capacity(draft.custom_fields.len());
     for cf in &draft.custom_fields {
         let name = cf.name.trim();
-        if name.is_empty() || is_standard_field(name) || is_passkey_field(name) {
+        if name.is_empty()
+            || is_standard_field(name)
+            || is_passkey_field(name)
+            || is_additional_url_field(name)
+        {
             continue;
         }
         if cf.protected {
@@ -2703,11 +2738,27 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+fn extract_additional_urls(entry: &EntryRef<'_>) -> Vec<String> {
+    let mut items: Vec<(&str, String)> = entry
+        .fields
+        .iter()
+        .filter(|(k, _)| is_additional_url_field(k))
+        .filter_map(|(k, _)| {
+            let val = entry.get(k).unwrap_or_default().trim();
+            (!val.is_empty()).then(|| (k.as_str(), val.to_string()))
+        })
+        .collect();
+    items.sort_by(|(ka, _), (kb, _)| natural_cmp(ka, kb));
+    items.into_iter().map(|(_, v)| v).collect()
+}
+
 fn extract_custom_fields(entry: &EntryRef<'_>) -> Vec<CustomField> {
     entry
         .fields
         .iter()
-        .filter(|(k, _)| !is_standard_field(k) && !is_passkey_field(k))
+        .filter(|(k, _)| {
+            !is_standard_field(k) && !is_passkey_field(k) && !is_additional_url_field(k)
+        })
         .map(|(k, v)| match v {
             Value::Unprotected(s) => CustomField {
                 name: k.clone(),
@@ -3157,7 +3208,7 @@ fn collect_entries(
                 if is_standard_field(k) || is_passkey_field(k) {
                     return false;
                 }
-                if k.to_lowercase().contains(query_lower) {
+                if !is_additional_url_field(k) && k.to_lowercase().contains(query_lower) {
                     return true;
                 }
                 match v {
@@ -4980,5 +5031,96 @@ mod tests {
             Some(EntryTemplate::BankAccount)
         );
         assert_eq!(smbc_acct.icon, EntryIcon::BuiltIn("smbc-bank".into()));
+    }
+
+    #[test]
+    fn additional_urls_round_trip_and_stay_out_of_custom_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("multi_url.kdbx");
+        let pw = SecretString::from("test1234".to_string());
+
+        let mut vault = Vault::new("Multi URL");
+        let id = vault
+            .add_entry(EntryDraft {
+                title: "Amazon".into(),
+                username: "alice@example.com".into(),
+                password: "secret".into(),
+                url: "https://amazon.co.jp".into(),
+                additional_urls: vec![
+                    "https://aws.amazon.com".into(),
+                    "  ".into(),
+                    "https://console.aws.amazon.com".into(),
+                ],
+                custom_fields: vec![CustomField {
+                    name: "Account ID".into(),
+                    value: "123456789012".into(),
+                    protected: false,
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+
+        vault.save_file(&path, &pw, None).unwrap();
+        let reopened = Vault::open_file(&path, &pw, None).unwrap();
+        let detail = reopened.get_entry(id).unwrap();
+
+        assert_eq!(detail.url, "https://amazon.co.jp");
+        assert_eq!(
+            detail.additional_urls,
+            vec![
+                "https://aws.amazon.com".to_string(),
+                "https://console.aws.amazon.com".to_string()
+            ]
+        );
+        // KP2A_URL_* fields must never leak into user custom fields
+        assert_eq!(detail.custom_fields.len(), 1);
+        assert_eq!(detail.custom_fields[0].name, "Account ID");
+
+        // Search matches additional URL values, not the internal `KP2A_URL_1` key name.
+        assert_eq!(
+            reopened
+                .list_entries(&SidebarFilter::All, "aws.amazon.com", SortField::default())
+                .len(),
+            1
+        );
+        assert!(
+            reopened
+                .list_entries(&SidebarFilter::All, "kp2a_url", SortField::default())
+                .is_empty()
+        );
+
+        // Clearing the primary URL promotes the first additional URL to primary `URL`.
+        let mut v2 = reopened;
+        v2.update_entry(
+            id,
+            EntryDraft {
+                title: "Amazon".into(),
+                username: "alice@example.com".into(),
+                password: "secret".into(),
+                url: String::new(),
+                additional_urls: vec![
+                    "https://aws.amazon.com".into(),
+                    "https://signin.aws.amazon.com".into(),
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let promoted = v2.get_entry(id).unwrap();
+        assert_eq!(promoted.url, "https://aws.amazon.com");
+        assert_eq!(
+            promoted.additional_urls,
+            vec!["https://signin.aws.amazon.com".to_string()]
+        );
+
+        // Browser password update preserves additional URLs.
+        v2.browser_update_login(id, "alice@example.com", "new-secret")
+            .unwrap();
+        let after_browser = v2.get_entry(id).unwrap();
+        assert_eq!(after_browser.url, "https://aws.amazon.com");
+        assert_eq!(
+            after_browser.additional_urls,
+            vec!["https://signin.aws.amazon.com".to_string()]
+        );
     }
 }
