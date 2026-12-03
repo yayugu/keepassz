@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 
-const UPPERCASE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-const LOWERCASE: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
-const DIGITS: &[u8] = b"0123456789";
-const SYMBOLS: &[u8] = b"!@#$%^&*()-_=+[]{}|;:,.<>?";
-const AMBIGUOUS: &[u8] = b"0O1lI|";
+// Look-alike characters (`0 O 1 l I |`) are left out of every set so generated
+// passwords can be read back and retyped without guessing.
+const UPPERCASE: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
+const LOWERCASE: &[u8] = b"abcdefghijkmnopqrstuvwxyz";
+const DIGITS: &[u8] = b"23456789";
+const SYMBOLS: &[u8] = b"!@#$%^&*()-_=+[]{};:,.<>?";
 
 // Kept as a dense table: rustfmt would otherwise put each word on its own line.
 #[rustfmt::skip]
@@ -51,7 +52,6 @@ pub struct PasswordOptions {
     pub lowercase: bool,
     pub digits: bool,
     pub symbols: bool,
-    pub exclude_ambiguous: bool,
 }
 
 impl Default for PasswordOptions {
@@ -62,7 +62,6 @@ impl Default for PasswordOptions {
             lowercase: true,
             digits: true,
             symbols: true,
-            exclude_ambiguous: false,
         }
     }
 }
@@ -124,34 +123,24 @@ fn random_below(upper: usize) -> usize {
     }
 }
 
-fn filter_charset(base: &[u8], exclude_ambiguous: bool) -> Vec<u8> {
-    if !exclude_ambiguous {
-        return base.to_vec();
-    }
-    base.iter()
-        .copied()
-        .filter(|b| !AMBIGUOUS.contains(b))
-        .collect()
-}
-
 /// Generate a cryptographically secure random password matching the requested options.
 pub fn generate_password(opts: &PasswordOptions) -> String {
     let length = opts.length.clamp(4, 128);
-    let mut sets: Vec<Vec<u8>> = Vec::new();
+    let mut sets: Vec<&[u8]> = Vec::new();
     if opts.uppercase {
-        sets.push(filter_charset(UPPERCASE, opts.exclude_ambiguous));
+        sets.push(UPPERCASE);
     }
     if opts.lowercase {
-        sets.push(filter_charset(LOWERCASE, opts.exclude_ambiguous));
+        sets.push(LOWERCASE);
     }
     if opts.digits {
-        sets.push(filter_charset(DIGITS, opts.exclude_ambiguous));
+        sets.push(DIGITS);
     }
     if opts.symbols {
-        sets.push(filter_charset(SYMBOLS, opts.exclude_ambiguous));
+        sets.push(SYMBOLS);
     }
     if sets.is_empty() {
-        sets.push(filter_charset(LOWERCASE, opts.exclude_ambiguous));
+        sets.push(LOWERCASE);
     }
 
     let pool: Vec<u8> = sets.iter().flat_map(|s| s.iter().copied()).collect();
@@ -277,7 +266,6 @@ mod tests {
             lowercase: true,
             digits: true,
             symbols: true,
-            exclude_ambiguous: true,
         };
         let pw = generate_password(&opts);
         assert_eq!(pw.len(), 24);
@@ -285,8 +273,15 @@ mod tests {
         assert!(pw.chars().any(|c| c.is_ascii_lowercase()));
         assert!(pw.chars().any(|c| c.is_ascii_digit()));
         assert!(pw.chars().any(|c| SYMBOLS.contains(&(c as u8))));
-        assert!(!pw.bytes().any(|b| AMBIGUOUS.contains(&b)));
+        assert!(!pw.bytes().any(|b| b"0O1lI|".contains(&b)));
         assert!(estimate_strength(&pw) >= PasswordStrength::Strong);
+    }
+
+    #[test]
+    fn charsets_leave_out_look_alike_characters() {
+        for set in [UPPERCASE, LOWERCASE, DIGITS, SYMBOLS] {
+            assert!(!set.iter().any(|b| b"0O1lI|".contains(b)));
+        }
     }
 
     #[test]

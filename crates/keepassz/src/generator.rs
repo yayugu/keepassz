@@ -1,15 +1,17 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{StyledExt as _, Toggle, ToggleGroup};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _,
+    ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _,
     button::{Button, ButtonVariants as _},
     slider::{SliderEvent, SliderState},
     switch::Switch,
+    tooltip::Tooltip,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, SharedString, Styled as _, StyledText, Subscription,
-    Window, deferred, div, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window, deferred, div,
+    hsla, prelude::FluentBuilder as _, px,
 };
 use keepassz_core::{
     PassphraseOptions, PasswordOptions, estimate_strength, generate_passphrase, generate_password,
@@ -21,6 +23,39 @@ use crate::ui_helpers::{
 };
 
 const OPTION_ROW_HEIGHT: f32 = 40.0;
+
+/// Character sets offered as one segmented bar. The short label doubles as a sample of
+/// what the set adds; the long name goes to the tooltip and screen readers.
+#[derive(Clone, Copy)]
+enum Charset {
+    Upper,
+    Lower,
+    Digits,
+    Symbols,
+}
+
+const CHARSETS: [(Charset, &str, &str); 4] = [
+    (Charset::Upper, "A-Z", "Uppercase letters"),
+    (Charset::Lower, "a-z", "Lowercase letters"),
+    (Charset::Digits, "0-9", "Numbers"),
+    (Charset::Symbols, "!@#", "Symbols"),
+];
+
+const CHARSET_SEGMENT_WIDTH: f32 = 54.0;
+const CHARSET_BAR_HEIGHT: f32 = 30.0;
+const CHARSET_BAR_RADIUS: f32 = 8.0;
+
+/// Bar-local `(left, width)` of segment `i` including the 1px outline/divider lines on each
+/// side, so an overlay drawn there traces that segment's whole perimeter.
+fn charset_segment_edges(i: usize) -> (f32, f32) {
+    let left = if i == 0 {
+        0.0
+    } else {
+        1.0 + i as f32 * CHARSET_SEGMENT_WIDTH
+    };
+    let right = 2.0 + (i + 1) as f32 * CHARSET_SEGMENT_WIDTH;
+    (left, right - left)
+}
 
 const SEPARATOR_CHOICES: [(&str, &str); 4] = [
     ("-", "Hyphen (-)"),
@@ -52,6 +87,7 @@ pub struct GeneratorDrawer {
     show_separator_menu: bool,
     length_slider: Entity<SliderState>,
     words_slider: Entity<SliderState>,
+    charset_focus: [FocusHandle; CHARSETS.len()],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -110,6 +146,7 @@ impl GeneratorDrawer {
             show_separator_menu: false,
             length_slider,
             words_slider,
+            charset_focus: std::array::from_fn(|_| cx.focus_handle()),
             _subscriptions: vec![sub_len, sub_words],
         }
     }
@@ -159,6 +196,181 @@ impl GeneratorDrawer {
                 div()
                     .flex_shrink_0()
                     .child(Switch::new(id).checked(checked).on_click(on_click)),
+            )
+    }
+
+    fn charset_enabled(&self, set: Charset) -> bool {
+        match set {
+            Charset::Upper => self.pw_opts.uppercase,
+            Charset::Lower => self.pw_opts.lowercase,
+            Charset::Digits => self.pw_opts.digits,
+            Charset::Symbols => self.pw_opts.symbols,
+        }
+    }
+
+    fn set_charset(&mut self, set: Charset, enabled: bool, cx: &mut Context<Self>) {
+        let enabled_count = CHARSETS
+            .iter()
+            .filter(|(s, _, _)| self.charset_enabled(*s))
+            .count();
+        // The last enabled set stays on: an empty pool has nothing to generate from.
+        if !enabled && enabled_count == 1 && self.charset_enabled(set) {
+            return;
+        }
+        let flag = match set {
+            Charset::Upper => &mut self.pw_opts.uppercase,
+            Charset::Lower => &mut self.pw_opts.lowercase,
+            Charset::Digits => &mut self.pw_opts.digits,
+            Charset::Symbols => &mut self.pw_opts.symbols,
+        };
+        if *flag != enabled {
+            *flag = enabled;
+            self.regenerate(cx);
+        }
+    }
+
+    /// GNOME Secrets-style segmented multi-toggle: one row instead of four switches.
+    fn render_charset_row(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let muted_fg = theme.muted_foreground;
+        let border = theme.border;
+        let list_hover = theme.list_hover;
+        let teal = |alpha: f32| hsla(0.475, 0.65, 0.44, alpha);
+        // Dark: the teal tint alone reads as ON. Light: the same tint is barely distinct
+        // from white (~1.2:1) and hides the dividers, so ON segments also get a primary
+        // outline around their whole perimeter (Material 2 toggle-button style).
+        let (on_bg, on_hover, on_fg, track_bg, on_outline) = if theme.is_dark() {
+            (
+                teal(0.24),
+                teal(0.32),
+                hsla(0.475, 0.72, 0.70, 1.0),
+                Some(theme.secondary),
+                None,
+            )
+        } else {
+            (
+                teal(0.08),
+                teal(0.14),
+                theme.primary,
+                None,
+                Some(theme.primary),
+            )
+        };
+        let clear = hsla(0.0, 0.0, 0.0, 0.0);
+        let radius = px(CHARSET_BAR_RADIUS);
+        // Segments sit inside the 1px outline ring.
+        let inner_radius = px(CHARSET_BAR_RADIUS - 1.0);
+        let last = CHARSETS.len() - 1;
+        let enabled = CHARSETS.map(|(set, _, _)| self.charset_enabled(set));
+        let enabled_count = enabled.iter().filter(|on| **on).count();
+        let view = cx.entity();
+
+        let segments = CHARSETS
+            .into_iter()
+            .enumerate()
+            .map(|(i, (set, sample, name))| {
+                let on = enabled[i];
+                let locked = on && enabled_count == 1;
+                let (bg, hover_bg, fg) = if on {
+                    (on_bg, on_hover, on_fg)
+                } else {
+                    (clear, list_hover, muted_fg)
+                };
+                let tooltip = if locked {
+                    "At least one character set is required"
+                } else {
+                    name
+                };
+                let view = view.clone();
+                Toggle::new(("gen-charset", i))
+                    .pressed(on)
+                    .disabled(locked)
+                    .track_focus(&self.charset_focus[i])
+                    .accessibility_label(name)
+                    .on_change(move |pressed, _, _, cx| {
+                        view.update(cx, |this, cx| this.set_charset(set, pressed, cx));
+                    })
+                    .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+                    .w(px(CHARSET_SEGMENT_WIDTH))
+                    .h_full()
+                    .bg(bg)
+                    .text_sm()
+                    .when(on, |el| el.font_semibold())
+                    .when(!on, |el| el.font_medium())
+                    .text_color(fg)
+                    .when(!locked, |el| {
+                        el.cursor_pointer().hover(move |s| s.bg(hover_bg))
+                    })
+                    .when(i > 0, |el| el.border_l_1().border_color(border))
+                    .when(i == 0, |el| {
+                        el.rounded_tl(inner_radius).rounded_bl(inner_radius)
+                    })
+                    .when(i == last, |el| {
+                        el.rounded_tr(inner_radius).rounded_br(inner_radius)
+                    })
+                    .child(sample)
+            });
+
+        // Decorative layers traced over segment `i`'s perimeter. They are siblings painted
+        // after the segments because GPUI paints a div's own border after its children.
+        let edge_layer = |i: usize| {
+            let (left, width) = charset_segment_edges(i);
+            div()
+                .absolute()
+                .top_0()
+                .left(px(left))
+                .w(px(width))
+                .h(px(CHARSET_BAR_HEIGHT))
+                .when(i == 0, |el| el.rounded_tl(radius).rounded_bl(radius))
+                .when(i == last, |el| el.rounded_tr(radius).rounded_br(radius))
+        };
+        let on_outlines = on_outline.into_iter().flat_map(|color| {
+            (0..CHARSETS.len())
+                .filter(|&i| enabled[i])
+                .map(move |i| edge_layer(i).border_1().border_color(color))
+        });
+        let focus_ring = window
+            .last_input_was_keyboard()
+            .then(|| (0..CHARSETS.len()).find(|&i| self.charset_focus[i].is_focused(window)))
+            .flatten()
+            .map(|i| edge_layer(i).focus_ring_style(window, cx));
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .h(px(OPTION_ROW_HEIGHT))
+            .px_1()
+            .child(
+                div()
+                    .text_sm()
+                    .font_medium()
+                    .text_color(muted_fg)
+                    .child("Characters"),
+            )
+            .child(
+                ToggleGroup::new("gen-charsets")
+                    .aria_label("Characters")
+                    .relative()
+                    .flex()
+                    .flex_shrink_0()
+                    .h(px(CHARSET_BAR_HEIGHT))
+                    // Reserves the 1px ring the outline layer paints into.
+                    .p(px(1.0))
+                    .rounded(radius)
+                    .when_some(track_bg, |el, bg| el.bg(bg))
+                    .children(segments)
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(radius)
+                            .border_1()
+                            .border_color(border),
+                    )
+                    .children(on_outlines)
+                    .children(focus_ring),
             )
     }
 
@@ -359,60 +571,7 @@ impl GeneratorDrawer {
         if !pronounceable {
             rows = rows
                 .child(grouped_divider(border))
-                .child(Self::render_switch_row(
-                    "gen-upper",
-                    "Uppercase",
-                    self.pw_opts.uppercase,
-                    muted_fg,
-                    cx.listener(|this, v: &bool, _, cx| {
-                        this.pw_opts.uppercase = *v;
-                        this.regenerate(cx);
-                    }),
-                ))
-                .child(grouped_divider(border))
-                .child(Self::render_switch_row(
-                    "gen-lower",
-                    "Lowercase",
-                    self.pw_opts.lowercase,
-                    muted_fg,
-                    cx.listener(|this, v: &bool, _, cx| {
-                        this.pw_opts.lowercase = *v;
-                        this.regenerate(cx);
-                    }),
-                ))
-                .child(grouped_divider(border))
-                .child(Self::render_switch_row(
-                    "gen-digits",
-                    "Numbers",
-                    self.pw_opts.digits,
-                    muted_fg,
-                    cx.listener(|this, v: &bool, _, cx| {
-                        this.pw_opts.digits = *v;
-                        this.regenerate(cx);
-                    }),
-                ))
-                .child(grouped_divider(border))
-                .child(Self::render_switch_row(
-                    "gen-symbols",
-                    "Symbols",
-                    self.pw_opts.symbols,
-                    muted_fg,
-                    cx.listener(|this, v: &bool, _, cx| {
-                        this.pw_opts.symbols = *v;
-                        this.regenerate(cx);
-                    }),
-                ))
-                .child(grouped_divider(border))
-                .child(Self::render_switch_row(
-                    "gen-ambig",
-                    "Exclude ambiguous",
-                    self.pw_opts.exclude_ambiguous,
-                    muted_fg,
-                    cx.listener(|this, v: &bool, _, cx| {
-                        this.pw_opts.exclude_ambiguous = *v;
-                        this.regenerate(cx);
-                    }),
-                ));
+                .child(self.render_charset_row(window, cx));
         } else {
             rows = rows
                 .child(grouped_divider(border))

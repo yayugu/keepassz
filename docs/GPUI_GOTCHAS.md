@@ -29,6 +29,8 @@ Practical constraints and patterns learned while building KeePassZ on `gpui-pre`
   - `div().when(cond, |el| el.with_animation(...))` fails type-checking (`Div` vs `AnimationElement<Div>`). Branch with `if cond { el.with_animation(...).into_any_element() } else { el.into_any_element() }`.
 - **Avoid dark fringing in fade gradients**:
   - Interpolating from `transparent_black()` (RGB = 0, alpha = 0) to a light surface produces a muddy gray band. Use the target surface's RGB with `alpha = 0.0` (`with_alpha(surface, 0.0)`, see `left_fade_gradient` in `crates/keepassz/src/detail_row.rs`).
+- **A div paints its own border after its children**:
+  - `Style::paint` draws background → children → border, so a parent's `border_1()` covers any child that overlaps it (e.g. a child outline meant to recolor part of the parent's edge). Reserve the line with `.p(px(1.0))` and draw the parent outline as an absolute sibling layer instead, then paint the overriding outlines as later siblings (see `render_charset_row` in `crates/keepassz/src/generator.rs`).
 - **Seamless vector strokes at HiDPI**:
   - Prefer a single closed `PathBuilder::stroke(...)` painted with `linear_gradient(...)` over multiple adjacent stroked segments (segmented strokes show antialiased seam ticks at HiDPI).
 
