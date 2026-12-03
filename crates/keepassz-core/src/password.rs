@@ -170,6 +170,11 @@ pub fn generate_password(opts: &PasswordOptions) -> String {
 pub fn generate_passphrase(opts: &PassphraseOptions) -> String {
     let count = opts.word_count.clamp(3, 12);
     let mut words: Vec<String> = Vec::with_capacity(count);
+    let cap_index = if opts.capitalize {
+        Some(random_below(count))
+    } else {
+        None
+    };
     let num_index = if opts.include_number {
         Some(random_below(count))
     } else {
@@ -178,12 +183,8 @@ pub fn generate_passphrase(opts: &PassphraseOptions) -> String {
 
     for i in 0..count {
         let raw = WORDLIST[random_below(WORDLIST.len())];
-        let mut word = if opts.capitalize {
-            let mut c = raw.chars();
-            match c.next() {
-                None => String::new(),
-                Some(first) => first.to_uppercase().collect::<String>() + c.as_str(),
-            }
+        let mut word = if cap_index == Some(i) {
+            raw.to_ascii_uppercase()
         } else {
             raw.to_string()
         };
@@ -295,13 +296,45 @@ mod tests {
         let phrase = generate_passphrase(&opts);
         let parts: Vec<&str> = phrase.split('-').collect();
         assert_eq!(parts.len(), 5);
+        let upper_words = parts
+            .iter()
+            .filter(|w| {
+                w.chars()
+                    .filter(|c| c.is_ascii_alphabetic())
+                    .all(|c| c.is_ascii_uppercase())
+            })
+            .count();
+        let lower_words = parts
+            .iter()
+            .filter(|w| {
+                w.chars()
+                    .filter(|c| c.is_ascii_alphabetic())
+                    .all(|c| c.is_ascii_lowercase())
+            })
+            .count();
+        assert_eq!(upper_words, 1);
+        assert_eq!(lower_words, 4);
+        assert!(phrase.chars().any(|c| c.is_ascii_digit()));
+        assert!(estimate_strength(&phrase) >= PasswordStrength::Strong);
+    }
+
+    #[test]
+    fn generates_lowercase_passphrase_without_number() {
+        let opts = PassphraseOptions {
+            word_count: 4,
+            separator: ".".into(),
+            capitalize: false,
+            include_number: false,
+        };
+        let phrase = generate_passphrase(&opts);
+        let parts: Vec<&str> = phrase.split('.').collect();
+        assert_eq!(parts.len(), 4);
         assert!(
             parts
                 .iter()
-                .all(|w| w.chars().next().unwrap().is_uppercase())
+                .all(|w| w.chars().all(|c| c.is_ascii_lowercase()))
         );
-        assert!(phrase.chars().any(|c| c.is_ascii_digit()));
-        assert!(estimate_strength(&phrase) >= PasswordStrength::Strong);
+        assert!(!phrase.chars().any(|c| c.is_ascii_digit()));
     }
 
     #[test]
