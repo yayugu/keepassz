@@ -20,7 +20,7 @@
 
 use std::path::{Path, PathBuf};
 
-use keepassz_core::{AppConfig, Vault, normalize_ui_zoom_percent};
+use keepassz_core::{AppConfig, EntryTemplate, Vault, normalize_ui_zoom_percent};
 use secrecy::SecretString;
 
 use crate::settings_view::SettingsSection;
@@ -32,6 +32,7 @@ pub(crate) enum DebugInitialView {
     Search(Option<String>),
     Settings(SettingsSection),
     NewItem,
+    NewItemTemplate(EntryTemplate),
     Edit,
     Generator,
 }
@@ -166,6 +167,17 @@ fn parse_view(raw: &str) -> Option<DebugInitialView> {
                 None
             });
     }
+    if let Some(tpl) = lower
+        .strip_prefix("new-item:")
+        .or_else(|| lower.strip_prefix("new:"))
+    {
+        return EntryTemplate::from_id(tpl)
+            .map(DebugInitialView::NewItemTemplate)
+            .or_else(|| {
+                eprintln!("keepassz[debug]: ignoring unknown KEEPASSZ_DEBUG_VIEW={raw:?}");
+                None
+            });
+    }
     match lower.as_str() {
         "workspace" => Some(DebugInitialView::Workspace),
         "search" => Some(DebugInitialView::Search(None)),
@@ -229,6 +241,11 @@ mod tests {
             Some(DebugInitialView::Settings(SettingsSection::Security))
         );
         assert_eq!(parse_view("new-item"), Some(DebugInitialView::NewItem));
+        assert_eq!(
+            parse_view("new-item:credit_card"),
+            Some(DebugInitialView::NewItemTemplate(EntryTemplate::CreditCard))
+        );
+        assert_eq!(parse_view("new-item:unknown"), None);
         assert_eq!(parse_view("edit"), Some(DebugInitialView::Edit));
         assert_eq!(parse_view("generator"), Some(DebugInitialView::Generator));
         assert_eq!(parse_view("settings:unknown"), None);

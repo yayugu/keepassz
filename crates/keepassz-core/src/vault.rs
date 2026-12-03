@@ -16,14 +16,15 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::entry_icon::{
-    ENTRY_ICON_CUSTOM_DATA_KEY, EntryCategory, EntryIcon, EntryIconChoice, classify_entry_category,
-    is_card_number_field, resolve_entry_icon,
+    ENTRY_ICON_CUSTOM_DATA_KEY, EntryCategory, EntryIcon, EntryIconChoice,
+    classify_entry_category_with_template, is_card_number_field, resolve_entry_icon_with_template,
 };
 use crate::error::{Result, VaultError};
 use crate::passkey::{
     ATTR_RELYING_PARTY, ATTR_USERNAME, PASSKEY_TAG, entry_has_passkey, is_passkey_field,
 };
 use crate::sync::engine::sha256_hex;
+use crate::template::{ENTRY_TEMPLATE_CUSTOM_DATA_KEY, EntryTemplate};
 
 pub const FAVORITE_TAG: &str = "Favorite";
 pub const ARCHIVE_GROUP_NAME: &str = "Archive";
@@ -207,6 +208,9 @@ pub struct EntryDraft {
     pub favorite: bool,
     pub group_id: Option<Uuid>,
     pub icon_choice: EntryIconChoice,
+    /// Optional explicit template to persist in `entry.custom_data["keepassz.template"]`.
+    /// `None` leaves any existing `keepassz.template` value untouched.
+    pub template: Option<EntryTemplate>,
 }
 
 /// Current TOTP code snapshot.
@@ -242,6 +246,10 @@ pub struct EntryDetail {
     pub explicit_builtin_icon: Option<String>,
     /// KDBX4 `CustomIcon` UUID attached to this entry, if any.
     pub custom_icon_id: Option<Uuid>,
+    /// Effective [`EntryTemplate`] (explicit `keepassz.template` if stored, else field-inferred).
+    pub template: EntryTemplate,
+    /// Explicit [`EntryTemplate`] stored in `custom_data["keepassz.template"]`, if any.
+    pub explicit_template: Option<EntryTemplate>,
     pub created: Option<NaiveDateTime>,
     pub last_modified: Option<NaiveDateTime>,
     /// Intermediate historical modification timestamps (newest-first, deduplicated against
@@ -1351,7 +1359,9 @@ impl Vault {
                 let username = entry.get(fields::USERNAME).unwrap_or_default();
                 let has_password = !entry.get(fields::PASSWORD).unwrap_or_default().is_empty();
                 let custom_fields = extract_custom_fields(&entry);
-                let category = classify_entry_category(
+                let explicit_template = parse_entry_template(&entry.custom_data);
+                let category = classify_entry_category_with_template(
+                    explicit_template,
                     title,
                     url,
                     username,
@@ -1605,9 +1615,23 @@ impl Vault {
         let explicit_builtin_icon = custom_data_str(&entry.custom_data, ENTRY_ICON_CUSTOM_DATA_KEY)
             .filter(|s| !s.trim().is_empty());
         let custom_icon_id = entry.custom_icon().map(|ci| ci.id().uuid());
-        let icon = resolve_entry_icon(
+        let explicit_template = parse_entry_template(&entry.custom_data);
+        let has_passkey = entry_has_passkey(&entry);
+        let category = classify_entry_category_with_template(
+            explicit_template,
+            &title,
+            &url,
+            &username,
+            !password_str.is_empty(),
+            !totp_uri.is_empty(),
+            has_passkey,
+            &custom_fields,
+        );
+        let template = explicit_template.unwrap_or_else(|| category.to_template());
+        let icon = resolve_entry_icon_with_template(
             explicit_builtin_icon.as_deref(),
             custom_icon_id,
+            explicit_template,
             &title,
             &url,
             &username,
@@ -1635,6 +1659,8 @@ impl Vault {
             icon,
             explicit_builtin_icon,
             custom_icon_id,
+            template,
+            explicit_template,
             created,
             last_modified,
             history_timestamps,
@@ -1819,6 +1845,16 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: N
         clean_tags.push(PASSKEY_TAG.to_string());
     }
     entry.tags = clean_tags;
+
+    if let Some(tpl) = draft.template {
+        entry.custom_data.insert(
+            ENTRY_TEMPLATE_CUSTOM_DATA_KEY.to_string(),
+            CustomDataItem {
+                value: Some(CustomDataValue::String(tpl.id().to_string())),
+                last_modification_time: Some(now),
+            },
+        );
+    }
 
     match &draft.icon_choice {
         EntryIconChoice::Unchanged => {}
@@ -2044,6 +2080,13 @@ fn apply_draft_attachments(
     Ok(())
 }
 
+fn parse_entry_template(
+    custom_data: &std::collections::HashMap<String, CustomDataItem>,
+) -> Option<EntryTemplate> {
+    let raw = custom_data_str(custom_data, ENTRY_TEMPLATE_CUSTOM_DATA_KEY)?;
+    EntryTemplate::from_id(&raw)
+}
+
 fn parse_field_order(
     custom_data: &std::collections::HashMap<String, CustomDataItem>,
 ) -> Option<Vec<String>> {
@@ -2086,7 +2129,7 @@ fn compare_custom_field_names(
 
 /// Normalize a custom field name across English, Japanese, and punctuation variants
 /// (`_`, `-`, full-width space, extra whitespace) for semantic matching and display ordering.
-fn normalize_field_name(raw_name: &str) -> String {
+pub(crate) fn normalize_field_name(raw_name: &str) -> String {
     raw_name
         .trim()
         .to_lowercase()
@@ -2183,7 +2226,7 @@ fn strip_separators_lower(s: &str) -> String {
 /// Semantic display rank for common custom field names across English, Japanese, 1Password,
 /// Enpass, Bitwarden, and KeePassXC templates so unordered KDBX `<String>` maps display in
 /// natural human order (e.g. Cardholder -> Brand -> Card Number -> Expiration -> CVV -> PIN).
-fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
+pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
     let norm = normalize_field_name(raw_name);
 
     // Security Question / Answer pairs stay adjacent and ordered numerically (Q1, A1, Q2, A2...).
@@ -2246,6 +2289,7 @@ fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
         norm.as_str(),
         "valid from"
             | "issue date"
+            | "issued date"
             | "start date"
             | "member since"
             | "発行日"
@@ -2387,7 +2431,8 @@ fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
     if matches!(
         norm.as_str(),
         "network name" | "ssid" | "base station name" | "wi fi name" | "wifi name"
-    ) {
+    ) || norm.contains("ssid")
+    {
         return (210, 0);
     }
     if matches!(
@@ -2495,6 +2540,28 @@ fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
         "last name" | "family name" | "surname" | "姓"
     ) {
         return (516, 0);
+    }
+    if matches!(
+        norm.as_str(),
+        "id number"
+            | "passport number"
+            | "driver license"
+            | "drivers license"
+            | "license number"
+            | "my number"
+            | "ssn"
+            | "social security number"
+            | "マイナンバー"
+            | "パスポート番号"
+            | "免許証番号"
+            | "身分証番号"
+            | "個人番号"
+    ) || norm.contains("passport number")
+        || norm.contains("マイナンバー")
+        || norm.contains("パスポート番号")
+        || norm.contains("免許証番号")
+    {
+        return (518, 0);
     }
     if matches!(
         norm.as_str(),
@@ -2658,6 +2725,7 @@ fn extract_custom_fields(entry: &EntryRef<'_>) -> Vec<CustomField> {
 
 fn entry_icon_for_ref(
     entry: &EntryRef<'_>,
+    explicit_template: Option<EntryTemplate>,
     title: &str,
     url: &str,
     username: &str,
@@ -2667,9 +2735,10 @@ fn entry_icon_for_ref(
     let explicit_builtin = custom_data_str(&entry.custom_data, ENTRY_ICON_CUSTOM_DATA_KEY)
         .filter(|s| !s.trim().is_empty());
     let custom_icon_id = entry.custom_icon().map(|ci| ci.id().uuid());
-    resolve_entry_icon(
+    resolve_entry_icon_with_template(
         explicit_builtin.as_deref(),
         custom_icon_id,
+        explicit_template,
         title,
         url,
         username,
@@ -2963,7 +3032,8 @@ fn wifi_ssid_subtitle(custom_fields: &[CustomField]) -> Option<String> {
         if matches!(
             norm.as_str(),
             "network name" | "ssid" | "base station name" | "wi fi name" | "wifi name"
-        ) {
+        ) || norm.contains("ssid")
+        {
             first_non_empty_line(&cf.value)
         } else {
             None
@@ -3011,7 +3081,12 @@ fn compute_entry_subtitle(
                 return user.to_string();
             }
         }
-        EntryCategory::Login | EntryCategory::Note | EntryCategory::Password => {}
+        EntryCategory::Login
+        | EntryCategory::Note
+        | EntryCategory::Password
+        | EntryCategory::BankAccount
+        | EntryCategory::License
+        | EntryCategory::Identity => {}
     }
 
     if !user.is_empty() {
@@ -3125,7 +3200,9 @@ fn collect_entries(
             let has_passkey = entry_has_passkey(&entry);
             let has_totp = entry.get(fields::OTP).is_some();
             let custom_fields = extract_custom_fields(&entry);
-            let category = classify_entry_category(
+            let explicit_template = parse_entry_template(&entry.custom_data);
+            let category = classify_entry_category_with_template(
+                explicit_template,
                 &title,
                 &url,
                 &username,
@@ -3147,6 +3224,7 @@ fn collect_entries(
             );
             let icon = entry_icon_for_ref(
                 &entry,
+                explicit_template,
                 &title,
                 &url,
                 &username,
@@ -4326,6 +4404,47 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
+        vault
+            .add_entry(EntryDraft {
+                title: "Main Checking".into(),
+                custom_fields: vec![
+                    CustomField {
+                        name: "Bank Name".into(),
+                        value: "SMBC".into(),
+                        protected: false,
+                    },
+                    CustomField {
+                        name: "Account Number".into(),
+                        value: "1234567".into(),
+                        protected: true,
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+        vault
+            .add_entry(EntryDraft {
+                title: "JetBrains".into(),
+                url: "https://jetbrains.com".into(),
+                custom_fields: vec![CustomField {
+                    name: "License Key".into(),
+                    value: "XXXX-YYYY-ZZZZ".into(),
+                    protected: true,
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        vault
+            .add_entry(EntryDraft {
+                title: "Passport".into(),
+                custom_fields: vec![CustomField {
+                    name: "Passport Number".into(),
+                    value: "TZ1234567".into(),
+                    protected: true,
+                }],
+                ..Default::default()
+            })
+            .unwrap();
 
         // Store a passkey on the login entry (also sets KeePassXC-compatible "Passkey" tag)
         let pk = crate::passkey::StoredPasskey {
@@ -4348,11 +4467,11 @@ mod tests {
             .unwrap();
 
         let snap = vault.sidebar_snapshot();
-        assert_eq!(snap.active_count, 6);
+        assert_eq!(snap.active_count, 9);
         assert_eq!(snap.passkeys_count, 1);
         assert_eq!(snap.totp_count, 1);
         assert_eq!(snap.attachments_count, 1);
-        assert_eq!(snap.categories.len(), 6);
+        assert_eq!(snap.categories.len(), 9);
         for cat in EntryCategory::ALL {
             assert_eq!(
                 vault
@@ -4765,5 +4884,101 @@ mod tests {
         assert_eq!(by_id[&pk_id].subtitle, "alice@passkey.example");
         assert_eq!(by_id[&url_only_id].subtitle, "docs.keepassz.dev");
         assert_eq!(by_id[&bank_id].subtitle, "SMBC");
+    }
+
+    #[test]
+    fn explicit_entry_template_persists_through_kdbx4_and_overrides_heuristics() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("templates.kdbx");
+        let pw = SecretString::from("test1234".to_string());
+        let mut vault = Vault::new("Templates");
+
+        // 1. Software License with a Website URL stays License (never misclassified as Login)
+        let lic_id = vault
+            .add_entry(EntryDraft {
+                title: "Sublime Text".into(),
+                url: "https://sublimetext.com".into(),
+                template: Some(EntryTemplate::License),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 2. Credit Card without a card number yet still classifies as CreditCard with `card` icon
+        let card_id = vault
+            .add_entry(EntryDraft {
+                title: "Upcoming Card".into(),
+                template: Some(EntryTemplate::CreditCard),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 3. Login template with ssh:// URL still auto-classifies as Server
+        let ssh_id = vault
+            .add_entry(EntryDraft {
+                title: "Bastion".into(),
+                url: "ssh://bastion.example.com".into(),
+                username: "ops".into(),
+                template: Some(EntryTemplate::Login),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 4. Imported bank website login (no explicit template) with Account Number stays Login
+        let bank_login_id = vault
+            .add_entry(EntryDraft {
+                title: "SMBC Direct".into(),
+                url: "https://direct3.smbc.co.jp/".into(),
+                username: "1234567890".into(),
+                password: "secret".into(),
+                custom_fields: vec![CustomField {
+                    name: "Account Number".into(),
+                    value: "7654321".into(),
+                    protected: true,
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 5. Explicit BankAccount with known bank URL still gets authentic service icon
+        let smbc_acct_id = vault
+            .add_entry(EntryDraft {
+                title: "SMBC Account".into(),
+                url: "https://direct3.smbc.co.jp/".into(),
+                template: Some(EntryTemplate::BankAccount),
+                custom_fields: vec![CustomField {
+                    name: "Bank Name".into(),
+                    value: "SMBC".into(),
+                    protected: false,
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+
+        vault.save_file(&path, &pw, None).unwrap();
+        let reopened = Vault::open_file(&path, &pw, None).unwrap();
+
+        let lic = reopened.get_entry(lic_id).unwrap();
+        assert_eq!(lic.explicit_template, Some(EntryTemplate::License));
+        assert_eq!(lic.template, EntryTemplate::License);
+        assert_eq!(lic.icon, EntryIcon::BuiltIn("license".into()));
+
+        let card = reopened.get_entry(card_id).unwrap();
+        assert_eq!(card.explicit_template, Some(EntryTemplate::CreditCard));
+        assert_eq!(card.icon, EntryIcon::BuiltIn("card".into()));
+
+        let ssh = reopened.get_entry(ssh_id).unwrap();
+        assert_eq!(ssh.explicit_template, Some(EntryTemplate::Login));
+        assert_eq!(ssh.icon, EntryIcon::BuiltIn("server".into()));
+
+        let bank_login = reopened.get_entry(bank_login_id).unwrap();
+        assert_eq!(bank_login.explicit_template, None);
+        assert_eq!(bank_login.template, EntryTemplate::Login);
+
+        let smbc_acct = reopened.get_entry(smbc_acct_id).unwrap();
+        assert_eq!(
+            smbc_acct.explicit_template,
+            Some(EntryTemplate::BankAccount)
+        );
+        assert_eq!(smbc_acct.icon, EntryIcon::BuiltIn("smbc-bank".into()));
     }
 }

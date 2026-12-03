@@ -66,6 +66,7 @@ gpui_kit::assets::icon_assets!(
     [
         Archive,
         ArrowUpDown,
+        Award,
         Check,
         Clock,
         Cloud,
@@ -75,8 +76,10 @@ gpui_kit::assets::icon_assets!(
         Download,
         FingerprintPattern,
         Globe,
+        IdCard,
         Image,
         KeyRound,
+        Landmark,
         Lock,
         LogOut,
         Paperclip,
@@ -90,6 +93,7 @@ gpui_kit::assets::icon_assets!(
         Tag,
         Trash,
         Unlink,
+        User,
         Wifi,
         X,
     ]

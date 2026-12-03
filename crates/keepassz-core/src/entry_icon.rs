@@ -12,7 +12,8 @@ use psl::Psl as _;
 use url::Url;
 use uuid::Uuid;
 
-use crate::vault::CustomField;
+use crate::template::EntryTemplate;
+use crate::vault::{CustomField, normalize_field_name};
 
 /// KDBX4 `Entry/CustomData` key storing an explicit built-in `EntryIcon` ID.
 pub const ENTRY_ICON_CUSTOM_DATA_KEY: &str = "keepassz.icon";
@@ -213,6 +214,9 @@ pub const AUTO_CATEGORY_ICON_IDS: &[&str] = &[
     "server",
     "note",
     "password",
+    "bank",
+    "license",
+    "id-card",
 ];
 
 /// Determine whether a custom field represents a payment card number.
@@ -286,6 +290,30 @@ pub fn resolve_entry_icon(
     has_password: bool,
     custom_fields: &[CustomField],
 ) -> EntryIcon {
+    resolve_entry_icon_with_template(
+        explicit_builtin,
+        custom_icon_id,
+        None,
+        title,
+        url,
+        username,
+        has_password,
+        custom_fields,
+    )
+}
+
+/// Like [`resolve_entry_icon`], additionally honoring an explicit `keepassz.template` hint.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_entry_icon_with_template(
+    explicit_builtin: Option<&str>,
+    custom_icon_id: Option<Uuid>,
+    explicit_template: Option<EntryTemplate>,
+    title: &str,
+    url: &str,
+    username: &str,
+    has_password: bool,
+    custom_fields: &[CustomField],
+) -> EntryIcon {
     if let Some(id) = explicit_builtin.map(str::trim).filter(|s| !s.is_empty()) {
         return EntryIcon::BuiltIn(id.to_string());
     }
@@ -295,9 +323,14 @@ pub fn resolve_entry_icon(
     if let Some(service_id) = resolve_service_icon_id(url) {
         return EntryIcon::BuiltIn(service_id.to_string());
     }
-    if let Some(category_id) =
-        detect_category_icon_id(title, url, username, has_password, custom_fields)
-    {
+    if let Some(category_id) = detect_category_icon_id_with_template(
+        explicit_template,
+        title,
+        url,
+        username,
+        has_password,
+        custom_fields,
+    ) {
         return EntryIcon::BuiltIn(category_id.to_string());
     }
     EntryIcon::Placeholder
@@ -581,10 +614,133 @@ fn mentions_wifi(text: &str) -> bool {
         || text.contains("無線")
 }
 
-/// 100% deterministic, field-derived entry category (zero extra KDBX metadata required).
+fn is_bank_account_hint(name: &str) -> bool {
+    let norm = normalize_field_name(name);
+    matches!(
+        norm.as_str(),
+        "bank name"
+            | "bank"
+            | "financial institution"
+            | "branch name"
+            | "branch code"
+            | "branch number"
+            | "account number"
+            | "account type"
+            | "account holder"
+            | "name on account"
+            | "routing number"
+            | "bank code"
+            | "sort code"
+            | "bsb"
+            | "transit number"
+            | "swift"
+            | "bic"
+            | "swift/bic"
+            | "swift code"
+            | "bic code"
+            | "iban"
+            | "銀行名"
+            | "金融機関"
+            | "金融機関名"
+            | "支店名"
+            | "支店番号"
+            | "支店コード"
+            | "店番"
+            | "口座種別"
+            | "預金種別"
+            | "口座番号"
+            | "口座名義"
+            | "口座名義人"
+            | "金融機関コード"
+            | "銀行コード"
+    ) || norm.contains("account number")
+        || norm.contains("口座番号")
+}
+
+fn is_license_hint(name: &str) -> bool {
+    let norm = normalize_field_name(name);
+    matches!(
+        norm.as_str(),
+        "license key"
+            | "product key"
+            | "serial number"
+            | "serial"
+            | "activation key"
+            | "registration code"
+            | "license"
+            | "licensed to"
+            | "ライセンスキー"
+            | "シリアル番号"
+            | "プロダクトキー"
+            | "プロダクトコード"
+            | "アクティベーションキー"
+            | "登録コード"
+    ) || norm.contains("license key")
+        || norm.contains("product key")
+        || norm.contains("serial number")
+        || norm.contains("ライセンスキー")
+        || norm.contains("シリアル番号")
+        || norm.contains("プロダクトキー")
+}
+
+fn is_identity_hint(name: &str) -> bool {
+    let norm = normalize_field_name(name);
+    matches!(
+        norm.as_str(),
+        "id number"
+            | "passport number"
+            | "driver license"
+            | "drivers license"
+            | "license number"
+            | "my number"
+            | "ssn"
+            | "social security number"
+            | "マイナンバー"
+            | "パスポート番号"
+            | "免許証番号"
+            | "身分証番号"
+            | "個人番号"
+    ) || norm.contains("passport number")
+        || norm.contains("マイナンバー")
+        || norm.contains("パスポート番号")
+        || norm.contains("免許証番号")
+}
+
+fn is_server_url(raw_url: &str, title: &str) -> bool {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some((scheme, host)) = parse_url_parts(trimmed) else {
+        return false;
+    };
+    if matches!(
+        scheme.as_str(),
+        "ssh"
+            | "sftp"
+            | "rdp"
+            | "vnc"
+            | "ftp"
+            | "ftps"
+            | "postgres"
+            | "postgresql"
+            | "mysql"
+            | "mongodb"
+            | "redis"
+    ) {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return !(is_private_or_loopback_ip(ip) && mentions_wifi(title));
+    }
+    false
+}
+
+/// Deterministic entry category (explicit `keepassz.template` when present, otherwise derived
+/// purely from populated fields).
 ///
-/// Every entry belongs to exactly one category based solely on its populated fields,
-/// staying aligned with automatic category icon detection ([`detect_category_icon_id`]).
+/// Every entry belongs to exactly one category, staying aligned with automatic category icon
+/// detection ([`detect_category_icon_id_with_template`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EntryCategory {
     Login,
@@ -592,17 +748,23 @@ pub enum EntryCategory {
     Note,
     Password,
     Wifi,
+    BankAccount,
+    License,
+    Identity,
     Server,
 }
 
 impl EntryCategory {
     /// Display order for sidebar category navigation.
-    pub const ALL: [EntryCategory; 6] = [
+    pub const ALL: [EntryCategory; 9] = [
         EntryCategory::Login,
         EntryCategory::CreditCard,
         EntryCategory::Note,
         EntryCategory::Password,
         EntryCategory::Wifi,
+        EntryCategory::BankAccount,
+        EntryCategory::License,
+        EntryCategory::Identity,
         EntryCategory::Server,
     ];
 
@@ -610,10 +772,27 @@ impl EntryCategory {
         match self {
             EntryCategory::Login => "Login",
             EntryCategory::CreditCard => "Credit Card",
-            EntryCategory::Note => "Note",
+            EntryCategory::Note => "Secure Note",
             EntryCategory::Password => "Password",
             EntryCategory::Wifi => "Wi-Fi",
+            EntryCategory::BankAccount => "Bank Account",
+            EntryCategory::License => "Software License",
+            EntryCategory::Identity => "Identity",
             EntryCategory::Server => "Server",
+        }
+    }
+
+    /// Map a category to its corresponding [`EntryTemplate`] (used for fallback on imported entries).
+    pub fn to_template(self) -> EntryTemplate {
+        match self {
+            EntryCategory::Login | EntryCategory::Server => EntryTemplate::Login,
+            EntryCategory::CreditCard => EntryTemplate::CreditCard,
+            EntryCategory::Note => EntryTemplate::Note,
+            EntryCategory::Password => EntryTemplate::Password,
+            EntryCategory::Wifi => EntryTemplate::Wifi,
+            EntryCategory::BankAccount => EntryTemplate::BankAccount,
+            EntryCategory::License => EntryTemplate::License,
+            EntryCategory::Identity => EntryTemplate::Identity,
         }
     }
 }
@@ -628,6 +807,50 @@ pub fn classify_entry_category(
     has_passkey: bool,
     custom_fields: &[CustomField],
 ) -> EntryCategory {
+    classify_entry_category_with_template(
+        None,
+        title,
+        raw_url,
+        username,
+        has_password,
+        has_totp,
+        has_passkey,
+        custom_fields,
+    )
+}
+
+/// Classify an entry honoring an explicit `keepassz.template` hint when present, and falling back
+/// to deterministic field-based heuristics for external/imported entries.
+#[allow(clippy::too_many_arguments)]
+pub fn classify_entry_category_with_template(
+    explicit_template: Option<EntryTemplate>,
+    title: &str,
+    raw_url: &str,
+    username: &str,
+    has_password: bool,
+    has_totp: bool,
+    has_passkey: bool,
+    custom_fields: &[CustomField],
+) -> EntryCategory {
+    if let Some(tpl) = explicit_template {
+        return match tpl {
+            EntryTemplate::Login => {
+                if is_server_url(raw_url, title) {
+                    EntryCategory::Server
+                } else {
+                    EntryCategory::Login
+                }
+            }
+            EntryTemplate::CreditCard => EntryCategory::CreditCard,
+            EntryTemplate::Note => EntryCategory::Note,
+            EntryTemplate::Password => EntryCategory::Password,
+            EntryTemplate::Wifi => EntryCategory::Wifi,
+            EntryTemplate::BankAccount => EntryCategory::BankAccount,
+            EntryTemplate::License => EntryCategory::License,
+            EntryTemplate::Identity => EntryCategory::Identity,
+        };
+    }
+
     // 1. Payment card (detected from a card-number custom field)
     if custom_fields
         .iter()
@@ -637,9 +860,28 @@ pub fn classify_entry_category(
     }
 
     let trimmed_url = raw_url.trim();
+    let has_username = !username.trim().is_empty();
+    let has_login_creds = has_username || has_password || has_totp || has_passkey;
+
+    // 2. Non-login structured custom-field items (conservative: never hijack entries with login creds)
+    if !has_login_creds {
+        if custom_fields.iter().any(|cf| is_license_hint(&cf.name)) {
+            return EntryCategory::License;
+        }
+        if custom_fields
+            .iter()
+            .any(|cf| is_bank_account_hint(&cf.name))
+        {
+            return EntryCategory::BankAccount;
+        }
+        if custom_fields.iter().any(|cf| is_identity_hint(&cf.name)) {
+            return EntryCategory::Identity;
+        }
+    }
+
     if !trimmed_url.is_empty() {
         if let Some((scheme, host)) = parse_url_parts(trimmed_url) {
-            // 2. Non-HTTP remote server / database protocols
+            // 3. Non-HTTP remote server / database protocols
             if matches!(
                 scheme.as_str(),
                 "ssh"
@@ -657,12 +899,12 @@ pub fn classify_entry_category(
                 return EntryCategory::Server;
             }
 
-            // 3. Local router web panels
+            // 4. Local router web panels
             if is_local_router_host(&host) {
                 return EntryCategory::Wifi;
             }
 
-            // 4. Bare IP hosts (LAN router vs server)
+            // 5. Bare IP hosts (LAN router vs server)
             if let Ok(ip) = host.parse::<IpAddr>() {
                 if is_private_or_loopback_ip(ip) && mentions_wifi(title) {
                     return EntryCategory::Wifi;
@@ -673,24 +915,22 @@ pub fn classify_entry_category(
         return EntryCategory::Login;
     }
 
-    // 5. No URL: Wi-Fi credentials (e.g. SSID + Password)
+    // 6. No URL: Wi-Fi credentials (e.g. SSID + Password)
     if mentions_wifi(title) || custom_fields.iter().any(|cf| mentions_wifi(&cf.name)) {
         return EntryCategory::Wifi;
     }
 
-    let has_username = !username.trim().is_empty();
-
-    // 6. Credentials with username, TOTP, or passkey -> Login
+    // 7. Credentials with username, TOTP, or passkey -> Login
     if has_username || has_totp || has_passkey {
         return EntryCategory::Login;
     }
 
-    // 7. Password-only item (PIN, disk encryption key, recovery password)
+    // 8. Password-only item (PIN, disk encryption key, recovery password)
     if has_password {
         return EntryCategory::Password;
     }
 
-    // 8. Secure Note (no URL, no username, no password, no TOTP/passkey)
+    // 9. Secure Note (no URL, no username, no password, no TOTP/passkey)
     EntryCategory::Note
 }
 
@@ -703,7 +943,27 @@ pub fn detect_category_icon_id(
     has_password: bool,
     custom_fields: &[CustomField],
 ) -> Option<&'static str> {
-    match classify_entry_category(
+    detect_category_icon_id_with_template(
+        None,
+        title,
+        raw_url,
+        username,
+        has_password,
+        custom_fields,
+    )
+}
+
+/// Like [`detect_category_icon_id`], additionally honoring an explicit `keepassz.template` hint.
+pub fn detect_category_icon_id_with_template(
+    explicit_template: Option<EntryTemplate>,
+    title: &str,
+    raw_url: &str,
+    username: &str,
+    has_password: bool,
+    custom_fields: &[CustomField],
+) -> Option<&'static str> {
+    match classify_entry_category_with_template(
+        explicit_template,
         title,
         raw_url,
         username,
@@ -724,6 +984,9 @@ pub fn detect_category_icon_id(
         EntryCategory::Wifi => Some("wifi"),
         EntryCategory::Note => Some("note"),
         EntryCategory::Password => Some("password"),
+        EntryCategory::BankAccount => Some("bank"),
+        EntryCategory::License => Some("license"),
+        EntryCategory::Identity => Some("id-card"),
         EntryCategory::Login => None,
     }
 }

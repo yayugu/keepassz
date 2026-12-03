@@ -196,6 +196,7 @@ fn draft_of(v: &Vault, id: Uuid) -> EntryDraft {
         favorite: d.favorite,
         group_id: None,
         icon_choice: EntryIconChoice::Unchanged,
+        template: None,
     }
 }
 
