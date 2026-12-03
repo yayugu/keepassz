@@ -14,7 +14,7 @@ use gpui_kit::base::{
 };
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
@@ -1855,6 +1855,12 @@ impl VaultWorkspace {
     }
 
     fn open_new_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An open editor (new or existing item) must be saved or cancelled first; starting another
+        // one would silently drop its draft. The `New Item` buttons and menu row show this as
+        // disabled, and this also covers `Ctrl+N`.
+        if self.editor.is_some() {
+            return;
+        }
         self.note_activity();
         self.show_menu = false;
         self.sidebar_menu = None;
@@ -3537,6 +3543,8 @@ impl VaultWorkspace {
             theme.muted_foreground
         };
         let sort_bounds = self.sort_btn_bounds.clone();
+        let editing = self.editor.is_some();
+        let new_item_disabled = ButtonCustomVariant::new(cx).color(theme.muted_foreground);
 
         div()
             .flex()
@@ -3664,7 +3672,16 @@ impl VaultWorkspace {
                         .overflow_hidden()
                         .child(
                             Button::new("toolbar-new-item")
-                                .primary()
+                                .map(|b| {
+                                    // Disabled while an editor is open. The stock disabled
+                                    // primary is a pale teal; a neutral variant dims to gray so
+                                    // the accent stays on live actions (the editor's Save).
+                                    if editing {
+                                        b.custom(new_item_disabled).disabled(true)
+                                    } else {
+                                        b.primary()
+                                    }
+                                })
                                 .small()
                                 .icon(IconName::Plus)
                                 .map(|b| {
@@ -3692,6 +3709,7 @@ impl VaultWorkspace {
         let query_trimmed = self.query.trim().to_string();
         let is_searching = !query_trimmed.is_empty();
         let has_trash_bar = !is_searching && is_trash && item_count > 0;
+        let editing = self.editor.is_some();
 
         let search_banner_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.18 } else { 0.11 });
         let search_banner_fg = if is_dark {
@@ -3744,6 +3762,7 @@ impl VaultWorkspace {
                                     .small()
                                     .icon(IconName::Plus)
                                     .label("New Item")
+                                    .disabled(editing)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_new_editor(window, cx);
                                     })),
@@ -6574,6 +6593,24 @@ impl VaultWorkspace {
     where
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
+        self.menu_item_enabled(id, icon, label, shortcut, true, on_click, cx)
+    }
+
+    /// `menu_item` that can be shown disabled: dimmed, no hover, and clicks leave the menu open.
+    #[allow(clippy::too_many_arguments)]
+    fn menu_item_enabled<F>(
+        &self,
+        id: &str,
+        icon: IconName,
+        label: &str,
+        shortcut: Option<&str>,
+        enabled: bool,
+        on_click: F,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<F>
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let hover = cx.theme().list_hover;
@@ -6587,12 +6624,15 @@ impl VaultWorkspace {
             .px_2p5()
             .py_1p5()
             .rounded_md()
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.show_menu = false;
-                on_click(this, window, cx);
-            }))
+            .when(enabled, |el| {
+                el.cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_menu = false;
+                        on_click(this, window, cx);
+                    }))
+            })
+            .when(!enabled, |el| el.opacity(0.5))
             .child(
                 div()
                     .flex()
@@ -6635,11 +6675,12 @@ impl VaultWorkspace {
             IconName::Cloud
         };
 
-        let m_new = self.menu_item(
+        let m_new = self.menu_item_enabled(
             "menu-new-item",
             IconName::Plus,
             "New Item",
             Some("Ctrl+N"),
+            self.editor.is_none(),
             |this, window, cx| this.open_new_editor(window, cx),
             cx,
         );
