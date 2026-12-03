@@ -579,7 +579,7 @@ impl GeneratorDrawer {
                 .child(grouped_divider(border))
                 .child(Self::render_switch_row(
                     "phrase-cap",
-                    "Capitalize words",
+                    "Capitalize",
                     self.phrase_opts.capitalize,
                     muted_fg,
                     cx.listener(|this, v: &bool, _, cx| {
