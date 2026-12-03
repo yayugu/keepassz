@@ -8138,17 +8138,12 @@ impl VaultWorkspace {
             .collect();
 
         let theme = cx.theme();
-        let is_dark = theme.is_dark();
         let border = theme.border;
         let popover_bg = theme.popover;
         let fg = theme.foreground;
         let muted = theme.muted_foreground;
         let hover_bg = theme.list_hover;
         let danger = theme.danger;
-        let danger_border = with_alpha(danger, if is_dark { 0.48 } else { 0.40 });
-        let danger_border_hover = with_alpha(danger, if is_dark { 0.78 } else { 0.68 });
-        let danger_hover = hsla(0.0, 0.72, 0.50, if is_dark { 0.16 } else { 0.09 });
-        let danger_active = hsla(0.0, 0.72, 0.50, if is_dark { 0.24 } else { 0.16 });
 
         let popover_w = 324.0_f32;
         let est_h = if suggestions.is_empty() {
@@ -8394,28 +8389,13 @@ impl VaultWorkspace {
                                         }))
                                         .into_any_element()
                                 } else if !is_template_owned {
-                                    div()
-                                        .id("cf-opt-delete")
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .h_6()
-                                        .px_2p5()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(danger_border)
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(danger)
-                                        .hover(move |s| {
-                                            s.bg(danger_hover).border_color(danger_border_hover)
-                                        })
-                                        .active(move |s| s.bg(danger_active))
+                                    Button::new("cf-opt-delete")
+                                        .outline()
+                                        .small()
+                                        .child(div().text_color(danger).child("Delete Field"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.delete_editor_custom_field(row_id, cx);
                                         }))
-                                        .child("Delete Field")
                                         .into_any_element()
                                 } else {
                                     div().into_any_element()
