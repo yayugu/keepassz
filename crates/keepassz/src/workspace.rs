@@ -18,6 +18,8 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
+    switch::Switch,
+    tooltip::Tooltip,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, App, AppContext as _, Bounds, ClipboardItem, Context, Entity,
@@ -31,8 +33,8 @@ use keepassz_core::{
     AppConfig, CustomField, DraftAttachment, EntryCategory, EntryDetail, EntryDraft, EntryIcon,
     EntryIconChoice, EntrySummary, EntryTemplate, SaveReport, SidebarCollapsed, SidebarFilter,
     SidebarSnapshot, SortField, SyncBackendConfig, SyncProfile, SyncState, Vault, build_backend,
-    estimate_strength, is_internal_tag, resolve_entry_icon_with_template, sync_vault,
-    unique_attachment_name,
+    estimate_strength, is_internal_tag, resolve_entry_icon_with_template, same_semantic_field,
+    sync_vault, unique_attachment_name,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
@@ -170,11 +172,92 @@ fn hero_title_width(title: &str, window: &Window) -> f32 {
 
 const MAX_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
 
+/// Common custom field name suggestions offered inside the Field Options popover, paired with
+/// their sensible default `protected` (sensitive) setting.
+const CUSTOM_FIELD_SUGGESTIONS: &[(&str, bool)] = &[
+    ("Email", false),
+    ("Phone", false),
+    ("PIN", true),
+    ("CVV", true),
+    ("Card Number", true),
+    ("Expiration", false),
+    ("Account Number", true),
+    ("Recovery Code", true),
+    ("License Key", true),
+    ("Security Question", false),
+    ("Security Answer", true),
+];
+
 struct CustomFieldRow {
     row_id: u64,
-    name: Entity<InputState>,
+    name: String,
     value: Entity<InputState>,
     protected: bool,
+    focused: bool,
+    opt_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    _sub: Subscription,
+}
+
+struct EditorUrlRow {
+    row_id: u64,
+    input: Entity<InputState>,
+    _sub: Subscription,
+}
+
+struct EditorFieldOptions {
+    row_id: u64,
+    original_name: String,
+    name_input: Entity<InputState>,
+    is_newly_added: bool,
+    anchor_bounds: Option<Bounds<Pixels>>,
+    _sub: Subscription,
+}
+
+#[derive(Clone, Debug)]
+struct DraggedCustomField {
+    row_id: u64,
+    from_idx: usize,
+    label: String,
+}
+
+impl Render for DraggedCustomField {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bar_color = theme.muted_foreground;
+        div()
+            .px_3()
+            .py_2()
+            .max_w(px(240.0))
+            .rounded_lg()
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.primary)
+            .shadow_lg()
+            .opacity(0.95)
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.5))
+                    .flex_shrink_0()
+                    .child(div().w(px(11.0)).h(px(1.5)).rounded_full().bg(bar_color))
+                    .child(div().w(px(11.0)).h(px(1.5)).rounded_full().bg(bar_color))
+                    .child(div().w(px(11.0)).h(px(1.5)).rounded_full().bg(bar_color)),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_medium()
+                    .text_color(theme.foreground)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(SharedString::from(self.label.clone())),
+            )
+    }
 }
 
 struct EditorAttachment {
@@ -328,12 +411,14 @@ struct EditorForm {
     username: Entity<InputState>,
     password: Entity<InputState>,
     totp: Entity<InputState>,
-    url: Entity<InputState>,
+    urls: Vec<EditorUrlRow>,
+    next_url_row_id: u64,
     tags: Vec<String>,
     tag_input: Entity<InputState>,
     notes: Entity<TextareaState>,
     custom_fields: Vec<CustomFieldRow>,
     next_custom_row_id: u64,
+    field_options: Option<EditorFieldOptions>,
     attachments: Vec<EditorAttachment>,
     next_attachment_row_id: u64,
     original_explicit_builtin: Option<String>,
@@ -343,6 +428,7 @@ struct EditorForm {
     show_password: bool,
     show_url: bool,
     show_totp: bool,
+    show_url_help: bool,
     show_group_menu: bool,
     show_template_menu: bool,
     show_add_field_menu: bool,
@@ -381,6 +467,8 @@ pub struct VaultWorkspace {
     show_sort_menu: bool,
     sort_btn_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     edit_gen_btn_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    edit_url_help_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    edit_add_cf_btn_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     show_item_menu: bool,
     timestamps_expanded: bool,
     sidebar_collapsed: SidebarCollapsed,
@@ -624,6 +712,8 @@ impl VaultWorkspace {
             show_sort_menu: false,
             sort_btn_bounds: Rc::new(Cell::new(None)),
             edit_gen_btn_bounds: Rc::new(Cell::new(None)),
+            edit_url_help_bounds: Rc::new(Cell::new(None)),
+            edit_add_cf_btn_bounds: Rc::new(Cell::new(None)),
             show_item_menu: false,
             timestamps_expanded: false,
             sidebar_collapsed: initial_sidebar_collapsed,
@@ -808,7 +898,11 @@ impl VaultWorkspace {
             let username_val = old.username.read(cx).value().to_string();
             let password_val = old.password.read(cx).value().to_string();
             let totp_val = old.totp.read(cx).value().to_string();
-            let url_val = old.url.read(cx).value().to_string();
+            let url_vals: Vec<(u64, String)> = old
+                .urls
+                .iter()
+                .map(|row| (row.row_id, row.input.read(cx).value().to_string()))
+                .collect();
             let tags_list = old.tags;
             let tag_input_val = old.tag_input.read(cx).value().to_string();
             let notes_val = old.notes.read(cx).value().to_string();
@@ -818,7 +912,7 @@ impl VaultWorkspace {
                 .map(|row| {
                     (
                         row.row_id,
-                        row.name.read(cx).value().to_string(),
+                        row.name.clone(),
                         row.value.read(cx).value().to_string(),
                         row.protected,
                     )
@@ -847,11 +941,18 @@ impl VaultWorkspace {
                     .placeholder("Base32 secret or otpauth://totp/...")
                     .default_value(totp_val)
             });
-            let url = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(tpl.url_placeholder())
-                    .default_value(url_val)
-            });
+            let urls: Vec<EditorUrlRow> = url_vals
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (row_id, val))| {
+                    let ph = if idx == 0 {
+                        tpl.url_placeholder()
+                    } else {
+                        "https://another-domain.example.com"
+                    };
+                    Self::create_editor_url_row(row_id, val, ph, window, cx)
+                })
+                .collect();
             let tag_input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("Add tag…")
@@ -872,35 +973,20 @@ impl VaultWorkspace {
                 .into_iter()
                 .map(|(row_id, name_val, value_val, protected)| {
                     let placeholder = tpl.placeholder_for_field(&name_val).unwrap_or("Value");
-                    CustomFieldRow {
+                    Self::create_custom_field_row(
                         row_id,
-                        name: cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder("Field name")
-                                .default_value(name_val)
-                        }),
-                        value: cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .masked(protected)
-                                .placeholder(placeholder)
-                                .default_value(value_val)
-                        }),
+                        name_val,
+                        value_val,
+                        placeholder,
                         protected,
-                    }
+                        window,
+                        cx,
+                    )
                 })
                 .collect();
 
-            let sub_pw = cx.subscribe_in(&password, window, |_, _, ev, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    cx.notify();
-                }
-            });
+            let sub_pw = Self::create_password_input_sub(&password, window, cx);
             let sub_title = cx.subscribe_in(&title, window, |_, _, ev, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    cx.notify();
-                }
-            });
-            let sub_url = cx.subscribe_in(&url, window, |_, _, ev, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     cx.notify();
                 }
@@ -941,12 +1027,14 @@ impl VaultWorkspace {
                 username,
                 password,
                 totp,
-                url,
+                urls,
+                next_url_row_id: old.next_url_row_id,
                 tags: tags_list,
                 tag_input,
                 notes,
                 custom_fields,
                 next_custom_row_id: old.next_custom_row_id,
+                field_options: None,
                 attachments: old.attachments,
                 next_attachment_row_id: old.next_attachment_row_id,
                 original_explicit_builtin: old.original_explicit_builtin,
@@ -956,12 +1044,13 @@ impl VaultWorkspace {
                 show_password: old.show_password,
                 show_url: old.show_url,
                 show_totp: old.show_totp,
+                show_url_help: false,
                 show_group_menu: false,
                 show_template_menu: false,
                 show_add_field_menu: false,
                 show_inline_generator: false,
                 tag_input_focused: false,
-                _subscriptions: vec![sub_pw, sub_title, sub_url, sub_tag_input],
+                _subscriptions: vec![sub_pw, sub_title, sub_tag_input],
             });
         }
 
@@ -2003,6 +2092,7 @@ impl VaultWorkspace {
             username: detail.username,
             password: detail.password.expose_secret().to_string(),
             url: detail.url,
+            additional_urls: detail.additional_urls,
             totp_uri: detail.totp_uri,
             notes: detail.notes,
             custom_fields: detail.custom_fields,
@@ -2024,6 +2114,130 @@ impl VaultWorkspace {
         );
     }
 
+    fn create_password_input_sub(
+        password: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(password, window, |_, state, ev, window, cx| match ev {
+            InputEvent::Focus => {
+                state.update(cx, |s, cx| s.set_masked(false, window, cx));
+            }
+            InputEvent::Blur => {
+                state.update(cx, |s, cx| s.set_masked(true, window, cx));
+            }
+            InputEvent::Change => {
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {}
+        })
+    }
+
+    fn create_editor_url_row(
+        row_id: u64,
+        value: String,
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> EditorUrlRow {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(value)
+        });
+        let _sub = cx.subscribe_in(&input, window, |_, _, ev, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        EditorUrlRow {
+            row_id,
+            input,
+            _sub,
+        }
+    }
+
+    fn create_custom_field_row(
+        row_id: u64,
+        name: String,
+        value: String,
+        placeholder: &'static str,
+        protected: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> CustomFieldRow {
+        let value_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(protected)
+                .placeholder(placeholder)
+                .default_value(value)
+        });
+        let _sub = cx.subscribe_in(
+            &value_input,
+            window,
+            move |this, state, ev, window, cx| match ev {
+                InputEvent::Focus => {
+                    let should_unmask = this
+                        .editor
+                        .as_mut()
+                        .and_then(|f| f.custom_fields.iter_mut().find(|r| r.row_id == row_id))
+                        .map(|r| {
+                            r.focused = true;
+                            r.protected
+                        })
+                        .unwrap_or(false);
+                    if should_unmask {
+                        state.update(cx, |s, cx| s.set_masked(false, window, cx));
+                    }
+                }
+                InputEvent::Blur => {
+                    let should_mask = this
+                        .editor
+                        .as_mut()
+                        .and_then(|f| f.custom_fields.iter_mut().find(|r| r.row_id == row_id))
+                        .map(|r| {
+                            r.focused = false;
+                            r.protected
+                        })
+                        .unwrap_or(false);
+                    if should_mask {
+                        state.update(cx, |s, cx| s.set_masked(true, window, cx));
+                    }
+                }
+                InputEvent::Change => {
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {}
+            },
+        );
+        CustomFieldRow {
+            row_id,
+            name,
+            value: value_input,
+            protected,
+            focused: false,
+            opt_bounds: Rc::new(Cell::new(None)),
+            _sub,
+        }
+    }
+
+    /// True if `row_id` is the canonical row for one of `form.template`'s predefined slots.
+    /// Deleting such a field would be misleading because empty template slots re-appear on edit.
+    fn is_template_owned_custom_field(form: &EditorForm, row_id: u64) -> bool {
+        let Some(row) = form.custom_fields.iter().find(|r| r.row_id == row_id) else {
+            return false;
+        };
+        let trimmed = row.name.trim();
+        if trimmed.is_empty() || !form.template.owns_custom_field(trimmed) {
+            return false;
+        }
+        // Only protect the first matching row so duplicate imported fields remain deletable.
+        form.custom_fields
+            .iter()
+            .find(|other| same_semantic_field(&other.name, trimmed))
+            .is_some_and(|first| first.row_id == row_id)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn open_editor_with(
         &mut self,
@@ -2038,7 +2252,9 @@ impl VaultWorkspace {
     ) {
         let show_username = template.has_username() || !draft.username.trim().is_empty();
         let show_password = template.has_password() || !draft.password.is_empty();
-        let show_url = template.has_url() || !draft.url.trim().is_empty();
+        let has_any_url = !draft.url.trim().is_empty()
+            || draft.additional_urls.iter().any(|u| !u.trim().is_empty());
+        let show_url = template.has_url() || has_any_url;
         let show_totp = !draft.totp_uri.trim().is_empty();
 
         let title = cx.new(|cx| {
@@ -2062,11 +2278,45 @@ impl VaultWorkspace {
                 .placeholder("Base32 secret or otpauth://totp/...")
                 .default_value(draft.totp_uri)
         });
-        let url = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(template.url_placeholder())
-                .default_value(draft.url)
-        });
+
+        let mut next_url_row_id = 1u64;
+        let mut urls: Vec<EditorUrlRow> = Vec::new();
+        if !draft.url.trim().is_empty() {
+            let id = next_url_row_id;
+            next_url_row_id += 1;
+            urls.push(Self::create_editor_url_row(
+                id,
+                draft.url,
+                template.url_placeholder(),
+                window,
+                cx,
+            ));
+        }
+        for extra in draft.additional_urls {
+            if extra.trim().is_empty() {
+                continue;
+            }
+            let id = next_url_row_id;
+            next_url_row_id += 1;
+            let ph = if urls.is_empty() {
+                template.url_placeholder()
+            } else {
+                "https://another-domain.example.com"
+            };
+            urls.push(Self::create_editor_url_row(id, extra, ph, window, cx));
+        }
+        if urls.is_empty() {
+            let id = next_url_row_id;
+            next_url_row_id += 1;
+            urls.push(Self::create_editor_url_row(
+                id,
+                String::new(),
+                template.url_placeholder(),
+                window,
+                cx,
+            ));
+        }
+
         let tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add tag…"));
         let notes = cx.new(|cx| {
             let (min_rows, max_rows) = if template.prominent_notes() {
@@ -2086,36 +2336,19 @@ impl VaultWorkspace {
         for row in merged_customs {
             let row_id = next_custom_row_id;
             next_custom_row_id += 1;
-            let name_input = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("Field name")
-                    .default_value(row.field.name)
-            });
-            let value_input = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .masked(row.field.protected)
-                    .placeholder(row.placeholder)
-                    .default_value(row.field.value)
-            });
-            custom_fields.push(CustomFieldRow {
+            custom_fields.push(Self::create_custom_field_row(
                 row_id,
-                name: name_input,
-                value: value_input,
-                protected: row.field.protected,
-            });
+                row.field.name,
+                row.field.value,
+                row.placeholder,
+                row.field.protected,
+                window,
+                cx,
+            ));
         }
 
-        let sub_pw = cx.subscribe_in(&password, window, |_, _, ev, _, cx| {
-            if matches!(ev, InputEvent::Change) {
-                cx.notify();
-            }
-        });
+        let sub_pw = Self::create_password_input_sub(&password, window, cx);
         let sub_title = cx.subscribe_in(&title, window, |_, _, ev, _, cx| {
-            if matches!(ev, InputEvent::Change) {
-                cx.notify();
-            }
-        });
-        let sub_url = cx.subscribe_in(&url, window, |_, _, ev, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 cx.notify();
             }
@@ -2173,12 +2406,14 @@ impl VaultWorkspace {
             username,
             password,
             totp,
-            url,
+            urls,
+            next_url_row_id,
             tags: draft.tags,
             tag_input,
             notes,
             custom_fields,
             next_custom_row_id,
+            field_options: None,
             attachments,
             next_attachment_row_id,
             original_explicit_builtin,
@@ -2188,12 +2423,13 @@ impl VaultWorkspace {
             show_password,
             show_url,
             show_totp,
+            show_url_help: false,
             show_group_menu: false,
             show_template_menu: false,
             show_add_field_menu: false,
             show_inline_generator: false,
             tag_input_focused: false,
-            _subscriptions: vec![sub_pw, sub_title, sub_url, sub_tag_input],
+            _subscriptions: vec![sub_pw, sub_title, sub_tag_input],
         });
         cx.notify();
     }
@@ -2205,6 +2441,7 @@ impl VaultWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.note_activity();
+        self.close_field_options(false, window, cx);
         let Some(form) = &self.editor else { return };
         let old_template = form.template;
         if old_template == new_template {
@@ -2217,7 +2454,10 @@ impl VaultWorkspace {
 
         let has_username = !form.username.read(cx).value().trim().is_empty();
         let has_password = !form.password.read(cx).value().is_empty();
-        let has_url = !form.url.read(cx).value().trim().is_empty();
+        let has_url = form
+            .urls
+            .iter()
+            .any(|u| !u.input.read(cx).value().trim().is_empty());
 
         // Keep every populated custom field plus any non-template custom field; drop unfilled
         // boilerplate slots from the old template before merging slots from `new_template`.
@@ -2225,7 +2465,7 @@ impl VaultWorkspace {
             .custom_fields
             .iter()
             .filter_map(|row| {
-                let name = row.name.read(cx).value().trim().to_string();
+                let name = row.name.trim().to_string();
                 let value = row.value.read(cx).value().to_string();
                 if value.trim().is_empty()
                     && (name.is_empty() || old_template.owns_custom_field(&name))
@@ -2243,29 +2483,21 @@ impl VaultWorkspace {
         let merged = new_template.merge_editor_custom_fields(retained_customs);
         let title_entity = form.title.clone();
         let password_entity = form.password.clone();
-        let url_entity = form.url.clone();
+        let first_url_entity = form.urls.first().map(|u| u.input.clone());
         let mut next_id = form.next_custom_row_id;
         let mut new_rows = Vec::with_capacity(merged.len());
         for item in merged {
             let row_id = next_id;
             next_id += 1;
-            let name_input = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("Field name")
-                    .default_value(item.field.name)
-            });
-            let value_input = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .masked(item.field.protected)
-                    .placeholder(item.placeholder)
-                    .default_value(item.field.value)
-            });
-            new_rows.push(CustomFieldRow {
+            new_rows.push(Self::create_custom_field_row(
                 row_id,
-                name: name_input,
-                value: value_input,
-                protected: item.field.protected,
-            });
+                item.field.name,
+                item.field.value,
+                item.placeholder,
+                item.field.protected,
+                window,
+                cx,
+            ));
         }
 
         title_entity.update(cx, |s, cx| {
@@ -2274,15 +2506,18 @@ impl VaultWorkspace {
         password_entity.update(cx, |s, cx| {
             s.set_placeholder(new_template.password_placeholder(), window, cx)
         });
-        url_entity.update(cx, |s, cx| {
-            s.set_placeholder(new_template.url_placeholder(), window, cx)
-        });
+        if let Some(url_entity) = first_url_entity {
+            url_entity.update(cx, |s, cx| {
+                s.set_placeholder(new_template.url_placeholder(), window, cx)
+            });
+        }
 
         if let Some(f) = &mut self.editor {
             f.template = new_template;
             f.show_template_menu = false;
             f.show_group_menu = false;
             f.show_add_field_menu = false;
+            f.show_url_help = false;
             f.show_username = new_template.has_username() || has_username;
             f.show_password = new_template.has_password() || has_password;
             f.show_url = new_template.has_url() || has_url;
@@ -2296,32 +2531,265 @@ impl VaultWorkspace {
     }
 
     fn add_editor_custom_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = &mut self.editor else { return };
-        let row_id = form.next_custom_row_id;
-        form.next_custom_row_id += 1;
-        let name =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Field name (e.g. CVV, PIN)"));
-        let value = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
-        name.update(cx, |s, cx| s.focus(window, cx));
-        form.custom_fields.push(CustomFieldRow {
+        self.note_activity();
+        self.close_field_options(false, window, cx);
+        let row_id = {
+            let Some(form) = &mut self.editor else { return };
+            let id = form.next_custom_row_id;
+            form.next_custom_row_id += 1;
+            id
+        };
+        let row = Self::create_custom_field_row(
             row_id,
-            name,
-            value,
-            protected: false,
+            String::new(),
+            String::new(),
+            "Value",
+            false,
+            window,
+            cx,
+        );
+        if let Some(form) = &mut self.editor {
+            form.custom_fields.push(row);
+        }
+        self.open_field_options(row_id, true, window, cx);
+    }
+
+    fn open_field_options(
+        &mut self,
+        row_id: u64,
+        is_newly_added: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        let already_same = self
+            .editor
+            .as_ref()
+            .and_then(|f| f.field_options.as_ref())
+            .is_some_and(|opts| opts.row_id == row_id);
+        if already_same && !is_newly_added {
+            self.close_field_options(false, window, cx);
+            return;
+        }
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|f| f.field_options.is_some())
+        {
+            self.close_field_options(false, window, cx);
+        }
+
+        let Some((current_name, anchor_bounds)) = self.editor.as_ref().and_then(|f| {
+            let row = f.custom_fields.iter().find(|r| r.row_id == row_id)?;
+            let anchor = if is_newly_added {
+                self.edit_add_cf_btn_bounds.get()
+            } else {
+                row.opt_bounds.get()
+            };
+            Some((row.name.clone(), anchor))
+        }) else {
+            return;
+        };
+
+        let name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Field name (e.g. PIN, Recovery Code)")
+                .default_value(current_name.clone())
         });
+        let sub = cx.subscribe_in(
+            &name_input,
+            window,
+            move |this, state, ev, window, cx| match ev {
+                InputEvent::Change => {
+                    let val = state.read(cx).value().to_string();
+                    let update_placeholder = if let Some(f) = &mut this.editor {
+                        let tpl = f.template;
+                        f.custom_fields
+                            .iter_mut()
+                            .find(|r| r.row_id == row_id)
+                            .map(|r| {
+                                r.name = val.clone();
+                                (
+                                    r.value.clone(),
+                                    tpl.placeholder_for_field(val.trim()).unwrap_or("Value"),
+                                )
+                            })
+                    } else {
+                        None
+                    };
+                    if let Some((value_entity, ph)) = update_placeholder {
+                        value_entity.update(cx, |s, cx| s.set_placeholder(ph, window, cx));
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.close_field_options(true, window, cx);
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        );
+        name_input.update(cx, |s, cx| s.focus(window, cx));
+
+        if let Some(f) = &mut self.editor {
+            f.show_inline_generator = false;
+            f.show_group_menu = false;
+            f.show_template_menu = false;
+            f.show_add_field_menu = false;
+            f.show_url_help = false;
+            f.field_options = Some(EditorFieldOptions {
+                row_id,
+                original_name: current_name,
+                name_input,
+                is_newly_added,
+                anchor_bounds,
+                _sub: sub,
+            });
+        }
         cx.notify();
     }
 
-    fn move_editor_custom_field(&mut self, row_id: u64, delta: isize, cx: &mut Context<Self>) {
-        let Some(form) = &mut self.editor else { return };
-        let Some(idx) = form.custom_fields.iter().position(|r| r.row_id == row_id) else {
-            return;
+    fn close_field_options(
+        &mut self,
+        focus_value: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opts = match self.editor.as_mut().and_then(|f| f.field_options.take()) {
+            Some(opts) => opts,
+            None => return,
         };
-        let target = idx as isize + delta;
-        if target < 0 || (target as usize) >= form.custom_fields.len() {
+        let committed_name = opts.name_input.read(cx).value().trim().to_string();
+
+        let (remove_stub, focus_target, placeholder_update) = {
+            let Some(form) = &mut self.editor else {
+                return;
+            };
+            let tpl = form.template;
+            if let Some(row) = form
+                .custom_fields
+                .iter_mut()
+                .find(|r| r.row_id == opts.row_id)
+            {
+                let value_empty = row.value.read(cx).value().trim().is_empty();
+                if opts.is_newly_added && committed_name.is_empty() && value_empty {
+                    (true, None, None)
+                } else {
+                    row.name = if committed_name.is_empty() {
+                        opts.original_name
+                    } else {
+                        committed_name
+                    };
+                    let ph = tpl.placeholder_for_field(&row.name).unwrap_or("Value");
+                    let value_entity = row.value.clone();
+                    (
+                        false,
+                        focus_value.then(|| value_entity.clone()),
+                        Some((value_entity, ph)),
+                    )
+                }
+            } else {
+                (false, None, None)
+            }
+        };
+
+        if remove_stub && let Some(form) = &mut self.editor {
+            form.custom_fields.retain(|r| r.row_id != opts.row_id);
+        }
+        if let Some((value_entity, ph)) = placeholder_update {
+            value_entity.update(cx, |s, cx| s.set_placeholder(ph, window, cx));
+        }
+        if let Some(value_entity) = focus_target {
+            value_entity.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn delete_editor_custom_field(&mut self, row_id: u64, cx: &mut Context<Self>) {
+        self.note_activity();
+        let Some(form) = &mut self.editor else { return };
+        if Self::is_template_owned_custom_field(form, row_id) {
             return;
         }
-        form.custom_fields.swap(idx, target as usize);
+        if form
+            .field_options
+            .as_ref()
+            .is_some_and(|opts| opts.row_id == row_id)
+        {
+            form.field_options = None;
+        }
+        form.custom_fields.retain(|r| r.row_id != row_id);
+        cx.notify();
+    }
+
+    fn reorder_editor_custom_field(
+        &mut self,
+        dragged_row_id: u64,
+        target_row_id: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        let Some(form) = &mut self.editor else { return };
+        let Some(from_idx) = form
+            .custom_fields
+            .iter()
+            .position(|r| r.row_id == dragged_row_id)
+        else {
+            return;
+        };
+        let Some(to_idx) = form
+            .custom_fields
+            .iter()
+            .position(|r| r.row_id == target_row_id)
+        else {
+            return;
+        };
+        if from_idx == to_idx {
+            return;
+        }
+        let item = form.custom_fields.remove(from_idx);
+        form.custom_fields.insert(to_idx, item);
+        cx.notify();
+    }
+
+    fn add_editor_url_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_activity();
+        let (row_id, placeholder) = {
+            let Some(form) = &mut self.editor else { return };
+            form.show_url = true;
+            let id = form.next_url_row_id;
+            form.next_url_row_id += 1;
+            let ph = if form.urls.is_empty() {
+                form.template.url_placeholder()
+            } else {
+                "https://another-domain.example.com"
+            };
+            (id, ph)
+        };
+        let row = Self::create_editor_url_row(row_id, String::new(), placeholder, window, cx);
+        let focus_input = row.input.clone();
+        if let Some(form) = &mut self.editor {
+            form.urls.push(row);
+        }
+        focus_input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    fn remove_editor_url_row(&mut self, row_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_activity();
+        let clear_single = {
+            let Some(form) = &mut self.editor else { return };
+            if form.urls.len() > 1 {
+                form.urls.retain(|u| u.row_id != row_id);
+                None
+            } else {
+                form.show_url = false;
+                form.show_url_help = false;
+                form.urls.first().map(|u| u.input.clone())
+            }
+        };
+        if let Some(input) = clear_single {
+            input.update(cx, |s, cx| s.set_value("", window, cx));
+        }
         cx.notify();
     }
 
@@ -2554,6 +3022,7 @@ impl VaultWorkspace {
 
     fn save_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
+        self.close_field_options(false, window, cx);
         let Some(form) = &self.editor else { return };
         let title = form.title.read(cx).value().trim().to_string();
         if title.is_empty() {
@@ -2583,7 +3052,7 @@ impl VaultWorkspace {
             .custom_fields
             .iter()
             .filter_map(|row| {
-                let name = row.name.read(cx).value().trim().to_string();
+                let name = row.name.trim().to_string();
                 let value = row.value.read(cx).value().to_string();
                 // Omit blank custom fields (including unfilled template slots) so Detail view and
                 // other KeePass clients stay free of empty placeholder rows; Edit re-surfaces any
@@ -2616,6 +3085,20 @@ impl VaultWorkspace {
             })
             .collect();
 
+        let collected_urls: Vec<String> = if form.show_url {
+            form.urls
+                .iter()
+                .map(|row| row.input.read(cx).value().trim().to_string())
+                .filter(|u| !u.is_empty())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (primary_url, additional_urls) = match collected_urls.split_first() {
+            Some((first, rest)) => (first.clone(), rest.to_vec()),
+            None => (String::new(), Vec::new()),
+        };
+
         let draft = EntryDraft {
             title,
             username: if form.show_username {
@@ -2628,11 +3111,8 @@ impl VaultWorkspace {
             } else {
                 String::new()
             },
-            url: if form.show_url {
-                form.url.read(cx).value().to_string()
-            } else {
-                String::new()
-            },
+            url: primary_url,
+            additional_urls,
             totp_uri: if form.show_totp {
                 form.totp.read(cx).value().to_string()
             } else {
@@ -4850,7 +5330,6 @@ impl VaultWorkspace {
                                 div().flex_1().min_w_0().child(
                                     Input::new(&form.password)
                                         .appearance(false)
-                                        .mask_toggle()
                                         .px_0()
                                         .py_0()
                                         .h(px(24.0))
@@ -4958,6 +5437,143 @@ impl VaultWorkspace {
             if has_prev {
                 card = card.child(grouped_divider(border));
             }
+            let url_count = form.urls.len();
+            let show_url_help = form.show_url_help;
+            let url_help_bounds = self.edit_url_help_bounds.clone();
+            let fg = theme.foreground;
+
+            let header = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(label_color)
+                                .child(if url_count > 1 { "Websites" } else { "Website" }),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex_shrink_0()
+                                .child(
+                                    canvas(
+                                        move |bounds, _, _| {
+                                            url_help_bounds.set(Some(bounds));
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .child(
+                                    Button::new("editor-url-help")
+                                        .when(show_url_help, |b| b.secondary())
+                                        .when(!show_url_help, |b| b.ghost())
+                                        .xsmall()
+                                        .w(px(20.0))
+                                        .h(px(20.0))
+                                        .tooltip("Browser autofill URL rules")
+                                        .icon(
+                                            Icon::new(IconName::CircleQuestionMark)
+                                                .size(px(13.0))
+                                                .text_color(if show_url_help { fg } else { muted }),
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.note_activity();
+                                            this.close_field_options(false, window, cx);
+                                            if let Some(f) = &mut this.editor {
+                                                f.show_inline_generator = false;
+                                                f.show_group_menu = false;
+                                                f.show_template_menu = false;
+                                                f.show_add_field_menu = false;
+                                                f.show_url_help = !f.show_url_help;
+                                                cx.notify();
+                                            }
+                                        })),
+                                ),
+                        ),
+                )
+                .when(url_count == 1, |row| {
+                    let single_id = form.urls[0].row_id;
+                    row.child(
+                        Button::new("editor-remove-url")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .tooltip("Remove Website")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove_editor_url_row(single_id, window, cx);
+                            })),
+                    )
+                });
+
+            let mut url_rows_col = div().flex().flex_col().gap_1();
+            for (idx, row) in form.urls.iter().enumerate() {
+                let row_id = row.row_id;
+                let input_entity = row.input.clone();
+                if idx > 0 {
+                    url_rows_col = url_rows_col.child(
+                        div()
+                            .h(px(1.0))
+                            .w_full()
+                            .bg(with_alpha(border, if is_dark { 0.65 } else { 0.8 })),
+                    );
+                }
+                url_rows_col = url_rows_col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&input_entity)
+                                    .appearance(false)
+                                    .px_0()
+                                    .py_0()
+                                    .h(px(24.0))
+                                    .text_size(px(14.0)),
+                            ),
+                        )
+                        .when(url_count > 1, |r| {
+                            r.child(
+                                Button::new(SharedString::from(format!("editor-rm-url-{row_id}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .tooltip("Remove website")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.remove_editor_url_row(row_id, window, cx);
+                                    })),
+                            )
+                        }),
+                );
+            }
+
+            let add_url_btn = div()
+                .id("editor-add-url-row")
+                .flex()
+                .items_center()
+                .gap_1()
+                .self_start()
+                .mt_1()
+                .py_0p5()
+                .cursor_pointer()
+                .text_xs()
+                .text_color(label_color)
+                .hover(|s| s.underline())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.add_editor_url_row(window, cx);
+                }))
+                .child(Icon::new(IconName::Plus).size(px(12.0)))
+                .child("Add website");
+
             card = card.child(
                 div()
                     .flex()
@@ -4965,37 +5581,9 @@ impl VaultWorkspace {
                     .gap_0p5()
                     .px_4()
                     .py_2p5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(div().text_xs().text_color(label_color).child("Website"))
-                            .child(
-                                Button::new("editor-remove-url")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::X)
-                                    .tooltip("Remove Website")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.note_activity();
-                                        if let Some(f) = &mut this.editor {
-                                            f.url.update(cx, |s, cx| s.set_value("", window, cx));
-                                            f.show_url = false;
-                                            cx.notify();
-                                        }
-                                    })),
-                            ),
-                    )
-                    .child(
-                        Input::new(&form.url)
-                            .appearance(false)
-                            .px_0()
-                            .py_0()
-                            .h(px(24.0))
-                            .text_size(px(14.0)),
-                    ),
+                    .child(header)
+                    .child(url_rows_col)
+                    .child(add_url_btn),
             );
         }
 
@@ -5168,8 +5756,14 @@ impl VaultWorkspace {
         let theme = cx.theme();
         let is_dark = theme.is_dark();
         let border = theme.border;
+        let muted = theme.muted_foreground;
+        let hover_bg = theme.list_hover;
         let label_color = detail_label_color(is_dark);
         let custom_field_count = form.custom_fields.len();
+        let active_opt_row_id = form.field_options.as_ref().map(|o| o.row_id);
+
+        let grip_idle = with_alpha(muted, if is_dark { 0.36 } else { 0.32 });
+        let grip_hover = with_alpha(muted, if is_dark { 0.88 } else { 0.78 });
 
         let mut card = grouped_card(theme.background, border);
         for (idx, row) in form.custom_fields.iter().enumerate() {
@@ -5177,128 +5771,153 @@ impl VaultWorkspace {
                 card = card.child(grouped_divider(border));
             }
             let row_id = row.row_id;
-            let protected = row.protected;
-            let name_state = row.name.clone();
             let value_state = row.value.clone();
+            let opt_bounds = row.opt_bounds.clone();
             let is_first = idx == 0;
             let is_last = idx + 1 == custom_field_count;
+            let is_opt_open = active_opt_row_id == Some(row_id);
+            let row_group: SharedString = format!("cf-row-grp-{row_id}").into();
+            let display_name = if row.name.trim().is_empty() {
+                "Untitled field".to_string()
+            } else {
+                row.name.clone()
+            };
+            let is_unnamed = row.name.trim().is_empty();
+            let drag_payload = DraggedCustomField {
+                row_id,
+                from_idx: idx,
+                label: display_name.clone(),
+            };
 
-            card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_4()
-                    .py_2p5()
-                    .when(custom_field_count > 1, |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_shrink_0()
-                                .child(
-                                    Button::new(SharedString::from(format!("cf-up-{row_id}")))
-                                        .ghost()
-                                        .xsmall()
-                                        .w(px(20.0))
-                                        .h(px(15.0))
-                                        .disabled(is_first)
-                                        .tooltip("Move field up")
-                                        .icon(Icon::new(IconName::ChevronUp).size(px(11.0)))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.move_editor_custom_field(row_id, -1, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!("cf-down-{row_id}")))
-                                        .ghost()
-                                        .xsmall()
-                                        .w(px(20.0))
-                                        .h(px(15.0))
-                                        .disabled(is_last)
-                                        .tooltip("Move field down")
-                                        .icon(Icon::new(IconName::ChevronDown).size(px(11.0)))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.move_editor_custom_field(row_id, 1, cx);
-                                        })),
-                                ),
-                        )
-                    })
-                    .child(
+            let row_el = div()
+                .id(SharedString::from(format!("cf-row-{row_id}")))
+                .group(row_group.clone())
+                .relative()
+                .flex()
+                .items_center()
+                .gap_2p5()
+                .px_4()
+                .pt(px(10.0))
+                .pb(px(10.0))
+                .when(is_first, |el| el.rounded_tl(px(11.0)).rounded_tr(px(11.0)))
+                .when(is_last, |el| el.rounded_bl(px(11.0)).rounded_br(px(11.0)))
+                .drag_over::<DraggedCustomField>(move |style, drag, _, cx| {
+                    if drag.from_idx == idx {
+                        return style;
+                    }
+                    let dark = cx.theme().is_dark();
+                    let tint = hsla(0.475, 0.65, 0.44, if dark { 0.14 } else { 0.08 });
+                    let primary = cx.theme().primary;
+                    if idx < drag.from_idx {
+                        style
+                            .pt(px(8.0))
+                            .border_t_2()
+                            .border_color(primary)
+                            .bg(tint)
+                    } else {
+                        style
+                            .pb(px(8.0))
+                            .border_b_2()
+                            .border_color(primary)
+                            .bg(tint)
+                    }
+                })
+                .on_drop(cx.listener(move |this, drag: &DraggedCustomField, _, cx| {
+                    this.reorder_editor_custom_field(drag.row_id, row_id, cx);
+                }))
+                .when(custom_field_count > 1, |el| {
+                    let row_group_bars = row_group.clone();
+                    let bar = |bar_color, hover_color, grp: SharedString| {
                         div()
+                            .w(px(12.0))
+                            .h(px(1.5))
+                            .rounded_full()
+                            .bg(bar_color)
+                            .group_hover(grp, move |s| s.bg(hover_color))
+                    };
+                    el.child(
+                        div()
+                            .id(SharedString::from(format!("cf-drag-{row_id}")))
                             .flex()
                             .flex_col()
-                            .gap_0p5()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                Input::new(&name_state)
-                                    .appearance(false)
-                                    .px_0()
-                                    .py_0()
-                                    .h(px(20.0))
-                                    .text_xs()
-                                    .text_color(label_color),
+                            .items_center()
+                            .justify_center()
+                            .gap(px(2.5))
+                            .w(px(22.0))
+                            .h(px(28.0))
+                            .rounded_md()
+                            .flex_shrink_0()
+                            .cursor_grab()
+                            .hover(move |s| s.bg(hover_bg))
+                            .active(|s| s.cursor_grabbing())
+                            .tooltip(|window, cx| Tooltip::new("Drag to reorder").build(window, cx))
+                            .on_drag(drag_payload, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                            .child(bar(grip_idle, grip_hover, row_group_bars.clone()))
+                            .child(bar(grip_idle, grip_hover, row_group_bars.clone()))
+                            .child(bar(grip_idle, grip_hover, row_group_bars)),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("cf-label-{row_id}")))
+                                .self_start()
+                                .max_w_full()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(if is_unnamed { muted } else { label_color })
+                                .hover(|s| s.underline())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_field_options(row_id, false, window, cx);
+                                }))
+                                .child(SharedString::from(display_name)),
+                        )
+                        .child(
+                            Input::new(&value_state)
+                                .appearance(false)
+                                .px_0()
+                                .py_0()
+                                .h(px(24.0))
+                                .text_size(px(14.0)),
+                        ),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .flex_shrink_0()
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    opt_bounds.set(Some(bounds));
+                                },
+                                |_, _, _, _| {},
                             )
-                            .child(if protected {
-                                Input::new(&value_state)
-                                    .appearance(false)
-                                    .mask_toggle()
-                                    .px_0()
-                                    .py_0()
-                                    .h(px(24.0))
-                                    .text_size(px(14.0))
-                            } else {
-                                Input::new(&value_state)
-                                    .appearance(false)
-                                    .px_0()
-                                    .py_0()
-                                    .h(px(24.0))
-                                    .text_size(px(14.0))
-                            }),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("cf-prot-{row_id}")))
-                            .when(protected, |b| b.secondary())
-                            .when(!protected, |b| b.ghost())
-                            .xsmall()
-                            .tooltip(if protected {
-                                "Protected secret (click to make plain)"
-                            } else {
-                                "Plain field (click to protect)"
-                            })
-                            .icon(if protected {
-                                IconName::Lock
-                            } else {
-                                IconName::Eye
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(f) = &mut this.editor
-                                    && let Some(r) =
-                                        f.custom_fields.iter_mut().find(|r| r.row_id == row_id)
-                                {
-                                    r.protected = !r.protected;
-                                    let is_masked = r.protected;
-                                    r.value
-                                        .update(cx, |s, cx| s.set_masked(is_masked, window, cx));
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("cf-del-{row_id}")))
-                            .ghost()
-                            .xsmall()
-                            .tooltip("Remove field")
-                            .icon(IconName::X)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(f) = &mut this.editor {
-                                    f.custom_fields.retain(|r| r.row_id != row_id);
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            );
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("cf-opt-{row_id}")))
+                                .when(is_opt_open, |b| b.secondary())
+                                .when(!is_opt_open, |b| b.ghost())
+                                .xsmall()
+                                .tooltip("Field options")
+                                .icon(IconName::Ellipsis)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_field_options(row_id, false, window, cx);
+                                })),
+                        ),
+                );
+
+            card = card.child(row_el);
         }
         card
     }
@@ -5466,7 +6085,9 @@ impl VaultWorkspace {
                     }
                     MissingStdField::Website => {
                         f.show_url = true;
-                        f.url.update(cx, |s, cx| s.focus(window, cx));
+                        if let Some(first) = f.urls.first() {
+                            first.input.update(cx, |s, cx| s.focus(window, cx));
+                        }
                     }
                     MissingStdField::Totp => {
                         f.show_totp = true;
@@ -5521,15 +6142,37 @@ impl VaultWorkspace {
                             }),
                         ))
                     })
-                    .child(
-                        action_btn("editor-add-custom-field", IconName::Plus, "Custom Field")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(f) = &mut this.editor {
-                                    f.show_add_field_menu = false;
-                                }
-                                this.add_editor_custom_field(window, cx);
-                            })),
-                    )
+                    .child({
+                        let add_cf_bounds = self.edit_add_cf_btn_bounds.clone();
+                        div()
+                            .relative()
+                            .flex_shrink_0()
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| {
+                                        add_cf_bounds.set(Some(bounds));
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                            .child(
+                                action_btn(
+                                    "editor-add-custom-field",
+                                    IconName::Plus,
+                                    "Custom Field",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        if let Some(f) = &mut this.editor {
+                                            f.show_add_field_menu = false;
+                                        }
+                                        this.add_editor_custom_field(window, cx);
+                                    },
+                                )),
+                            )
+                    })
                     .when(multi_missing, |row| {
                         row.child(
                             div()
@@ -5601,7 +6244,11 @@ impl VaultWorkspace {
 
         let preview_title = form.title.read(cx).value().to_string();
         let preview_url = if form.show_url {
-            form.url.read(cx).value().to_string()
+            form.urls
+                .iter()
+                .map(|r| r.input.read(cx).value().trim().to_string())
+                .find(|u| !u.is_empty())
+                .unwrap_or_default()
         } else {
             String::new()
         };
@@ -5616,7 +6263,7 @@ impl VaultWorkspace {
             .custom_fields
             .iter()
             .filter_map(|row| {
-                let name = row.name.read(cx).value().trim().to_string();
+                let name = row.name.trim().to_string();
                 if name.is_empty() {
                     return None;
                 }
@@ -5933,7 +6580,12 @@ impl VaultWorkspace {
         let has_user = !entry.username.is_empty();
         let has_pw = !pw_plain.is_empty();
         let has_totp = entry.totp.is_some();
-        let has_url = !entry.url.is_empty();
+        let mut all_detail_urls: Vec<String> = Vec::with_capacity(1 + entry.additional_urls.len());
+        if !entry.url.is_empty() {
+            all_detail_urls.push(entry.url.clone());
+        }
+        all_detail_urls.extend(entry.additional_urls.iter().cloned());
+        let has_url = !all_detail_urls.is_empty();
         let has_primary_creds = has_user || has_pw || has_totp;
 
         // Separate single-line structured custom fields (border-only card, click-to-copy) from
@@ -6596,93 +7248,116 @@ impl VaultWorkspace {
                                             .rows(custom_rows),
                                     )
                                 })
-                                // Website (flat open section: primary click = Open, overlay button = Copy URL)
+                                // Website(s) (flat open section: primary click = Open, overlay button = Copy URL)
                                 .when(has_url, |el| {
-                                    let url_open = entry.url.clone();
-                                    let url_copy = entry.url.clone();
-                                    let (scheme, host_rest) = split_url_scheme(&entry.url);
-                                    let scheme = scheme.to_string();
-                                    let host_rest = host_rest.to_string();
-                                    let body = div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_0p5()
-                                        .w_full()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(label_color)
-                                                .child("Website"),
-                                        )
-                                        .child(
-                                            div()
+                                    let url_rows: Vec<_> = all_detail_urls
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(url_idx, raw_url)| {
+                                            let url_open = raw_url.clone();
+                                            let url_copy = raw_url.clone();
+                                            let (scheme, host_rest) = split_url_scheme(raw_url);
+                                            let scheme = scheme.to_string();
+                                            let host_rest = host_rest.to_string();
+                                            let row_key = if url_idx == 0 {
+                                                "website".to_string()
+                                            } else {
+                                                format!("website-{url_idx}")
+                                            };
+                                            let label: SharedString = if url_idx == 0 {
+                                                "Website".into()
+                                            } else {
+                                                format!("Website {}", url_idx + 1).into()
+                                            };
+                                            let body = div()
                                                 .flex()
-                                                .items_baseline()
+                                                .flex_col()
+                                                .gap_0p5()
                                                 .w_full()
                                                 .min_w_0()
-                                                .text_size(px(14.0))
-                                                .line_height(px(20.0))
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .when(!scheme.is_empty(), |u| {
-                                                    u.child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .text_color(theme.muted_foreground)
-                                                            .child(SharedString::from(scheme)),
-                                                    )
-                                                })
                                                 .child(
                                                     div()
+                                                        .text_xs()
+                                                        .text_color(label_color)
+                                                        .child(label),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_baseline()
+                                                        .w_full()
                                                         .min_w_0()
+                                                        .text_size(px(14.0))
+                                                        .line_height(px(20.0))
                                                         .overflow_hidden()
                                                         .whitespace_nowrap()
-                                                        .text_ellipsis()
-                                                        .text_color(theme.link)
-                                                        .group_hover(
-                                                            detail_row_group("website"),
-                                                            |s| s.underline(),
-                                                        )
-                                                        .child(SharedString::from(host_rest)),
-                                                ),
-                                        );
+                                                        .when(!scheme.is_empty(), |u| {
+                                                            u.child(
+                                                                div()
+                                                                    .flex_shrink_0()
+                                                                    .text_color(
+                                                                        theme.muted_foreground,
+                                                                    )
+                                                                    .child(SharedString::from(
+                                                                        scheme,
+                                                                    )),
+                                                            )
+                                                        })
+                                                        .child(
+                                                            div()
+                                                                .min_w_0()
+                                                                .overflow_hidden()
+                                                                .whitespace_nowrap()
+                                                                .text_ellipsis()
+                                                                .text_color(theme.link)
+                                                                .group_hover(
+                                                                    detail_row_group(&row_key),
+                                                                    |s| s.underline(),
+                                                                )
+                                                                .child(SharedString::from(
+                                                                    host_rest,
+                                                                )),
+                                                        ),
+                                                );
 
-                                    el.child(
-                                        DetailActionRow::new("website", row_colors, body)
-                                            .standalone_rounded()
-                                            .compact_vertical(true)
-                                            .primary_action(
-                                                "Open",
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.note_activity();
-                                                    this.record_entry_usage(entry_id, cx);
-                                                    let target = if url_open.starts_with("http://")
-                                                        || url_open.starts_with("https://")
-                                                    {
-                                                        url_open.clone()
-                                                    } else {
-                                                        format!("https://{url_open}")
-                                                    };
-                                                    cx.open_url(&target);
-                                                }),
-                                            )
-                                            .overlay_button(DetailRowButton::new(
-                                                "copy-url",
-                                                IconName::Copy,
-                                                17.0,
-                                                "Copy URL",
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.record_entry_usage(entry_id, cx);
-                                                    this.copy_secret(
-                                                        "website URL",
-                                                        url_copy.clone(),
-                                                        false,
-                                                        cx,
-                                                    );
-                                                }),
-                                            )),
-                                    )
+                                            DetailActionRow::new(row_key, row_colors, body)
+                                                .standalone_rounded()
+                                                .compact_vertical(true)
+                                                .primary_action(
+                                                    "Open",
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.note_activity();
+                                                        this.record_entry_usage(entry_id, cx);
+                                                        let target = if url_open
+                                                            .starts_with("http://")
+                                                            || url_open.starts_with("https://")
+                                                        {
+                                                            url_open.clone()
+                                                        } else {
+                                                            format!("https://{url_open}")
+                                                        };
+                                                        cx.open_url(&target);
+                                                    }),
+                                                )
+                                                .overlay_button(DetailRowButton::new(
+                                                    format!("copy-url-{url_idx}"),
+                                                    IconName::Copy,
+                                                    17.0,
+                                                    "Copy URL",
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.record_entry_usage(entry_id, cx);
+                                                        this.copy_secret(
+                                                            "website URL",
+                                                            url_copy.clone(),
+                                                            false,
+                                                            cx,
+                                                        );
+                                                    }),
+                                                ))
+                                        })
+                                        .collect();
+
+                                    el.child(div().flex().flex_col().gap_1().children(url_rows))
                                 })
                                 // Passkey (clean open flat section)
                                 .when_some(entry.passkey.clone(), |el, pk| {
@@ -7416,6 +8091,479 @@ impl VaultWorkspace {
                     .opacity(progress)
                     .child(self.generator.clone()),
             )
+    }
+
+    /// Floating Field Options popover for renaming, toggling protection, suggesting common field
+    /// names, and deleting non-template custom fields.
+    fn render_field_options_popover(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let form = self.editor.as_ref()?;
+        let opts = form.field_options.as_ref()?;
+        let row = form
+            .custom_fields
+            .iter()
+            .find(|r| r.row_id == opts.row_id)?;
+
+        let row_id = opts.row_id;
+        let protected = row.protected;
+        let is_newly_added = opts.is_newly_added;
+        let is_template_owned = Self::is_template_owned_custom_field(form, row_id);
+        let name_input = opts.name_input.clone();
+        let query = name_input.read(cx).value().trim().to_lowercase();
+
+        // Suggest common field names not already used by another field on this entry.
+        let used_other_names: Vec<String> = form
+            .custom_fields
+            .iter()
+            .filter(|r| r.row_id != row_id)
+            .map(|r| r.name.clone())
+            .collect();
+        let suggestions: Vec<(&'static str, bool)> = CUSTOM_FIELD_SUGGESTIONS
+            .iter()
+            .copied()
+            .filter(|(label, _)| {
+                !used_other_names
+                    .iter()
+                    .any(|used| same_semantic_field(used, label))
+            })
+            .filter(|(label, _)| {
+                query.is_empty()
+                    || (label.to_lowercase().contains(&query)
+                        && !label.eq_ignore_ascii_case(&query))
+            })
+            .take(8)
+            .collect();
+
+        let theme = cx.theme();
+        let is_dark = theme.is_dark();
+        let border = theme.border;
+        let popover_bg = theme.popover;
+        let fg = theme.foreground;
+        let muted = theme.muted_foreground;
+        let hover_bg = theme.list_hover;
+        let danger = theme.danger;
+        let danger_hover = hsla(0.0, 0.72, 0.50, if is_dark { 0.18 } else { 0.10 });
+
+        let popover_w = 324.0_f32;
+        let est_h = if suggestions.is_empty() {
+            216.0_f32
+        } else {
+            336.0_f32
+        };
+        let vp = window.viewport_size();
+        let viewport_w = f32::from(vp.width);
+        let viewport_h = f32::from(vp.height);
+
+        // Anchor via `bottom(...)` when opening above so filtering suggestion chips never shifts
+        // the popover downward or overlaps the trigger button.
+        let (left_x, anchor_bottom, vertical_offset) = if let Some(b) = opts.anchor_bounds {
+            let preferred_x = if is_newly_added {
+                f32::from(b.left())
+            } else {
+                f32::from(b.right()) - popover_w
+            };
+            let x = preferred_x.clamp(12.0, (viewport_w - popover_w - 12.0).max(12.0));
+            let below_y = f32::from(b.bottom()) + 8.0;
+            let space_above = f32::from(b.top()) - 12.0;
+            let space_below = viewport_h - below_y - 12.0;
+            let open_above = is_newly_added || (space_below < est_h && space_above > space_below);
+            if open_above {
+                let bottom_px = (viewport_h - f32::from(b.top()) + 8.0)
+                    .clamp(12.0, (viewport_h - 220.0).max(12.0));
+                (x, true, bottom_px)
+            } else {
+                let top_px = below_y.clamp(12.0, (viewport_h - est_h - 12.0).max(12.0));
+                (x, false, top_px)
+            }
+        } else {
+            (
+                ((viewport_w - popover_w) * 0.5).max(12.0),
+                false,
+                ((viewport_h - est_h) * 0.42).max(TOP_BAR_HEIGHT + 24.0),
+            )
+        };
+
+        let suggestion_chips: Vec<_> = suggestions
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (label, default_protected))| {
+                div()
+                    .id(SharedString::from(format!("cf-opt-sug-{idx}")))
+                    .flex()
+                    .items_center()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(border)
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(muted)
+                    .hover(move |s| s.bg(hover_bg).text_color(fg))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.note_activity();
+                            let update_entities = if let Some(f) = &mut this.editor {
+                                let name_ent =
+                                    f.field_options.as_ref().map(|o| o.name_input.clone());
+                                let tpl = f.template;
+                                let row_upd =
+                                    f.custom_fields.iter_mut().find(|r| r.row_id == row_id).map(
+                                        |r| {
+                                            r.name = label.to_string();
+                                            r.protected = default_protected;
+                                            let ph =
+                                                tpl.placeholder_for_field(label).unwrap_or("Value");
+                                            (r.value.clone(), ph, !r.focused && default_protected)
+                                        },
+                                    );
+                                Some((name_ent, row_upd))
+                            } else {
+                                None
+                            };
+                            if let Some((name_ent, row_upd)) = update_entities {
+                                if let Some(ne) = name_ent {
+                                    ne.update(cx, |s, cx| s.set_value(label, window, cx));
+                                }
+                                if let Some((val_ent, ph, should_mask)) = row_upd {
+                                    val_ent.update(cx, |s, cx| {
+                                        s.set_placeholder(ph, window, cx);
+                                        s.set_masked(should_mask, window, cx);
+                                    });
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(label)
+            })
+            .collect();
+
+        Some(
+            div()
+                .id("cf-field-options-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.close_field_options(false, window, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .id("cf-field-options-popover")
+                        .absolute()
+                        .left(px(left_x))
+                        .when(anchor_bottom, |el| el.bottom(px(vertical_offset)))
+                        .when(!anchor_bottom, |el| el.top(px(vertical_offset)))
+                        .w(px(popover_w))
+                        .p_4()
+                        .rounded(px(12.0))
+                        .bg(popover_bg)
+                        .border_1()
+                        .border_color(border)
+                        .shadow_lg()
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        // Header
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(fg)
+                                        .child("Field Options"),
+                                )
+                                .child(
+                                    Button::new("cf-opt-close")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::X)
+                                        .tooltip("Close")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.close_field_options(false, window, cx);
+                                        })),
+                                ),
+                        )
+                        // Field Name input + optional quick suggestions
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(div().text_xs().text_color(muted).child("Field Name"))
+                                .child(Input::new(&name_input))
+                                .when(!suggestion_chips.is_empty(), |col| {
+                                    col.child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap_1()
+                                            .pt_0p5()
+                                            .children(suggestion_chips),
+                                    )
+                                }),
+                        )
+                        // Sensitive / Protected switch
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .pt_3()
+                                .border_t_1()
+                                .border_color(border)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .min_w_0()
+                                        .child(div().text_sm().text_color(fg).child("Protected"))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child("Mask until editing & protect in memory"),
+                                        ),
+                                )
+                                .child(
+                                    Switch::new("cf-opt-protected").checked(protected).on_click(
+                                        cx.listener(move |this, next: &bool, window, cx| {
+                                            this.note_activity();
+                                            let next_prot = *next;
+                                            let value_ent = this.editor.as_mut().and_then(|f| {
+                                                let r = f
+                                                    .custom_fields
+                                                    .iter_mut()
+                                                    .find(|r| r.row_id == row_id)?;
+                                                r.protected = next_prot;
+                                                Some((r.value.clone(), !r.focused && next_prot))
+                                            });
+                                            if let Some((ent, should_mask)) = value_ent {
+                                                ent.update(cx, |s, cx| {
+                                                    s.set_masked(should_mask, window, cx)
+                                                });
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ),
+                                ),
+                        )
+                        // Footer: Cancel (new) / Delete Field (existing non-template) + Done
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .pt_1()
+                                .child(if is_newly_added {
+                                    div()
+                                        .id("cf-opt-cancel-new")
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(muted)
+                                        .hover(move |s| s.bg(hover_bg).text_color(fg))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.note_activity();
+                                            if let Some(f) = &mut this.editor {
+                                                f.field_options = None;
+                                                f.custom_fields.retain(|r| r.row_id != row_id);
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child("Cancel")
+                                        .into_any_element()
+                                } else if !is_template_owned {
+                                    div()
+                                        .id("cf-opt-delete")
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(danger)
+                                        .hover(move |s| s.bg(danger_hover))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.delete_editor_custom_field(row_id, cx);
+                                        }))
+                                        .child("Delete Field")
+                                        .into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                })
+                                .child(
+                                    Button::new("cf-opt-done")
+                                        .primary()
+                                        .small()
+                                        .label("Done")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.close_field_options(is_newly_added, window, cx);
+                                        })),
+                                ),
+                        ),
+                ),
+        )
+    }
+
+    /// Floating `?` help popover explaining browser autofill URL matching rules.
+    fn render_url_help_popover(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let form = self.editor.as_ref()?;
+        if !form.show_url_help {
+            return None;
+        }
+        let theme = cx.theme();
+        let border = theme.border;
+        let popover_bg = theme.popover;
+        let fg = theme.foreground;
+        let muted = theme.muted_foreground;
+
+        let popover_w = 356.0_f32;
+        let est_h = 310.0_f32;
+        let vp = window.viewport_size();
+        let viewport_w = f32::from(vp.width);
+        let viewport_h = f32::from(vp.height);
+
+        let (left_x, anchor_bottom, vertical_offset) =
+            if let Some(b) = self.edit_url_help_bounds.get() {
+                let x = f32::from(b.left()).clamp(12.0, (viewport_w - popover_w - 12.0).max(12.0));
+                let below_y = f32::from(b.bottom()) + 8.0;
+                let space_above = f32::from(b.top()) - 12.0;
+                let space_below = viewport_h - below_y - 12.0;
+                if space_below < est_h && space_above > space_below {
+                    let bottom_px = (viewport_h - f32::from(b.top()) + 8.0)
+                        .clamp(12.0, (viewport_h - 220.0).max(12.0));
+                    (x, true, bottom_px)
+                } else {
+                    let top_px = below_y.clamp(12.0, (viewport_h - est_h - 12.0).max(12.0));
+                    (x, false, top_px)
+                }
+            } else {
+                (
+                    ((viewport_w - popover_w) * 0.5).max(12.0),
+                    false,
+                    TOP_BAR_HEIGHT + 120.0,
+                )
+            };
+
+        let bullet = |title: &'static str, detail: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(div().text_xs().font_medium().text_color(fg).child(title))
+                .child(div().text_xs().text_color(muted).child(detail))
+        };
+
+        Some(
+            div()
+                .id("editor-url-help-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(f) = &mut this.editor {
+                            f.show_url_help = false;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(
+                    div()
+                        .id("editor-url-help-popover")
+                        .absolute()
+                        .left(px(left_x))
+                        .when(anchor_bottom, |el| el.bottom(px(vertical_offset)))
+                        .when(!anchor_bottom, |el| el.top(px(vertical_offset)))
+                        .w(px(popover_w))
+                        .p_4()
+                        .rounded(px(12.0))
+                        .bg(popover_bg)
+                        .border_1()
+                        .border_color(border)
+                        .shadow_lg()
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .flex()
+                        .flex_col()
+                        .gap_2p5()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(fg)
+                                        .child("Browser Autofill Matching"),
+                                )
+                                .child(
+                                    Button::new("editor-url-help-close")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::X)
+                                        .tooltip("Close")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(f) = &mut this.editor {
+                                                f.show_url_help = false;
+                                                cx.notify();
+                                            }
+                                        })),
+                                ),
+                        )
+                        .child(bullet(
+                            "Subdomains match automatically",
+                            "e.g. login.example.com also fills on www.example.com and app.example.com.",
+                        ))
+                        .child(bullet(
+                            "Add extra URLs for different domains",
+                            "Use + Add website for regional or SSO domains (stored in KDBX4 KP2A_URL fields).",
+                        ))
+                        .child(bullet(
+                            "Scheme & port",
+                            "Omitting the scheme defaults to https://. http:// upgrades to https:// (never downgrades); explicit ports must match.",
+                        ))
+                        .child(bullet(
+                            "Wildcards & exact URLs (extra URLs)",
+                            "Additional URLs support * wildcards (https://*.corp.internal) and \"quoted\" exact matches.",
+                        )),
+                ),
+        )
     }
 
     /// Sort popover menu anchored directly beneath the top bar's Search | Sort button.
@@ -8929,6 +10077,17 @@ impl Render for VaultWorkspace {
                 } else if this
                     .editor
                     .as_ref()
+                    .is_some_and(|f| f.field_options.is_some())
+                {
+                    this.close_field_options(false, window, cx);
+                } else if this.editor.as_ref().is_some_and(|f| f.show_url_help) {
+                    if let Some(f) = &mut this.editor {
+                        f.show_url_help = false;
+                    }
+                    cx.notify();
+                } else if this
+                    .editor
+                    .as_ref()
                     .is_some_and(|f| f.show_inline_generator)
                 {
                     if let Some(f) = &mut this.editor {
@@ -9044,6 +10203,14 @@ impl Render for VaultWorkspace {
             // Animated floating Password Generator popover anchored below Edit's Password row
             .when(edit_gen_presence.should_render(), |el| {
                 el.child(self.render_edit_generator_popover(edit_gen_presence.progress, window, cx))
+            })
+            // Floating Field Options popover anchored to the selected custom field row
+            .when_some(self.render_field_options_popover(window, cx), |el, pop| {
+                el.child(pop)
+            })
+            // Floating `?` popover explaining browser autofill URL matching rules
+            .when_some(self.render_url_help_popover(window, cx), |el, pop| {
+                el.child(pop)
             })
             // Animated item-level `⋯` more actions menu
             .when(item_menu_presence.should_render(), |el| {

@@ -68,6 +68,7 @@ gpui_kit::assets::icon_assets!(
         ArrowUpDown,
         Award,
         Check,
+        CircleQuestionMark,
         Clock,
         Cloud,
         CloudCheck,
