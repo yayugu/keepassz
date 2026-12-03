@@ -17,10 +17,12 @@ use uuid::Uuid;
 
 use crate::entry_icon::{
     ENTRY_ICON_CUSTOM_DATA_KEY, EntryCategory, EntryIcon, EntryIconChoice, classify_entry_category,
-    resolve_entry_icon,
+    is_card_number_field, resolve_entry_icon,
 };
 use crate::error::{Result, VaultError};
-use crate::passkey::{PASSKEY_TAG, entry_has_passkey, is_passkey_field};
+use crate::passkey::{
+    ATTR_RELYING_PARTY, ATTR_USERNAME, PASSKEY_TAG, entry_has_passkey, is_passkey_field,
+};
 use crate::sync::engine::sha256_hex;
 
 pub const FAVORITE_TAG: &str = "Favorite";
@@ -2082,11 +2084,10 @@ fn compare_custom_field_names(
         .then_with(|| natural_cmp(a, b))
 }
 
-/// Semantic display rank for common custom field names across English, Japanese, 1Password,
-/// Enpass, Bitwarden, and KeePassXC templates so unordered KDBX `<String>` maps display in
-/// natural human order (e.g. Cardholder -> Brand -> Card Number -> Expiration -> CVV -> PIN).
-fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
-    let norm: String = raw_name
+/// Normalize a custom field name across English, Japanese, and punctuation variants
+/// (`_`, `-`, full-width space, extra whitespace) for semantic matching and display ordering.
+fn normalize_field_name(raw_name: &str) -> String {
+    raw_name
         .trim()
         .to_lowercase()
         .chars()
@@ -2097,7 +2098,93 @@ fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+}
+
+fn is_explicit_card_number_field_name(norm: &str) -> bool {
+    matches!(
+        norm,
+        "card number" | "cc" | "cc number" | "credit card number" | "カード番号"
+    ) || norm.contains("card number")
+        || norm.contains("カード番号")
+}
+
+fn is_bank_account_field_name(norm: &str) -> bool {
+    matches!(
+        norm,
+        "account number"
+            | "口座番号"
+            | "iban"
+            | "bank code"
+            | "routing number"
+            | "sort code"
+            | "bsb"
+            | "transit number"
+            | "金融機関コード"
+            | "銀行コード"
+            | "swift"
+            | "bic"
+            | "swift/bic"
+            | "swift code"
+            | "bic code"
+            | "branch code"
+            | "branch number"
+            | "支店番号"
+            | "支店コード"
+            | "店番"
+    ) || norm.contains("account number")
+        || norm.contains("口座番号")
+}
+
+fn is_license_key_field_name(norm: &str) -> bool {
+    matches!(
+        norm,
+        "license key"
+            | "product key"
+            | "serial number"
+            | "serial"
+            | "activation key"
+            | "registration code"
+            | "license"
+            | "ライセンスキー"
+            | "シリアル番号"
+            | "プロダクトキー"
+            | "プロダクトコード"
+            | "アクティベーションキー"
+            | "登録コード"
+    ) || norm.contains("license key")
+        || norm.contains("product key")
+        || norm.contains("serial number")
+        || norm.contains("ライセンスキー")
+        || norm.contains("シリアル番号")
+        || norm.contains("プロダクトキー")
+}
+
+/// Custom fields whose values are user-searchable identifiers even when stored as `Protected`
+/// (payment card numbers, bank account / routing numbers, software license / serial keys).
+/// Short/noisy secrets like CVV, PIN, passwords, and private keys intentionally stay excluded.
+fn is_searchable_formatted_field(name: &str, value: &str) -> bool {
+    if is_card_number_field(name, value) {
+        return true;
+    }
+    let norm = normalize_field_name(name);
+    is_explicit_card_number_field_name(&norm)
+        || is_bank_account_field_name(&norm)
+        || is_license_key_field_name(&norm)
+}
+
+fn strip_separators_lower(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Semantic display rank for common custom field names across English, Japanese, 1Password,
+/// Enpass, Bitwarden, and KeePassXC templates so unordered KDBX `<String>` maps display in
+/// natural human order (e.g. Cardholder -> Brand -> Card Number -> Expiration -> CVV -> PIN).
+fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
+    let norm = normalize_field_name(raw_name);
 
     // Security Question / Answer pairs stay adjacent and ordered numerically (Q1, A1, Q2, A2...).
     if let Some((is_answer, idx)) = parse_security_qa(&norm) {
@@ -2797,6 +2884,167 @@ fn consolidate_group_into(db: &mut Database, from: GroupId, into: GroupId) -> Re
     Ok(())
 }
 
+fn first_non_empty_line(s: &str) -> Option<String> {
+    s.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+}
+
+fn format_subtitle_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return trimmed[8..].trim_end_matches('/').to_string();
+    }
+    if lower.starts_with("http://") {
+        return trimmed[7..].trim_end_matches('/').to_string();
+    }
+    trimmed.to_string()
+}
+
+fn extract_server_host(url: &str, custom_fields: &[CustomField]) -> Option<String> {
+    let trimmed = url.trim();
+    if !trimmed.is_empty() {
+        let parsed = if trimmed.contains("://") {
+            url::Url::parse(trimmed).ok()
+        } else {
+            url::Url::parse(&format!("https://{trimmed}")).ok()
+        };
+        if let Some(parsed) = parsed
+            && let Some(host) = parsed.host_str()
+        {
+            let host = host.trim_end_matches('.');
+            if !host.is_empty() {
+                return Some(match parsed.port() {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host.to_string(),
+                });
+            }
+        }
+    }
+
+    custom_fields.iter().find_map(|cf| {
+        if cf.protected {
+            return None;
+        }
+        let norm = normalize_field_name(&cf.name);
+        if matches!(
+            norm.as_str(),
+            "server" | "host" | "hostname" | "endpoint" | "ip address" | "ip"
+        ) {
+            first_non_empty_line(&cf.value)
+        } else {
+            None
+        }
+    })
+}
+
+fn card_last4_subtitle(custom_fields: &[CustomField]) -> Option<String> {
+    let card = custom_fields
+        .iter()
+        .find(|cf| is_card_number_field(&cf.name, &cf.value))?;
+    let digits: String = card.value.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() < 4 {
+        return None;
+    }
+    Some(format!("**** {}", &digits[digits.len() - 4..]))
+}
+
+fn wifi_ssid_subtitle(custom_fields: &[CustomField]) -> Option<String> {
+    custom_fields.iter().find_map(|cf| {
+        if cf.protected {
+            return None;
+        }
+        let norm = normalize_field_name(&cf.name);
+        if matches!(
+            norm.as_str(),
+            "network name" | "ssid" | "base station name" | "wi fi name" | "wifi name"
+        ) {
+            first_non_empty_line(&cf.value)
+        } else {
+            None
+        }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_entry_subtitle(
+    category: EntryCategory,
+    username: &str,
+    url: &str,
+    notes: &str,
+    passkey_username: &str,
+    passkey_rp: &str,
+    custom_fields: &[CustomField],
+    explicit_order: Option<&[String]>,
+) -> String {
+    let user = username.trim();
+    let short_url = format_subtitle_url(url);
+
+    match category {
+        EntryCategory::CreditCard => {
+            if let Some(masked) = card_last4_subtitle(custom_fields) {
+                return masked;
+            }
+        }
+        EntryCategory::Server => {
+            let host = extract_server_host(url, custom_fields);
+            match (user.is_empty(), host) {
+                (false, Some(h)) => return format!("{user}@{h}"),
+                (true, Some(h)) => return h,
+                (false, None) => return user.to_string(),
+                (true, None) => {}
+            }
+        }
+        EntryCategory::Wifi => {
+            if let Some(ssid) = wifi_ssid_subtitle(custom_fields) {
+                return ssid;
+            }
+            if !short_url.is_empty() {
+                return short_url;
+            }
+            if !user.is_empty() {
+                return user.to_string();
+            }
+        }
+        EntryCategory::Login | EntryCategory::Note | EntryCategory::Password => {}
+    }
+
+    if !user.is_empty() {
+        return user.to_string();
+    }
+    let pk_user = passkey_username.trim();
+    if !pk_user.is_empty() {
+        return pk_user.to_string();
+    }
+    if !short_url.is_empty() {
+        return short_url;
+    }
+    let pk_rp = passkey_rp.trim();
+    if !pk_rp.is_empty() {
+        return pk_rp.to_string();
+    }
+
+    // First non-empty unprotected custom field in display order (e.g., Bank Name / Licensed To)
+    let mut plain_customs: Vec<(&str, &str)> = custom_fields
+        .iter()
+        .filter(|cf| !cf.protected && !cf.value.trim().is_empty())
+        .map(|cf| (cf.name.as_str(), cf.value.trim()))
+        .collect();
+    plain_customs.sort_by(|a, b| compare_custom_field_names(a.0, b.0, explicit_order));
+    if let Some((_, val)) = plain_customs.first()
+        && let Some(line) = first_non_empty_line(val)
+    {
+        return line;
+    }
+
+    first_non_empty_line(notes).unwrap_or_default()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_entries(
     group: GroupRef<'_>,
@@ -2812,11 +3060,15 @@ fn collect_entries(
     }
     let group_id = group.id().uuid();
     let group_name = group.name.clone();
+    let query_compact = strip_separators_lower(query_lower);
 
     for entry in group.entries() {
         let title = entry.get(fields::TITLE).unwrap_or_default().to_string();
         let username = entry.get(fields::USERNAME).unwrap_or_default().to_string();
         let url = entry.get(fields::URL).unwrap_or_default().to_string();
+        let notes = entry.get(fields::NOTES).unwrap_or_default();
+        let passkey_username = entry.get(ATTR_USERNAME).unwrap_or_default();
+        let passkey_rp = entry.get(ATTR_RELYING_PARTY).unwrap_or_default();
         let favorite = has_favorite_tag(&entry.tags);
         let tags: Vec<String> = entry
             .tags
@@ -2834,8 +3086,21 @@ fn collect_entries(
                     return true;
                 }
                 match v {
-                    Value::Unprotected(s) => s.to_lowercase().contains(query_lower),
-                    Value::Protected(_) => false,
+                    Value::Unprotected(s) => {
+                        s.to_lowercase().contains(query_lower)
+                            || (!query_compact.is_empty()
+                                && is_searchable_formatted_field(k, s)
+                                && strip_separators_lower(s).contains(&query_compact))
+                    }
+                    Value::Protected(sec) => {
+                        let s = sec.expose_secret();
+                        if !is_searchable_formatted_field(k, s) {
+                            return false;
+                        }
+                        s.to_lowercase().contains(query_lower)
+                            || (!query_compact.is_empty()
+                                && strip_separators_lower(s).contains(&query_compact))
+                    }
                 }
             });
 
@@ -2848,38 +3113,14 @@ fn collect_entries(
             || title.to_lowercase().contains(query_lower)
             || username.to_lowercase().contains(query_lower)
             || url.to_lowercase().contains(query_lower)
+            || notes.to_lowercase().contains(query_lower)
+            || passkey_username.to_lowercase().contains(query_lower)
+            || passkey_rp.to_lowercase().contains(query_lower)
             || tags.iter().any(|t| t.to_lowercase().contains(query_lower))
             || matches_custom
             || matches_attachment;
 
         if matches {
-            let subtitle = if !username.is_empty() {
-                username.clone()
-            } else if !url.is_empty() {
-                url.clone()
-            } else {
-                // Show first non-empty unprotected custom field in display order (e.g., Cardholder / Brand / Bank)
-                let explicit_order = parse_field_order(&entry.custom_data);
-                let mut plain_customs: Vec<(&str, &str)> = entry
-                    .fields
-                    .iter()
-                    .filter(|(k, _)| !is_standard_field(k) && !is_passkey_field(k))
-                    .filter_map(|(k, v)| match v {
-                        Value::Unprotected(s) if !s.trim().is_empty() => {
-                            Some((k.as_str(), s.trim()))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                plain_customs.sort_by(|a, b| {
-                    compare_custom_field_names(a.0, b.0, explicit_order.as_deref())
-                });
-                plain_customs
-                    .first()
-                    .map(|(_, v)| v.lines().next().unwrap_or_default().to_string())
-                    .unwrap_or_default()
-            };
-
             let has_password = !entry.get(fields::PASSWORD).unwrap_or_default().is_empty();
             let has_passkey = entry_has_passkey(&entry);
             let has_totp = entry.get(fields::OTP).is_some();
@@ -2892,6 +3133,17 @@ fn collect_entries(
                 has_totp,
                 has_passkey,
                 &custom_fields,
+            );
+            let explicit_order = parse_field_order(&entry.custom_data);
+            let subtitle = compute_entry_subtitle(
+                category,
+                &username,
+                &url,
+                notes,
+                passkey_username,
+                passkey_rp,
+                &custom_fields,
+                explicit_order.as_deref(),
             );
             let icon = entry_icon_for_ref(
                 &entry,
@@ -3655,9 +3907,9 @@ mod tests {
                 "Issuing Bank",
             ]
         );
-        // Subtitle should pick Cardholder (first plain field in display order), not Brand.
+        // Credit card subtitle should show masked last 4 digits (`**** 3333`) rather than cardholder name.
         let summaries = vault.list_entries(&SidebarFilter::All, "", SortField::Title);
-        assert_eq!(summaries[0].subtitle, "TARO YAMADA");
+        assert_eq!(summaries[0].subtitle, "**** 3333");
 
         // 2. Entry created with explicit custom order persists that exact order across save/reopen.
         let custom_id = vault
@@ -4213,5 +4465,305 @@ mod tests {
             vault.get_entry(eid).unwrap().group_id,
             vault.root_group_id()
         );
+    }
+
+    #[test]
+    fn search_scope_matches_notes_passkey_and_selected_protected_identifiers() {
+        let mut vault = Vault::new("SearchScope");
+
+        // 1. Credit card with protected Card Number, CVV, and PIN
+        vault
+            .add_entry(EntryDraft {
+                title: "Rakuten VISA".into(),
+                custom_fields: vec![
+                    CustomField {
+                        name: "Cardholder".into(),
+                        value: "YAYUGU TARO".into(),
+                        protected: false,
+                    },
+                    CustomField {
+                        name: "Card Number".into(),
+                        value: "4532-1111-2222-3333".into(),
+                        protected: true,
+                    },
+                    CustomField {
+                        name: "CVV".into(),
+                        value: "749".into(),
+                        protected: true,
+                    },
+                    CustomField {
+                        name: "PIN".into(),
+                        value: "8642".into(),
+                        protected: true,
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 2. Bank account with protected Japanese/English account numbers
+        vault
+            .add_entry(EntryDraft {
+                title: "SMBC Main".into(),
+                custom_fields: vec![
+                    CustomField {
+                        name: "銀行名".into(),
+                        value: "三井住友銀行".into(),
+                        protected: false,
+                    },
+                    CustomField {
+                        name: "口座番号".into(),
+                        value: "012-3456789".into(),
+                        protected: true,
+                    },
+                    CustomField {
+                        name: "IBAN".into(),
+                        value: "DE89 3704 0044 0532 0130 00".into(),
+                        protected: true,
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 3. Software license with protected license key & serial
+        vault
+            .add_entry(EntryDraft {
+                title: "Sublime Text".into(),
+                custom_fields: vec![
+                    CustomField {
+                        name: "License Key".into(),
+                        value: "AB12-CD34-EF56-GH78".into(),
+                        protected: true,
+                    },
+                    CustomField {
+                        name: "Recovery Code".into(),
+                        value: "ZZZZ-9999-SECRET".into(),
+                        protected: true,
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 4. Login with password + notes + passkey
+        let login_id = vault
+            .add_entry(EntryDraft {
+                title: "GitHub".into(),
+                username: "octocat".into(),
+                password: "SuperSecretPasswordXYZ".into(),
+                url: "https://github.com".into(),
+                notes: "Primary developer account.\nBackup SSH key stored on YubiKey.".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        {
+            let mut e = vault.db.entry_mut(login_id.into()).unwrap();
+            e.set_unprotected(ATTR_USERNAME, "passkey-alice@example.com");
+            e.set_unprotected(ATTR_RELYING_PARTY, "passkey.github.dev");
+            e.set_protected(
+                crate::passkey::ATTR_PRIVATE_KEY_PEM,
+                "PRIVATE_KEY_MATERIAL_DO_NOT_SEARCH",
+            );
+        }
+
+        // 5. Plain note without hyphens to verify separator-only queries don't match everything
+        vault
+            .add_entry(EntryDraft {
+                title: "Plain Note".into(),
+                notes: "Just text".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Card number matches last 4, middle digits, and hyphen/space-stripped queries
+        assert_eq!(vault.search_entries("3333").len(), 1);
+        assert_eq!(vault.search_entries("3333")[0].title, "Rakuten VISA");
+        assert_eq!(vault.search_entries("1111").len(), 1);
+        assert_eq!(vault.search_entries("45321111").len(), 1);
+        assert_eq!(vault.search_entries("2222 3333").len(), 1);
+
+        // Bank account & IBAN match with or without separators
+        assert_eq!(vault.search_entries("3456789").len(), 1);
+        assert_eq!(vault.search_entries("0123456789")[0].title, "SMBC Main");
+        assert_eq!(vault.search_entries("de893704")[0].title, "SMBC Main");
+
+        // License key matches case-insensitively with or without hyphens
+        assert_eq!(vault.search_entries("cd34-ef56")[0].title, "Sublime Text");
+        assert_eq!(vault.search_entries("ab12cd34")[0].title, "Sublime Text");
+
+        // Notes match
+        assert_eq!(vault.search_entries("yubikey")[0].title, "GitHub");
+
+        // Passkey username & RP ID match
+        assert_eq!(vault.search_entries("passkey-alice")[0].title, "GitHub");
+        assert_eq!(
+            vault.search_entries("passkey.github.dev")[0].title,
+            "GitHub"
+        );
+
+        // Excluded secrets MUST NOT match
+        assert!(vault.search_entries("749").is_empty(), "CVV must not match");
+        assert!(
+            vault.search_entries("8642").is_empty(),
+            "PIN must not match"
+        );
+        assert!(
+            vault.search_entries("SuperSecretPasswordXYZ").is_empty(),
+            "Password must not match"
+        );
+        assert!(
+            vault.search_entries("ZZZZ-9999-SECRET").is_empty(),
+            "Generic protected recovery code must not match"
+        );
+        assert!(
+            vault.search_entries("PRIVATE_KEY_MATERIAL").is_empty(),
+            "Passkey private key must not match"
+        );
+
+        // Separator-only query must not falsely match entries without '-' via empty compact query
+        assert_eq!(vault.search_entries("-").len(), 4);
+        assert!(vault.search_entries("---").is_empty());
+    }
+
+    #[test]
+    fn subtitles_adapt_to_entry_category_and_fallbacks() {
+        let mut vault = Vault::new("Subtitles");
+
+        // 1. Credit Card: prefers masked last 4 digits even if URL and Cardholder exist
+        let card_id = vault
+            .add_entry(EntryDraft {
+                title: "My VISA".into(),
+                url: "https://card.example.com".into(),
+                custom_fields: vec![
+                    CustomField {
+                        name: "Cardholder".into(),
+                        value: "YAYUGU TARO".into(),
+                        protected: false,
+                    },
+                    CustomField {
+                        name: "Card Number".into(),
+                        value: "4532 1111 2222 9876".into(),
+                        protected: true,
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 2. Secure Note: uses first non-empty line of Notes
+        let note_id = vault
+            .add_entry(EntryDraft {
+                title: "Apartment Info".into(),
+                notes: "\n  \n  Door code: 4412\nSecond line".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 3. Password-only with Notes: falls back to first line of Notes
+        let pw_id = vault
+            .add_entry(EntryDraft {
+                title: "FileVault Key".into(),
+                password: "ABCD-1234-EFGH".into(),
+                notes: "MacBook Pro 14 recovery key".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 4. Server with username + SSH URL: `user@host`
+        let srv_id = vault
+            .add_entry(EntryDraft {
+                title: "Prod Bastion".into(),
+                username: "root".into(),
+                url: "ssh://10.0.1.50".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 5. Server with port & no username: `host:port`
+        let db_id = vault
+            .add_entry(EntryDraft {
+                title: "Analytics DB".into(),
+                url: "postgres://db.prod.internal:5432/app".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 6. Wi-Fi with SSID + router URL + admin user: prefers SSID
+        let wifi_id = vault
+            .add_entry(EntryDraft {
+                title: "Home Wi-Fi".into(),
+                username: "admin".into(),
+                url: "http://192.168.1.1".into(),
+                custom_fields: vec![CustomField {
+                    name: "SSID".into(),
+                    value: "MyHome-5G".into(),
+                    protected: false,
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 7. Passkey-only entry (no standard username/url): uses KPEX_PASSKEY_USERNAME
+        let pk_id = vault
+            .add_entry(EntryDraft {
+                title: "Passkey Site".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        {
+            let mut e = vault.db.entry_mut(pk_id.into()).unwrap();
+            e.set_unprotected(ATTR_USERNAME, "alice@passkey.example");
+            e.set_unprotected(ATTR_RELYING_PARTY, "passkey.example");
+            e.set_protected(crate::passkey::ATTR_CREDENTIAL_ID, "cred-1");
+            e.set_protected(crate::passkey::ATTR_PRIVATE_KEY_PEM, "pem");
+            e.set_protected(crate::passkey::ATTR_USER_HANDLE, "uh");
+        }
+
+        // 8. Login with URL only (no username): strips https:// and trailing slash
+        let url_only_id = vault
+            .add_entry(EntryDraft {
+                title: "Docs Portal".into(),
+                url: "https://docs.keepassz.dev/".into(),
+                password: "pw".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 9. Bank account (unprotected Bank Name + protected Account Number): picks Bank Name
+        let bank_id = vault
+            .add_entry(EntryDraft {
+                title: "Main Bank".into(),
+                custom_fields: vec![
+                    CustomField {
+                        name: "Bank Name".into(),
+                        value: "SMBC".into(),
+                        protected: false,
+                    },
+                    CustomField {
+                        name: "Account Number".into(),
+                        value: "1234567".into(),
+                        protected: true,
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let by_id: std::collections::HashMap<Uuid, EntrySummary> = vault
+            .list_entries(&SidebarFilter::All, "", SortField::Title)
+            .into_iter()
+            .map(|e| (e.id, e))
+            .collect();
+
+        assert_eq!(by_id[&card_id].subtitle, "**** 9876");
+        assert_eq!(by_id[&note_id].subtitle, "Door code: 4412");
+        assert_eq!(by_id[&pw_id].subtitle, "MacBook Pro 14 recovery key");
+        assert_eq!(by_id[&srv_id].subtitle, "root@10.0.1.50");
+        assert_eq!(by_id[&db_id].subtitle, "db.prod.internal:5432");
+        assert_eq!(by_id[&wifi_id].subtitle, "MyHome-5G");
+        assert_eq!(by_id[&pk_id].subtitle, "alice@passkey.example");
+        assert_eq!(by_id[&url_only_id].subtitle, "docs.keepassz.dev");
+        assert_eq!(by_id[&bank_id].subtitle, "SMBC");
     }
 }
