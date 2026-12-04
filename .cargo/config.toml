@@ -1,3 +1,8 @@
 # Enable ARMv8 hardware AES acceleration for keepass-rs on aarch64.
 [target.'cfg(target_arch = "aarch64")']
 rustflags = ["--cfg", "aes_armv8"]
+
+# Link the MSVC C runtime statically so keepassz.exe / keepassz-proxy.exe run on a clean Windows
+# without the Visual C++ Redistributable (vcruntime140.dll).
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
