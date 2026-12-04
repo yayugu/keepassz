@@ -48,9 +48,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxcb-render0-dev \
     libfontconfig1-dev \
     libfreetype-dev \
-    libssl-dev \
-    libssh2-1-dev \
-    zlib1g-dev \
     libvulkan-dev \
     fonts-noto-core \
     fonts-noto-cjk \

@@ -34,7 +34,7 @@ keepassz/
     │   ├── src/password.rs     # Random & passphrase generator, strength estimation
     │   ├── src/config.rs       # App preferences, recent vaults, per-vault sync profiles
     │   ├── src/sync/           # SyncEngine (entry-level KDBX merge, rotating backups)
-    │   │                       # + Dropbox, Google Drive, WebDAV, SFTP, Local Folder backends
+    │   │                       # + Dropbox, Google Drive, WebDAV, Local Folder backends
     │   ├── src/browser/        # KeePassXC-Browser protocol: NaCl crypto, IPC server & session,
     │   │                       # KeePassXC-compatible URL matching, manifest installer, Vault ops
     │   ├── src/passkey.rs      # Passkeys: WebAuthn option validation, P-256/Ed25519/RSA keys,
@@ -84,7 +84,7 @@ KeePassZ vaults are standard KDBX4 files compatible with **KeePassXC**, **KeePas
 
 Built-in synchronization is a core differentiator of KeePassZ. Because mobile companions (**KeePassium**, **KeePassDX**) sync directly with the same cloud files, KeePassZ uses conflict-safe KDBX merging:
 
-- **Storage Abstraction (`SyncBackend`)**: Uniform trait (`stat`, `download`, `upload`) implemented for **Dropbox**, **Google Drive**, **WebDAV**, **SFTP**, and **Local Folder** (future: OneDrive, S3-compatible).
+- **Storage Abstraction (`SyncBackend`)**: Uniform trait (`stat`, `download`, `upload`) implemented for **Dropbox**, **Google Drive**, **WebDAV**, and **Local Folder** (future: OneDrive, S3-compatible).
 - **Conflict-Safe Merging**:
   - Local `.kdbx` cache + `SyncState` (`last_local_sha256`, `last_remote_rev`, `last_synced_at`) ensures offline read/write always works.
   - Detects remote divergence before pushing, downloads remote, runs entry-level KDBX merge (`keepass-rs` `_merge`), re-encrypts, and writes a rotating local backup before every overwrite.

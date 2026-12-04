@@ -3,7 +3,6 @@ pub mod engine;
 pub mod gdrive;
 pub mod local;
 pub mod oauth;
-pub mod sftp;
 pub mod webdav;
 
 use std::path::PathBuf;
@@ -23,7 +22,6 @@ pub use oauth::{
     default_dropbox_app_key, default_google_client_id, default_google_client_secret,
     run_dropbox_oauth, run_google_oauth,
 };
-pub use sftp::SftpBackend;
 pub use webdav::WebDavBackend;
 
 #[derive(Debug, Error)]
@@ -87,7 +85,6 @@ pub trait SyncBackend: Send + Sync {
 pub enum SyncBackendKind {
     LocalFolder,
     WebDav,
-    Sftp,
     Dropbox,
     GoogleDrive,
 }
@@ -97,7 +94,6 @@ impl SyncBackendKind {
         match self {
             Self::LocalFolder => "Local Folder",
             Self::WebDav => "WebDAV",
-            Self::Sftp => "SFTP",
             Self::Dropbox => "Dropbox",
             Self::GoogleDrive => "Google Drive",
         }
@@ -116,19 +112,6 @@ pub enum SyncBackendConfig {
         username: String,
         #[serde(default)]
         password: String,
-    },
-    Sftp {
-        host: String,
-        #[serde(default = "default_sftp_port")]
-        port: u16,
-        username: String,
-        remote_path: String,
-        #[serde(default)]
-        password: String,
-        #[serde(default)]
-        private_key_path: String,
-        #[serde(default)]
-        passphrase: String,
     },
     Dropbox {
         remote_path: String,
@@ -156,16 +139,11 @@ pub enum SyncBackendConfig {
     },
 }
 
-fn default_sftp_port() -> u16 {
-    22
-}
-
 impl SyncBackendConfig {
     pub fn kind(&self) -> SyncBackendKind {
         match self {
             Self::LocalFolder { .. } => SyncBackendKind::LocalFolder,
             Self::WebDav { .. } => SyncBackendKind::WebDav,
-            Self::Sftp { .. } => SyncBackendKind::Sftp,
             Self::Dropbox { .. } => SyncBackendKind::Dropbox,
             Self::GoogleDrive { .. } => SyncBackendKind::GoogleDrive,
         }
@@ -212,23 +190,6 @@ pub fn build_backend(config: &SyncBackendConfig) -> SyncResultVal<Box<dyn SyncBa
             username,
             password,
         } => Ok(Box::new(WebDavBackend::new(url, username, password)?)),
-        SyncBackendConfig::Sftp {
-            host,
-            port,
-            username,
-            remote_path,
-            password,
-            private_key_path,
-            passphrase,
-        } => Ok(Box::new(SftpBackend::new(
-            host,
-            *port,
-            username,
-            remote_path,
-            password,
-            private_key_path,
-            passphrase,
-        )?)),
         SyncBackendConfig::Dropbox {
             remote_path,
             access_token,

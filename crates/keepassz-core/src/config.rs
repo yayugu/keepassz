@@ -84,7 +84,7 @@ pub struct AppConfig {
     pub clipboard_clear_secs: u64,
     #[serde(default = "default_auto_lock_minutes")]
     pub auto_lock_minutes: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_sync_profiles")]
     pub sync_profiles: BTreeMap<String, SyncProfile>,
     #[serde(default)]
     pub oauth_dropbox_app_key: String,
@@ -182,6 +182,21 @@ where
     match SortFieldCompat::deserialize(deserializer)? {
         SortFieldCompat::Field(field) | SortFieldCompat::Legacy { field } => Ok(field),
     }
+}
+
+/// Skip sync profiles that no longer parse (e.g. a backend that was removed, such as SFTP)
+/// instead of failing the whole config, which would reset every other setting to defaults.
+fn deserialize_sync_profiles<'de, D>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<String, SyncProfile>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = BTreeMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|(key, value)| Some((key, serde_json::from_value(value).ok()?)))
+        .collect())
 }
 
 fn default_true() -> bool {
@@ -416,6 +431,28 @@ mod tests {
         assert_eq!(parsed.tray_icon_style, TrayIconStyle::Monochrome);
         assert_eq!(parsed.tray_icon_theme, TrayIconTheme::Dark);
         assert_eq!(parsed.window_bounds, cfg.window_bounds);
+    }
+
+    #[test]
+    fn unknown_sync_backend_is_dropped_without_resetting_config() {
+        let json = r#"{
+            "dark_mode": true,
+            "sync_profiles": {
+                "/vaults/old.kdbx": {
+                    "backend": { "kind": "sftp", "host": "h", "username": "u", "remote_path": "/v.kdbx" }
+                },
+                "/vaults/dav.kdbx": {
+                    "backend": { "kind": "web_dav", "url": "https://dav.example.com/v.kdbx" },
+                    "auto_sync": false
+                }
+            }
+        }"#;
+        let cfg: AppConfig = serde_json::from_str(json).expect("config still parses");
+        assert!(cfg.dark_mode);
+        assert_eq!(cfg.sync_profiles.len(), 1);
+        let dav = &cfg.sync_profiles["/vaults/dav.kdbx"];
+        assert_eq!(dav.backend.kind(), crate::sync::SyncBackendKind::WebDav);
+        assert!(!dav.auto_sync);
     }
 
     #[test]
