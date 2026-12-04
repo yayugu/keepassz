@@ -121,13 +121,6 @@ pub struct SettingsView {
     webdav_url: Entity<InputState>,
     webdav_user: Entity<InputState>,
     webdav_pass: Entity<InputState>,
-    sftp_host: Entity<InputState>,
-    sftp_port: Entity<InputState>,
-    sftp_user: Entity<InputState>,
-    sftp_path: Entity<InputState>,
-    sftp_pass: Entity<InputState>,
-    sftp_key_path: Entity<InputState>,
-    sftp_passphrase: Entity<InputState>,
     dbx_path: Entity<InputState>,
     dbx_token: Entity<InputState>,
     dbx_refresh: Entity<InputState>,
@@ -202,13 +195,6 @@ impl SettingsView {
         let mut wd_url = String::new();
         let mut wd_user = String::new();
         let mut wd_pass = String::new();
-        let mut sftp_host = String::new();
-        let mut sftp_port = "22".to_string();
-        let mut sftp_user = String::new();
-        let mut sftp_path = format!("/home/user/{default_filename}");
-        let mut sftp_pass = String::new();
-        let mut sftp_key = String::new();
-        let mut sftp_phrase = String::new();
         let mut dbx_path = format!("/Apps/KeePassZ/{default_filename}");
         let mut dbx_tok = String::new();
         let mut dbx_ref = String::new();
@@ -248,23 +234,6 @@ impl SettingsView {
                     wd_url = url.clone();
                     wd_user = username.clone();
                     wd_pass = password.clone();
-                }
-                SyncBackendConfig::Sftp {
-                    host,
-                    port,
-                    username,
-                    remote_path,
-                    password,
-                    private_key_path,
-                    passphrase,
-                } => {
-                    sftp_host = host.clone();
-                    sftp_port = port.to_string();
-                    sftp_user = username.clone();
-                    sftp_path = remote_path.clone();
-                    sftp_pass = password.clone();
-                    sftp_key = private_key_path.clone();
-                    sftp_phrase = passphrase.clone();
                 }
                 SyncBackendConfig::Dropbox {
                     remote_path,
@@ -413,43 +382,6 @@ impl SettingsView {
                     .masked(true)
                     .placeholder("Password or app password")
                     .default_value(wd_pass)
-            }),
-            sftp_host: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("server.example.com")
-                    .default_value(sftp_host)
-            }),
-            sftp_port: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("22")
-                    .default_value(sftp_port)
-            }),
-            sftp_user: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("Username")
-                    .default_value(sftp_user)
-            }),
-            sftp_path: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("/home/user/Vault.kdbx")
-                    .default_value(sftp_path)
-            }),
-            sftp_pass: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .masked(true)
-                    .placeholder("Password (optional if using SSH key)")
-                    .default_value(sftp_pass)
-            }),
-            sftp_key_path: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("Optional ~/.ssh/id_ed25519")
-                    .default_value(sftp_key)
-            }),
-            sftp_passphrase: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .masked(true)
-                    .placeholder("Optional key passphrase")
-                    .default_value(sftp_phrase)
             }),
             dbx_path: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -1994,30 +1926,6 @@ impl SettingsView {
                     password: self.webdav_pass.read(cx).value().to_string(),
                 }
             }
-            SyncBackendKind::Sftp => {
-                let host = self.sftp_host.read(cx).value().trim().to_string();
-                let username = self.sftp_user.read(cx).value().trim().to_string();
-                let remote_path = self.sftp_path.read(cx).value().trim().to_string();
-                if host.is_empty() || username.is_empty() || remote_path.is_empty() {
-                    return Err("SFTP host, username, and remote path are required.".into());
-                }
-                let port = self
-                    .sftp_port
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .parse::<u16>()
-                    .unwrap_or(22);
-                SyncBackendConfig::Sftp {
-                    host,
-                    port,
-                    username,
-                    remote_path,
-                    password: self.sftp_pass.read(cx).value().to_string(),
-                    private_key_path: self.sftp_key_path.read(cx).value().trim().to_string(),
-                    passphrase: self.sftp_passphrase.read(cx).value().to_string(),
-                }
-            }
             SyncBackendKind::Dropbox => {
                 let remote_path = self.dbx_path.read(cx).value().trim().to_string();
                 let access_token = self.dbx_token.read(cx).value().trim().to_string();
@@ -2878,54 +2786,6 @@ impl SettingsView {
             ))
     }
 
-    fn render_sync_sftp_fields(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let muted_fg = cx.theme().muted_foreground;
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(div().flex_1().child(field_group(
-                        "Host",
-                        Input::new(&self.sftp_host),
-                        muted_fg,
-                    )))
-                    .child(div().w(px(90.0)).child(field_group(
-                        "Port",
-                        Input::new(&self.sftp_port),
-                        muted_fg,
-                    ))),
-            )
-            .child(field_group(
-                "Username",
-                Input::new(&self.sftp_user),
-                muted_fg,
-            ))
-            .child(field_group(
-                "Remote .kdbx Path",
-                Input::new(&self.sftp_path),
-                muted_fg,
-            ))
-            .child(field_group(
-                "Password (optional with SSH key)",
-                Input::new(&self.sftp_pass).mask_toggle(),
-                muted_fg,
-            ))
-            .child(field_group(
-                "Private Key Path (optional)",
-                Input::new(&self.sftp_key_path),
-                muted_fg,
-            ))
-            .child(field_group(
-                "Key Passphrase (optional)",
-                Input::new(&self.sftp_passphrase).mask_toggle(),
-                muted_fg,
-            ))
-    }
-
     fn render_sync_local_fields(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let muted_fg = cx.theme().muted_foreground;
         field_group(
@@ -2960,7 +2820,6 @@ impl SettingsView {
             SyncBackendKind::Dropbox,
             SyncBackendKind::GoogleDrive,
             SyncBackendKind::WebDav,
-            SyncBackendKind::Sftp,
             SyncBackendKind::LocalFolder,
         ]
         .into_iter()
@@ -2989,7 +2848,6 @@ impl SettingsView {
             SyncBackendKind::Dropbox => self.render_sync_dropbox_fields(cx).into_any_element(),
             SyncBackendKind::GoogleDrive => self.render_sync_google_fields(cx).into_any_element(),
             SyncBackendKind::WebDav => self.render_sync_webdav_fields(cx).into_any_element(),
-            SyncBackendKind::Sftp => self.render_sync_sftp_fields(cx).into_any_element(),
             SyncBackendKind::LocalFolder => self.render_sync_local_fields(cx).into_any_element(),
         };
 
