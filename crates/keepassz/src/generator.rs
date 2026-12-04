@@ -4,11 +4,10 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _,
     button::{Button, ButtonVariants as _},
     slider::{SliderEvent, SliderState},
-    switch::Switch,
     tooltip::Tooltip,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement as _,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window, deferred, div,
     hsla, prelude::FluentBuilder as _, px,
@@ -19,10 +18,12 @@ use keepassz_core::{
 
 use crate::theme::{MONO_FONT_WEIGHT, detail_label_color, tabular_font_features};
 use crate::ui_helpers::{
-    accent_slider, grouped_card, grouped_divider, password_highlights, strength_bar,
+    POPOVER_LABEL_WIDTH, accent_slider, grouped_card, grouped_divider, password_highlights,
+    popover_label, popover_row, popover_surface, popover_switch_row, strength_bar,
 };
 
-const OPTION_ROW_HEIGHT: f32 = 40.0;
+/// The Edit screen's popover; the standalone modal is up to 400px.
+const POPOVER_WIDTH: f32 = 360.0;
 
 /// Character sets offered as one segmented bar. The short label doubles as a sample of
 /// what the set adds; the long name goes to the tooltip and screen readers.
@@ -171,34 +172,6 @@ impl GeneratorDrawer {
         cx.notify();
     }
 
-    fn render_switch_row(
-        id: &'static str,
-        label: &'static str,
-        checked: bool,
-        label_fg: Hsla,
-        on_click: impl Fn(&bool, &mut Window, &mut gpui_kit::App) + 'static,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_4()
-            .h(px(OPTION_ROW_HEIGHT))
-            .px_1()
-            .child(
-                div()
-                    .text_sm()
-                    .font_medium()
-                    .text_color(label_fg)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .child(Switch::new(id).checked(checked).on_click(on_click)),
-            )
-    }
-
     fn charset_enabled(&self, set: Charset) -> bool {
         match set {
             Charset::Upper => self.pw_opts.uppercase,
@@ -335,20 +308,9 @@ impl GeneratorDrawer {
             .flatten()
             .map(|i| edge_layer(i).focus_ring_style(window, cx));
 
-        div()
-            .flex()
-            .items_center()
+        popover_row()
             .justify_between()
-            .gap_4()
-            .h(px(OPTION_ROW_HEIGHT))
-            .px_1()
-            .child(
-                div()
-                    .text_sm()
-                    .font_medium()
-                    .text_color(muted_fg)
-                    .child("Characters"),
-            )
+            .child(popover_label("Characters", muted_fg))
             .child(
                 ToggleGroup::new("gen-charsets")
                     .aria_label("Characters")
@@ -425,21 +387,10 @@ impl GeneratorDrawer {
             })
             .collect();
 
-        div()
+        popover_row()
             .relative()
-            .flex()
-            .items_center()
             .justify_between()
-            .gap_4()
-            .h(px(OPTION_ROW_HEIGHT))
-            .px_1()
-            .child(
-                div()
-                    .text_sm()
-                    .font_medium()
-                    .text_color(muted_fg)
-                    .child("Separator"),
-            )
+            .child(popover_label("Separator", muted_fg))
             .child(
                 div()
                     .relative()
@@ -522,7 +473,7 @@ impl GeneratorDrawer {
             .flex()
             .flex_col()
             .w_full()
-            .child(Self::render_switch_row(
+            .child(popover_switch_row(
                 "gen-pronounceable",
                 "Pronounceable",
                 pronounceable,
@@ -535,20 +486,8 @@ impl GeneratorDrawer {
             ))
             .child(grouped_divider(border))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .h(px(OPTION_ROW_HEIGHT))
-                    .px_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_medium()
-                            .text_color(muted_fg)
-                            .flex_shrink_0()
-                            .child(slider_label),
-                    )
+                popover_row()
+                    .child(popover_label(slider_label, muted_fg).w(px(POPOVER_LABEL_WIDTH)))
                     .child(div().flex_1().min_w_0().child(accent_slider(
                         slider_state,
                         is_dark,
@@ -577,7 +516,7 @@ impl GeneratorDrawer {
                 .child(grouped_divider(border))
                 .child(self.render_separator_row(cx))
                 .child(grouped_divider(border))
-                .child(Self::render_switch_row(
+                .child(popover_switch_row(
                     "phrase-cap",
                     "Capitalize",
                     self.phrase_opts.capitalize,
@@ -588,7 +527,7 @@ impl GeneratorDrawer {
                     }),
                 ))
                 .child(grouped_divider(border))
-                .child(Self::render_switch_row(
+                .child(popover_switch_row(
                     "phrase-num",
                     "Include a number",
                     self.phrase_opts.include_number,
@@ -613,36 +552,25 @@ impl Render for GeneratorDrawer {
         let generated = self.current.clone();
         let highlights = password_highlights(&generated, is_dark);
         let is_popover = self.inline;
-        let surface_bg = if is_popover {
-            theme.popover
+
+        let surface = if is_popover {
+            popover_surface(theme.popover, theme.border).w(px(POPOVER_WIDTH))
         } else {
-            theme.background
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .max_w(px(400.0))
+                .p_5()
+                .gap_3p5()
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.border)
+                .rounded(px(14.0))
+                .shadow_xl()
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .when(is_popover, |el| {
-                el.w(px(360.0))
-                    .p_4()
-                    .gap_3()
-                    .bg(surface_bg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(px(12.0))
-                    .shadow_xl()
-            })
-            .when(!is_popover, |el| {
-                el.max_w(px(400.0))
-                    .p_5()
-                    .gap_3p5()
-                    .bg(surface_bg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(px(14.0))
-                    .shadow_xl()
-            })
+        surface
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,

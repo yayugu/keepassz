@@ -1,17 +1,21 @@
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{
-    LogicalStyledExt as _, Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack,
+    LogicalStyledExt as _, Popup, Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack,
     StyledExt as _,
 };
 use gpui_kit::component::Icon;
 use gpui_kit::component::slider::SliderState;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Axis, ClickEvent, Div, ElementId, Entity, HighlightStyle, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Rgba, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, hsla, px, relative, rgb,
+    Anchor, App, Axis, Bounds, ClickEvent, DispatchPhase, Div, ElementId, Entity, HighlightStyle,
+    HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Pixels, Rgba, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, canvas, div, hsla, px, relative, rgb,
 };
 use keepassz_core::PasswordStrength;
 
@@ -403,6 +407,138 @@ pub fn setting_row(
                 }),
         )
         .child(div().flex_shrink_0().child(control))
+}
+
+/// Height of one option row inside an editor popover (Password Generator, Field Options).
+pub const POPOVER_ROW_HEIGHT: f32 = 40.0;
+/// Label column of popover rows whose control fills the rest of the row (sliders, inputs).
+/// 86px starts those controls where the generator's right-aligned 218px charset bar starts.
+pub const POPOVER_LABEL_WIDTH: f32 = 86.0;
+const POPOVER_ROW_INSET: f32 = 4.0;
+const POPOVER_ROW_GAP: f32 = 16.0;
+/// Left indent that lines secondary content (e.g. suggestion chips) up with the control column.
+pub const POPOVER_CONTROL_INDENT: f32 = POPOVER_ROW_INSET + POPOVER_LABEL_WIDTH + POPOVER_ROW_GAP;
+/// Gap between a popover and the row it is attached to.
+const POPOVER_GAP: f32 = 8.0;
+/// Distance gpui-kit's `Popup` keeps from the window edge.
+const POPOVER_WINDOW_MARGIN: f32 = 8.0;
+
+/// Floating surface shared by the editor popovers; callers set the width.
+pub fn popover_surface(bg: Hsla, border: Hsla) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .p_4()
+        .gap_3()
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .rounded(px(12.0))
+        .shadow_xl()
+}
+
+/// Borderless option row inside a popover: muted label on the left, control on the right.
+pub fn popover_row() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(POPOVER_ROW_GAP))
+        .h(px(POPOVER_ROW_HEIGHT))
+        .px(px(POPOVER_ROW_INSET))
+}
+
+pub fn popover_label(label: impl Into<SharedString>, color: Hsla) -> Div {
+    div()
+        .flex_shrink_0()
+        .text_sm()
+        .font_medium()
+        .text_color(color)
+        .child(label.into())
+}
+
+pub fn popover_switch_row(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    label_color: Hsla,
+    on_click: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Div {
+    popover_row()
+        .justify_between()
+        .child(popover_label(label, label_color))
+        .child(
+            div()
+                .flex_shrink_0()
+                .child(Switch::new(id).checked(checked).on_click(on_click)),
+        )
+}
+
+/// Paints nothing; records the window bounds of the `.relative()` element it is a child of.
+pub fn bounds_tracker(cell: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+    canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
+        .absolute()
+        .inset_0()
+}
+
+/// Calls `on_scroll` for each wheel/touchpad scroll over the `.relative()` element it is a child
+/// of, but not over a popover covering it. Listens in the capture phase because gpui-kit's
+/// scroll areas stop scroll events from bubbling once they've consumed them.
+pub fn scroll_observer(on_scroll: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
+                    on_scroll(window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Whether a popover about `height` tall attached to `anchor` should open above it: only when
+/// it doesn't fit below and there is more room above.
+pub fn popover_opens_above(anchor: Option<Bounds<Pixels>>, height: f32, viewport_h: f32) -> bool {
+    let Some(b) = anchor else { return false };
+    let below = viewport_h - f32::from(b.bottom()) - POPOVER_GAP - POPOVER_WINDOW_MARGIN;
+    let above = f32::from(b.top()) - POPOVER_GAP - POPOVER_WINDOW_MARGIN;
+    below < height && above > below
+}
+
+/// Enter/exit motion for an attached popover: fades in while sliding 6px toward its row.
+pub fn popover_motion(progress: f32, above: bool) -> Div {
+    let slide = 6.0 * (1.0 - progress);
+    div()
+        .relative()
+        .top(px(if above { slide } else { -slide }))
+        .opacity(progress)
+}
+
+/// Attaches `content` to the `.relative()` element it is a child of, beneath it or (`above`)
+/// over it, never covering it. `align_right` lines the right edges up (triggers on the right),
+/// otherwise the left edges. The popover is deferred, so scroll clipping doesn't apply and it
+/// may cross into neighbouring panes, and its position is tracked within the frame, so it
+/// follows the element while the editor scrolls.
+pub fn attached_popover(
+    id: impl Into<ElementId>,
+    above: bool,
+    align_right: bool,
+    content: impl IntoElement,
+) -> Popup {
+    let anchor = match (above, align_right) {
+        (false, false) => Anchor::TopLeft,
+        (false, true) => Anchor::TopRight,
+        (true, false) => Anchor::BottomLeft,
+        (true, true) => Anchor::BottomRight,
+    };
+    Popup::new(id, div())
+        .absolute()
+        .inset_0()
+        .anchor(anchor)
+        .offset(px(POPOVER_GAP))
+        .content(content)
 }
 
 /// Three-tier typography classification for detail-pane field values:
@@ -825,8 +961,22 @@ fn palette_for_title(title: &str, dark: bool) -> (Hsla, Hsla) {
 mod tests {
     use super::{
         FieldFontTier, classify_custom_field_tier, extract_initials, format_card_number,
-        is_card_number_field, password_highlights, split_url_scheme,
+        is_card_number_field, password_highlights, popover_opens_above, split_url_scheme,
     };
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn popovers_open_above_only_when_below_is_short_and_above_is_roomier() {
+        let row_at = |top: f32| Some(Bounds::new(point(px(0.), px(top)), size(px(400.), px(60.))));
+        // Plenty of room below.
+        assert!(!popover_opens_above(row_at(200.), 240., 760.));
+        // Near the bottom with room above.
+        assert!(popover_opens_above(row_at(600.), 240., 760.));
+        // Short below but even shorter above: stay below and let the window edge clamp it.
+        assert!(!popover_opens_above(row_at(80.), 700., 760.));
+        // Not measured yet (first frame of a new row).
+        assert!(!popover_opens_above(None, 240., 760.));
+    }
 
     #[test]
     fn extracts_clean_monograms_across_scripts() {
