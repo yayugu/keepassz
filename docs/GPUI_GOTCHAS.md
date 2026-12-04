@@ -20,6 +20,9 @@ Practical constraints and patterns learned while building KeePassZ on `gpui-pre`
   - gpui-kit's `Scrollable` rebuilds the scroll area around your element, and once it consumes a wheel/touchpad scroll it calls `stop_propagation()`, so `.on_scroll(...)` on the element itself or on any ancestor never fires. Observe scrolls in the capture phase with a hitbox instead (`scroll_observer` in `crates/keepassz/src/ui_helpers.rs`).
 - **Attach popovers to their row with gpui-kit's `Popup`, not root overlays positioned from last frame's bounds**:
   - `Popup` reads its trigger's bounds during the same frame's prepaint and renders the content `deferred`, so it follows the row while scrolling, escapes scroll clipping, and may cross into neighbouring panes. It clamps but doesn't flip, so pick the side yourself (`attached_popover` / `popover_opens_above` in `crates/keepassz/src/ui_helpers.rs`).
+- **Take a focused `Input`'s keys with `capture_action`, not `on_key_down`**:
+  - GPUI dispatches key bindings before `on_key_down` listeners, and gpui-kit's `Input` binds `up`/`down` (swallowed by single-line inputs), `enter`, and `escape` (passed on to the next binding, e.g. the workspace's Cancel Edit), so a parent's `on_key_down` never sees them.
+  - To drive a dropdown from an input, wrap it in a div with `.capture_action(...)` for `gpui_kit::component::input::{MoveUp, MoveDown, Enter, Escape}` and `cx.stop_propagation()` only while the dropdown uses the key (`identity_key_capture` in `crates/keepassz/src/workspace/identity_suggest.rs`).
 - **`.group_active(...)` requires a hitbox**:
   - GPUI only registers `.group_active` listeners on elements that allocate a hitbox (`should_insert_hitbox`). Decorative layers that mirror a parent's active state need `.id(...)` and a hitbox-creating style such as `.cursor_pointer()` (see `fade_cap` / `opaque_mask` in `crates/keepassz/src/detail_row.rs`).
 

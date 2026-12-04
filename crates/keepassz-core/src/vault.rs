@@ -26,6 +26,9 @@ use crate::passkey::{
 use crate::sync::engine::sha256_hex;
 use crate::template::{ENTRY_TEMPLATE_CUSTOM_DATA_KEY, EntryTemplate};
 
+mod suggest;
+pub use suggest::{IdentitySuggestion, is_email_field_name, rank_identity_suggestions};
+
 pub const FAVORITE_TAG: &str = "Favorite";
 pub const ARCHIVE_GROUP_NAME: &str = "Archive";
 const ARCHIVE_ROLE_KEY: &str = "keepassz.role";

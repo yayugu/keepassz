@@ -38,7 +38,8 @@ pub use template::{
 };
 pub use vault::{
     AttachmentInfo, CategorySummary, CustomField, DraftAttachment, EntryDetail, EntryDraft,
-    EntrySummary, FAVORITE_TAG, FIELD_ORDER_CUSTOM_DATA_KEY, GroupSummary, PasskeySummary,
-    SaveReport, SidebarFilter, SidebarSnapshot, SortField, TagSummary, TotpSnapshot, Vault,
-    is_internal_tag, normalize_totp_uri, sort_custom_fields, unique_attachment_name,
+    EntrySummary, FAVORITE_TAG, FIELD_ORDER_CUSTOM_DATA_KEY, GroupSummary, IdentitySuggestion,
+    PasskeySummary, SaveReport, SidebarFilter, SidebarSnapshot, SortField, TagSummary,
+    TotpSnapshot, Vault, is_email_field_name, is_internal_tag, normalize_totp_uri,
+    rank_identity_suggestions, sort_custom_fields, unique_attachment_name,
 };

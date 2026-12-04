@@ -17,6 +17,7 @@ This document describes the architecture, design guidelines, KDBX4 interoperabil
 - **Dedicated Settings View**: Full-page categorized settings (General, Vault, Sync, Browser, Security, About) rather than cramped drawers.
 - **System Tray Residency & Window Geometry**: On Linux (`ksni` StatusNotifierItem over D-Bus, no GTK dependency) and Windows (`Shell_NotifyIconW` on a dedicated hidden message window), KeePassZ stays running in the system tray by default when the window is closed (`close_to_tray`, toggleable in Settings → General) so browser integration, periodic sync, and idle auto-lock continue working in the background. Clicking the tray icon reopens or activates the window; right-click offers `Open KeePassZ` / `Quit KeePassZ` (also `Ctrl+Q` / `⋮ → Quit KeePassZ`). Tray icons support `Color` (default on Windows/Linux) or `Monochrome` (default on macOS) with `System` (live OS theme tracking via `org.freedesktop.portal.Settings` on Linux and `SystemUsesLightTheme` / `WM_SETTINGCHANGE` on Windows), `Light`, or `Dark` variants. Main-window size and maximized state persist across tray reopens and restarts (plus screen position on Windows with off-screen monitor validation). When a Linux desktop has no StatusNotifierWatcher host (e.g. stock GNOME without AppIndicator), closing the window safely falls back to quitting.
 - **Browser prompts (rare by design)**: an associated browser is trusted, so filling, saving/updating logins (already confirmed in the extension's banner), creating groups, and passkeys never ask. Only connecting a new browser, the extension-UI-less delete request, the passkey account chooser (several passkeys for one site; `Up`/`Down`), and master-password verification (UV-required passkeys without OS authentication) show a modal above every screen (workspace or Settings), answered with `Enter` / `Escape`.
+- **Username / email suggestions** (like 1Password's username dropdown): in the editor, the Username field and unprotected email custom fields (`Email`, `Recovery Email`, `メールアドレス`, ...) offer the usernames / email addresses already used in active entries (Trash and Archive excluded), most used first; matching is case-insensitive (prefix → start of a part after `@ . + _ -` → substring), email fields only offer email addresses. The dropdown opens on focusing an empty field and while typing, `↓`/`↑` + `Enter` or a click fills it in (`Ctrl+Z` undoes it), and `Esc` closes only the dropdown. New items are never prefilled.
 - **Keyboard-first ergonomics**: Instant search (`Ctrl+F` / `Ctrl+K`), new item (`Ctrl+N`), password generator modal (`Ctrl+G`), settings (`Ctrl+,`), lock (`Ctrl+L`), save (`Ctrl+S`), sync (`Ctrl+Shift+S`), list navigation (`Up`/`Down`), dismiss (`Escape`).
 - Avoid exposing raw KDBX internals (XML paths, cryptic technical dialogs) while preserving full KDBX4 fidelity underneath.
 
@@ -29,6 +30,7 @@ keepassz/
 └── crates/
     ├── keepassz-core/          # UI-independent domain logic & tests
     │   ├── src/vault.rs        # KDBX4 CRUD, Archive/Trash, Custom Fields, TOTP, search/filter
+    │   │                       # (+ vault/suggest.rs: username / email suggestions for the editor)
     │   ├── src/password.rs     # Random & passphrase generator, strength estimation
     │   ├── src/config.rs       # App preferences, recent vaults, per-vault sync profiles
     │   ├── src/sync/           # SyncEngine (entry-level KDBX merge, rotating backups)
@@ -55,6 +57,7 @@ keepassz/
         ├── src/browser.rs      # IPC ⇄ GPUI bridge, browser prompts (connect, delete, passkey chooser, verify)
         ├── src/os_auth.rs      # Async wrappers running keepassz-auth on a dedicated thread
         ├── src/workspace/browser_ops.rs # Vault-side handling of browser requests
+        ├── src/workspace/identity_suggest.rs # Username / email suggestion dropdown in the editor
         ├── src/generator.rs    # Interactive Password Generator modal
         └── src/ui_helpers.rs   # Avatars, strength indicator, shared UI helpers
 ```
