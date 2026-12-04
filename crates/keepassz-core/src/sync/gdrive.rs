@@ -71,7 +71,6 @@ impl GoogleDriveBackend {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn with_endpoints(
         file_name: &str,
         file_id: &str,

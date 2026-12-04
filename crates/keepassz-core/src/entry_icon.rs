@@ -280,7 +280,6 @@ pub fn detect_card_brand_icon(value: &str) -> &'static str {
 /// 3. Conservative URL → Service Icon match
 /// 4. Auto-detected Category Icon (non-standard-login items only)
 /// 5. Pastel Monogram Placeholder
-#[allow(clippy::too_many_arguments)]
 pub fn resolve_entry_icon(
     explicit_builtin: Option<&str>,
     custom_icon_id: Option<Uuid>,
@@ -303,7 +302,6 @@ pub fn resolve_entry_icon(
 }
 
 /// Like [`resolve_entry_icon`], additionally honoring an explicit `keepassz.template` hint.
-#[allow(clippy::too_many_arguments)]
 pub fn resolve_entry_icon_with_template(
     explicit_builtin: Option<&str>,
     custom_icon_id: Option<Uuid>,
@@ -821,7 +819,6 @@ pub fn classify_entry_category(
 
 /// Classify an entry honoring an explicit `keepassz.template` hint when present, and falling back
 /// to deterministic field-based heuristics for external/imported entries.
-#[allow(clippy::too_many_arguments)]
 pub fn classify_entry_category_with_template(
     explicit_template: Option<EntryTemplate>,
     title: &str,

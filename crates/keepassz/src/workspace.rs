@@ -2288,7 +2288,6 @@ impl VaultWorkspace {
             .is_some_and(|first| first.row_id == row_id)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn open_editor_with(
         &mut self,
         editing_id: Option<Uuid>,
@@ -4027,7 +4026,6 @@ impl VaultWorkspace {
             )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn sidebar_manageable_row(
         &self,
         id: &str,
@@ -4181,7 +4179,6 @@ impl VaultWorkspace {
             )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn sidebar_row(
         &self,
         id: &str,
@@ -7973,7 +7970,6 @@ impl VaultWorkspace {
     }
 
     /// `menu_item` that can be shown disabled: dimmed, no hover, and clicks leave the menu open.
-    #[allow(clippy::too_many_arguments)]
     fn menu_item_enabled<F>(
         &self,
         id: &str,

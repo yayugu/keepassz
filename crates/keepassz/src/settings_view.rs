@@ -172,7 +172,6 @@ impl Focusable for SettingsView {
 }
 
 impl SettingsView {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         initial_section: SettingsSection,
         existing_sync: Option<&SyncProfile>,

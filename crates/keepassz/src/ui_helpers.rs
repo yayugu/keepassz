@@ -106,7 +106,6 @@ pub fn segmented_track(dark: bool) -> Div {
 
 /// Single tab option inside `segmented_track`.
 /// Uses an opaque active surface (avoiding translucent-on-translucent border seams).
-#[allow(clippy::too_many_arguments)]
 pub fn segmented_option(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
