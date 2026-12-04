@@ -30,10 +30,10 @@ use gpui_kit::{
 };
 use keepassz_core::{
     AppConfig, CustomField, DraftAttachment, EntryCategory, EntryDetail, EntryDraft, EntryIcon,
-    EntryIconChoice, EntrySummary, EntryTemplate, SaveReport, SidebarCollapsed, SidebarFilter,
-    SidebarSnapshot, SortField, SyncBackendConfig, SyncProfile, SyncState, Vault, build_backend,
-    estimate_strength, is_internal_tag, resolve_entry_icon_with_template, same_semantic_field,
-    sync_vault, unique_attachment_name,
+    EntryIconChoice, EntrySummary, EntryTemplate, IdentitySuggestion, SaveReport, SidebarCollapsed,
+    SidebarFilter, SidebarSnapshot, SortField, SyncBackendConfig, SyncProfile, SyncState, Vault,
+    build_backend, estimate_strength, is_internal_tag, resolve_entry_icon_with_template,
+    same_semantic_field, sync_vault, unique_attachment_name,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
@@ -65,6 +65,9 @@ use crate::unlock::UnlockedVault;
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 
 mod browser_ops;
+mod identity_suggest;
+
+use identity_suggest::{IdentitySuggest, SuggestTarget};
 
 fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
@@ -452,6 +455,14 @@ struct EditorForm {
     show_add_field_menu: bool,
     show_inline_generator: bool,
     tag_input_focused: bool,
+    /// Usernames and email addresses used across the vault, offered under the Username and
+    /// email fields (collected once per editor session).
+    identity_pool: Rc<Vec<IdentitySuggestion>>,
+    identity_suggest: Option<IdentitySuggest>,
+    /// The suggestion just filled in, so the change it causes doesn't reopen the dropdown.
+    identity_accepted: Option<(SuggestTarget, String)>,
+    /// Window bounds of the Username label + input column (dropdown side selection).
+    username_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1010,6 +1021,7 @@ impl VaultWorkspace {
                 .collect();
 
             let sub_pw = Self::create_password_input_sub(&password, window, cx);
+            let sub_username = Self::create_username_input_sub(&username, window, cx);
             let sub_title = cx.subscribe_in(&title, window, |_, _, ev, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     cx.notify();
@@ -1074,7 +1086,11 @@ impl VaultWorkspace {
                 show_add_field_menu: false,
                 show_inline_generator: false,
                 tag_input_focused: false,
-                _subscriptions: vec![sub_pw, sub_title, sub_tag_input],
+                identity_pool: old.identity_pool,
+                identity_suggest: None,
+                identity_accepted: None,
+                username_bounds: old.username_bounds,
+                _subscriptions: vec![sub_pw, sub_username, sub_title, sub_tag_input],
             });
         }
 
@@ -2157,6 +2173,16 @@ impl VaultWorkspace {
         })
     }
 
+    fn create_username_input_sub(
+        username: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(username, window, |this, state, ev, window, cx| {
+            this.on_identity_input_event(SuggestTarget::Username, state, ev, window, cx);
+        })
+    }
+
     fn create_editor_url_row(
         row_id: u64,
         value: String,
@@ -2196,10 +2222,8 @@ impl VaultWorkspace {
                 .placeholder(placeholder)
                 .default_value(value)
         });
-        let _sub = cx.subscribe_in(
-            &value_input,
-            window,
-            move |this, state, ev, window, cx| match ev {
+        let _sub = cx.subscribe_in(&value_input, window, move |this, state, ev, window, cx| {
+            match ev {
                 InputEvent::Focus => {
                     let should_unmask = this
                         .editor
@@ -2232,8 +2256,9 @@ impl VaultWorkspace {
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {}
-            },
-        );
+            };
+            this.on_identity_input_event(SuggestTarget::CustomField(row_id), state, ev, window, cx);
+        });
         CustomFieldRow {
             row_id,
             name,
@@ -2373,6 +2398,7 @@ impl VaultWorkspace {
         }
 
         let sub_pw = Self::create_password_input_sub(&password, window, cx);
+        let sub_username = Self::create_username_input_sub(&username, window, cx);
         let sub_title = cx.subscribe_in(&title, window, |_, _, ev, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 cx.notify();
@@ -2454,7 +2480,11 @@ impl VaultWorkspace {
             show_add_field_menu: false,
             show_inline_generator: false,
             tag_input_focused: false,
-            _subscriptions: vec![sub_pw, sub_title, sub_tag_input],
+            identity_pool: Rc::new(self.unlocked.vault.identity_suggestions()),
+            identity_suggest: None,
+            identity_accepted: None,
+            username_bounds: Rc::new(Cell::new(None)),
+            _subscriptions: vec![sub_pw, sub_username, sub_title, sub_tag_input],
         });
         cx.notify();
     }
@@ -2551,6 +2581,7 @@ impl VaultWorkspace {
             }
             f.custom_fields = new_rows;
             f.next_custom_row_id = next_id;
+            f.identity_suggest = None;
         }
         cx.notify();
     }
@@ -2728,9 +2759,10 @@ impl VaultWorkspace {
     fn close_non_modal_editor_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_field_options(false, window, cx);
         if let Some(f) = &mut self.editor
-            && f.show_url_help
+            && (f.show_url_help || f.identity_suggest.is_some())
         {
             f.show_url_help = false;
+            f.identity_suggest = None;
             cx.notify();
         }
     }
@@ -5279,45 +5311,60 @@ impl VaultWorkspace {
 
         if form.show_username {
             has_prev = true;
+            let username_suggest = self.render_identity_suggest(
+                form,
+                SuggestTarget::Username,
+                form.username_bounds.get(),
+                viewport_h,
+                cx,
+            );
+            let username_input = self
+                .identity_key_capture(SuggestTarget::Username, div(), cx)
+                .child(
+                    Input::new(&form.username)
+                        .appearance(false)
+                        .px_0()
+                        .py_0()
+                        .h(px(24.0))
+                        .text_size(px(14.0)),
+                );
             card = card.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .px_4()
-                    .py_2p5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(div().text_xs().text_color(label_color).child("Username"))
-                            .child(
-                                Button::new("editor-remove-username")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::X)
-                                    .tooltip("Remove Username")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.note_activity();
-                                        if let Some(f) = &mut this.editor {
-                                            f.username
-                                                .update(cx, |s, cx| s.set_value("", window, cx));
-                                            f.show_username = false;
-                                            cx.notify();
-                                        }
-                                    })),
-                            ),
-                    )
-                    .child(
-                        Input::new(&form.username)
-                            .appearance(false)
-                            .px_0()
-                            .py_0()
-                            .h(px(24.0))
-                            .text_size(px(14.0)),
-                    ),
+                div().px_4().py_2p5().child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(bounds_tracker(form.username_bounds.clone()))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(div().text_xs().text_color(label_color).child("Username"))
+                                .child(
+                                    Button::new("editor-remove-username")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::X)
+                                        .tooltip("Remove Username")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.note_activity();
+                                            if let Some(f) = &mut this.editor {
+                                                f.username.update(cx, |s, cx| {
+                                                    s.set_value("", window, cx)
+                                                });
+                                                f.show_username = false;
+                                                f.identity_suggest = None;
+                                                cx.notify();
+                                            }
+                                        })),
+                                ),
+                        )
+                        .child(username_input)
+                        .children(username_suggest),
+                ),
             );
         }
 
@@ -5873,6 +5920,22 @@ impl VaultWorkspace {
                         popover_motion(progress, above).child(content),
                     ))
                 });
+            let suggest_target = SuggestTarget::CustomField(row_id);
+            let value_suggest = self.render_identity_suggest(
+                form,
+                suggest_target,
+                row.row_bounds.get(),
+                viewport_h,
+                cx,
+            );
+            let value_input = self.identity_key_capture(suggest_target, div(), cx).child(
+                Input::new(&value_state)
+                    .appearance(false)
+                    .px_0()
+                    .py_0()
+                    .h(px(24.0))
+                    .text_size(px(14.0)),
+            );
 
             let row_el = div()
                 .id(SharedString::from(format!("cf-row-{row_id}")))
@@ -5945,6 +6008,7 @@ impl VaultWorkspace {
                 })
                 .child(
                     div()
+                        .relative()
                         .flex()
                         .flex_col()
                         .gap_0p5()
@@ -5967,14 +6031,8 @@ impl VaultWorkspace {
                                 }))
                                 .child(SharedString::from(display_name)),
                         )
-                        .child(
-                            Input::new(&value_state)
-                                .appearance(false)
-                                .px_0()
-                                .py_0()
-                                .h(px(24.0))
-                                .text_size(px(14.0)),
-                        ),
+                        .child(value_input)
+                        .children(value_suggest),
                 )
                 .child(
                     div()
