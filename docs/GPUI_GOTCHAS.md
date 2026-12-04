@@ -16,6 +16,10 @@ Practical constraints and patterns learned while building KeePassZ on `gpui-pre`
 
 - **Always `.occlude()` modal/menu backdrops and popovers**:
   - Without `.occlude()`, GPUI hover states, cursors, and tooltips leak straight through overlays to controls underneath.
+- **Scroll events don't bubble out of `overflow_y_scrollbar()`**:
+  - gpui-kit's `Scrollable` rebuilds the scroll area around your element, and once it consumes a wheel/touchpad scroll it calls `stop_propagation()`, so `.on_scroll(...)` on the element itself or on any ancestor never fires. Observe scrolls in the capture phase with a hitbox instead (`scroll_observer` in `crates/keepassz/src/ui_helpers.rs`).
+- **Attach popovers to their row with gpui-kit's `Popup`, not root overlays positioned from last frame's bounds**:
+  - `Popup` reads its trigger's bounds during the same frame's prepaint and renders the content `deferred`, so it follows the row while scrolling, escapes scroll clipping, and may cross into neighbouring panes. It clamps but doesn't flip, so pick the side yourself (`attached_popover` / `popover_opens_above` in `crates/keepassz/src/ui_helpers.rs`).
 - **`.group_active(...)` requires a hitbox**:
   - GPUI only registers `.group_active` listeners on elements that allocate a hitbox (`should_insert_hitbox`). Decorative layers that mirror a parent's active state need `.id(...)` and a hitbox-creating style such as `.cursor_pointer()` (see `fade_cap` / `opaque_mask` in `crates/keepassz/src/detail_row.rs`).
 

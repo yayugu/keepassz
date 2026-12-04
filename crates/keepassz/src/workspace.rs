@@ -18,16 +18,15 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
-    switch::Switch,
     tooltip::Tooltip,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, App, AppContext as _, Bounds, ClipboardItem, Context, Entity,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, PathPromptOptions, Pixels, Render, RenderImage,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
-    Subscription, TextRun, UniformListScrollHandle, Window, actions, canvas, div, hsla, img,
-    prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context,
+    Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, PathPromptOptions, Pixels,
+    Render, RenderImage, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Subscription, TextRun, UniformListScrollHandle, Window, actions,
+    canvas, div, hsla, img, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
 };
 use keepassz_core::{
     AppConfig, CustomField, DraftAttachment, EntryCategory, EntryDetail, EntryDraft, EntryIcon,
@@ -55,10 +54,12 @@ use crate::theme::{
     MONO_FONT_WEIGHT, detail_label_color, disambiguated_font_features, tabular_font_features,
 };
 use crate::ui_helpers::{
-    AttachmentKind, FieldFontTier, MASKED_SECRET_BULLETS, classify_attachment,
+    AttachmentKind, FieldFontTier, MASKED_SECRET_BULLETS, POPOVER_CONTROL_INDENT,
+    POPOVER_LABEL_WIDTH, attached_popover, bounds_tracker, classify_attachment,
     classify_custom_field_tier, format_card_number, format_file_size, grouped_card,
     grouped_divider, is_card_number_field, is_previewable_attachment, password_highlights,
-    split_url_scheme, strength_indicator, with_alpha,
+    popover_label, popover_motion, popover_opens_above, popover_row, popover_surface,
+    popover_switch_row, scroll_observer, split_url_scheme, strength_indicator, with_alpha,
 };
 use crate::unlock::UnlockedVault;
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
@@ -194,6 +195,8 @@ struct CustomFieldRow {
     value: Entity<InputState>,
     protected: bool,
     focused: bool,
+    /// Window bounds of the row (popover side selection) and of its `⋯` trigger.
+    row_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     opt_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     _sub: Subscription,
 }
@@ -209,9 +212,24 @@ struct EditorFieldOptions {
     original_name: String,
     name_input: Entity<InputState>,
     is_newly_added: bool,
-    anchor_bounds: Option<Bounds<Pixels>>,
     _sub: Subscription,
 }
+
+#[derive(Clone, Copy, Default)]
+struct EditPopoverProgress {
+    generator: Option<f32>,
+    field_options: Option<f32>,
+    url_help: Option<f32>,
+}
+
+/// Wider than the generator so the name suggestions wrap into two rows beside the label column.
+const FIELD_OPTIONS_WIDTH: f32 = 448.0;
+const URL_HELP_WIDTH: f32 = 356.0;
+/// Upper-bound heights used only to pick the side a popover opens on, so the side doesn't flip
+/// while its content grows or shrinks (generator mode switch, suggestion filtering).
+const GENERATOR_POPOVER_MAX_HEIGHT: f32 = 360.0;
+const FIELD_OPTIONS_MAX_HEIGHT: f32 = 240.0;
+const URL_HELP_MAX_HEIGHT: f32 = 320.0;
 
 #[derive(Clone, Debug)]
 struct DraggedCustomField {
@@ -468,7 +486,11 @@ pub struct VaultWorkspace {
     sort_btn_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     edit_gen_btn_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     edit_url_help_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    edit_add_cf_btn_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    edit_pw_row_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    edit_url_row_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// This frame's enter/exit progress of the Edit screen's row-attached popovers, sampled in
+    /// `render` before the editor rows that host them are built (`None` = not rendered).
+    edit_popover_progress: EditPopoverProgress,
     show_item_menu: bool,
     timestamps_expanded: bool,
     sidebar_collapsed: SidebarCollapsed,
@@ -713,7 +735,9 @@ impl VaultWorkspace {
             sort_btn_bounds: Rc::new(Cell::new(None)),
             edit_gen_btn_bounds: Rc::new(Cell::new(None)),
             edit_url_help_bounds: Rc::new(Cell::new(None)),
-            edit_add_cf_btn_bounds: Rc::new(Cell::new(None)),
+            edit_pw_row_bounds: Rc::new(Cell::new(None)),
+            edit_url_row_bounds: Rc::new(Cell::new(None)),
+            edit_popover_progress: EditPopoverProgress::default(),
             show_item_menu: false,
             timestamps_expanded: false,
             sidebar_collapsed: initial_sidebar_collapsed,
@@ -2216,6 +2240,7 @@ impl VaultWorkspace {
             value: value_input,
             protected,
             focused: false,
+            row_bounds: Rc::new(Cell::new(None)),
             opt_bounds: Rc::new(Cell::new(None)),
             _sub,
         }
@@ -2579,21 +2604,16 @@ impl VaultWorkspace {
             self.close_field_options(false, window, cx);
         }
 
-        let Some((current_name, anchor_bounds)) = self.editor.as_ref().and_then(|f| {
+        let Some(current_name) = self.editor.as_ref().and_then(|f| {
             let row = f.custom_fields.iter().find(|r| r.row_id == row_id)?;
-            let anchor = if is_newly_added {
-                self.edit_add_cf_btn_bounds.get()
-            } else {
-                row.opt_bounds.get()
-            };
-            Some((row.name.clone(), anchor))
+            Some(row.name.clone())
         }) else {
             return;
         };
 
         let name_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Field name (e.g. PIN, Recovery Code)")
+                .placeholder("e.g. PIN, Recovery Code")
                 .default_value(current_name.clone())
         });
         let sub = cx.subscribe_in(
@@ -2641,7 +2661,6 @@ impl VaultWorkspace {
                 original_name: current_name,
                 name_input,
                 is_newly_added,
-                anchor_bounds,
                 _sub: sub,
             });
         }
@@ -2702,6 +2721,18 @@ impl VaultWorkspace {
             value_entity.update(cx, |s, cx| s.focus(window, cx));
         }
         cx.notify();
+    }
+
+    /// Closes the popovers that a click outside dismisses without losing anything (Field
+    /// Options, URL help), as opposed to the generator, which discards its proposal.
+    fn close_non_modal_editor_popovers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_field_options(false, window, cx);
+        if let Some(f) = &mut self.editor
+            && f.show_url_help
+        {
+            f.show_url_help = false;
+            cx.notify();
+        }
     }
 
     fn delete_editor_custom_field(&mut self, row_id: u64, cx: &mut Context<Self>) {
@@ -4814,7 +4845,9 @@ impl VaultWorkspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         if self.editor.is_some() {
-            return self.render_editor(scale_factor, cx).into_any_element();
+            return self
+                .render_editor(scale_factor, window, cx)
+                .into_any_element();
         }
         self.render_detail(scale_factor, window, cx)
             .into_any_element()
@@ -5210,6 +5243,7 @@ impl VaultWorkspace {
     fn render_editor_credentials_card(
         &self,
         form: &EditorForm,
+        viewport_h: f32,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         if !form.show_username && !form.show_password && !form.show_totp && !form.show_url {
@@ -5226,6 +5260,19 @@ impl VaultWorkspace {
         let pw_strength = estimate_strength(pw_val.as_ref());
         let show_gen = form.show_inline_generator;
         let gen_bounds = self.edit_gen_btn_bounds.clone();
+        let gen_popover = self.edit_popover_progress.generator.map(|progress| {
+            let above = popover_opens_above(
+                self.edit_pw_row_bounds.get(),
+                GENERATOR_POPOVER_MAX_HEIGHT,
+                viewport_h,
+            );
+            attached_popover(
+                "edit-gen-popover",
+                above,
+                true,
+                popover_motion(progress, above).child(self.generator.clone()),
+            )
+        });
 
         let mut card = grouped_card(theme.background, border);
         let mut has_prev = false;
@@ -5281,11 +5328,13 @@ impl VaultWorkspace {
             has_prev = true;
             card = card.child(
                 div()
+                    .relative()
                     .flex()
                     .flex_col()
                     .gap_0p5()
                     .px_4()
                     .py_2p5()
+                    .child(bounds_tracker(self.edit_pw_row_bounds.clone()))
                     .child(
                         div()
                             .flex()
@@ -5378,7 +5427,8 @@ impl VaultWorkspace {
                                             })),
                                     ),
                             ),
-                    ),
+                    )
+                    .children(gen_popover),
             );
         }
 
@@ -5574,16 +5624,33 @@ impl VaultWorkspace {
                 .child(Icon::new(IconName::Plus).size(px(12.0)))
                 .child("Add website");
 
+            let url_help_popover = self.edit_popover_progress.url_help.map(|progress| {
+                let above = popover_opens_above(
+                    self.edit_url_row_bounds.get(),
+                    URL_HELP_MAX_HEIGHT,
+                    viewport_h,
+                );
+                attached_popover(
+                    "editor-url-help-popover",
+                    above,
+                    false,
+                    popover_motion(progress, above).child(self.render_url_help_content(cx)),
+                )
+            });
+
             card = card.child(
                 div()
+                    .relative()
                     .flex()
                     .flex_col()
                     .gap_0p5()
                     .px_4()
                     .py_2p5()
+                    .child(bounds_tracker(self.edit_url_row_bounds.clone()))
                     .child(header)
                     .child(url_rows_col)
-                    .child(add_url_btn),
+                    .child(add_url_btn)
+                    .children(url_help_popover),
             );
         }
 
@@ -5751,6 +5818,7 @@ impl VaultWorkspace {
     fn render_editor_custom_fields_card(
         &self,
         form: &EditorForm,
+        viewport_h: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
@@ -5788,6 +5856,23 @@ impl VaultWorkspace {
                 from_idx: idx,
                 label: display_name.clone(),
             };
+            let options_popover = is_opt_open
+                .then_some(self.edit_popover_progress.field_options)
+                .flatten()
+                .and_then(|progress| {
+                    let content = self.render_field_options_content(form, row_id, cx)?;
+                    let above = popover_opens_above(
+                        row.row_bounds.get(),
+                        FIELD_OPTIONS_MAX_HEIGHT,
+                        viewport_h,
+                    );
+                    Some(attached_popover(
+                        SharedString::from(format!("cf-options-popover-{row_id}")),
+                        above,
+                        true,
+                        popover_motion(progress, above).child(content),
+                    ))
+                });
 
             let row_el = div()
                 .id(SharedString::from(format!("cf-row-{row_id}")))
@@ -5799,6 +5884,7 @@ impl VaultWorkspace {
                 .px_4()
                 .pt(px(10.0))
                 .pb(px(10.0))
+                .child(bounds_tracker(row.row_bounds.clone()))
                 .when(is_first, |el| el.rounded_tl(px(11.0)).rounded_tr(px(11.0)))
                 .when(is_last, |el| el.rounded_bl(px(11.0)).rounded_br(px(11.0)))
                 .drag_over::<DraggedCustomField>(move |style, drag, _, cx| {
@@ -5915,7 +6001,8 @@ impl VaultWorkspace {
                                     this.open_field_options(row_id, false, window, cx);
                                 })),
                         ),
-                );
+                )
+                .children(options_popover);
 
             card = card.child(row_el);
         }
@@ -6142,37 +6229,15 @@ impl VaultWorkspace {
                             }),
                         ))
                     })
-                    .child({
-                        let add_cf_bounds = self.edit_add_cf_btn_bounds.clone();
-                        div()
-                            .relative()
-                            .flex_shrink_0()
-                            .child(
-                                canvas(
-                                    move |bounds, _, _| {
-                                        add_cf_bounds.set(Some(bounds));
-                                    },
-                                    |_, _, _, _| {},
-                                )
-                                .absolute()
-                                .inset_0(),
-                            )
-                            .child(
-                                action_btn(
-                                    "editor-add-custom-field",
-                                    IconName::Plus,
-                                    "Custom Field",
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        if let Some(f) = &mut this.editor {
-                                            f.show_add_field_menu = false;
-                                        }
-                                        this.add_editor_custom_field(window, cx);
-                                    },
-                                )),
-                            )
-                    })
+                    .child(
+                        action_btn("editor-add-custom-field", IconName::Plus, "Custom Field")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(f) = &mut this.editor {
+                                    f.show_add_field_menu = false;
+                                }
+                                this.add_editor_custom_field(window, cx);
+                            })),
+                    )
                     .when(multi_missing, |row| {
                         row.child(
                             div()
@@ -6224,14 +6289,20 @@ impl VaultWorkspace {
             })
     }
 
-    fn render_editor(&self, scale_factor: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_editor(
+        &self,
+        scale_factor: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let viewport_h = f32::from(window.viewport_size().height);
         let form = self.editor.as_ref().expect("editor checked");
         let group_picker = self.render_editor_group_picker(form, cx);
-        let creds_card = self.render_editor_credentials_card(form, cx);
+        let creds_card = self.render_editor_credentials_card(form, viewport_h, cx);
         let tags_card = self.render_editor_tags_card(form, cx);
         let has_custom_fields = !form.custom_fields.is_empty();
         let custom_fields_card =
-            has_custom_fields.then(|| self.render_editor_custom_fields_card(form, cx));
+            has_custom_fields.then(|| self.render_editor_custom_fields_card(form, viewport_h, cx));
         let has_attachments = !form.attachments.is_empty();
         let attachments_card =
             has_attachments.then(|| self.render_editor_attachments_card(form, cx));
@@ -6368,12 +6439,21 @@ impl VaultWorkspace {
 
         // 1Password-style fixed top Editing bar (matching Search results banner) so Cancel / Save
         // stay stably pinned across all pane widths without ever wrapping against the Hero row.
+        let workspace = cx.entity().downgrade();
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
             .min_w_0()
             .bg(theme.background)
+            // Scrolling is a click outside by other means: close the non-modal popovers rather
+            // than let them trail a row that leaves the view.
+            .child(scroll_observer(move |window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.close_non_modal_editor_popovers(window, cx);
+                });
+            }))
             .child(
                 div()
                     .h(px(48.0))
@@ -8042,33 +8122,9 @@ impl VaultWorkspace {
             )
     }
 
-    /// Floating Password Generator popover anchored beneath the Edit screen's Password row.
-    fn render_edit_generator_popover(
-        &self,
-        progress: f32,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let popover_w = 360.0_f32;
-        let est_h = 440.0_f32;
-        let vp = window.viewport_size();
-        let viewport_w = f32::from(vp.width);
-        let viewport_h = f32::from(vp.height);
-
-        let (left_x, top_y) = if let Some(b) = self.edit_gen_btn_bounds.get() {
-            let right_edge = f32::from(b.right()) + 16.0;
-            let x = (right_edge - popover_w).clamp(12.0, (viewport_w - popover_w - 12.0).max(12.0));
-            let y =
-                (f32::from(b.bottom()) + 12.0).clamp(12.0, (viewport_h - est_h - 12.0).max(12.0));
-            (x, y)
-        } else {
-            (
-                (viewport_w - popover_w - 28.0).max(12.0),
-                TOP_BAR_HEIGHT + 64.0,
-            )
-        };
-        let slide_y = -6.0 * (1.0 - progress);
-
+    /// Modal backdrop behind the Edit screen's Password Generator popover (attached to the
+    /// Password row): a click outside discards the proposed password.
+    fn render_edit_generator_backdrop(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("edit-gen-popover-backdrop")
             .absolute()
@@ -8083,34 +8139,23 @@ impl VaultWorkspace {
                     }
                 }),
             )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(left_x))
-                    .top(px(top_y + slide_y))
-                    .opacity(progress)
-                    .child(self.generator.clone()),
-            )
     }
 
-    /// Floating Field Options popover for renaming, toggling protection, suggesting common field
-    /// names, and deleting non-template custom fields.
-    fn render_field_options_popover(
+    /// Field Options for one custom field: rename, sensitivity, suggested names, and delete.
+    /// Changes apply as they're made (the editor's Save commits them), so there is no Done:
+    /// Enter or picking a suggestion moves on to the value, and Esc or a click outside closes
+    /// the popover while that click still lands on what it was aimed at.
+    fn render_field_options_content(
         &self,
-        window: &Window,
+        form: &EditorForm,
+        row_id: u64,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let form = self.editor.as_ref()?;
-        let opts = form.field_options.as_ref()?;
-        let row = form
-            .custom_fields
-            .iter()
-            .find(|r| r.row_id == opts.row_id)?;
-
-        let row_id = opts.row_id;
+    ) -> Option<AnyElement> {
+        let opts = form.field_options.as_ref().filter(|o| o.row_id == row_id)?;
+        let row = form.custom_fields.iter().find(|r| r.row_id == row_id)?;
         let protected = row.protected;
-        let is_newly_added = opts.is_newly_added;
-        let is_template_owned = Self::is_template_owned_custom_field(form, row_id);
+        let trigger_bounds = row.opt_bounds.clone();
+        let can_delete = !Self::is_template_owned_custom_field(form, row_id);
         let name_input = opts.name_input.clone();
         let query = name_input.read(cx).value().trim().to_lowercase();
 
@@ -8144,45 +8189,6 @@ impl VaultWorkspace {
         let muted = theme.muted_foreground;
         let hover_bg = theme.list_hover;
         let danger = theme.danger;
-
-        let popover_w = 324.0_f32;
-        let est_h = if suggestions.is_empty() {
-            216.0_f32
-        } else {
-            336.0_f32
-        };
-        let vp = window.viewport_size();
-        let viewport_w = f32::from(vp.width);
-        let viewport_h = f32::from(vp.height);
-
-        // Anchor via `bottom(...)` when opening above so filtering suggestion chips never shifts
-        // the popover downward or overlaps the trigger button.
-        let (left_x, anchor_bottom, vertical_offset) = if let Some(b) = opts.anchor_bounds {
-            let preferred_x = if is_newly_added {
-                f32::from(b.left())
-            } else {
-                f32::from(b.right()) - popover_w
-            };
-            let x = preferred_x.clamp(12.0, (viewport_w - popover_w - 12.0).max(12.0));
-            let below_y = f32::from(b.bottom()) + 8.0;
-            let space_above = f32::from(b.top()) - 12.0;
-            let space_below = viewport_h - below_y - 12.0;
-            let open_above = is_newly_added || (space_below < est_h && space_above > space_below);
-            if open_above {
-                let bottom_px = (viewport_h - f32::from(b.top()) + 8.0)
-                    .clamp(12.0, (viewport_h - 220.0).max(12.0));
-                (x, true, bottom_px)
-            } else {
-                let top_px = below_y.clamp(12.0, (viewport_h - est_h - 12.0).max(12.0));
-                (x, false, top_px)
-            }
-        } else {
-            (
-                ((viewport_w - popover_w) * 0.5).max(12.0),
-                false,
-                ((viewport_h - est_h) * 0.42).max(TOP_BAR_HEIGHT + 24.0),
-            )
-        };
 
         let suggestion_chips: Vec<_> = suggestions
             .into_iter()
@@ -8235,228 +8241,100 @@ impl VaultWorkspace {
                                     });
                                 }
                             }
-                            cx.notify();
+                            // A suggestion completes the name, like picking from autocomplete.
+                            this.close_field_options(true, window, cx);
                         }),
                     )
                     .child(label)
             })
             .collect();
 
+        let sensitive_row = popover_switch_row(
+            "cf-opt-sensitive",
+            "Sensitive",
+            protected,
+            muted,
+            cx.listener(move |this, next: &bool, window, cx| {
+                this.note_activity();
+                let next_prot = *next;
+                let value_ent = this.editor.as_mut().and_then(|f| {
+                    let r = f.custom_fields.iter_mut().find(|r| r.row_id == row_id)?;
+                    r.protected = next_prot;
+                    Some((r.value.clone(), !r.focused && next_prot))
+                });
+                if let Some((ent, should_mask)) = value_ent {
+                    ent.update(cx, |s, cx| s.set_masked(should_mask, window, cx));
+                }
+                cx.notify();
+            }),
+        );
+
         Some(
-            div()
-                .id("cf-field-options-backdrop")
-                .absolute()
-                .inset_0()
+            popover_surface(popover_bg, border)
+                .id("cf-field-options-popover")
+                .w(px(FIELD_OPTIONS_WIDTH))
                 .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| {
-                        this.close_field_options(false, window, cx);
-                    }),
-                )
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_mouse_down_out(cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    // The row's `⋯` button toggles the popover on its own click.
+                    if trigger_bounds
+                        .get()
+                        .is_some_and(|b| b.contains(&ev.position))
+                    {
+                        return;
+                    }
+                    this.close_field_options(false, window, cx);
+                }))
                 .child(
                     div()
-                        .id("cf-field-options-popover")
-                        .absolute()
-                        .left(px(left_x))
-                        .when(anchor_bottom, |el| el.bottom(px(vertical_offset)))
-                        .when(!anchor_bottom, |el| el.top(px(vertical_offset)))
-                        .w(px(popover_w))
-                        .p_4()
-                        .rounded(px(12.0))
-                        .bg(popover_bg)
-                        .border_1()
-                        .border_color(border)
-                        .shadow_lg()
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
                         .flex()
                         .flex_col()
-                        .gap_3()
-                        // Header
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_semibold()
-                                        .text_color(fg)
-                                        .child("Field Options"),
-                                )
-                                .child(
-                                    Button::new("cf-opt-close")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::X)
-                                        .tooltip("Close")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.close_field_options(false, window, cx);
-                                        })),
-                                ),
+                            popover_row()
+                                .child(popover_label("Name", muted).w(px(POPOVER_LABEL_WIDTH)))
+                                .child(div().flex_1().min_w_0().child(Input::new(&name_input))),
                         )
-                        // Field Name input + optional quick suggestions
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1p5()
-                                .child(div().text_xs().text_color(muted).child("Field Name"))
-                                .child(Input::new(&name_input))
-                                .when(!suggestion_chips.is_empty(), |col| {
-                                    col.child(
-                                        div()
-                                            .flex()
-                                            .flex_wrap()
-                                            .gap_1()
-                                            .pt_0p5()
-                                            .children(suggestion_chips),
-                                    )
-                                }),
-                        )
-                        // Sensitive / Protected switch
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_3()
-                                .pt_3()
-                                .border_t_1()
-                                .border_color(border)
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_0p5()
-                                        .min_w_0()
-                                        .child(div().text_sm().text_color(fg).child("Protected"))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(muted)
-                                                .child("Mask until editing & protect in memory"),
-                                        ),
-                                )
-                                .child(
-                                    Switch::new("cf-opt-protected").checked(protected).on_click(
-                                        cx.listener(move |this, next: &bool, window, cx| {
-                                            this.note_activity();
-                                            let next_prot = *next;
-                                            let value_ent = this.editor.as_mut().and_then(|f| {
-                                                let r = f
-                                                    .custom_fields
-                                                    .iter_mut()
-                                                    .find(|r| r.row_id == row_id)?;
-                                                r.protected = next_prot;
-                                                Some((r.value.clone(), !r.focused && next_prot))
-                                            });
-                                            if let Some((ent, should_mask)) = value_ent {
-                                                ent.update(cx, |s, cx| {
-                                                    s.set_masked(should_mask, window, cx)
-                                                });
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ),
-                                ),
-                        )
-                        // Footer: Cancel (new) / Delete Field (existing non-template) + Done
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .pt_1()
-                                .child(if is_newly_added {
-                                    Button::new("cf-opt-cancel-new")
-                                        .outline()
-                                        .small()
-                                        .label("Cancel")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.note_activity();
-                                            if let Some(f) = &mut this.editor {
-                                                f.field_options = None;
-                                                f.custom_fields.retain(|r| r.row_id != row_id);
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .into_any_element()
-                                } else if !is_template_owned {
-                                    Button::new("cf-opt-delete")
-                                        .outline()
-                                        .small()
-                                        .child(div().text_color(danger).child("Delete Field"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.delete_editor_custom_field(row_id, cx);
-                                        }))
-                                        .into_any_element()
-                                } else {
-                                    div().into_any_element()
-                                })
-                                .child(
-                                    Button::new("cf-opt-done")
-                                        .primary()
-                                        .small()
-                                        .label("Done")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.close_field_options(is_newly_added, window, cx);
-                                        })),
-                                ),
+                        .when(!suggestion_chips.is_empty(), |col| {
+                            col.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .pl(px(POPOVER_CONTROL_INDENT))
+                                    .pb_2()
+                                    .children(suggestion_chips),
+                            )
+                        })
+                        .child(grouped_divider(border))
+                        .child(sensitive_row),
+                )
+                .when(can_delete, |el| {
+                    el.child(
+                        div().flex().items_center().pt_1().child(
+                            Button::new("cf-opt-delete")
+                                .outline()
+                                .child(div().text_color(danger).child("Delete Field"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.delete_editor_custom_field(row_id, cx);
+                                })),
                         ),
-                ),
+                    )
+                })
+                .into_any_element(),
         )
     }
 
-    /// Floating `?` help popover explaining browser autofill URL matching rules.
-    fn render_url_help_popover(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let form = self.editor.as_ref()?;
-        if !form.show_url_help {
-            return None;
-        }
+    /// Browser autofill URL matching rules behind the `?` beside the Website label. Purely
+    /// informational, so a click outside closes it while still landing where it was aimed.
+    fn render_url_help_content(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let border = theme.border;
         let popover_bg = theme.popover;
         let fg = theme.foreground;
         let muted = theme.muted_foreground;
-
-        let popover_w = 356.0_f32;
-        let est_h = 310.0_f32;
-        let vp = window.viewport_size();
-        let viewport_w = f32::from(vp.width);
-        let viewport_h = f32::from(vp.height);
-
-        let (left_x, anchor_bottom, vertical_offset) =
-            if let Some(b) = self.edit_url_help_bounds.get() {
-                let x = f32::from(b.left()).clamp(12.0, (viewport_w - popover_w - 12.0).max(12.0));
-                let below_y = f32::from(b.bottom()) + 8.0;
-                let space_above = f32::from(b.top()) - 12.0;
-                let space_below = viewport_h - below_y - 12.0;
-                if space_below < est_h && space_above > space_below {
-                    let bottom_px = (viewport_h - f32::from(b.top()) + 8.0)
-                        .clamp(12.0, (viewport_h - 220.0).max(12.0));
-                    (x, true, bottom_px)
-                } else {
-                    let top_px = below_y.clamp(12.0, (viewport_h - est_h - 12.0).max(12.0));
-                    (x, false, top_px)
-                }
-            } else {
-                (
-                    ((viewport_w - popover_w) * 0.5).max(12.0),
-                    false,
-                    TOP_BAR_HEIGHT + 120.0,
-                )
-            };
+        let trigger_bounds = self.edit_url_help_bounds.clone();
 
         let bullet = |title: &'static str, detail: &'static str| {
             div()
@@ -8467,87 +8345,69 @@ impl VaultWorkspace {
                 .child(div().text_xs().text_color(muted).child(detail))
         };
 
-        Some(
-            div()
-                .id("editor-url-help-backdrop")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(f) = &mut this.editor {
-                            f.show_url_help = false;
-                            cx.notify();
-                        }
-                    }),
-                )
-                .child(
-                    div()
-                        .id("editor-url-help-popover")
-                        .absolute()
-                        .left(px(left_x))
-                        .when(anchor_bottom, |el| el.bottom(px(vertical_offset)))
-                        .when(!anchor_bottom, |el| el.top(px(vertical_offset)))
-                        .w(px(popover_w))
-                        .p_4()
-                        .rounded(px(12.0))
-                        .bg(popover_bg)
-                        .border_1()
-                        .border_color(border)
-                        .shadow_lg()
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .flex()
-                        .flex_col()
-                        .gap_2p5()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_semibold()
-                                        .text_color(fg)
-                                        .child("Browser Autofill Matching"),
-                                )
-                                .child(
-                                    Button::new("editor-url-help-close")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::X)
-                                        .tooltip("Close")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(f) = &mut this.editor {
-                                                f.show_url_help = false;
-                                                cx.notify();
-                                            }
-                                        })),
-                                ),
-                        )
-                        .child(bullet(
-                            "Subdomains match automatically",
-                            "e.g. login.example.com also fills on www.example.com and app.example.com.",
-                        ))
-                        .child(bullet(
-                            "Add extra URLs for different domains",
-                            "Use + Add website for regional or SSO domains (stored in KDBX4 KP2A_URL fields).",
-                        ))
-                        .child(bullet(
-                            "Scheme & port",
-                            "Omitting the scheme defaults to https://. http:// upgrades to https:// (never downgrades); explicit ports must match.",
-                        ))
-                        .child(bullet(
-                            "Wildcards & exact URLs (extra URLs)",
-                            "Additional URLs support * wildcards (https://*.corp.internal) and \"quoted\" exact matches.",
-                        )),
-                ),
-        )
+        popover_surface(popover_bg, border)
+            .id("editor-url-help-content")
+            .w(px(URL_HELP_WIDTH))
+            .gap_2p5()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down_out(cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                // The `?` button toggles the popover on its own click.
+                if trigger_bounds.get().is_some_and(|b| b.contains(&ev.position)) {
+                    return;
+                }
+                if let Some(f) = &mut this.editor
+                    && f.show_url_help
+                {
+                    f.show_url_help = false;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(fg)
+                            .child("Browser Autofill Matching"),
+                    )
+                    .child(
+                        Button::new("editor-url-help-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .tooltip("Close")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(f) = &mut this.editor {
+                                    f.show_url_help = false;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            )
+            .child(bullet(
+                "Subdomains match automatically",
+                "e.g. login.example.com also fills on www.example.com and app.example.com.",
+            ))
+            .child(bullet(
+                "Add extra URLs for different domains",
+                "Use + Add website for regional or SSO domains (stored in KDBX4 KP2A_URL fields).",
+            ))
+            .child(bullet(
+                "Scheme & port",
+                "Omitting the scheme defaults to https://. http:// upgrades to https:// (never downgrades); explicit ports must match.",
+            ))
+            .child(bullet(
+                "Wildcards & exact URLs (extra URLs)",
+                "Additional URLs support * wildcards (https://*.corp.internal) and \"quoted\" exact matches.",
+            ))
     }
 
     /// Sort popover menu anchored directly beneath the top bar's Search | Sort button.
@@ -9951,6 +9811,26 @@ impl Render for VaultWorkspace {
         let edit_gen_presence = Presence::new("edit-gen-popover-presence", show_edit_gen)
             .transition(Transition::new(Duration::from_millis(140)).easing(Easing::EaseOut))
             .sample(window, cx);
+        // Field Options and the URL help close at once: a click outside them lands on whatever
+        // it was aimed at, so a fading leftover would only be in the way.
+        let show_field_options = self
+            .editor
+            .as_ref()
+            .is_some_and(|f| f.field_options.is_some());
+        let field_options_presence = Presence::new("field-options-presence", show_field_options)
+            .transition(Transition::new(Duration::from_millis(140)).easing(Easing::EaseOut))
+            .sample(window, cx);
+        let show_url_help = self.editor.as_ref().is_some_and(|f| f.show_url_help);
+        let url_help_presence = Presence::new("url-help-presence", show_url_help)
+            .transition(Transition::new(Duration::from_millis(140)).easing(Easing::EaseOut))
+            .sample(window, cx);
+        self.edit_popover_progress = EditPopoverProgress {
+            generator: edit_gen_presence
+                .should_render()
+                .then_some(edit_gen_presence.progress),
+            field_options: show_field_options.then_some(field_options_presence.progress),
+            url_help: show_url_help.then_some(url_help_presence.progress),
+        };
         let new_item_picker_presence =
             Presence::new("new-item-picker-presence", self.show_new_item_picker)
                 .transition(Transition::new(Duration::from_millis(160)).easing(Easing::EaseOut))
@@ -9974,10 +9854,12 @@ impl Render for VaultWorkspace {
             .on_action(cx.listener(|this, _: &NewItem, window, cx| {
                 this.open_new_item_picker(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleGenerator, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleGenerator, window, cx| {
                 this.note_activity();
                 this.show_menu = false;
                 this.show_sort_menu = false;
+                // Row-attached popovers paint above everything, including this modal.
+                this.close_non_modal_editor_popovers(window, cx);
                 if let Some(form) = &mut this.editor {
                     form.show_inline_generator = false;
                 }
@@ -10184,17 +10066,10 @@ impl Render for VaultWorkspace {
             .when(sort_menu_presence.should_render(), |el| {
                 el.child(self.render_sort_menu(sort_menu_presence.progress, window, cx))
             })
-            // Animated floating Password Generator popover anchored below Edit's Password row
-            .when(edit_gen_presence.should_render(), |el| {
-                el.child(self.render_edit_generator_popover(edit_gen_presence.progress, window, cx))
-            })
-            // Floating Field Options popover anchored to the selected custom field row
-            .when_some(self.render_field_options_popover(window, cx), |el, pop| {
-                el.child(pop)
-            })
-            // Floating `?` popover explaining browser autofill URL matching rules
-            .when_some(self.render_url_help_popover(window, cx), |el, pop| {
-                el.child(pop)
+            // Modal backdrop for the generator popover attached to Edit's Password row (Field
+            // Options and the URL help are attached to their rows and need none)
+            .when(show_edit_gen, |el| {
+                el.child(self.render_edit_generator_backdrop(cx))
             })
             // Animated item-level `⋯` more actions menu
             .when(item_menu_presence.should_render(), |el| {
