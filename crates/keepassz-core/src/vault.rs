@@ -1338,7 +1338,6 @@ impl Vault {
         let mut category_counts: BTreeMap<EntryCategory, usize> = BTreeMap::new();
         let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
 
-        #[allow(clippy::too_many_arguments)]
         fn walk_active(
             group: GroupRef<'_>,
             bin_id: Option<GroupId>,
@@ -3095,7 +3094,6 @@ fn wifi_ssid_subtitle(custom_fields: &[CustomField]) -> Option<String> {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compute_entry_subtitle(
     category: EntryCategory,
     username: &str,
@@ -3174,7 +3172,6 @@ fn compute_entry_subtitle(
     first_non_empty_line(notes).unwrap_or_default()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn collect_entries(
     group: GroupRef<'_>,
     in_archive: bool,

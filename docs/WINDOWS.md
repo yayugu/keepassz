@@ -98,9 +98,6 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 # Core & workspace unit/integration tests
 cargo test --workspace
 
-# Lint check across all crates & targets
-cargo clippy --workspace --all-targets
-
 # Manual Windows Hello probe on the current machine
 cargo run -p keepassz-auth --example auth_probe
 
