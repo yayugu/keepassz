@@ -21,6 +21,10 @@ pub const ONEDRIVE_REDIRECT_URI: &str = "http://localhost:53682/oauth/onedrive/c
 /// Built-in public PKCE App Key for KeePassZ Dropbox integration (dev status; no client secret).
 pub const BUILTIN_DROPBOX_APP_KEY: &str = "n6b3pv7vzfza41o";
 
+/// Built-in Microsoft Entra ID application (client) ID for KeePassZ OneDrive integration.
+/// Public client (personal Microsoft accounts, PKCE + loopback redirect; no client secret).
+pub const BUILTIN_ONEDRIVE_CLIENT_ID: &str = "877737f6-20c9-460f-81d0-83d9e3a2ba8f";
+
 /// Salt for the built-in credential obfuscation key (`SHA-256("keepassz" || salt)`).
 ///
 /// Google "Desktop app" OAuth clients are distributed inside the binary and Google does not
@@ -169,7 +173,7 @@ pub fn default_onedrive_client_id() -> String {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| option_env!("KEEPASSZ_ONEDRIVE_CLIENT_ID").map(String::from))
-        .unwrap_or_default()
+        .unwrap_or_else(|| BUILTIN_ONEDRIVE_CLIENT_ID.to_string())
 }
 
 pub fn generate_pkce() -> PkcePair {
