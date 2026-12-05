@@ -46,6 +46,10 @@ pub struct SyncResult {
     pub backup_path: Option<PathBuf>,
     /// Present when an OAuth backend refreshed its access token during sync.
     pub refreshed_access_token: Option<String>,
+    /// Present when an OAuth backend rotated its refresh token during sync (e.g. OneDrive).
+    pub refreshed_refresh_token: Option<String>,
+    /// Present when a backend created or resolved a stable remote item ID (Google Drive / OneDrive).
+    pub resolved_remote_id: Option<String>,
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -151,6 +155,8 @@ pub fn sync_vault(
             updated_vault: None,
             backup_path: None,
             refreshed_access_token: backend.refreshed_access_token(),
+            refreshed_refresh_token: backend.refreshed_refresh_token(),
+            resolved_remote_id: backend.resolved_remote_id(),
         });
     };
 
@@ -171,6 +177,8 @@ pub fn sync_vault(
             updated_vault: None,
             backup_path: None,
             refreshed_access_token: backend.refreshed_access_token(),
+            refreshed_refresh_token: backend.refreshed_refresh_token(),
+            resolved_remote_id: backend.resolved_remote_id(),
         });
     }
 
@@ -190,6 +198,8 @@ pub fn sync_vault(
                     updated_vault: None,
                     backup_path: None,
                     refreshed_access_token: backend.refreshed_access_token(),
+                    refreshed_refresh_token: backend.refreshed_refresh_token(),
+                    resolved_remote_id: backend.resolved_remote_id(),
                 });
             }
             Err(SyncError::Conflict) => {
@@ -217,6 +227,8 @@ pub fn sync_vault(
             updated_vault: None,
             backup_path: None,
             refreshed_access_token: backend.refreshed_access_token(),
+            refreshed_refresh_token: backend.refreshed_refresh_token(),
+            resolved_remote_id: backend.resolved_remote_id(),
         });
     }
 
@@ -239,6 +251,8 @@ pub fn sync_vault(
             updated_vault: Some(remote_vault),
             backup_path,
             refreshed_access_token: backend.refreshed_access_token(),
+            refreshed_refresh_token: backend.refreshed_refresh_token(),
+            resolved_remote_id: backend.resolved_remote_id(),
         });
     }
 
@@ -264,5 +278,7 @@ pub fn sync_vault(
         updated_vault: Some(local_vault),
         backup_path,
         refreshed_access_token: backend.refreshed_access_token(),
+        refreshed_refresh_token: backend.refreshed_refresh_token(),
+        resolved_remote_id: backend.resolved_remote_id(),
     })
 }

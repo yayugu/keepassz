@@ -1,11 +1,10 @@
+pub mod detected;
 pub mod dropbox;
 pub mod engine;
 pub mod gdrive;
-pub mod local;
 pub mod oauth;
+pub mod onedrive;
 pub mod webdav;
-
-use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -13,16 +12,21 @@ use thiserror::Error;
 
 use crate::error::VaultError;
 
+pub use detected::{DetectedSyncFolder, SyncedFolderProvider, detect_synced_folder};
 pub use dropbox::DropboxBackend;
 pub use engine::{SyncOutcome, SyncResult, create_rotating_backup, sha256_hex, sync_vault};
 pub use gdrive::GoogleDriveBackend;
-pub use local::LocalFolderBackend;
 pub use oauth::{
-    DROPBOX_REDIRECT_URI, GOOGLE_REDIRECT_URI, OAuthTokens, PkcePair, RemoteVaultFile,
-    default_dropbox_app_key, default_google_client_id, default_google_client_secret,
-    run_dropbox_oauth, run_google_oauth,
+    DROPBOX_REDIRECT_URI, GOOGLE_DRIVE_SCOPE, GOOGLE_REDIRECT_URI, OAuthTokens,
+    ONEDRIVE_REDIRECT_URI, ONEDRIVE_SCOPES, PkcePair, RemoteVaultFile, default_dropbox_app_key,
+    default_google_client_id, default_google_client_secret, default_onedrive_client_id,
+    open_in_browser, run_dropbox_oauth, run_google_oauth, run_onedrive_oauth,
 };
+pub use onedrive::OneDriveBackend;
 pub use webdav::WebDavBackend;
+
+/// Public sync guide URL opened from in-app help links.
+pub const SYNC_GUIDE_URL: &str = "https://github.com/yayugu/keepassz/blob/main/docs/SYNC_GUIDE.md";
 
 #[derive(Debug, Error)]
 pub enum SyncError {
@@ -79,23 +83,35 @@ pub trait SyncBackend: Send + Sync {
     fn refreshed_access_token(&self) -> Option<String> {
         None
     }
+
+    /// If an OAuth refresh token was rotated during this sync session (e.g. OneDrive),
+    /// return the new refresh token so callers can persist it in configuration.
+    fn refreshed_refresh_token(&self) -> Option<String> {
+        None
+    }
+
+    /// If the backend created or resolved a stable remote item ID (Google Drive / OneDrive),
+    /// return it so callers can persist it in configuration.
+    fn resolved_remote_id(&self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncBackendKind {
-    LocalFolder,
-    WebDav,
     Dropbox,
     GoogleDrive,
+    OneDrive,
+    WebDav,
 }
 
 impl SyncBackendKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::LocalFolder => "Local Folder",
-            Self::WebDav => "WebDAV",
             Self::Dropbox => "Dropbox",
             Self::GoogleDrive => "Google Drive",
+            Self::OneDrive => "OneDrive",
+            Self::WebDav => "WebDAV",
         }
     }
 }
@@ -103,16 +119,6 @@ impl SyncBackendKind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SyncBackendConfig {
-    LocalFolder {
-        remote_path: PathBuf,
-    },
-    WebDav {
-        url: String,
-        #[serde(default)]
-        username: String,
-        #[serde(default)]
-        password: String,
-    },
     Dropbox {
         remote_path: String,
         access_token: String,
@@ -137,15 +143,78 @@ pub enum SyncBackendConfig {
         #[serde(default)]
         account_label: String,
     },
+    OneDrive {
+        remote_path: String,
+        #[serde(default)]
+        item_id: String,
+        access_token: String,
+        #[serde(default)]
+        refresh_token: String,
+        #[serde(default)]
+        client_id: String,
+        #[serde(default)]
+        account_label: String,
+    },
+    WebDav {
+        url: String,
+        #[serde(default)]
+        username: String,
+        #[serde(default)]
+        password: String,
+    },
 }
 
 impl SyncBackendConfig {
     pub fn kind(&self) -> SyncBackendKind {
         match self {
-            Self::LocalFolder { .. } => SyncBackendKind::LocalFolder,
-            Self::WebDav { .. } => SyncBackendKind::WebDav,
             Self::Dropbox { .. } => SyncBackendKind::Dropbox,
             Self::GoogleDrive { .. } => SyncBackendKind::GoogleDrive,
+            Self::OneDrive { .. } => SyncBackendKind::OneDrive,
+            Self::WebDav { .. } => SyncBackendKind::WebDav,
+        }
+    }
+
+    /// Human-readable remote target description (path, file name, or URL) for status displays.
+    pub fn target_display(&self) -> String {
+        match self {
+            Self::Dropbox { remote_path, .. } => remote_path.clone(),
+            Self::GoogleDrive {
+                file_name, file_id, ..
+            } => {
+                if !file_name.is_empty() {
+                    file_name.clone()
+                } else {
+                    file_id.clone()
+                }
+            }
+            Self::OneDrive {
+                remote_path,
+                item_id,
+                ..
+            } => {
+                if !remote_path.is_empty() {
+                    remote_path.clone()
+                } else {
+                    item_id.clone()
+                }
+            }
+            Self::WebDav { url, .. } => url.clone(),
+        }
+    }
+
+    /// Connected account or username label when available.
+    pub fn account_display(&self) -> Option<&str> {
+        let s = match self {
+            Self::Dropbox { account_label, .. }
+            | Self::GoogleDrive { account_label, .. }
+            | Self::OneDrive { account_label, .. } => account_label.as_str(),
+            Self::WebDav { username, .. } => username.as_str(),
+        };
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
         }
     }
 }
@@ -177,19 +246,6 @@ fn default_auto_sync() -> bool {
 
 pub fn build_backend(config: &SyncBackendConfig) -> SyncResultVal<Box<dyn SyncBackend>> {
     match config {
-        SyncBackendConfig::LocalFolder { remote_path } => {
-            if remote_path.as_os_str().is_empty() {
-                return Err(SyncError::InvalidConfig(
-                    "Remote file path is required".into(),
-                ));
-            }
-            Ok(Box::new(LocalFolderBackend::new(remote_path.clone())))
-        }
-        SyncBackendConfig::WebDav {
-            url,
-            username,
-            password,
-        } => Ok(Box::new(WebDavBackend::new(url, username, password)?)),
         SyncBackendConfig::Dropbox {
             remote_path,
             access_token,
@@ -218,5 +274,24 @@ pub fn build_backend(config: &SyncBackendConfig) -> SyncResultVal<Box<dyn SyncBa
             client_id,
             client_secret,
         )?)),
+        SyncBackendConfig::OneDrive {
+            remote_path,
+            item_id,
+            access_token,
+            refresh_token,
+            client_id,
+            ..
+        } => Ok(Box::new(OneDriveBackend::new(
+            remote_path,
+            item_id,
+            access_token,
+            refresh_token,
+            client_id,
+        )?)),
+        SyncBackendConfig::WebDav {
+            url,
+            username,
+            password,
+        } => Ok(Box::new(WebDavBackend::new(url, username, password)?)),
     }
 }

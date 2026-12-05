@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use keepassz_core::{
-    DropboxBackend, EntryDraft, GoogleDriveBackend, LocalFolderBackend, SyncOutcome, SyncState,
-    Vault, WebDavBackend, sync_vault,
+    DropboxBackend, EntryDraft, GOOGLE_DRIVE_SCOPE, GoogleDriveBackend, OneDriveBackend,
+    RemoteMeta, SyncBackend, SyncError, SyncOutcome, SyncState, Vault, WebDavBackend, sync_vault,
 };
 use secrecy::SecretString;
 
@@ -14,10 +14,63 @@ fn master_pw() -> SecretString {
     SecretString::from("sync-test-master-password".to_string())
 }
 
+#[derive(Default)]
+struct MemoryRemote {
+    inner: Arc<Mutex<(Option<Vec<u8>>, u64)>>,
+}
+
+impl Clone for MemoryRemote {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl SyncBackend for MemoryRemote {
+    fn kind_label(&self) -> &'static str {
+        "MemoryMock"
+    }
+
+    fn stat(&self) -> keepassz_core::sync::SyncResultVal<Option<RemoteMeta>> {
+        let st = self.inner.lock().unwrap();
+        Ok(st.0.as_ref().map(|bytes| RemoteMeta {
+            revision: format!("r{}", st.1),
+            size: Some(bytes.len() as u64),
+            modified: None,
+        }))
+    }
+
+    fn download(&self) -> keepassz_core::sync::SyncResultVal<Vec<u8>> {
+        let st = self.inner.lock().unwrap();
+        st.0.clone().ok_or(SyncError::NotFound)
+    }
+
+    fn upload(
+        &self,
+        bytes: &[u8],
+        expected_rev: Option<&str>,
+    ) -> keepassz_core::sync::SyncResultVal<RemoteMeta> {
+        let mut st = self.inner.lock().unwrap();
+        if let Some(expected) = expected_rev {
+            let current = format!("r{}", st.1);
+            if current != expected {
+                return Err(SyncError::Conflict);
+            }
+        }
+        st.1 += 1;
+        st.0 = Some(bytes.to_vec());
+        Ok(RemoteMeta {
+            revision: format!("r{}", st.1),
+            size: Some(bytes.len() as u64),
+            modified: None,
+        })
+    }
+}
+
 #[test]
-fn two_device_local_folder_sync_with_conflict_merge_and_backup() {
+fn two_device_sync_with_conflict_merge_and_backup() {
     let dir = tempfile::tempdir().unwrap();
-    let remote_path = dir.path().join("cloud").join("Vault.kdbx");
     let dev_a_path = dir.path().join("dev_a").join("Vault.kdbx");
     let dev_b_path = dir.path().join("dev_b").join("Vault.kdbx");
     let pw = master_pw();
@@ -34,7 +87,7 @@ fn two_device_local_folder_sync_with_conflict_merge_and_backup() {
         .unwrap();
     vault_a.save_file(&dev_a_path, &pw, None).unwrap();
 
-    let backend_a = LocalFolderBackend::new(remote_path.clone());
+    let backend_a = MemoryRemote::default();
     let res_a1 = sync_vault(&dev_a_path, &pw, None, &backend_a, &SyncState::default()).unwrap();
     assert_eq!(res_a1.outcome, SyncOutcome::Uploaded);
     let state_a = res_a1.state;
@@ -45,8 +98,8 @@ fn two_device_local_folder_sync_with_conflict_merge_and_backup() {
 
     // Device B starts from an identical copy of the initial vault and syncs -> UpToDate.
     std::fs::create_dir_all(dev_b_path.parent().unwrap()).unwrap();
-    std::fs::copy(&remote_path, &dev_b_path).unwrap();
-    let backend_b = LocalFolderBackend::new(remote_path.clone());
+    std::fs::write(&dev_b_path, backend_a.download().unwrap()).unwrap();
+    let backend_b = backend_a.clone();
     let res_b1 = sync_vault(&dev_b_path, &pw, None, &backend_b, &SyncState::default()).unwrap();
     assert_eq!(res_b1.outcome, SyncOutcome::UpToDate);
     let state_b = res_b1.state;
@@ -484,6 +537,7 @@ fn google_drive_backend_sync_lifecycle() {
     let r1 = sync_vault(&local_path, &pw, None, &backend, &SyncState::default()).unwrap();
     assert_eq!(r1.outcome, SyncOutcome::Uploaded);
     assert_eq!(r1.state.last_remote_rev.as_deref(), Some("md5_1"));
+    assert_eq!(r1.resolved_remote_id.as_deref(), Some("file123"));
 
     // Modify locally & push -> PATCH update
     vault
@@ -676,4 +730,223 @@ fn oauth_pkce_loopback_callback_and_dropbox_code_exchange() {
     assert_eq!(tokens.access_token, "acc_123");
     assert_eq!(tokens.refresh_token, "ref_456");
     assert_eq!(tokens.account_label, "yayugu@example.com");
+}
+
+#[test]
+fn google_oauth_uses_drive_file_scope_and_optional_picker() {
+    use keepassz_core::sync::oauth::{build_google_auth_url, generate_pkce};
+
+    let pkce = generate_pkce();
+    let picker_url = build_google_auth_url(
+        "cid_123",
+        &pkce,
+        "st_1",
+        "http://127.0.0.1:53682/oauth/google/callback",
+        true,
+    )
+    .unwrap();
+    assert!(picker_url.contains("drive.file"));
+    assert!(!picker_url.contains("userinfo.email"));
+    assert!(picker_url.contains("trigger_onepick=true"));
+    assert!(GOOGLE_DRIVE_SCOPE.ends_with("/drive.file"));
+
+    let upload_url = build_google_auth_url(
+        "cid_123",
+        &pkce,
+        "st_2",
+        "http://127.0.0.1:53682/oauth/google/callback",
+        false,
+    )
+    .unwrap();
+    assert!(upload_url.contains("drive.file"));
+    assert!(!upload_url.contains("trigger_onepick"));
+}
+
+#[test]
+fn onedrive_backend_sync_refresh_rotation_and_conflict_merge() {
+    #[derive(Default)]
+    struct OdStore {
+        data: Option<Vec<u8>>,
+        ver: u64,
+    }
+    let store = Arc::new(Mutex::new(OdStore::default()));
+    let store_srv = Arc::clone(&store);
+
+    let base = spawn_test_server(move |req| {
+        if req.path == "/token" {
+            let body = String::from_utf8_lossy(&req.body);
+            if body.contains("refresh_token=rt_old") {
+                return (
+                    200,
+                    vec![],
+                    serde_json::json!({
+                        "access_token": "od_fresh_tok",
+                        "refresh_token": "rt_rotated"
+                    })
+                    .to_string()
+                    .into_bytes(),
+                );
+            }
+            return (401, vec![], b"bad refresh".to_vec());
+        }
+        if req.headers.get("authorization").map(String::as_str) != Some("Bearer od_fresh_tok") {
+            return (401, vec![], b"expired".to_vec());
+        }
+
+        let mut st = store_srv.lock().unwrap();
+        if req.method == "GET" && req.path.starts_with("/me/drive/root/search") {
+            let items = match &st.data {
+                None => serde_json::json!([]),
+                Some(d) => serde_json::json!([{
+                    "id": "od_item_1",
+                    "name": "Personal.kdbx",
+                    "size": d.len(),
+                    "eTag": format!("\"od_v{}\"", st.ver),
+                    "parentReference": { "path": "/drive/root:/KeePassZ" },
+                    "file": {}
+                }]),
+            };
+            return (
+                200,
+                vec![],
+                serde_json::json!({ "value": items })
+                    .to_string()
+                    .into_bytes(),
+            );
+        }
+        if req.method == "GET" && req.path.starts_with("/me/drive/items/od_item_1/content") {
+            return match &st.data {
+                None => (404, vec![], vec![]),
+                Some(d) => (200, vec![], d.clone()),
+            };
+        }
+        if req.method == "GET"
+            && (req
+                .path
+                .starts_with("/me/drive/root:/KeePassZ/Personal.kdbx")
+                || req.path.starts_with("/me/drive/items/od_item_1"))
+        {
+            return match &st.data {
+                None => (404, vec![], vec![]),
+                Some(d) => (
+                    200,
+                    vec![],
+                    serde_json::json!({
+                        "id": "od_item_1",
+                        "name": "Personal.kdbx",
+                        "size": d.len(),
+                        "eTag": format!("\"od_v{}\"", st.ver)
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+            };
+        }
+        if req.method == "PUT"
+            && (req
+                .path
+                .starts_with("/me/drive/root:/KeePassZ/Personal.kdbx:/content")
+                || req.path.starts_with("/me/drive/items/od_item_1/content"))
+        {
+            if let Some(if_match) = req.headers.get("if-match") {
+                let current = format!("\"od_v{}\"", st.ver);
+                if if_match != &current {
+                    return (412, vec![], b"etag mismatch".to_vec());
+                }
+            }
+            st.ver += 1;
+            let len = req.body.len();
+            st.data = Some(req.body);
+            return (
+                200,
+                vec![],
+                serde_json::json!({
+                    "id": "od_item_1",
+                    "name": "Personal.kdbx",
+                    "size": len,
+                    "eTag": format!("\"od_v{}\"", st.ver)
+                })
+                .to_string()
+                .into_bytes(),
+            );
+        }
+        (404, vec![], vec![])
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let local_path = dir.path().join("Personal.kdbx");
+    let pw = master_pw();
+    let mut vault = Vault::new("OneDrive Vault");
+    vault
+        .add_entry(EntryDraft {
+            title: "Initial".into(),
+            username: "u".into(),
+            password: "p".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.save_file(&local_path, &pw, None).unwrap();
+
+    // Starts with expired access token -> triggers refresh & rotation.
+    let backend = OneDriveBackend::with_endpoints(
+        "/KeePassZ/Personal.kdbx",
+        "",
+        "expired_tok",
+        "rt_old",
+        "od_cid",
+        &base,
+        &format!("{base}/token"),
+    )
+    .unwrap();
+
+    let r1 = sync_vault(&local_path, &pw, None, &backend, &SyncState::default()).unwrap();
+    assert_eq!(r1.outcome, SyncOutcome::Uploaded);
+    assert_eq!(r1.refreshed_access_token.as_deref(), Some("od_fresh_tok"));
+    assert_eq!(r1.refreshed_refresh_token.as_deref(), Some("rt_rotated"));
+    assert_eq!(r1.resolved_remote_id.as_deref(), Some("od_item_1"));
+
+    // Search lists the uploaded file with readable path.
+    let files = backend.list_kdbx_files().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].name, "Personal.kdbx");
+    assert_eq!(files[0].path_or_id, "od_item_1");
+    assert_eq!(
+        files[0].display_path.as_deref(),
+        Some("/KeePassZ/Personal.kdbx")
+    );
+
+    // Concurrent remote + local edit -> 412 / divergence -> safe merge!
+    let mut remote_v = Vault::open_file(&local_path, &pw, None).unwrap();
+    remote_v
+        .add_entry(EntryDraft {
+            title: "Phone Edit".into(),
+            username: "p".into(),
+            password: "pw".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    {
+        let mut st = store.lock().unwrap();
+        st.ver += 1;
+        st.data = Some(remote_v.save_bytes(&pw, None).unwrap());
+    }
+    vault
+        .add_entry(EntryDraft {
+            title: "Desktop Edit".into(),
+            username: "d".into(),
+            password: "pw".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.save_file(&local_path, &pw, None).unwrap();
+
+    let r2 = sync_vault(&local_path, &pw, None, &backend, &r1.state).unwrap();
+    assert!(matches!(r2.outcome, SyncOutcome::Merged { .. }));
+    let merged = r2.updated_vault.unwrap();
+    let titles: Vec<String> = merged
+        .search_entries("")
+        .into_iter()
+        .map(|e| e.title)
+        .collect();
+    assert_eq!(titles, vec!["Desktop Edit", "Initial", "Phone Edit"]);
 }

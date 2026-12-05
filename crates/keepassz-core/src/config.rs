@@ -92,6 +92,8 @@ pub struct AppConfig {
     pub oauth_google_client_id: String,
     #[serde(default)]
     pub oauth_google_client_secret: String,
+    #[serde(default)]
+    pub oauth_onedrive_client_id: String,
     /// Serve KeePassXC-Browser requests (via `keepassz-proxy`) while the app runs. On by default.
     #[serde(default = "default_true")]
     pub browser_integration: bool,
@@ -226,6 +228,7 @@ impl Default for AppConfig {
             oauth_dropbox_app_key: String::new(),
             oauth_google_client_id: String::new(),
             oauth_google_client_secret: String::new(),
+            oauth_onedrive_client_id: String::new(),
             browser_integration: true,
             browser_enabled_slots: Vec::new(),
             browser_disabled_slots: Vec::new(),
@@ -440,6 +443,9 @@ mod tests {
             "sync_profiles": {
                 "/vaults/old.kdbx": {
                     "backend": { "kind": "sftp", "host": "h", "username": "u", "remote_path": "/v.kdbx" }
+                },
+                "/vaults/local.kdbx": {
+                    "backend": { "kind": "local_folder", "remote_path": "/mnt/share/v.kdbx" }
                 },
                 "/vaults/dav.kdbx": {
                     "backend": { "kind": "web_dav", "url": "https://dav.example.com/v.kdbx" },

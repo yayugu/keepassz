@@ -7,7 +7,7 @@ KeePassZ aims to deliver a password manager that anyone can use effortlessly —
 ## Goals & Principles
 
 - **Good Enough UI**: A clean, modern, and intuitive desktop interface with no unnecessary quirks. Designed so people coming from mainstream password managers like 1Password or Enpass feel right at home immediately.
-- **Built-in Sync**: Native synchronization out of the box (something KeePassXC intentionally leaves to external tools). Supports popular cloud storage providers (Dropbox, Google Drive, etc.) and open protocols (WebDAV, etc.) so keeping your vault in sync across PCs and smartphones is effortless.
+- **Built-in Sync**: Native synchronization out of the box (something KeePassXC intentionally leaves to external tools). Supports **Dropbox**, **Google Drive** (single-file `drive.file` access), **OneDrive**, and **WebDAV** — plus automatic detection and live reload for locally synced folders (Dropbox, OneDrive, iCloud Drive, Google Drive, Syncthing, Nextcloud). See [docs/SYNC_GUIDE.md](docs/SYNC_GUIDE.md).
 - **Low Memory & Fast**: Implemented natively in Rust with GPU-accelerated rendering, keeping memory consumption minimal and startup/interaction snappy even on older hardware.
 - **100% Open Source & Free**: MIT-licensed, zero paywalls, zero vendor lock-in, built on the standard KDBX format.
 
@@ -17,7 +17,7 @@ KeePassZ starts by focusing deeply on a great **desktop application** (Linux, ma
 
 - **Browser Extension**: Use the [KeePassXC-Browser](https://github.com/keepassxreboot/keepassxc-browser) extension. KeePassZ speaks the KeePassXC-Browser native messaging protocol (enable it in Settings → Browser, then click Connect in the extension), so browser autofill and passkeys work without maintaining yet another extension. Browser connections and passkeys are stored exactly like KeePassXC stores them, so the same vault works with either app.
 - **System authentication**: After the first master-password unlock, Quick Unlock re-opens the vault with your fingerprint (Linux: polkit + fprintd), Touch ID (macOS), or Windows Hello until the app quits. Websites that require passkey user verification use the same prompt. On Linux, install the polkit policy once: `sudo install -m 644 data/polkit/org.keepassz.KeePassZ.policy /usr/share/polkit-1/actions/`.
-- **Smartphones**: Use [KeePassium](https://keepassium.com/) (iOS) or [KeePassDX](https://www.keepassdx.com/) (Android). Both support cloud synchronization and standard KDBX databases; KeePassZ is designed to sync and merge cleanly alongside them.
+- **Smartphones**: Use [KeePassium](https://keepassium.com/) or [Strongbox](https://strongboxsafe.com/) on iOS, and [Keepass2Android](https://github.com/PhilippC/keepass2android) (built-in cloud API sync) or [KeePassDX](https://www.keepassdx.com/) (offline + Syncthing / FolderSync) on Android. KeePassZ merges standard KDBX 4 vaults cleanly alongside them — see [docs/SYNC_GUIDE.md](docs/SYNC_GUIDE.md) for setup details.
 
 ## Tech Stack
 

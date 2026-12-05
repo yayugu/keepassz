@@ -1127,6 +1127,7 @@ impl KeePassZApp {
         dropbox_app_key: &str,
         google_client_id: &str,
         google_client_secret: &str,
+        onedrive_client_id: &str,
     ) {
         if !dropbox_app_key.is_empty() {
             self.config.oauth_dropbox_app_key = dropbox_app_key.to_string();
@@ -1136,6 +1137,9 @@ impl KeePassZApp {
         }
         if !google_client_secret.is_empty() {
             self.config.oauth_google_client_secret = google_client_secret.to_string();
+        }
+        if !onedrive_client_id.is_empty() {
+            self.config.oauth_onedrive_client_id = onedrive_client_id.to_string();
         }
         let _ = self.config.save();
     }
@@ -1571,12 +1575,14 @@ impl KeePassZRoot {
                 dropbox_app_key,
                 google_client_id,
                 google_client_secret,
+                onedrive_client_id,
             } => {
                 this.app.update(cx, |app, _| {
                     app.save_oauth_app_settings(
                         dropbox_app_key,
                         google_client_id,
                         google_client_secret,
+                        onedrive_client_id,
                     );
                 });
             }
@@ -1848,6 +1854,7 @@ impl KeePassZRoot {
         let vault_name = ws.read(cx).vault_name();
         let has_keyfile = ws.read(cx).has_keyfile();
         let (configured, syncing, state, err) = ws.read(cx).sync_status_snapshot();
+        let detected_sync_folder = ws.read(cx).detected_sync_folder();
         let associations = ws.read(cx).browser_associations();
 
         let (
@@ -1877,6 +1884,7 @@ impl KeePassZRoot {
             let mut sv = SettingsView::new(
                 section,
                 profile.as_ref(),
+                detected_sync_folder,
                 &config,
                 &default_file_name,
                 &vault_name,
@@ -1971,6 +1979,9 @@ impl KeePassZRoot {
                     ws.update(cx, |w, cx| w.apply_sync_profile(profile, *sync_now, cx));
                 }
             }
+            SettingsEvent::TriggerSyncNow => {
+                ws.update(cx, |w, cx| w.trigger_sync(cx));
+            }
             SettingsEvent::DisconnectSync => {
                 ws.update(cx, |w, cx| w.disconnect_sync(cx));
             }
@@ -1978,12 +1989,14 @@ impl KeePassZRoot {
                 dropbox_app_key,
                 google_client_id,
                 google_client_secret,
+                onedrive_client_id,
             } => {
                 this.app.update(cx, |app, _| {
                     app.save_oauth_app_settings(
                         dropbox_app_key,
                         google_client_id,
                         google_client_secret,
+                        onedrive_client_id,
                     );
                 });
             }

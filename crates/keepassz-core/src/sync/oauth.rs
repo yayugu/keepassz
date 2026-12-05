@@ -15,9 +15,17 @@ use crate::sync::{SyncError, SyncResultVal};
 pub const DEFAULT_OAUTH_PORT: u16 = 53682;
 pub const DROPBOX_REDIRECT_URI: &str = "http://127.0.0.1:53682/oauth/dropbox/callback";
 pub const GOOGLE_REDIRECT_URI: &str = "http://127.0.0.1:53682/oauth/google/callback";
+pub const ONEDRIVE_REDIRECT_URI: &str = "http://localhost:53682/oauth/onedrive/callback";
 
 /// Built-in public PKCE App Key for KeePassZ Dropbox integration (dev status; no client secret).
 pub const BUILTIN_DROPBOX_APP_KEY: &str = "n6b3pv7vzfza41o";
+
+/// Non-sensitive Google Drive scope: grants access only to files created by KeePassZ or
+/// explicitly chosen by the user via Google Picker (no CASA audit required).
+pub const GOOGLE_DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
+
+/// Delegated scopes for personal OneDrive (Microsoft Graph).
+pub const ONEDRIVE_SCOPES: &str = "Files.ReadWrite User.Read offline_access";
 
 const DROPBOX_AUTH_URL: &str = "https://www.dropbox.com/oauth2/authorize";
 const DROPBOX_TOKEN_URL: &str = "https://api.dropboxapi.com/oauth2/token";
@@ -25,7 +33,13 @@ const DROPBOX_ACCOUNT_URL: &str = "https://api.dropboxapi.com/2/users/get_curren
 
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-const GOOGLE_USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
+const GOOGLE_ABOUT_URL: &str =
+    "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)";
+
+const ONEDRIVE_AUTH_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize";
+const ONEDRIVE_TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+const ONEDRIVE_PROFILE_URL: &str =
+    "https://graph.microsoft.com/v1.0/me?$select=userPrincipalName,mail,displayName";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PkcePair {
@@ -43,8 +57,10 @@ pub struct OAuthTokens {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteVaultFile {
     pub name: String,
-    /// Full path for Dropbox (`/Apps/KeePassZ/Personal.kdbx`), file ID for Google Drive.
+    /// Full path for Dropbox (`/KeePassZ/Personal.kdbx`), file ID for Google Drive / OneDrive.
     pub path_or_id: String,
+    /// Optional human-readable folder path (used by OneDrive / Dropbox).
+    pub display_path: Option<String>,
     pub size: Option<u64>,
     pub modified: Option<String>,
 }
@@ -70,6 +86,14 @@ pub fn default_google_client_secret() -> String {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| option_env!("KEEPASSZ_GOOGLE_CLIENT_SECRET").map(String::from))
+        .unwrap_or_default()
+}
+
+pub fn default_onedrive_client_id() -> String {
+    std::env::var("KEEPASSZ_ONEDRIVE_CLIENT_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| option_env!("KEEPASSZ_ONEDRIVE_CLIENT_ID").map(String::from))
         .unwrap_or_default()
 }
 
@@ -169,19 +193,41 @@ pub fn build_google_auth_url(
     pkce: &PkcePair,
     state: &str,
     redirect_uri: &str,
+    trigger_picker: bool,
 ) -> SyncResultVal<String> {
     let mut url = Url::parse(GOOGLE_AUTH_URL).map_err(|e| SyncError::Protocol(e.to_string()))?;
+    {
+        let mut q = url.query_pairs_mut();
+        q.append_pair("client_id", client_id)
+            .append_pair("response_type", "code")
+            .append_pair("scope", GOOGLE_DRIVE_SCOPE)
+            .append_pair("code_challenge", &pkce.challenge)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("access_type", "offline")
+            .append_pair("prompt", "consent")
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("state", state);
+        if trigger_picker {
+            q.append_pair("trigger_onepick", "true");
+        }
+    }
+    Ok(url.into())
+}
+
+pub fn build_onedrive_auth_url(
+    client_id: &str,
+    pkce: &PkcePair,
+    state: &str,
+    redirect_uri: &str,
+) -> SyncResultVal<String> {
+    let mut url = Url::parse(ONEDRIVE_AUTH_URL).map_err(|e| SyncError::Protocol(e.to_string()))?;
     url.query_pairs_mut()
         .append_pair("client_id", client_id)
         .append_pair("response_type", "code")
-        .append_pair(
-            "scope",
-            "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/userinfo.email",
-        )
+        .append_pair("response_mode", "query")
+        .append_pair("scope", ONEDRIVE_SCOPES)
         .append_pair("code_challenge", &pkce.challenge)
         .append_pair("code_challenge_method", "S256")
-        .append_pair("access_type", "offline")
-        .append_pair("prompt", "consent")
         .append_pair("redirect_uri", redirect_uri)
         .append_pair("state", state);
     Ok(url.into())
@@ -345,9 +391,25 @@ struct DropboxAccountName {
 }
 
 #[derive(Debug, Deserialize)]
-struct GoogleUserinfoResp {
+struct GoogleAboutResp {
     #[serde(default)]
-    email: String,
+    user: Option<GoogleAboutUser>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleAboutUser {
+    #[serde(default, rename = "emailAddress")]
+    email_address: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct OneDriveProfileResp {
+    #[serde(default)]
+    mail: Option<String>,
+    #[serde(default, rename = "userPrincipalName")]
+    user_principal_name: Option<String>,
+    #[serde(default, rename = "displayName")]
+    display_name: Option<String>,
 }
 
 pub fn exchange_dropbox_code(
@@ -454,14 +516,76 @@ pub fn exchange_google_code(
         .map_err(|e| SyncError::Protocol(e.to_string()))?;
 
     let mut account_label = String::new();
-    if let Ok(mut user_resp) = agent
+    if let Ok(mut about_resp) = agent
         .get(userinfo_url)
         .header("Authorization", &format!("Bearer {}", tokens.access_token))
         .call()
-        && (200..=299).contains(&user_resp.status().as_u16())
-        && let Ok(u) = user_resp.body_mut().read_json::<GoogleUserinfoResp>()
+        && (200..=299).contains(&about_resp.status().as_u16())
+        && let Ok(about) = about_resp.body_mut().read_json::<GoogleAboutResp>()
+        && let Some(user) = about.user
     {
-        account_label = u.email;
+        account_label = user.email_address;
+    }
+
+    Ok(OAuthTokens {
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        account_label,
+    })
+}
+
+pub fn exchange_onedrive_code(
+    token_url: &str,
+    profile_url: &str,
+    client_id: &str,
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+) -> SyncResultVal<OAuthTokens> {
+    let config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+
+    let mut resp = agent
+        .post(token_url)
+        .send_form([
+            ("code", code),
+            ("grant_type", "authorization_code"),
+            ("client_id", client_id),
+            ("code_verifier", code_verifier),
+            ("redirect_uri", redirect_uri),
+            ("scope", ONEDRIVE_SCOPES),
+        ])
+        .map_err(|e| SyncError::Network(e.to_string()))?;
+
+    let status = resp.status().as_u16();
+    if !(200..=299).contains(&status) {
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        return Err(SyncError::AuthFailed(format!(
+            "OneDrive token exchange failed (HTTP {status}): {body}"
+        )));
+    }
+    let tokens: TokenExchangeResp = resp
+        .body_mut()
+        .read_json()
+        .map_err(|e| SyncError::Protocol(e.to_string()))?;
+
+    let mut account_label = String::new();
+    if let Ok(mut prof_resp) = agent
+        .get(profile_url)
+        .header("Authorization", &format!("Bearer {}", tokens.access_token))
+        .call()
+        && (200..=299).contains(&prof_resp.status().as_u16())
+        && let Ok(prof) = prof_resp.body_mut().read_json::<OneDriveProfileResp>()
+    {
+        account_label = prof
+            .mail
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| prof.user_principal_name.filter(|s| !s.trim().is_empty()))
+            .or_else(|| prof.display_name.filter(|s| !s.trim().is_empty()))
+            .unwrap_or_default();
     }
 
     Ok(OAuthTokens {
@@ -505,12 +629,18 @@ pub fn run_dropbox_oauth(app_key: &str) -> SyncResultVal<OAuthTokens> {
     )
 }
 
-/// Interactive browser OAuth2 PKCE flow for Google Drive.
-pub fn run_google_oauth(client_id: &str, client_secret: &str) -> SyncResultVal<OAuthTokens> {
+/// Interactive browser OAuth2 PKCE flow for Google Drive (`drive.file` scope).
+/// Set `trigger_picker = true` when linking an existing `.kdbx` file so Google opens
+/// its hosted file picker during sign-in.
+pub fn run_google_oauth(
+    client_id: &str,
+    client_secret: &str,
+    trigger_picker: bool,
+) -> SyncResultVal<OAuthTokens> {
     let client_id = client_id.trim();
     if client_id.is_empty() {
         return Err(SyncError::InvalidConfig(
-            "Enter your Google OAuth Desktop Client ID first".into(),
+            "Enter a Google OAuth Desktop Client ID in Advanced settings (or set KEEPASSZ_GOOGLE_CLIENT_ID)".into(),
         ));
     }
     let listener = TcpListener::bind(("127.0.0.1", DEFAULT_OAUTH_PORT))
@@ -523,7 +653,7 @@ pub fn run_google_oauth(client_id: &str, client_secret: &str) -> SyncResultVal<O
     let redirect_uri = format!("http://127.0.0.1:{port}/oauth/google/callback");
     let pkce = generate_pkce();
     let state = generate_state();
-    let auth_url = build_google_auth_url(client_id, &pkce, &state, &redirect_uri)?;
+    let auth_url = build_google_auth_url(client_id, &pkce, &state, &redirect_uri, trigger_picker)?;
     open_in_browser(&auth_url)?;
 
     let code = wait_for_oauth_callback(
@@ -534,9 +664,46 @@ pub fn run_google_oauth(client_id: &str, client_secret: &str) -> SyncResultVal<O
     )?;
     exchange_google_code(
         GOOGLE_TOKEN_URL,
-        GOOGLE_USERINFO_URL,
+        GOOGLE_ABOUT_URL,
         client_id,
         client_secret,
+        &code,
+        &pkce.verifier,
+        &redirect_uri,
+    )
+}
+
+/// Interactive browser OAuth2 PKCE flow for personal OneDrive (Microsoft Account).
+pub fn run_onedrive_oauth(client_id: &str) -> SyncResultVal<OAuthTokens> {
+    let client_id = client_id.trim();
+    if client_id.is_empty() {
+        return Err(SyncError::InvalidConfig(
+            "Enter a OneDrive (Microsoft Entra ID) Client ID in Advanced settings (or set KEEPASSZ_ONEDRIVE_CLIENT_ID)".into(),
+        ));
+    }
+    let listener = TcpListener::bind(("127.0.0.1", DEFAULT_OAUTH_PORT))
+        .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
+        .map_err(|e| SyncError::Network(format!("Failed to bind local OAuth callback: {e}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| SyncError::Network(e.to_string()))?
+        .port();
+    let redirect_uri = format!("http://localhost:{port}/oauth/onedrive/callback");
+    let pkce = generate_pkce();
+    let state = generate_state();
+    let auth_url = build_onedrive_auth_url(client_id, &pkce, &state, &redirect_uri)?;
+    open_in_browser(&auth_url)?;
+
+    let code = wait_for_oauth_callback(
+        listener,
+        "/oauth/onedrive/callback",
+        &state,
+        Duration::from_secs(180),
+    )?;
+    exchange_onedrive_code(
+        ONEDRIVE_TOKEN_URL,
+        ONEDRIVE_PROFILE_URL,
+        client_id,
         &code,
         &pkce.verifier,
         &redirect_uri,
