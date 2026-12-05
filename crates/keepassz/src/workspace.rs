@@ -755,7 +755,7 @@ impl VaultWorkspace {
         let new_item_picker_focus = cx.focus_handle();
         window.focus(&focus_handle, cx);
 
-        let should_auto_sync = sync_profile.as_ref().is_some_and(|p| p.auto_sync);
+        let should_auto_sync = sync_profile.is_some();
         let detected_sync_folder = detect_synced_folder(&unlocked.path);
         let disk_meta = read_disk_meta(&unlocked.path);
         let mut this = Self {
@@ -1476,7 +1476,7 @@ impl VaultWorkspace {
     }
 
     fn background_sync_enabled(&self) -> bool {
-        self.sync_profile.as_ref().is_some_and(|p| p.auto_sync)
+        self.sync_profile.is_some()
     }
 
     /// Passive pull (window activation): runs only if the last attempt is older than `min_age`.
