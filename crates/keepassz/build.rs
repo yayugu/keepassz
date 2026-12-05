@@ -52,6 +52,11 @@ fn main() {
         // Match macOS/Linux's 8 MiB default main-thread stack (Windows defaults to 1 MiB,
         // which unoptimized GPUI render/layout trees can overflow in debug builds).
         println!("cargo:rustc-link-arg=/STACK:8388608");
+        // Skip PDB emission in `dev` builds (`[profile.dev] debug = 0`) so incremental
+        // `cargo run` does not spend link time merging std/runtime debug info into a PDB.
+        if env::var("PROFILE").as_deref() == Ok("debug") {
+            println!("cargo:rustc-link-arg=/DEBUG:NONE");
+        }
     }
 
     println!("cargo:rustc-link-arg-bin=keepassz={}", res_path.display());
