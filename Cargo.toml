@@ -65,6 +65,10 @@ gpui-kit-assets = { git = "https://github.com/yayugu/gpui-kit.git", branch = "ke
 # copied without clobbering another client's selection).
 gpui-pre-linux = { git = "https://github.com/yayugu/gpui-pre-linux.git", branch = "keepassz-clipboard-clear" }
 
+# Omit debuginfo in `dev` builds so incremental `cargo run` skips generating a ~600 MB PDB.
+[profile.dev]
+debug = 0
+
 # Optimize KDBX cryptography, Argon2/AES KDF, decompression, and XML parsing even in `dev` builds
 # so `cargo run` unlocks large vaults at native release speed (~35-50ms instead of seconds).
 [profile.dev.package.keepass]
