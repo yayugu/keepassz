@@ -35,10 +35,10 @@ KeePassZ automatically detects well-known synced folders (showing e.g. `Dropbox 
 
 If you don't install desktop sync clients (for example, on Linux or when you prefer not to sync your entire cloud drive locally), connect KeePassZ directly in **Settings → Sync** (or during first-run setup).
 
-When connecting an existing local vault in **Settings → Sync**, choose one of two explicit actions — **your local `.kdbx` file path stays unchanged in both cases**:
+When connecting an existing local vault in **Settings → Sync**, your local `.kdbx` file path always stays unchanged:
 
-- **Link existing file**: Connect to a `.kdbx` file already stored in your cloud and safely merge entries with your local vault.
-- **Upload as new file**: Upload a new `.kdbx` copy to your cloud from your current local vault.
+- **Dropbox & OneDrive**: Sign in, then either select an existing `.kdbx` file to merge with or enter a new path to upload a copy.
+- **Google Drive (`drive.file`)**: Choose **Link existing file** (opens Google Picker so you select an existing `.kdbx` to merge) or **Upload as new file** (creates a new `.kdbx` copy in Google Drive).
 
 ### Dropbox
 - **Permissions**: Dropbox API only offers *App Folder* (`/Apps/<AppName>/`) or *Full Dropbox*. Because each KeePass app receives a different app-specific folder name, sharing a single `.kdbx` file across different apps (such as KeePassZ and KeePassium or Keepass2Android) requires Full Dropbox access on at least one app.

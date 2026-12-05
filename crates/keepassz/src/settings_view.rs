@@ -119,9 +119,10 @@ pub struct SettingsView {
 
     // Sync state & fields
     sync_mode: SyncViewMode,
-    sync_intent: SyncSetupIntent,
+    /// Only used by Google Drive (`drive.file` requires choosing between Picker and new file).
+    gdrive_intent: SyncSetupIntent,
     sync_kind: SyncBackendKind,
-    auto_sync: bool,
+    active_profile: Option<SyncProfile>,
     sync_configured: bool,
     syncing: bool,
     oauth_in_progress: bool,
@@ -139,6 +140,7 @@ pub struct SettingsView {
     dropbox_account: String,
     google_account: String,
     onedrive_account: String,
+    od_selected_path: Option<String>,
     remote_files: Vec<RemoteVaultFile>,
 
     webdav_url: Entity<InputState>,
@@ -212,13 +214,13 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let sync_configured = existing_sync.is_some();
+        let active_profile = existing_sync.cloned();
+        let sync_configured = active_profile.is_some();
         let sync_mode = if sync_configured {
             SyncViewMode::Connected
         } else {
             SyncViewMode::Overview
         };
-        let auto_sync = existing_sync.map(|p| p.auto_sync).unwrap_or(true);
         let last_state = existing_sync.map(|p| p.state.clone()).unwrap_or_default();
         let sync_kind = existing_sync
             .map(|p| p.backend.kind())
@@ -330,6 +332,11 @@ impl SettingsView {
                 }
             }
         }
+        let od_selected_path = if !od_id.is_empty() && !od_path.is_empty() {
+            Some(od_path.clone())
+        } else {
+            None
+        };
         let show_google_advanced = gd_cid.is_empty();
         let show_onedrive_advanced = od_cid.is_empty();
 
@@ -408,9 +415,9 @@ impl SettingsView {
             clipboard_clear_secs: app_config.clipboard_clear_secs,
             auto_lock_minutes: app_config.auto_lock_minutes,
             sync_mode,
-            sync_intent: SyncSetupIntent::LinkExisting,
+            gdrive_intent: SyncSetupIntent::LinkExisting,
             sync_kind,
-            auto_sync,
+            active_profile,
             sync_configured,
             syncing: false,
             oauth_in_progress: false,
@@ -428,6 +435,7 @@ impl SettingsView {
             dropbox_account: dbx_acc,
             google_account: gd_acc,
             onedrive_account: od_acc,
+            od_selected_path,
             remote_files: Vec::new(),
             webdav_url: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -1798,59 +1806,36 @@ impl SettingsView {
         self.sync_mode = SyncViewMode::Setup;
         self.last_error = None;
         self.remote_files.clear();
-        if !self.sync_configured {
-            self.sync_intent = SyncSetupIntent::LinkExisting;
-            self.apply_intent_defaults(window, cx);
+        if kind == SyncBackendKind::GoogleDrive {
+            self.gdrive_intent = SyncSetupIntent::LinkExisting;
+            self.apply_gdrive_intent_defaults(window, cx);
         }
         cx.notify();
     }
 
-    fn set_sync_intent(
+    fn set_gdrive_intent(
         &mut self,
         intent: SyncSetupIntent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sync_intent = intent;
+        self.gdrive_intent = intent;
         self.last_error = None;
-        self.apply_intent_defaults(window, cx);
+        self.apply_gdrive_intent_defaults(window, cx);
         cx.notify();
     }
 
-    fn apply_intent_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sync_intent != SyncSetupIntent::UploadNew {
+    fn apply_gdrive_intent_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.gdrive_intent != SyncSetupIntent::UploadNew {
             return;
         }
         let default_name = self.default_filename.clone();
-        match self.sync_kind {
-            SyncBackendKind::Dropbox => {
-                let current = self.dbx_path.read(cx).value().trim().to_string();
-                if current.is_empty() {
-                    self.dbx_path.update(cx, |s, cx| {
-                        s.set_value(format!("/KeePassZ/{default_name}"), window, cx);
-                    });
-                }
-            }
-            SyncBackendKind::GoogleDrive => {
-                // Upload as new file must not carry over an existing file_id.
-                self.gd_file_id
-                    .update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                if self.gd_file_name.read(cx).value().trim().is_empty() {
-                    self.gd_file_name
-                        .update(cx, |s, cx| s.set_value(default_name, window, cx));
-                }
-            }
-            SyncBackendKind::OneDrive => {
-                // Upload as new file must not carry over an existing item_id.
-                self.od_item_id
-                    .update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                if self.od_path.read(cx).value().trim().is_empty() {
-                    self.od_path.update(cx, |s, cx| {
-                        s.set_value(format!("/KeePassZ/{default_name}"), window, cx);
-                    });
-                }
-            }
-            SyncBackendKind::WebDav => {}
+        // Upload as new file must not carry over an existing file_id.
+        self.gd_file_id
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        if self.gd_file_name.read(cx).value().trim().is_empty() {
+            self.gd_file_name
+                .update(cx, |s, cx| s.set_value(default_name, window, cx));
         }
     }
 
@@ -1895,9 +1880,7 @@ impl SettingsView {
                             tokens.account_label
                         };
                         this.last_error = None;
-                        if this.sync_intent == SyncSetupIntent::LinkExisting {
-                            this.fetch_dropbox_files(window, cx);
-                        }
+                        this.fetch_dropbox_files(window, cx);
                     }
                     Err(err) => {
                         this.last_error = Some(err.to_string());
@@ -1998,7 +1981,7 @@ impl SettingsView {
                             tokens.account_label
                         };
                         this.last_error = None;
-                        if this.sync_intent == SyncSetupIntent::LinkExisting {
+                        if this.gdrive_intent == SyncSetupIntent::LinkExisting {
                             this.fetch_google_files(window, cx);
                         }
                     }
@@ -2048,7 +2031,7 @@ impl SettingsView {
                 this.listing_files = false;
                 match res {
                     Ok(files) => {
-                        if files.len() == 1 && this.sync_intent == SyncSetupIntent::LinkExisting {
+                        if files.len() == 1 && this.gdrive_intent == SyncSetupIntent::LinkExisting {
                             let f = &files[0];
                             this.gd_file_name
                                 .update(cx, |s, cx| s.set_value(f.name.clone(), window, cx));
@@ -2102,9 +2085,7 @@ impl SettingsView {
                             tokens.account_label
                         };
                         this.last_error = None;
-                        if this.sync_intent == SyncSetupIntent::LinkExisting {
-                            this.fetch_onedrive_files(window, cx);
-                        }
+                        this.fetch_onedrive_files(window, cx);
                     }
                     Err(err) => {
                         this.last_error = Some(err.to_string());
@@ -2164,7 +2145,7 @@ impl SettingsView {
     }
 
     fn build_profile(&self, cx: &Context<Self>) -> Result<SyncProfile, String> {
-        let upload_new = !self.sync_configured && self.sync_intent == SyncSetupIntent::UploadNew;
+        let gd_upload_new = self.gdrive_intent == SyncSetupIntent::UploadNew;
         let backend = match self.sync_kind {
             SyncBackendKind::Dropbox => {
                 let remote_path = self.dbx_path.read(cx).value().trim().to_string();
@@ -2194,7 +2175,7 @@ impl SettingsView {
             }
             SyncBackendKind::GoogleDrive => {
                 let file_name = self.gd_file_name.read(cx).value().trim().to_string();
-                let file_id = if upload_new {
+                let file_id = if gd_upload_new {
                     String::new()
                 } else {
                     self.gd_file_id.read(cx).value().trim().to_string()
@@ -2202,7 +2183,7 @@ impl SettingsView {
                 let access_token = self.gd_token.read(cx).value().trim().to_string();
                 let refresh_token = self.gd_refresh.read(cx).value().trim().to_string();
                 if file_name.is_empty() && file_id.is_empty() {
-                    return Err(if upload_new {
+                    return Err(if gd_upload_new {
                         "Enter a file name for the new Google Drive vault.".into()
                     } else {
                         "Choose a .kdbx file from Google Drive first.".into()
@@ -2223,10 +2204,12 @@ impl SettingsView {
             }
             SyncBackendKind::OneDrive => {
                 let remote_path = self.od_path.read(cx).value().trim().to_string();
-                let item_id = if upload_new {
-                    String::new()
-                } else {
+                // Only keep item_id when the path still matches the selected file;
+                // typing a new path uploads to that path instead of overwriting the old item.
+                let item_id = if self.od_selected_path.as_deref() == Some(remote_path.as_str()) {
                     self.od_item_id.read(cx).value().trim().to_string()
+                } else {
+                    String::new()
                 };
                 let access_token = self.od_token.read(cx).value().trim().to_string();
                 let refresh_token = self.od_refresh.read(cx).value().trim().to_string();
@@ -2258,7 +2241,12 @@ impl SettingsView {
             }
         };
 
-        let state = if self.sync_configured {
+        // Keep previous sync state only if re-saving the exact same backend target (e.g. token refresh).
+        let same_target = self.active_profile.as_ref().is_some_and(|p| {
+            p.backend.kind() == backend.kind()
+                && p.backend.target_display() == backend.target_display()
+        });
+        let state = if same_target {
             self.last_state.clone()
         } else {
             SyncState::default()
@@ -2266,7 +2254,7 @@ impl SettingsView {
 
         Ok(SyncProfile {
             backend,
-            auto_sync: self.auto_sync,
+            auto_sync: true,
             state,
         })
     }
@@ -2277,6 +2265,8 @@ impl SettingsView {
             Ok(profile) => {
                 self.last_error = None;
                 self.sync_configured = true;
+                self.active_profile = Some(profile.clone());
+                self.last_state = profile.state.clone();
                 self.sync_mode = SyncViewMode::Connected;
                 self.pending_profile = Some(profile);
                 cx.emit(SettingsEvent::SaveSync { sync_now });
@@ -2291,6 +2281,7 @@ impl SettingsView {
 
     fn disconnect_sync_clicked(&mut self, cx: &mut Context<Self>) {
         self.sync_configured = false;
+        self.active_profile = None;
         self.sync_mode = SyncViewMode::Overview;
         self.last_error = None;
         self.last_state = SyncState::default();
@@ -2722,8 +2713,6 @@ impl SettingsView {
         let is_dark = cx.theme().is_dark();
         let dbx_connected = !self.dbx_token.read(cx).value().trim().is_empty()
             || !self.dbx_refresh.read(cx).value().trim().is_empty();
-        let link_existing =
-            self.sync_configured || self.sync_intent == SyncSetupIntent::LinkExisting;
         let current_path = self.dbx_path.read(cx).value().trim().to_string();
 
         let dbx_file_rows: Vec<_> = self
@@ -2833,7 +2822,7 @@ impl SettingsView {
                                 this.start_dropbox_oauth(window, cx);
                             })),
                     )
-                    .when(dbx_connected && link_existing, |row| {
+                    .when(dbx_connected, |row| {
                         row.child(
                             Button::new("set-dbx-browse")
                                 .outline()
@@ -2854,9 +2843,9 @@ impl SettingsView {
                 div()
                     .text_xs()
                     .text_color(muted_fg)
-                    .child("Full Dropbox access is needed so your vault can be shared with other KeePass apps (like KeePassium or Keepass2Android). If you prefer isolation, consider a separate cloud account dedicated to your vault."),
+                    .child("Select an existing .kdbx to merge, or enter a new path to upload a copy (your local file path stays unchanged). Full Dropbox access is needed so your vault can be shared with other KeePass apps; if you prefer isolation, consider a separate cloud account dedicated to your vault."),
             )
-            .when(link_existing && !dbx_file_rows.is_empty(), |c| {
+            .when(!dbx_file_rows.is_empty(), |c| {
                 c.child(
                     div()
                         .flex()
@@ -2874,17 +2863,13 @@ impl SettingsView {
                                 .text_xs()
                                 .font_medium()
                                 .text_color(muted_fg)
-                                .child("Select a .kdbx file from Dropbox"),
+                                .child("Existing .kdbx files in Dropbox"),
                         )
                         .children(dbx_file_rows),
                 )
             })
             .child(field_group(
-                if link_existing {
-                    "Dropbox File Path"
-                } else {
-                    "New Dropbox File Path"
-                },
+                "Dropbox File Path",
                 Input::new(&self.dbx_path),
                 muted_fg,
             ))
@@ -2940,8 +2925,7 @@ impl SettingsView {
         let is_dark = cx.theme().is_dark();
         let gd_connected = !self.gd_token.read(cx).value().trim().is_empty()
             || !self.gd_refresh.read(cx).value().trim().is_empty();
-        let link_existing =
-            self.sync_configured || self.sync_intent == SyncSetupIntent::LinkExisting;
+        let link_existing = self.gdrive_intent == SyncSetupIntent::LinkExisting;
         let current_id = self.gd_file_id.read(cx).value().trim().to_string();
 
         let gd_file_rows: Vec<_> =
@@ -3186,8 +3170,6 @@ impl SettingsView {
         let is_dark = cx.theme().is_dark();
         let od_connected = !self.od_token.read(cx).value().trim().is_empty()
             || !self.od_refresh.read(cx).value().trim().is_empty();
-        let link_existing =
-            self.sync_configured || self.sync_intent == SyncSetupIntent::LinkExisting;
         let current_id = self.od_item_id.read(cx).value().trim().to_string();
 
         let od_file_rows: Vec<_> = self
@@ -3216,6 +3198,7 @@ impl SettingsView {
                     })
                     .hover(move |s| s.bg(list_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.od_selected_path = Some(display.clone());
                         this.od_path
                             .update(cx, |s, cx| s.set_value(display.clone(), window, cx));
                         this.od_item_id
@@ -3305,7 +3288,7 @@ impl SettingsView {
                                 this.start_onedrive_oauth(window, cx);
                             })),
                     )
-                    .when(od_connected && link_existing, |row| {
+                    .when(od_connected, |row| {
                         row.child(
                             Button::new("set-od-browse")
                                 .outline()
@@ -3326,9 +3309,9 @@ impl SettingsView {
                 div()
                     .text_xs()
                     .text_color(muted_fg)
-                    .child("Works with personal Microsoft accounts. Microsoft’s sign-in screen may note an unverified publisher because KeePassZ is an independent open-source app."),
+                    .child("Select an existing .kdbx to merge, or enter a new path to upload a copy (your local file path stays unchanged). Works with personal Microsoft accounts; Microsoft’s sign-in screen may note an unverified publisher because KeePassZ is an independent open-source app."),
             )
-            .when(link_existing && !od_file_rows.is_empty(), |c| {
+            .when(!od_file_rows.is_empty(), |c| {
                 c.child(
                     div()
                         .flex()
@@ -3346,17 +3329,13 @@ impl SettingsView {
                                 .text_xs()
                                 .font_medium()
                                 .text_color(muted_fg)
-                                .child("Select a .kdbx file from OneDrive"),
+                                .child("Existing .kdbx files in OneDrive"),
                         )
                         .children(od_file_rows),
                 )
             })
             .child(field_group(
-                if link_existing {
-                    "OneDrive File Path"
-                } else {
-                    "New OneDrive File Path"
-                },
+                "OneDrive File Path",
                 Input::new(&self.od_path),
                 muted_fg,
             ))
@@ -3542,6 +3521,52 @@ impl SettingsView {
         let ok = hsla(0.42, 0.62, 0.44, 1.0);
         let vault_path_str = self.vault_path.display().to_string();
 
+        // When changing an already-configured sync connection, allow switching to any service
+        // or cancelling cleanly back to the current connection without disconnecting first.
+        if self.sync_configured {
+            let current_label = self
+                .active_profile
+                .as_ref()
+                .map(|p| p.backend.kind().label())
+                .unwrap_or("Sync");
+            return div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            Button::new("sync-overview-back-conn")
+                                .ghost()
+                                .small()
+                                .icon(IconName::ArrowLeft)
+                                .label("Back to Current Sync")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.last_error = None;
+                                    this.sync_mode = SyncViewMode::Connected;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(SharedString::from(format!("Current: {current_label}"))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(settings_group_label("Switch or Reconfigure Sync", muted_fg))
+                        .child(self.render_sync_provider_list(cx)),
+                );
+        }
+
         if let Some(folder) = &self.detected_sync_folder {
             let provider = folder.provider.label();
             let detected_card = grouped_card(secondary, border)
@@ -3710,6 +3735,12 @@ impl SettingsView {
         let err_color = hsla(0.0, 0.80, 0.58, 1.0);
         let info = hsla(0.56, 0.72, 0.52, 1.0);
 
+        let active_kind = self
+            .active_profile
+            .as_ref()
+            .map(|p| p.backend.kind())
+            .unwrap_or(self.sync_kind);
+
         let ts_text = self
             .last_state
             .last_synced_at
@@ -3722,7 +3753,7 @@ impl SettingsView {
 
         let (status_text, status_color, status_bg, status_border) = if self.syncing {
             (
-                format!("Syncing with {}…", self.sync_kind.label()),
+                format!("Syncing with {}…", active_kind.label()),
                 info,
                 hsla(0.56, 0.72, 0.52, 0.10),
                 hsla(0.56, 0.72, 0.52, 0.30),
@@ -3748,24 +3779,17 @@ impl SettingsView {
             )
         };
 
-        let (account_display, target_display) = match self.sync_kind {
-            SyncBackendKind::Dropbox => (
-                self.dropbox_account.clone(),
-                self.dbx_path.read(cx).value().trim().to_string(),
-            ),
-            SyncBackendKind::GoogleDrive => (
-                self.google_account.clone(),
-                self.gd_file_name.read(cx).value().trim().to_string(),
-            ),
-            SyncBackendKind::OneDrive => (
-                self.onedrive_account.clone(),
-                self.od_path.read(cx).value().trim().to_string(),
-            ),
-            SyncBackendKind::WebDav => (
-                self.webdav_user.read(cx).value().trim().to_string(),
-                self.webdav_url.read(cx).value().trim().to_string(),
-            ),
-        };
+        let account_display = self
+            .active_profile
+            .as_ref()
+            .and_then(|p| p.backend.account_display())
+            .unwrap_or("")
+            .to_string();
+        let target_display = self
+            .active_profile
+            .as_ref()
+            .map(|p| p.backend.target_display())
+            .unwrap_or_default();
 
         let details_card = grouped_card(secondary, border)
             .p_4()
@@ -3794,7 +3818,7 @@ impl SettingsView {
                                     .bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.14 } else { 0.10 }))
                                     .text_color(detail_label_color(is_dark))
                                     .child(
-                                        Icon::new(if self.sync_kind == SyncBackendKind::WebDav {
+                                        Icon::new(if active_kind == SyncBackendKind::WebDav {
                                             IconName::Globe
                                         } else {
                                             IconName::CloudCheck
@@ -3812,7 +3836,7 @@ impl SettingsView {
                                             .text_sm()
                                             .font_semibold()
                                             .text_color(fg)
-                                            .child(SharedString::from(self.sync_kind.label())),
+                                            .child(SharedString::from(active_kind.label())),
                                     )
                                     .when(!account_display.is_empty(), |el| {
                                         el.child(
@@ -3847,13 +3871,14 @@ impl SettingsView {
                                     })),
                             )
                             .child(
-                                Button::new("sync-conn-edit")
+                                Button::new("sync-conn-change")
                                     .outline()
                                     .small()
-                                    .label("Edit")
+                                    .label("Change…")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.sync_mode = SyncViewMode::Setup;
+                                        this.sync_mode = SyncViewMode::Overview;
                                         this.remote_files.clear();
+                                        this.last_error = None;
                                         cx.notify();
                                     })),
                             ),
@@ -3915,63 +3940,59 @@ impl SettingsView {
                                 .child(SharedString::from(target_display)),
                         ),
                 )
-            });
-
-        let prefs_card = grouped_card(secondary, border)
-            .child(setting_row(
-                "Automatic background sync",
-                Some(SharedString::from(
-                    "Sync on unlock, when returning to KeePassZ, after saving, and periodically in the background.",
-                )),
-                Switch::new("set-auto-sync-conn")
-                    .checked(self.auto_sync)
-                    .on_click(cx.listener(|this, v: &bool, _, cx| {
-                        this.auto_sync = *v;
-                        this.save_sync_clicked(false, cx);
-                    })),
-                fg,
-                muted_fg,
-            ))
-            .child(grouped_divider(border))
+            })
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .px_4()
-                    .py_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .min_w_0()
-                            .child(div().text_sm().font_medium().text_color(fg).child("Disconnect sync"))
-                            .child(
-                                div().text_xs().text_color(muted_fg).child(
-                                    "Stops syncing this vault. Your local file and cloud copy are kept intact.",
-                                ),
-                            ),
-                    )
-                    .child(
-                        Button::new("set-sync-disconnect-conn")
-                            .outline()
-                            .small()
-                            .icon(IconName::Unlink)
-                            .label("Disconnect")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.disconnect_sync_clicked(cx);
-                            })),
-                    ),
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child("Syncs automatically on unlock, after saving, and in the background."),
             );
+
+        let disconnect_card = grouped_card(secondary, border).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .px_4()
+                .py_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(fg)
+                                .child("Disconnect sync"),
+                        )
+                        .child(
+                            div().text_xs().text_color(muted_fg).child(
+                                "Stops syncing this vault. Your local file and cloud copy are kept intact.",
+                            ),
+                        ),
+                )
+                .child(
+                    Button::new("set-sync-disconnect-conn")
+                        .outline()
+                        .small()
+                        .icon(IconName::Unlink)
+                        .label("Disconnect")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.disconnect_sync_clicked(cx);
+                        })),
+                ),
+        );
 
         div()
             .flex()
             .flex_col()
             .gap_5()
             .child(details_card)
-            .child(prefs_card)
+            .child(disconnect_card)
     }
 
     fn render_sync_setup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -3982,7 +4003,7 @@ impl SettingsView {
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
         let current_kind = self.sync_kind;
-        let show_intent_picker = !self.sync_configured && current_kind != SyncBackendKind::WebDav;
+        let show_gdrive_intent_picker = current_kind == SyncBackendKind::GoogleDrive;
 
         let provider_fields = match current_kind {
             SyncBackendKind::Dropbox => self.render_sync_dropbox_fields(cx).into_any_element(),
@@ -3991,23 +4012,45 @@ impl SettingsView {
             SyncBackendKind::WebDav => self.render_sync_webdav_fields(cx).into_any_element(),
         };
 
-        let intent_desc = match self.sync_intent {
+        let gdrive_intent_desc = match self.gdrive_intent {
             SyncSetupIntent::LinkExisting => {
-                "Connect to a .kdbx already in your cloud and safely merge entries. Your local file path stays unchanged."
+                "Pick an existing .kdbx in Google Drive and safely merge entries. Your local file path stays unchanged."
             }
             SyncSetupIntent::UploadNew => {
-                "Upload this vault as a new .kdbx file in your cloud. Your local file path stays unchanged."
+                "Create a new .kdbx copy in Google Drive from this vault. Your local file path stays unchanged."
             }
         };
 
         let primary_label = if self.syncing {
             "Syncing..."
-        } else if self.sync_configured || current_kind == SyncBackendKind::WebDav {
-            "Save & Sync Now"
-        } else if self.sync_intent == SyncSetupIntent::LinkExisting {
-            "Link & Merge Now"
         } else {
-            "Upload & Enable Sync"
+            match current_kind {
+                SyncBackendKind::GoogleDrive => match self.gdrive_intent {
+                    SyncSetupIntent::LinkExisting => "Link & Merge Now",
+                    SyncSetupIntent::UploadNew => "Upload & Sync",
+                },
+                SyncBackendKind::Dropbox => {
+                    let cur = self.dbx_path.read(cx).value().trim().to_string();
+                    if self.remote_files.iter().any(|f| f.path_or_id == cur) {
+                        "Merge & Sync"
+                    } else {
+                        "Connect & Sync"
+                    }
+                }
+                SyncBackendKind::OneDrive => {
+                    let cur = self.od_path.read(cx).value().trim().to_string();
+                    if self
+                        .remote_files
+                        .iter()
+                        .any(|f| f.display_path.as_deref() == Some(cur.as_str()))
+                    {
+                        "Merge & Sync"
+                    } else {
+                        "Connect & Sync"
+                    }
+                }
+                SyncBackendKind::WebDav => "Connect & Sync",
+            }
         };
 
         div()
@@ -4024,18 +4067,10 @@ impl SettingsView {
                             .ghost()
                             .small()
                             .icon(IconName::ArrowLeft)
-                            .label(if self.sync_configured {
-                                "Back to Sync Status"
-                            } else {
-                                "All Sync Services"
-                            })
+                            .label("All Sync Services")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.last_error = None;
-                                this.sync_mode = if this.sync_configured {
-                                    SyncViewMode::Connected
-                                } else {
-                                    SyncViewMode::Overview
-                                };
+                                this.sync_mode = SyncViewMode::Overview;
                                 cx.notify();
                             })),
                     )
@@ -4059,7 +4094,7 @@ impl SettingsView {
                             .flex_col()
                             .gap_3p5()
                             .p_4()
-                            .when(show_intent_picker, |el| {
+                            .when(show_gdrive_intent_picker, |el| {
                                 el.child(
                                     div()
                                         .flex()
@@ -4072,14 +4107,14 @@ impl SettingsView {
                                                     "sync-intent-link",
                                                     "Link existing file",
                                                     None,
-                                                    self.sync_intent
+                                                    self.gdrive_intent
                                                         == SyncSetupIntent::LinkExisting,
                                                     true,
                                                     is_dark,
                                                     fg,
                                                     muted_fg,
                                                     cx.listener(|this, _, window, cx| {
-                                                        this.set_sync_intent(
+                                                        this.set_gdrive_intent(
                                                             SyncSetupIntent::LinkExisting,
                                                             window,
                                                             cx,
@@ -4090,13 +4125,14 @@ impl SettingsView {
                                                     "sync-intent-upload",
                                                     "Upload as new file",
                                                     None,
-                                                    self.sync_intent == SyncSetupIntent::UploadNew,
+                                                    self.gdrive_intent
+                                                        == SyncSetupIntent::UploadNew,
                                                     true,
                                                     is_dark,
                                                     fg,
                                                     muted_fg,
                                                     cx.listener(|this, _, window, cx| {
-                                                        this.set_sync_intent(
+                                                        this.set_gdrive_intent(
                                                             SyncSetupIntent::UploadNew,
                                                             window,
                                                             cx,
@@ -4105,27 +4141,15 @@ impl SettingsView {
                                                 )),
                                         )
                                         .child(
-                                            div().text_xs().text_color(muted_fg).child(intent_desc),
+                                            div()
+                                                .text_xs()
+                                                .text_color(muted_fg)
+                                                .child(gdrive_intent_desc),
                                         ),
                                 )
                             })
                             .child(provider_fields),
                     )
-                    .child(grouped_divider(border))
-                    .child(setting_row(
-                        "Automatic background sync",
-                        Some(SharedString::from(
-                            "Sync on unlock, on focus, after saving, and periodically.",
-                        )),
-                        Switch::new("set-auto-sync")
-                            .checked(self.auto_sync)
-                            .on_click(cx.listener(|this, v: &bool, _, cx| {
-                                this.auto_sync = *v;
-                                cx.notify();
-                            })),
-                        fg,
-                        muted_fg,
-                    ))
                     .when_some(self.last_error.clone(), |c, err| {
                         c.child(
                             div().px_4().pb_3().child(
@@ -4146,50 +4170,22 @@ impl SettingsView {
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
                             .items_center()
-                            .justify_between()
+                            .justify_end()
                             .gap_2()
                             .px_4()
                             .py_3()
-                            .child(div().when(self.sync_configured, |row| {
-                                row.child(
-                                    Button::new("set-sync-disconnect")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::Unlink)
-                                        .label("Disconnect")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.disconnect_sync_clicked(cx);
-                                        })),
-                                )
-                            }))
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("set-sync-save")
-                                            .outline()
-                                            .small()
-                                            .label("Save Only")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.save_sync_clicked(false, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("set-sync-save-now")
-                                            .primary()
-                                            .small()
-                                            .icon(IconName::RefreshCw)
-                                            .label(primary_label)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if !this.syncing {
-                                                    this.save_sync_clicked(true, cx);
-                                                }
-                                            })),
-                                    ),
+                                Button::new("set-sync-save-now")
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::RefreshCw)
+                                    .label(primary_label)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if !this.syncing {
+                                            this.save_sync_clicked(true, cx);
+                                        }
+                                    })),
                             ),
                     ),
             )
