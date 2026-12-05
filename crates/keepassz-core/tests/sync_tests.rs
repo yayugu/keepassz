@@ -611,14 +611,37 @@ fn dropbox_auto_refreshes_expired_token_and_lists_kdbx_files() {
                         .into_bytes(),
                 )
             }
+            "/2/files/search_v2" => (
+                200,
+                vec![],
+                serde_json::json!({
+                    "matches": [
+                        {
+                            "metadata": {
+                                ".tag": "metadata",
+                                "metadata": {
+                                    ".tag": "file",
+                                    "name": "Personal.kdbx",
+                                    "path_display": "/CustomDir/Sub/Personal.kdbx",
+                                    "size": 2048
+                                }
+                            }
+                        }
+                    ],
+                    "cursor": "",
+                    "has_more": false
+                })
+                .to_string()
+                .into_bytes(),
+            ),
             "/2/files/list_folder" => (
                 200,
                 vec![],
                 serde_json::json!({
                     "entries": [
-                        { ".tag": "file", "name": "Personal.kdbx", "path_display": "/Apps/KeePassZ/Personal.kdbx", "size": 2048 },
+                        { ".tag": "file", "name": "Root.kdbx", "path_display": "/Root.kdbx", "size": 1024 },
                         { ".tag": "file", "name": "notes.txt", "path_display": "/notes.txt", "size": 12 },
-                        { ".tag": "folder", "name": "Apps", "path_display": "/Apps" }
+                        { ".tag": "folder", "name": "CustomDir", "path_display": "/CustomDir" }
                     ],
                     "cursor": "",
                     "has_more": false
@@ -655,7 +678,14 @@ fn dropbox_auto_refreshes_expired_token_and_lists_kdbx_files() {
     let files = backend.list_kdbx_files().unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].name, "Personal.kdbx");
-    assert_eq!(files[0].path_or_id, "/Apps/KeePassZ/Personal.kdbx");
+    assert_eq!(files[0].path_or_id, "/CustomDir/Sub/Personal.kdbx");
+
+    let entries = backend.list_folder("/").unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries[0].is_folder);
+    assert_eq!(entries[0].name, "CustomDir");
+    assert!(!entries[1].is_folder);
+    assert_eq!(entries[1].name, "Root.kdbx");
 }
 
 #[test]
@@ -794,6 +824,30 @@ fn onedrive_backend_sync_refresh_rotation_and_conflict_merge() {
         }
 
         let mut st = store_srv.lock().unwrap();
+        if req.method == "GET" && req.path.starts_with("/me/drive/root/children") {
+            return (
+                200,
+                vec![],
+                serde_json::json!({
+                    "value": [
+                        {
+                            "id": "folder_1",
+                            "name": "KeePassZ",
+                            "parentReference": { "path": "/drive/root:" },
+                            "folder": { "childCount": 1 }
+                        },
+                        {
+                            "id": "file_ignore",
+                            "name": "readme.txt",
+                            "parentReference": { "path": "/drive/root:" },
+                            "file": {}
+                        }
+                    ]
+                })
+                .to_string()
+                .into_bytes(),
+            );
+        }
         if req.method == "GET" && req.path.starts_with("/me/drive/root/search") {
             let items = match &st.data {
                 None => serde_json::json!([]),
@@ -914,6 +968,12 @@ fn onedrive_backend_sync_refresh_rotation_and_conflict_merge() {
         files[0].display_path.as_deref(),
         Some("/KeePassZ/Personal.kdbx")
     );
+
+    // Interactive folder listing returns folders + .kdbx files (filters out non-.kdbx).
+    let root_entries = backend.list_folder("/").unwrap();
+    assert_eq!(root_entries.len(), 1);
+    assert!(root_entries[0].is_folder);
+    assert_eq!(root_entries[0].display_path, "/KeePassZ");
 
     // Concurrent remote + local edit -> 412 / divergence -> safe merge!
     let mut remote_v = Vault::open_file(&local_path, &pw, None).unwrap();

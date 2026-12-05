@@ -5,7 +5,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
 use crate::sync::engine::sha256_hex;
-use crate::sync::oauth::{ONEDRIVE_SCOPES, RemoteVaultFile};
+use crate::sync::oauth::{ONEDRIVE_SCOPES, RemoteBrowserItem, RemoteVaultFile};
 use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal};
 
 const DEFAULT_API_BASE: &str = "https://graph.microsoft.com/v1.0";
@@ -46,6 +46,8 @@ struct OneDriveItem {
     parent_reference: Option<OneDriveParentRef>,
     #[serde(default)]
     file: Option<serde_json::Value>,
+    #[serde(default)]
+    folder: Option<serde_json::Value>,
     #[serde(default)]
     deleted: Option<serde_json::Value>,
 }
@@ -228,13 +230,13 @@ impl OneDriveBackend {
     fn lookup_item(&self, token: &str) -> SyncResultVal<Option<OneDriveItem>> {
         let url = if let Some(id) = self.cached_item_id.lock().unwrap().clone() {
             format!(
-                "{}/me/drive/items/{}?$select=id,name,size,eTag,cTag,lastModifiedDateTime,deleted",
+                "{}/me/drive/items/{}?$select=id,name,size,eTag,cTag,lastModifiedDateTime,folder,deleted",
                 self.api_base, id
             )
         } else {
             let encoded = self.encoded_root_path();
             format!(
-                "{}/me/drive/root:/{}:?$select=id,name,size,eTag,cTag,lastModifiedDateTime,deleted",
+                "{}/me/drive/root:/{}:?$select=id,name,size,eTag,cTag,lastModifiedDateTime,folder,deleted",
                 self.api_base, encoded
             )
         };
@@ -264,6 +266,11 @@ impl OneDriveBackend {
             .map_err(|e| SyncError::Protocol(e.to_string()))?;
         if item.deleted.is_some() {
             return Ok(None);
+        }
+        if item.folder.is_some() {
+            return Err(SyncError::InvalidConfig(
+                "That path is a folder — include a .kdbx filename.".into(),
+            ));
         }
         *self.cached_item_id.lock().unwrap() = Some(item.id.clone());
         Ok(Some(item))
@@ -333,6 +340,89 @@ impl OneDriveBackend {
                     )
             });
             Ok(out)
+        })
+    }
+
+    /// List immediate subfolders and `.kdbx` files in a OneDrive folder (`""` or `"/"` for root).
+    pub fn list_folder(&self, folder_path: &str) -> SyncResultVal<Vec<RemoteBrowserItem>> {
+        let trimmed = folder_path.trim().trim_matches('/');
+        let encoded = trimmed
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(percent_encode_segment)
+            .collect::<Vec<_>>()
+            .join("/");
+        self.with_auth_retry(|token| {
+            let url = if encoded.is_empty() {
+                format!(
+                    "{}/me/drive/root/children?$select=id,name,size,lastModifiedDateTime,parentReference,file,folder,deleted&$top=200",
+                    self.api_base
+                )
+            } else {
+                format!(
+                    "{}/me/drive/root:/{}:/children?$select=id,name,size,lastModifiedDateTime,parentReference,file,folder,deleted&$top=200",
+                    self.api_base, encoded
+                )
+            };
+            let mut resp = self
+                .agent
+                .get(&url)
+                .header("Authorization", &format!("Bearer {token}"))
+                .call()
+                .map_err(|e| SyncError::Network(e.to_string()))?;
+
+            let status = resp.status().as_u16();
+            if status == 404 {
+                return Err(SyncError::NotFound);
+            }
+            if status == 401 || status == 403 {
+                return Err(SyncError::AuthFailed(format!("OneDrive HTTP {status}")));
+            }
+            if !(200..=299).contains(&status) {
+                return Err(SyncError::Protocol(format!(
+                    "OneDrive folder listing failed (HTTP {status})"
+                )));
+            }
+            let list: OneDriveListResp = resp
+                .body_mut()
+                .read_json()
+                .map_err(|e| SyncError::Protocol(e.to_string()))?;
+
+            let mut items = Vec::new();
+            for item in list.value {
+                if item.deleted.is_some() {
+                    continue;
+                }
+                let display_path = format_display_path(
+                    item.parent_reference.as_ref().and_then(|p| p.path.as_deref()),
+                    &item.name,
+                );
+                if item.folder.is_some() {
+                    items.push(RemoteBrowserItem {
+                        name: item.name,
+                        is_folder: true,
+                        path_or_id: item.id,
+                        display_path,
+                        size: None,
+                        modified: None,
+                    });
+                } else if item.file.is_some() && item.name.to_ascii_lowercase().ends_with(".kdbx") {
+                    items.push(RemoteBrowserItem {
+                        name: item.name,
+                        is_folder: false,
+                        path_or_id: item.id,
+                        display_path,
+                        size: item.size,
+                        modified: item.last_modified,
+                    });
+                }
+            }
+            items.sort_by(|a, b| {
+                b.is_folder
+                    .cmp(&a.is_folder)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+            Ok(items)
         })
     }
 

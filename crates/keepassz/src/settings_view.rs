@@ -30,10 +30,11 @@ use keepassz_core::browser::install::{self, default_proxy_path};
 use keepassz_core::browser::{BrowserAssociation, BrowserSlotState, ManifestStatus};
 use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DetectedSyncFolder, DropboxBackend, GoogleDriveBackend,
-    ONEDRIVE_REDIRECT_URI, OneDriveBackend, RemoteVaultFile, SYNC_GUIDE_URL, SyncBackendConfig,
-    SyncBackendKind, SyncProfile, SyncState, TrayIconStyle, TrayIconTheme, default_dropbox_app_key,
-    default_google_client_id, default_google_client_secret, default_onedrive_client_id,
-    estimate_strength, open_in_browser, run_dropbox_oauth, run_google_oauth, run_onedrive_oauth,
+    ONEDRIVE_REDIRECT_URI, OneDriveBackend, RemoteBrowserItem, RemoteVaultFile, SYNC_GUIDE_URL,
+    SyncBackend, SyncBackendConfig, SyncBackendKind, SyncError, SyncProfile, SyncState,
+    TrayIconStyle, TrayIconTheme, default_dropbox_app_key, default_google_client_id,
+    default_google_client_secret, default_onedrive_client_id, estimate_strength, open_in_browser,
+    run_dropbox_oauth, run_google_oauth, run_onedrive_oauth,
 };
 use keepassz_core::{DEFAULT_UI_ZOOM_PERCENT, UI_ZOOM_STEPS};
 use secrecy::SecretString;
@@ -61,6 +62,15 @@ struct OAuthSession {
     access_token: String,
     refresh_token: String,
     account_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RemotePathStatus {
+    Idle,
+    Checking(String),
+    Exists { path: String, item_id: String },
+    NotFound(String),
+    Invalid(String),
 }
 
 pub enum SettingsEvent {
@@ -139,6 +149,13 @@ pub struct SettingsView {
     /// Live OAuth session acquired during the current Setup flow (cleared on provider change).
     oauth_session: Option<OAuthSession>,
     remote_files: Vec<RemoteVaultFile>,
+    path_check_seq: u64,
+    path_status: RemotePathStatus,
+    remote_browser_open: bool,
+    remote_browser_path: String,
+    remote_browser_entries: Vec<RemoteBrowserItem>,
+    remote_browser_loading: bool,
+    remote_browser_error: Option<String>,
 
     webdav_url: Entity<InputState>,
     webdav_user: Entity<InputState>,
@@ -343,6 +360,38 @@ impl SettingsView {
                 cx.notify();
             }
         });
+        let dbx_path_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("/KeePassZ/Personal.kdbx")
+                .default_value(dbx_path)
+        });
+        let od_path_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("/KeePassZ/Personal.kdbx")
+                .default_value(od_path)
+        });
+
+        let sub_dbx_path = cx.subscribe_in(&dbx_path_input, window, |this, _, ev, window, cx| {
+            if matches!(ev, InputEvent::Change)
+                && this
+                    .oauth_session
+                    .as_ref()
+                    .is_some_and(|s| s.kind == SyncBackendKind::Dropbox)
+            {
+                this.schedule_remote_path_check(SyncBackendKind::Dropbox, true, window, cx);
+            }
+        });
+        let sub_od_path = cx.subscribe_in(&od_path_input, window, |this, _, ev, window, cx| {
+            if matches!(ev, InputEvent::Change)
+                && this
+                    .oauth_session
+                    .as_ref()
+                    .is_some_and(|s| s.kind == SyncBackendKind::OneDrive)
+            {
+                this.schedule_remote_path_check(SyncBackendKind::OneDrive, true, window, cx);
+            }
+        });
+
         let sub_confirm =
             cx.subscribe_in(&confirm_pw_input, window, |this, _, ev, _, cx| match ev {
                 InputEvent::Change => {
@@ -386,6 +435,13 @@ impl SettingsView {
             pending_profile: None,
             oauth_session: None,
             remote_files: Vec::new(),
+            path_check_seq: 0,
+            path_status: RemotePathStatus::Idle,
+            remote_browser_open: false,
+            remote_browser_path: "/".into(),
+            remote_browser_entries: Vec::new(),
+            remote_browser_loading: false,
+            remote_browser_error: None,
             webdav_url: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("https://cloud.example.com/dav/Vault.kdbx")
@@ -402,11 +458,7 @@ impl SettingsView {
                     .placeholder("Password or app password")
                     .default_value(wd_pass)
             }),
-            dbx_path: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("/KeePassZ/Personal.kdbx")
-                    .default_value(dbx_path)
-            }),
+            dbx_path: dbx_path_input,
             dbx_app_key: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("Dropbox App Key")
@@ -425,14 +477,10 @@ impl SettingsView {
             gd_client_secret: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("Optional Google OAuth Client Secret")
+                    .placeholder("Google OAuth Client Secret")
                     .default_value(gd_csec)
             }),
-            od_path: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("/KeePassZ/Personal.kdbx")
-                    .default_value(od_path)
-            }),
+            od_path: od_path_input,
             od_client_id: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("Microsoft Entra ID Application (Client) ID")
@@ -452,7 +500,14 @@ impl SettingsView {
             password_error: None,
             password_saved: false,
             pending_password_change: None,
-            _input_subs: vec![sub_name, sub_cur, sub_new, sub_confirm],
+            _input_subs: vec![
+                sub_name,
+                sub_cur,
+                sub_new,
+                sub_confirm,
+                sub_dbx_path,
+                sub_od_path,
+            ],
             browser_enabled: app_config.browser_integration,
             browser_auto_restore: app_config.browser_auto_restore,
             browser_status: BrowserServerStatus::Disabled,
@@ -1699,6 +1754,18 @@ impl SettingsView {
         });
     }
 
+    fn reset_remote_browse_state(&mut self) {
+        self.remote_files.clear();
+        self.listing_files = false;
+        self.path_check_seq = self.path_check_seq.wrapping_add(1);
+        self.path_status = RemotePathStatus::Idle;
+        self.remote_browser_open = false;
+        self.remote_browser_path = "/".into();
+        self.remote_browser_entries.clear();
+        self.remote_browser_loading = false;
+        self.remote_browser_error = None;
+    }
+
     fn select_sync_provider(
         &mut self,
         kind: SyncBackendKind,
@@ -1709,8 +1776,7 @@ impl SettingsView {
         self.sync_mode = SyncViewMode::Setup;
         self.last_error = None;
         self.oauth_session = None;
-        self.remote_files.clear();
-        self.listing_files = false;
+        self.reset_remote_browse_state();
         if kind == SyncBackendKind::GoogleDrive
             && self.gd_file_name.read(cx).value().trim().is_empty()
         {
@@ -1740,13 +1806,307 @@ impl SettingsView {
         self.last_error = None;
         self.sync_configured = true;
         self.oauth_session = None;
-        self.remote_files.clear();
-        self.listing_files = false;
+        self.reset_remote_browse_state();
         self.active_profile = Some(profile.clone());
         self.last_state = profile.state.clone();
         self.sync_mode = SyncViewMode::Connected;
         self.pending_profile = Some(profile);
         cx.emit(SettingsEvent::SaveSync { sync_now: true });
+        cx.notify();
+    }
+
+    fn schedule_remote_path_check(
+        &mut self,
+        kind: SyncBackendKind,
+        debounce: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self
+            .oauth_session
+            .as_ref()
+            .filter(|s| s.kind == kind)
+            .cloned()
+        else {
+            self.path_status = RemotePathStatus::Idle;
+            return;
+        };
+        let raw_path = match kind {
+            SyncBackendKind::Dropbox => self.dbx_path.read(cx).value().trim().to_string(),
+            SyncBackendKind::OneDrive => self.od_path.read(cx).value().trim().to_string(),
+            _ => return,
+        };
+        self.path_check_seq = self.path_check_seq.wrapping_add(1);
+        let seq = self.path_check_seq;
+
+        if raw_path.is_empty() {
+            self.path_status = RemotePathStatus::Idle;
+            cx.notify();
+            return;
+        }
+        let norm_path = if raw_path.starts_with('/') {
+            raw_path
+        } else {
+            format!("/{raw_path}")
+        };
+        if norm_path.ends_with('/') {
+            self.path_status = RemotePathStatus::Invalid(
+                "Include a .kdbx filename at the end of the path.".into(),
+            );
+            cx.notify();
+            return;
+        }
+
+        let app_key_or_cid = match kind {
+            SyncBackendKind::Dropbox => {
+                let v = self.dbx_app_key.read(cx).value().trim().to_string();
+                if v.is_empty() {
+                    default_dropbox_app_key()
+                } else {
+                    v
+                }
+            }
+            SyncBackendKind::OneDrive => self.od_client_id.read(cx).value().trim().to_string(),
+            _ => String::new(),
+        };
+
+        self.path_status = RemotePathStatus::Checking(norm_path.clone());
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            if debounce {
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+            }
+            let still_current = this
+                .read_with(cx, |this, _| this.path_check_seq == seq)
+                .unwrap_or(false);
+            if !still_current {
+                return;
+            }
+
+            let check_path = norm_path.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    match kind {
+                        SyncBackendKind::Dropbox => {
+                            let backend = DropboxBackend::new(
+                                &check_path,
+                                &session.access_token,
+                                &session.refresh_token,
+                                &app_key_or_cid,
+                            )?;
+                            Ok::<_, SyncError>(backend.stat()?.map(|_| String::new()))
+                        }
+                        SyncBackendKind::OneDrive => {
+                            let backend = OneDriveBackend::new(
+                                &check_path,
+                                "",
+                                &session.access_token,
+                                &session.refresh_token,
+                                &app_key_or_cid,
+                            )?;
+                            let meta = backend.stat()?;
+                            Ok(meta.map(|_| backend.resolved_remote_id().unwrap_or_default()))
+                        }
+                        _ => Ok(None),
+                    }
+                })
+                .await;
+
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.path_check_seq != seq {
+                    return;
+                }
+                this.path_status = match res {
+                    Ok(Some(item_id)) => RemotePathStatus::Exists {
+                        path: norm_path,
+                        item_id,
+                    },
+                    Ok(None) => RemotePathStatus::NotFound(norm_path),
+                    Err(SyncError::InvalidConfig(msg)) => RemotePathStatus::Invalid(msg),
+                    Err(err) => RemotePathStatus::Invalid(err.to_string()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_remote_browser(
+        &mut self,
+        folder_path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.oauth_session.clone() else {
+            return;
+        };
+        if !matches!(
+            session.kind,
+            SyncBackendKind::Dropbox | SyncBackendKind::OneDrive
+        ) {
+            return;
+        }
+        let trimmed = folder_path.trim().trim_end_matches('/');
+        let norm_folder = if trimmed.is_empty() {
+            "/".to_string()
+        } else if trimmed.starts_with('/') {
+            trimmed.to_string()
+        } else {
+            format!("/{trimmed}")
+        };
+        let app_key_or_cid = match session.kind {
+            SyncBackendKind::Dropbox => {
+                let v = self.dbx_app_key.read(cx).value().trim().to_string();
+                if v.is_empty() {
+                    default_dropbox_app_key()
+                } else {
+                    v
+                }
+            }
+            SyncBackendKind::OneDrive => self.od_client_id.read(cx).value().trim().to_string(),
+            _ => String::new(),
+        };
+
+        self.remote_browser_open = true;
+        self.remote_browser_path = norm_folder.clone();
+        self.remote_browser_loading = true;
+        self.remote_browser_error = None;
+        cx.notify();
+
+        let requested_folder = norm_folder.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let folder_arg = requested_folder.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    match session.kind {
+                        SyncBackendKind::Dropbox => {
+                            let backend = DropboxBackend::new(
+                                "/placeholder.kdbx",
+                                &session.access_token,
+                                &session.refresh_token,
+                                &app_key_or_cid,
+                            )?;
+                            match backend.list_folder(&folder_arg) {
+                                Err(SyncError::NotFound) if folder_arg != "/" => {
+                                    Ok::<_, SyncError>(("/".to_string(), backend.list_folder("/")?))
+                                }
+                                other => Ok((folder_arg, other?)),
+                            }
+                        }
+                        SyncBackendKind::OneDrive => {
+                            let backend = OneDriveBackend::new(
+                                "/placeholder.kdbx",
+                                "",
+                                &session.access_token,
+                                &session.refresh_token,
+                                &app_key_or_cid,
+                            )?;
+                            match backend.list_folder(&folder_arg) {
+                                Err(SyncError::NotFound) if folder_arg != "/" => {
+                                    Ok::<_, SyncError>(("/".to_string(), backend.list_folder("/")?))
+                                }
+                                other => Ok((folder_arg, other?)),
+                            }
+                        }
+                        _ => Ok((folder_arg, Vec::new())),
+                    }
+                })
+                .await;
+
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.remote_browser_path != requested_folder {
+                    return;
+                }
+                this.remote_browser_loading = false;
+                match res {
+                    Ok((resolved_dir, entries)) => {
+                        this.remote_browser_path = resolved_dir;
+                        this.remote_browser_entries = entries;
+                        this.remote_browser_error = None;
+                    }
+                    Err(err) => {
+                        this.remote_browser_error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_browser_folder(
+        &mut self,
+        kind: SyncBackendKind,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current_val = match kind {
+            SyncBackendKind::Dropbox => self.dbx_path.read(cx).value().trim().to_string(),
+            SyncBackendKind::OneDrive => self.od_path.read(cx).value().trim().to_string(),
+            _ => return,
+        };
+        let filename = current_val
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty() && name.to_ascii_lowercase().ends_with(".kdbx"))
+            .unwrap_or(&self.default_filename)
+            .to_string();
+        let trimmed_folder = folder.trim().trim_end_matches('/');
+        let new_path = if trimmed_folder.is_empty() {
+            format!("/{filename}")
+        } else if trimmed_folder.starts_with('/') {
+            format!("{trimmed_folder}/{filename}")
+        } else {
+            format!("/{trimmed_folder}/{filename}")
+        };
+        match kind {
+            SyncBackendKind::Dropbox => {
+                self.dbx_path
+                    .update(cx, |s, cx| s.set_value(new_path, window, cx));
+            }
+            SyncBackendKind::OneDrive => {
+                self.od_path
+                    .update(cx, |s, cx| s.set_value(new_path, window, cx));
+            }
+            _ => {}
+        }
+        self.schedule_remote_path_check(kind, false, window, cx);
+    }
+
+    fn select_browser_file(
+        &mut self,
+        kind: SyncBackendKind,
+        display_path: String,
+        item_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match kind {
+            SyncBackendKind::Dropbox => {
+                self.dbx_path
+                    .update(cx, |s, cx| s.set_value(display_path.clone(), window, cx));
+            }
+            SyncBackendKind::OneDrive => {
+                self.od_path
+                    .update(cx, |s, cx| s.set_value(display_path.clone(), window, cx));
+            }
+            _ => return,
+        }
+        self.path_check_seq = self.path_check_seq.wrapping_add(1);
+        self.path_status = RemotePathStatus::Exists {
+            path: display_path,
+            item_id: if kind == SyncBackendKind::OneDrive {
+                item_id
+            } else {
+                String::new()
+            },
+        };
         cx.notify();
     }
 
@@ -1784,7 +2144,14 @@ impl SettingsView {
                             account_label: tokens.account_label,
                         });
                         this.last_error = None;
+                        this.reset_remote_browse_state();
                         this.fetch_dropbox_files(window, cx);
+                        this.schedule_remote_path_check(
+                            SyncBackendKind::Dropbox,
+                            false,
+                            window,
+                            cx,
+                        );
                     }
                     Err(err) => {
                         this.last_error = Some(err.to_string());
@@ -1835,12 +2202,16 @@ impl SettingsView {
                     backend.list_kdbx_files()
                 })
                 .await;
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.listing_files = false;
                 match res {
                     Ok(files) => {
+                        let empty = files.is_empty();
                         this.remote_files = files;
                         this.last_error = None;
+                        if empty && !this.remote_browser_open {
+                            this.open_remote_browser("/".into(), window, cx);
+                        }
                     }
                     Err(err) => {
                         this.last_error = Some(format!("Failed to list Dropbox files: {err}"));
@@ -2083,7 +2454,14 @@ impl SettingsView {
                             account_label: tokens.account_label,
                         });
                         this.last_error = None;
+                        this.reset_remote_browse_state();
                         this.fetch_onedrive_files(window, cx);
+                        this.schedule_remote_path_check(
+                            SyncBackendKind::OneDrive,
+                            false,
+                            window,
+                            cx,
+                        );
                     }
                     Err(err) => {
                         this.last_error = Some(err.to_string());
@@ -2128,12 +2506,16 @@ impl SettingsView {
                     backend.list_kdbx_files()
                 })
                 .await;
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.listing_files = false;
                 match res {
                     Ok(files) => {
+                        let empty = files.is_empty();
                         this.remote_files = files;
                         this.last_error = None;
+                        if empty && !this.remote_browser_open {
+                            this.open_remote_browser("/".into(), window, cx);
+                        }
                     }
                     Err(err) => {
                         this.last_error = Some(format!("Failed to list OneDrive files: {err}"));
@@ -2215,7 +2597,7 @@ impl SettingsView {
         self.sync_mode = SyncViewMode::Overview;
         self.last_error = None;
         self.last_state = SyncState::default();
-        self.remote_files.clear();
+        self.reset_remote_browse_state();
         cx.emit(SettingsEvent::DisconnectSync);
         cx.notify();
     }
@@ -2634,6 +3016,429 @@ impl SettingsView {
             })
     }
 
+    fn render_remote_folder_browser(
+        &self,
+        kind: SyncBackendKind,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let bg = cx.theme().background;
+        let secondary = cx.theme().secondary;
+        let border = cx.theme().border;
+        let fg = cx.theme().foreground;
+        let muted_fg = cx.theme().muted_foreground;
+        let list_hover = cx.theme().list_hover;
+        let is_dark = cx.theme().is_dark();
+
+        let cur_dir = self.remote_browser_path.clone();
+        let can_go_up = cur_dir != "/";
+        let parent_dir = if !can_go_up {
+            "/".to_string()
+        } else {
+            let trimmed = cur_dir.trim_end_matches('/');
+            match trimmed.rfind('/') {
+                Some(0) | None => "/".to_string(),
+                Some(idx) => trimmed[..idx].to_string(),
+            }
+        };
+        let use_dir = cur_dir.clone();
+
+        let rows: Vec<_> = self
+            .remote_browser_entries
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let display_path = item.display_path.clone();
+                let path_or_id = item.path_or_id.clone();
+                let name = item.name.clone();
+                if item.is_folder {
+                    div()
+                        .id(SharedString::from(format!("remote-dir-{idx}")))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(list_hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_remote_browser(display_path.clone(), window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .child(
+                                    Icon::new(IconName::Folder)
+                                        .size_3p5()
+                                        .text_color(detail_label_color(is_dark)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(fg)
+                                        .truncate()
+                                        .child(SharedString::from(name)),
+                                ),
+                        )
+                        .child(
+                            Icon::new(IconName::ChevronRight)
+                                .size_3p5()
+                                .text_color(muted_fg),
+                        )
+                        .into_any_element()
+                } else {
+                    let select_path = display_path.clone();
+                    let select_id = path_or_id.clone();
+                    let merge_path = display_path.clone();
+                    let merge_id = path_or_id.clone();
+                    div()
+                        .id(SharedString::from(format!("remote-file-{idx}")))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(list_hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_browser_file(
+                                kind,
+                                select_path.clone(),
+                                select_id.clone(),
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .child(
+                                    Icon::new(IconName::KeyRound)
+                                        .size_3p5()
+                                        .text_color(muted_fg),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(fg)
+                                        .truncate()
+                                        .child(SharedString::from(name)),
+                                ),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("remote-file-merge-{idx}")))
+                                .primary()
+                                .xsmall()
+                                .label("Merge")
+                                .disabled(self.syncing)
+                                .on_click(cx.listener(move |this, _, _, cx| match kind {
+                                    SyncBackendKind::Dropbox => {
+                                        this.connect_dropbox_path(merge_path.clone(), cx);
+                                    }
+                                    SyncBackendKind::OneDrive => {
+                                        this.connect_onedrive_target(
+                                            merge_path.clone(),
+                                            merge_id.clone(),
+                                            cx,
+                                        );
+                                    }
+                                    _ => {}
+                                })),
+                        )
+                        .into_any_element()
+                }
+            })
+            .collect();
+
+        div()
+            .flex()
+            .flex_col()
+            .rounded_lg()
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1p5()
+                    .bg(secondary)
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .min_w_0()
+                            .when(can_go_up, |row| {
+                                row.child(
+                                    Button::new("remote-browser-up")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::ArrowLeft)
+                                        .label("Up")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_remote_browser(
+                                                parent_dir.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT_FAMILY)
+                                    .text_xs()
+                                    .text_color(fg)
+                                    .truncate()
+                                    .child(SharedString::from(cur_dir)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .child(
+                                Button::new("remote-browser-use-dir")
+                                    .outline()
+                                    .xsmall()
+                                    .label("Use this folder")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.apply_browser_folder(kind, &use_dir, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("remote-browser-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.remote_browser_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("remote-browser-scroll")
+                    .max_h(px(210.0))
+                    .overflow_y_scrollbar()
+                    .p_1p5()
+                    .when(self.remote_browser_loading, |c| {
+                        c.child(
+                            div()
+                                .px_2()
+                                .py_3()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child("Loading folder…"),
+                        )
+                    })
+                    .when_some(
+                        (!self.remote_browser_loading)
+                            .then(|| self.remote_browser_error.clone())
+                            .flatten(),
+                        |c, err| {
+                            c.child(
+                                div()
+                                    .px_2()
+                                    .py_2()
+                                    .text_xs()
+                                    .text_color(hsla(0.0, 0.80, 0.58, 1.0))
+                                    .child(SharedString::from(err)),
+                            )
+                        },
+                    )
+                    .when(
+                        !self.remote_browser_loading
+                            && self.remote_browser_error.is_none()
+                            && rows.is_empty(),
+                        |c| {
+                            c.child(
+                                div()
+                                    .px_2()
+                                    .py_3()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child("No subfolders or .kdbx files in this folder."),
+                            )
+                        },
+                    )
+                    .when(
+                        !self.remote_browser_loading && self.remote_browser_error.is_none(),
+                        |c| c.children(rows),
+                    ),
+            )
+    }
+
+    fn render_remote_path_section(
+        &self,
+        kind: SyncBackendKind,
+        path_input: &Entity<InputState>,
+        has_search_hits: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let fg = cx.theme().foreground;
+        let muted_fg = cx.theme().muted_foreground;
+        let ok_color = hsla(0.41, 0.72, 0.48, 1.0);
+        let err_color = hsla(0.0, 0.80, 0.58, 1.0);
+
+        let (status_text, status_color, cta_label, can_submit, matched_item_id) =
+            match &self.path_status {
+                RemotePathStatus::Exists { item_id, .. } => (
+                    "Existing file found at this path — entries will be merged safely. Your local file path stays unchanged.".to_string(),
+                    ok_color,
+                    "Merge & Sync",
+                    true,
+                    item_id.clone(),
+                ),
+                RemotePathStatus::NotFound(_) => (
+                    "No file exists at this path yet — a new copy will be uploaded. Your local file path stays unchanged.".to_string(),
+                    muted_fg,
+                    "Upload & Sync",
+                    true,
+                    String::new(),
+                ),
+                RemotePathStatus::Checking(_) => (
+                    "Checking whether this path already exists…".to_string(),
+                    muted_fg,
+                    "Connect & Sync",
+                    true,
+                    String::new(),
+                ),
+                RemotePathStatus::Invalid(msg) => {
+                    (msg.clone(), err_color, "Connect & Sync", false, String::new())
+                }
+                RemotePathStatus::Idle => (
+                    "Enter a .kdbx path or choose a folder with Browse…".to_string(),
+                    muted_fg,
+                    "Connect & Sync",
+                    false,
+                    String::new(),
+                ),
+            };
+
+        let heading = if has_search_hits {
+            "Or choose a folder / enter a path"
+        } else {
+            match kind {
+                SyncBackendKind::Dropbox => "Vault path in Dropbox",
+                SyncBackendKind::OneDrive => "Vault path in OneDrive",
+                _ => "Remote vault path",
+            }
+        };
+
+        let current_folder_hint = {
+            let cur = path_input.read(cx).value().trim().to_string();
+            let trimmed = cur.trim_end_matches('/');
+            match trimmed.rfind('/') {
+                Some(0) | None => "/".to_string(),
+                Some(idx) => trimmed[..idx].to_string(),
+            }
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().text_xs().font_medium().text_color(fg).child(heading))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(path_input)))
+                    .child(
+                        Button::new("remote-path-browse")
+                            .outline()
+                            .small()
+                            .icon(IconName::FolderOpen)
+                            .label(if self.remote_browser_open {
+                                "Hide Browser"
+                            } else {
+                                "Browse…"
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.remote_browser_open {
+                                    this.remote_browser_open = false;
+                                    cx.notify();
+                                } else {
+                                    // Try the parent directory of the typed path, or root if empty.
+                                    let start_dir = if current_folder_hint.is_empty() {
+                                        "/".to_string()
+                                    } else {
+                                        current_folder_hint.clone()
+                                    };
+                                    this.open_remote_browser(start_dir, window, cx);
+                                }
+                            })),
+                    ),
+            )
+            .when(self.remote_browser_open, |c| {
+                c.child(self.render_remote_folder_browser(kind, cx))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .pt_0p5()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(status_color)
+                            .child(SharedString::from(status_text)),
+                    )
+                    .child(
+                        div().flex_shrink_0().child(
+                            Button::new("remote-path-submit")
+                                .primary()
+                                .small()
+                                .label(cta_label)
+                                .disabled(self.syncing || !can_submit)
+                                .on_click(cx.listener(move |this, _, _, cx| match kind {
+                                    SyncBackendKind::Dropbox => {
+                                        let path = this.dbx_path.read(cx).value().to_string();
+                                        this.connect_dropbox_path(path, cx);
+                                    }
+                                    SyncBackendKind::OneDrive => {
+                                        let path = this.od_path.read(cx).value().to_string();
+                                        this.connect_onedrive_target(
+                                            path,
+                                            matched_item_id.clone(),
+                                            cx,
+                                        );
+                                    }
+                                    _ => {}
+                                })),
+                        ),
+                    ),
+            )
+    }
+
     fn render_sync_dropbox_setup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let bg = cx.theme().background;
         let border = cx.theme().border;
@@ -2667,39 +3472,6 @@ impl SettingsView {
                             ),
                         ),
                 )
-                .child(
-                    div().flex().child(
-                        Button::new("set-dbx-oauth")
-                            .primary()
-                            .small()
-                            .icon(IconName::ExternalLink)
-                            .disabled(self.oauth_in_progress)
-                            .label(if self.oauth_in_progress {
-                                "Waiting for browser..."
-                            } else {
-                                "Sign in with Dropbox"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_dropbox_oauth(window, cx);
-                            })),
-                    ),
-                )
-                .child(
-                    div().flex().child(
-                        Button::new("set-dbx-adv")
-                            .ghost()
-                            .xsmall()
-                            .label(if self.show_dropbox_advanced {
-                                "Hide advanced OAuth settings"
-                            } else {
-                                "Advanced (Custom App Key)"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_dropbox_advanced = !this.show_dropbox_advanced;
-                                cx.notify();
-                            })),
-                    ),
-                )
                 .when(self.show_dropbox_advanced, |c| {
                     c.child(field_group(
                         "Dropbox App Key",
@@ -2714,7 +3486,43 @@ impl SettingsView {
                                 "Redirect URI: {DROPBOX_REDIRECT_URI}"
                             ))),
                     )
-                });
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            Button::new("set-dbx-adv")
+                                .ghost()
+                                .xsmall()
+                                .label(if self.show_dropbox_advanced {
+                                    "Hide advanced OAuth settings"
+                                } else {
+                                    "Advanced (Custom App Key)"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_dropbox_advanced = !this.show_dropbox_advanced;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("set-dbx-oauth")
+                                .primary()
+                                .small()
+                                .icon(IconName::ExternalLink)
+                                .disabled(self.oauth_in_progress)
+                                .label(if self.oauth_in_progress {
+                                    "Waiting for browser..."
+                                } else {
+                                    "Sign in with Dropbox"
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.start_dropbox_oauth(window, cx);
+                                })),
+                        ),
+                );
         };
 
         let acc_text = if session.account_label.is_empty() {
@@ -2812,13 +3620,19 @@ impl SettingsView {
                                     .xsmall()
                                     .icon(IconName::RefreshCw)
                                     .label(if self.listing_files {
-                                        "Loading..."
+                                        "Searching..."
                                     } else {
                                         "Refresh"
                                     })
                                     .disabled(self.listing_files)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.fetch_dropbox_files(window, cx);
+                                        this.schedule_remote_path_check(
+                                            SyncBackendKind::Dropbox,
+                                            false,
+                                            window,
+                                            cx,
+                                        );
                                     })),
                             )
                             .child(
@@ -2838,7 +3652,7 @@ impl SettingsView {
                     div()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child("Looking for existing .kdbx vaults in Dropbox…"),
+                        .child("Searching for existing .kdbx vaults in Dropbox…"),
                 )
             })
             .when(!self.listing_files && has_files, |c| {
@@ -2852,7 +3666,7 @@ impl SettingsView {
                                 .text_xs()
                                 .font_medium()
                                 .text_color(fg)
-                                .child("Merge with an existing vault"),
+                                .child("Found .kdbx vaults in Dropbox"),
                         )
                         .child(
                             div()
@@ -2875,56 +3689,12 @@ impl SettingsView {
                 )
                 .child(grouped_divider(border))
             })
-            .when(!self.listing_files, |c| {
-                let upload_btn = if has_files {
-                    Button::new("set-dbx-upload")
-                        .outline()
-                        .small()
-                        .label("Upload & Sync")
-                } else {
-                    Button::new("set-dbx-upload")
-                        .primary()
-                        .small()
-                        .label("Upload & Sync")
-                };
-                c.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_medium()
-                                .text_color(fg)
-                                .child(if has_files {
-                                    "Or upload as a new file"
-                                } else {
-                                    "Upload this vault to Dropbox"
-                                }),
-                        )
-                        .when(!has_files, |el| {
-                            el.child(div().text_xs().text_color(muted_fg).child(
-                                "No existing .kdbx vaults were found in Dropbox. Choose a remote path to upload a copy (your local file stays unchanged).",
-                            ))
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().flex_1().min_w_0().child(Input::new(&self.dbx_path)))
-                                .child(
-                                    upload_btn
-                                        .disabled(self.syncing)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let path = this.dbx_path.read(cx).value().to_string();
-                                            this.connect_dropbox_path(path, cx);
-                                        })),
-                                ),
-                        ),
-                )
-            })
+            .child(self.render_remote_path_section(
+                SyncBackendKind::Dropbox,
+                &self.dbx_path,
+                has_files,
+                cx,
+            ))
     }
 
     fn render_sync_google_setup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -3060,8 +3830,9 @@ impl SettingsView {
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
                     .p_3()
                     .rounded_lg()
                     .bg(bg)
@@ -3071,6 +3842,8 @@ impl SettingsView {
                         div()
                             .flex()
                             .flex_col()
+                            .flex_1()
+                            .min_w_0()
                             .gap_0p5()
                             .child(
                                 div()
@@ -3084,7 +3857,7 @@ impl SettingsView {
                             )),
                     )
                     .child(
-                        div().flex().child(
+                        div().flex_shrink_0().child(
                             Button::new("set-gd-pick")
                                 .primary()
                                 .small()
@@ -3178,7 +3951,7 @@ impl SettingsView {
                     muted_fg,
                 ))
                 .child(field_group(
-                    "Client Secret (optional)",
+                    "Client Secret",
                     Input::new(&self.gd_client_secret).mask_toggle(),
                     muted_fg,
                 ))
@@ -3218,39 +3991,6 @@ impl SettingsView {
                             ),
                         ),
                 )
-                .child(
-                    div().flex().child(
-                        Button::new("set-od-oauth")
-                            .primary()
-                            .small()
-                            .icon(IconName::ExternalLink)
-                            .disabled(self.oauth_in_progress)
-                            .label(if self.oauth_in_progress {
-                                "Waiting for browser..."
-                            } else {
-                                "Sign in with Microsoft"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_onedrive_oauth(window, cx);
-                            })),
-                    ),
-                )
-                .child(
-                    div().flex().child(
-                        Button::new("set-od-adv")
-                            .ghost()
-                            .xsmall()
-                            .label(if self.show_onedrive_advanced {
-                                "Hide advanced OAuth settings"
-                            } else {
-                                "Advanced (Client ID)"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_onedrive_advanced = !this.show_onedrive_advanced;
-                                cx.notify();
-                            })),
-                    ),
-                )
                 .when(self.show_onedrive_advanced, |c| {
                     c.child(field_group(
                         "Microsoft Entra ID Client ID",
@@ -3265,7 +4005,43 @@ impl SettingsView {
                                 "Redirect URI: {ONEDRIVE_REDIRECT_URI}"
                             ))),
                     )
-                });
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            Button::new("set-od-adv")
+                                .ghost()
+                                .xsmall()
+                                .label(if self.show_onedrive_advanced {
+                                    "Hide advanced OAuth settings"
+                                } else {
+                                    "Advanced (Client ID)"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_onedrive_advanced = !this.show_onedrive_advanced;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("set-od-oauth")
+                                .primary()
+                                .small()
+                                .icon(IconName::ExternalLink)
+                                .disabled(self.oauth_in_progress)
+                                .label(if self.oauth_in_progress {
+                                    "Waiting for browser..."
+                                } else {
+                                    "Sign in with Microsoft"
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.start_onedrive_oauth(window, cx);
+                                })),
+                        ),
+                );
         };
 
         let acc_text = if session.account_label.is_empty() {
@@ -3367,13 +4143,19 @@ impl SettingsView {
                                     .xsmall()
                                     .icon(IconName::RefreshCw)
                                     .label(if self.listing_files {
-                                        "Loading..."
+                                        "Searching..."
                                     } else {
                                         "Refresh"
                                     })
                                     .disabled(self.listing_files)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.fetch_onedrive_files(window, cx);
+                                        this.schedule_remote_path_check(
+                                            SyncBackendKind::OneDrive,
+                                            false,
+                                            window,
+                                            cx,
+                                        );
                                     })),
                             )
                             .child(
@@ -3393,7 +4175,7 @@ impl SettingsView {
                     div()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child("Looking for existing .kdbx vaults in OneDrive…"),
+                        .child("Searching for existing .kdbx vaults in OneDrive…"),
                 )
             })
             .when(!self.listing_files && has_files, |c| {
@@ -3407,7 +4189,7 @@ impl SettingsView {
                                 .text_xs()
                                 .font_medium()
                                 .text_color(fg)
-                                .child("Merge with an existing vault"),
+                                .child("Found .kdbx vaults in OneDrive"),
                         )
                         .child(
                             div()
@@ -3430,56 +4212,12 @@ impl SettingsView {
                 )
                 .child(grouped_divider(border))
             })
-            .when(!self.listing_files, |c| {
-                let upload_btn = if has_files {
-                    Button::new("set-od-upload")
-                        .outline()
-                        .small()
-                        .label("Upload & Sync")
-                } else {
-                    Button::new("set-od-upload")
-                        .primary()
-                        .small()
-                        .label("Upload & Sync")
-                };
-                c.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_medium()
-                                .text_color(fg)
-                                .child(if has_files {
-                                    "Or upload as a new file"
-                                } else {
-                                    "Upload this vault to OneDrive"
-                                }),
-                        )
-                        .when(!has_files, |el| {
-                            el.child(div().text_xs().text_color(muted_fg).child(
-                                "No existing .kdbx vaults were found in OneDrive. Choose a remote path to upload a copy (your local file stays unchanged).",
-                            ))
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().flex_1().min_w_0().child(Input::new(&self.od_path)))
-                                .child(
-                                    upload_btn
-                                        .disabled(self.syncing)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let path = this.od_path.read(cx).value().to_string();
-                                            this.connect_onedrive_target(path, String::new(), cx);
-                                        })),
-                                ),
-                        ),
-                )
-            })
+            .child(self.render_remote_path_section(
+                SyncBackendKind::OneDrive,
+                &self.od_path,
+                has_files,
+                cx,
+            ))
     }
 
     fn render_sync_webdav_setup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -3955,6 +4693,18 @@ impl SettingsView {
                             .gap_2()
                             .flex_shrink_0()
                             .child(
+                                Button::new("sync-conn-change")
+                                    .outline()
+                                    .small()
+                                    .label("Change…")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.sync_mode = SyncViewMode::Overview;
+                                        this.reset_remote_browse_state();
+                                        this.last_error = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
                                 Button::new("sync-conn-now")
                                     .primary()
                                     .small()
@@ -3967,18 +4717,6 @@ impl SettingsView {
                                     .disabled(self.syncing)
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(SettingsEvent::TriggerSyncNow);
-                                    })),
-                            )
-                            .child(
-                                Button::new("sync-conn-change")
-                                    .outline()
-                                    .small()
-                                    .label("Change…")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.sync_mode = SyncViewMode::Overview;
-                                        this.remote_files.clear();
-                                        this.last_error = None;
-                                        cx.notify();
                                     })),
                             ),
                     ),
@@ -4126,7 +4864,7 @@ impl SettingsView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.last_error = None;
                                 this.oauth_session = None;
-                                this.remote_files.clear();
+                                this.reset_remote_browse_state();
                                 this.sync_mode = SyncViewMode::Overview;
                                 cx.notify();
                             })),
