@@ -209,6 +209,7 @@ impl DropboxBackend {
                     if entry.tag == "file" && entry.name.to_lowercase().ends_with(".kdbx") {
                         found.push(RemoteVaultFile {
                             name: entry.name,
+                            display_path: Some(entry.path_display.clone()),
                             path_or_id: entry.path_display,
                             size: entry.size,
                             modified: entry.server_modified,

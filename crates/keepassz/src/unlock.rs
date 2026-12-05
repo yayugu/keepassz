@@ -19,10 +19,12 @@ use gpui_kit::{
 };
 use keepassz_auth::{AuthError, Method, Purpose, SealedSecret};
 use keepassz_core::{
-    AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, PasswordStrength,
-    RemoteVaultFile, SyncBackendConfig, SyncBackendKind, SyncProfile, SyncState, Vault,
-    build_backend, default_dropbox_app_key, default_google_client_id, default_google_client_secret,
-    estimate_strength, run_dropbox_oauth, run_google_oauth, sync::sha256_hex,
+    AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, ONEDRIVE_REDIRECT_URI,
+    OneDriveBackend, PasswordStrength, RemoteVaultFile, SyncBackendConfig, SyncBackendKind,
+    SyncProfile, SyncState, Vault, build_backend, default_dropbox_app_key,
+    default_google_client_id, default_google_client_secret, default_onedrive_client_id,
+    detect_synced_folder, estimate_strength, run_dropbox_oauth, run_google_oauth,
+    run_onedrive_oauth, sync::sha256_hex,
 };
 use secrecy::SecretString;
 
@@ -104,6 +106,7 @@ pub enum UnlockEvent {
         dropbox_app_key: String,
         google_client_id: String,
         google_client_secret: String,
+        onedrive_client_id: String,
     },
 }
 
@@ -179,10 +182,14 @@ impl UnlockView {
     ) -> Self {
         let recent_vaults = app_config.recent_vaults.clone();
         let active_path = initial_path.or_else(|| recent_vaults.first().cloned());
-        let sync_label_hint = active_path
-            .as_deref()
-            .and_then(|p| app_config.get_sync_profile(p))
-            .map(|prof| prof.backend.kind().label().to_string());
+        let sync_label_hint = active_path.as_deref().and_then(|p| {
+            app_config
+                .get_sync_profile(p)
+                .map(|prof| prof.backend.kind().label().to_string())
+                .or_else(|| {
+                    detect_synced_folder(p).map(|f| format!("{} folder", f.provider.label()))
+                })
+        });
         let default_open = active_path
             .as_ref()
             .map(|p| p.display().to_string())
@@ -556,6 +563,33 @@ impl UnlockView {
                     );
                 });
             }
+            SyncBackendKind::OneDrive => {
+                if self.cloud_access_token.is_empty() && self.cloud_refresh_token.is_empty() {
+                    self.error_message = Some("Sign in with Microsoft first.".into());
+                    cx.notify();
+                    return;
+                }
+                let remote = self.cloud_remote_path.read(cx).value().trim().to_string();
+                let item_id = self.cloud_file_id.read(cx).value().trim().to_string();
+                if remote.is_empty() && item_id.is_empty() {
+                    self.error_message = Some("Select or enter a .kdbx path in OneDrive.".into());
+                    cx.notify();
+                    return;
+                }
+                let name = Path::new(&remote)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("CloudVault.kdbx")
+                    .to_string();
+                self.cloud_local_cache.update(cx, |s, cx| {
+                    s.set_value(
+                        default_vault_save_path(&name).display().to_string(),
+                        window,
+                        cx,
+                    );
+                });
+            }
             SyncBackendKind::WebDav => {
                 let url = self.cloud_webdav_url.read(cx).value().trim().to_string();
                 if !url.starts_with("http://") && !url.starts_with("https://") {
@@ -578,7 +612,6 @@ impl UnlockView {
                     );
                 });
             }
-            _ => return,
         }
         self.goto_wizard(WizardStep::CloudUnlock, window, cx);
     }
@@ -664,7 +697,10 @@ impl UnlockView {
         let cfg = AppConfig::load();
         self.sync_label_hint = cfg
             .get_sync_profile(path)
-            .map(|prof| prof.backend.kind().label().to_string());
+            .map(|prof| prof.backend.kind().label().to_string())
+            .or_else(|| {
+                detect_synced_folder(path).map(|f| format!("{} folder", f.provider.label()))
+            });
         self.open_path_input
             .update(cx, |s, cx| s.set_value(full, window, cx));
         self.open_password_input.update(cx, |s, cx| {
@@ -703,7 +739,7 @@ impl UnlockView {
                     s.set_value(key, window, cx);
                 });
                 self.cloud_remote_path.update(cx, |s, cx| {
-                    s.set_placeholder("/Apps/KeePassZ/Personal.kdbx", window, cx);
+                    s.set_placeholder("/KeePassZ/Personal.kdbx", window, cx);
                     s.set_value("", window, cx);
                 });
             }
@@ -713,16 +749,41 @@ impl UnlockView {
                 } else {
                     default_google_client_id()
                 };
+                let csec = if !cfg.oauth_google_client_secret.is_empty() {
+                    cfg.oauth_google_client_secret
+                } else {
+                    default_google_client_secret()
+                };
+                self.show_cloud_advanced = cid.is_empty();
                 self.cloud_app_key.update(cx, |s, cx| {
-                    s.set_placeholder("Google OAuth Client ID", window, cx);
+                    s.set_placeholder("Google OAuth Desktop Client ID", window, cx);
                     s.set_value(cid, window, cx);
+                });
+                self.cloud_client_secret.update(cx, |s, cx| {
+                    s.set_value(csec, window, cx);
                 });
                 self.cloud_remote_path.update(cx, |s, cx| {
                     s.set_placeholder("Personal.kdbx", window, cx);
                     s.set_value("", window, cx);
                 });
             }
-            _ => {}
+            SyncBackendKind::OneDrive => {
+                let cid = if !cfg.oauth_onedrive_client_id.is_empty() {
+                    cfg.oauth_onedrive_client_id
+                } else {
+                    default_onedrive_client_id()
+                };
+                self.show_cloud_advanced = cid.is_empty();
+                self.cloud_app_key.update(cx, |s, cx| {
+                    s.set_placeholder("Microsoft Entra ID Client ID", window, cx);
+                    s.set_value(cid, window, cx);
+                });
+                self.cloud_remote_path.update(cx, |s, cx| {
+                    s.set_placeholder("/KeePassZ/Personal.kdbx", window, cx);
+                    s.set_value("", window, cx);
+                });
+            }
+            SyncBackendKind::WebDav => {}
         }
         cx.notify();
     }
@@ -747,12 +808,21 @@ impl UnlockView {
                 dropbox_app_key: app_key_or_cid.clone(),
                 google_client_id: String::new(),
                 google_client_secret: String::new(),
+                onedrive_client_id: String::new(),
             });
         } else if kind == SyncBackendKind::GoogleDrive {
             cx.emit(UnlockEvent::OAuthAppUpdated {
                 dropbox_app_key: String::new(),
                 google_client_id: app_key_or_cid.clone(),
                 google_client_secret: client_secret.clone(),
+                onedrive_client_id: String::new(),
+            });
+        } else if kind == SyncBackendKind::OneDrive {
+            cx.emit(UnlockEvent::OAuthAppUpdated {
+                dropbox_app_key: String::new(),
+                google_client_id: String::new(),
+                google_client_secret: String::new(),
+                onedrive_client_id: app_key_or_cid.clone(),
             });
         }
 
@@ -777,7 +847,7 @@ impl UnlockView {
                             Ok((tokens, files))
                         }
                         SyncBackendKind::GoogleDrive => {
-                            let tokens = run_google_oauth(&app_key_or_cid, &client_secret)?;
+                            let tokens = run_google_oauth(&app_key_or_cid, &client_secret, true)?;
                             let backend = GoogleDriveBackend::new(
                                 "placeholder.kdbx",
                                 "",
@@ -789,8 +859,20 @@ impl UnlockView {
                             let files = backend.list_kdbx_files().unwrap_or_default();
                             Ok((tokens, files))
                         }
-                        _ => Err(keepassz_core::SyncError::InvalidConfig(
-                            "OAuth only applies to Dropbox and Google Drive".into(),
+                        SyncBackendKind::OneDrive => {
+                            let tokens = run_onedrive_oauth(&app_key_or_cid)?;
+                            let backend = OneDriveBackend::new(
+                                "/placeholder.kdbx",
+                                "",
+                                &tokens.access_token,
+                                &tokens.refresh_token,
+                                &app_key_or_cid,
+                            )?;
+                            let files = backend.list_kdbx_files().unwrap_or_default();
+                            Ok((tokens, files))
+                        }
+                        SyncBackendKind::WebDav => Err(keepassz_core::SyncError::InvalidConfig(
+                            "OAuth only applies to Dropbox, Google Drive, and OneDrive".into(),
                         )),
                     }
                 })
@@ -816,17 +898,32 @@ impl UnlockView {
                                     cx,
                                 );
                             });
-                            if kind == SyncBackendKind::Dropbox {
-                                this.cloud_remote_path.update(cx, |s, cx| {
-                                    s.set_value(first.path_or_id.clone(), window, cx);
-                                });
-                            } else {
-                                this.cloud_remote_path.update(cx, |s, cx| {
-                                    s.set_value(first.name.clone(), window, cx);
-                                });
-                                this.cloud_file_id.update(cx, |s, cx| {
-                                    s.set_value(first.path_or_id.clone(), window, cx);
-                                });
+                            match kind {
+                                SyncBackendKind::Dropbox => {
+                                    this.cloud_remote_path.update(cx, |s, cx| {
+                                        s.set_value(first.path_or_id.clone(), window, cx);
+                                    });
+                                }
+                                SyncBackendKind::OneDrive => {
+                                    let display = first
+                                        .display_path
+                                        .clone()
+                                        .unwrap_or_else(|| format!("/{}", first.name));
+                                    this.cloud_remote_path.update(cx, |s, cx| {
+                                        s.set_value(display, window, cx);
+                                    });
+                                    this.cloud_file_id.update(cx, |s, cx| {
+                                        s.set_value(first.path_or_id.clone(), window, cx);
+                                    });
+                                }
+                                SyncBackendKind::GoogleDrive | SyncBackendKind::WebDav => {
+                                    this.cloud_remote_path.update(cx, |s, cx| {
+                                        s.set_value(first.name.clone(), window, cx);
+                                    });
+                                    this.cloud_file_id.update(cx, |s, cx| {
+                                        s.set_value(first.path_or_id.clone(), window, cx);
+                                    });
+                                }
                             }
                         }
                         this.cloud_files = files;
@@ -911,6 +1008,28 @@ impl UnlockView {
                     account_label: self.cloud_account.clone(),
                 }
             }
+            SyncBackendKind::OneDrive => {
+                let remote_path = self.cloud_remote_path.read(cx).value().trim().to_string();
+                let item_id = self.cloud_file_id.read(cx).value().trim().to_string();
+                if self.cloud_access_token.is_empty() && self.cloud_refresh_token.is_empty() {
+                    self.error_message = Some("Sign in with Microsoft first.".into());
+                    cx.notify();
+                    return;
+                }
+                if remote_path.is_empty() && item_id.is_empty() {
+                    self.error_message = Some("Select or enter a OneDrive .kdbx file.".into());
+                    cx.notify();
+                    return;
+                }
+                SyncBackendConfig::OneDrive {
+                    remote_path,
+                    item_id,
+                    access_token: self.cloud_access_token.clone(),
+                    refresh_token: self.cloud_refresh_token.clone(),
+                    client_id: self.cloud_app_key.read(cx).value().trim().to_string(),
+                    account_label: self.cloud_account.clone(),
+                }
+            }
             SyncBackendKind::WebDav => {
                 let url = self.cloud_webdav_url.read(cx).value().trim().to_string();
                 if !url.starts_with("http://") && !url.starts_with("https://") {
@@ -924,7 +1043,6 @@ impl UnlockView {
                     password: self.cloud_webdav_pass.read(cx).value().to_string(),
                 }
             }
-            _ => return,
         };
 
         let mut local_path = PathBuf::from(local_str);
@@ -2411,7 +2529,7 @@ impl UnlockView {
                 "src-local",
                 IconName::HardDrive,
                 "This computer",
-                "Open a local .kdbx file",
+                "Open a local or synced-folder .kdbx file (Dropbox, OneDrive, iCloud, Syncthing)",
                 true,
                 Box::new(|this, window, cx| {
                     this.show_manual_local_path = false;
@@ -2422,7 +2540,7 @@ impl UnlockView {
                 "src-dropbox",
                 IconName::Cloud,
                 "Dropbox",
-                "Sign in and sync from Dropbox",
+                "Sign in and sync directly via Dropbox API",
                 true,
                 Box::new(|this, window, cx| {
                     this.switch_cloud_provider(SyncBackendKind::Dropbox, window, cx);
@@ -2433,10 +2551,21 @@ impl UnlockView {
                 "src-gdrive",
                 IconName::Cloud,
                 "Google Drive",
-                "Sign in and sync from Google Drive",
+                "Single-file access via Google Picker",
                 true,
                 Box::new(|this, window, cx| {
                     this.switch_cloud_provider(SyncBackendKind::GoogleDrive, window, cx);
+                    this.goto_wizard(WizardStep::CloudConnect, window, cx);
+                }),
+            ))
+            .child(source_row(
+                "src-onedrive",
+                IconName::Cloud,
+                "OneDrive",
+                "Sign in with a personal Microsoft account",
+                true,
+                Box::new(|this, window, cx| {
+                    this.switch_cloud_provider(SyncBackendKind::OneDrive, window, cx);
                     this.goto_wizard(WizardStep::CloudConnect, window, cx);
                 }),
             ))
@@ -2730,7 +2859,11 @@ impl UnlockView {
             .map(|(idx, f)| {
                 let name = f.name.clone();
                 let path_or_id = f.path_or_id.clone();
-                let is_dbx = kind == SyncBackendKind::Dropbox;
+                let display_sub = f
+                    .display_path
+                    .clone()
+                    .unwrap_or_else(|| f.path_or_id.clone());
+                let display_for_click = display_sub.clone();
                 div()
                     .id(SharedString::from(format!("cloud-pick-{idx}")))
                     .flex()
@@ -2750,14 +2883,27 @@ impl UnlockView {
                                 cx,
                             );
                         });
-                        if is_dbx {
-                            this.cloud_remote_path
-                                .update(cx, |s, cx| s.set_value(path_or_id.clone(), window, cx));
-                        } else {
-                            this.cloud_remote_path
-                                .update(cx, |s, cx| s.set_value(name.clone(), window, cx));
-                            this.cloud_file_id
-                                .update(cx, |s, cx| s.set_value(path_or_id.clone(), window, cx));
+                        match kind {
+                            SyncBackendKind::Dropbox => {
+                                this.cloud_remote_path.update(cx, |s, cx| {
+                                    s.set_value(path_or_id.clone(), window, cx)
+                                });
+                            }
+                            SyncBackendKind::OneDrive => {
+                                this.cloud_remote_path.update(cx, |s, cx| {
+                                    s.set_value(display_for_click.clone(), window, cx);
+                                });
+                                this.cloud_file_id.update(cx, |s, cx| {
+                                    s.set_value(path_or_id.clone(), window, cx)
+                                });
+                            }
+                            SyncBackendKind::GoogleDrive | SyncBackendKind::WebDav => {
+                                this.cloud_remote_path
+                                    .update(cx, |s, cx| s.set_value(name.clone(), window, cx));
+                                this.cloud_file_id.update(cx, |s, cx| {
+                                    s.set_value(path_or_id.clone(), window, cx)
+                                });
+                            }
                         }
                         this.goto_wizard(WizardStep::CloudUnlock, window, cx);
                     }))
@@ -2784,7 +2930,7 @@ impl UnlockView {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
-                                    .child(SharedString::from(f.path_or_id.clone())),
+                                    .child(SharedString::from(display_sub)),
                             ),
                     )
                     .child(
@@ -2807,16 +2953,23 @@ impl UnlockView {
             SyncBackendKind::GoogleDrive => (
                 "Connect to Google Drive",
                 if connected {
-                    "Choose a .kdbx file from Google Drive."
+                    "Choose your authorized .kdbx file from Google Drive."
                 } else {
-                    "Enter your OAuth credentials and sign in with Google."
+                    "Sign in and choose your .kdbx file via Google Picker (single-file access)."
+                },
+            ),
+            SyncBackendKind::OneDrive => (
+                "Connect to OneDrive",
+                if connected {
+                    "Choose a .kdbx file from your OneDrive."
+                } else {
+                    "Sign in with your personal Microsoft account to find your vault."
                 },
             ),
             SyncBackendKind::WebDav => (
                 "Connect to WebDAV",
                 "Enter the full URL of your .kdbx file and server credentials.",
             ),
-            _ => ("Connect to Cloud", ""),
         };
 
         let mut cloud_file_rows_opt = Some(cloud_file_rows);
@@ -3007,14 +3160,6 @@ impl UnlockView {
                 })
                 .when(!connected, |c| {
                     c.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(Input::new(&self.cloud_app_key))
-                            .child(Input::new(&self.cloud_client_secret).mask_toggle()),
-                    )
-                    .child(
                         Button::new("cloud-oauth-signin")
                             .primary()
                             .large()
@@ -3028,12 +3173,39 @@ impl UnlockView {
                             .label(if self.cloud_busy {
                                 "Waiting for browser…"
                             } else {
-                                "Sign in with Google"
+                                "Sign in & Choose .kdbx"
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.start_cloud_oauth(window, cx);
                             })),
                     )
+                    .child(
+                        div().flex().justify_center().child(
+                            Button::new("cloud-gd-adv-toggle")
+                                .ghost()
+                                .xsmall()
+                                .text_color(muted_fg)
+                                .label(if self.show_cloud_advanced {
+                                    "Hide OAuth Client ID"
+                                } else {
+                                    "Advanced: OAuth Client ID"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_cloud_advanced = !this.show_cloud_advanced;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .when(self.show_cloud_advanced, |adv| {
+                        adv.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(Input::new(&self.cloud_app_key))
+                                .child(Input::new(&self.cloud_client_secret).mask_toggle()),
+                        )
+                    })
                 })
                 .when(connected && !rows.is_empty(), |c| {
                     c.child(
@@ -3066,6 +3238,147 @@ impl UnlockView {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.advance_to_cloud_unlock(window, cx);
                                     })),
+                            ),
+                    )
+                })
+            })
+            // OneDrive OAuth flow
+            .when(kind == SyncBackendKind::OneDrive, |col| {
+                let rows = cloud_file_rows_opt.take().unwrap_or_default();
+                col.when(connected, |c| {
+                    c.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .bg(hsla(0.475, 0.65, 0.44, 0.14))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(primary)
+                                    .child(Icon::new(IconName::Check).size_3p5())
+                                    .child(SharedString::from(format!(
+                                        "Connected: {}",
+                                        self.cloud_account
+                                    ))),
+                            )
+                            .child(
+                                Button::new("cloud-reconnect-od")
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Reconnect")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.start_cloud_oauth(window, cx);
+                                    })),
+                            ),
+                    )
+                })
+                .when(!connected, |c| {
+                    c.child(
+                        Button::new("cloud-oauth-signin-od")
+                            .primary()
+                            .large()
+                            .w_full()
+                            .disabled(self.cloud_busy)
+                            .icon(if self.cloud_busy {
+                                IconName::LoaderCircle
+                            } else {
+                                IconName::ExternalLink
+                            })
+                            .label(if self.cloud_busy {
+                                "Waiting for browser…"
+                            } else {
+                                "Sign in with Microsoft"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_cloud_oauth(window, cx);
+                            })),
+                    )
+                    .child(
+                        div().flex().justify_center().child(
+                            Button::new("cloud-od-adv-toggle")
+                                .ghost()
+                                .xsmall()
+                                .text_color(muted_fg)
+                                .label(if self.show_cloud_advanced {
+                                    "Hide Client ID"
+                                } else {
+                                    "Advanced: Microsoft Client ID"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_cloud_advanced = !this.show_cloud_advanced;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .when(self.show_cloud_advanced, |adv| {
+                        adv.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(Input::new(&self.cloud_app_key))
+                                .child(div().text_xs().text_color(muted_fg).child(
+                                    SharedString::from(format!(
+                                        "Redirect URI: {ONEDRIVE_REDIRECT_URI}"
+                                    )),
+                                )),
+                        )
+                    })
+                })
+                .when(connected && !rows.is_empty(), |c| {
+                    c.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .rounded_lg()
+                            .bg(secondary)
+                            .border_1()
+                            .border_color(border)
+                            .overflow_hidden()
+                            .children(rows),
+                    )
+                })
+                .when(connected, |c| {
+                    c.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(muted_fg)
+                                    .child("Or enter OneDrive path"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(Input::new(&self.cloud_remote_path)),
+                                    )
+                                    .child(
+                                        Button::new("cloud-od-continue")
+                                            .primary()
+                                            .label("Continue")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.advance_to_cloud_unlock(window, cx);
+                                            })),
+                                    ),
                             ),
                     )
                 })

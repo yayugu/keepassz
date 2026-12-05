@@ -34,7 +34,8 @@ keepassz/
     │   ├── src/password.rs     # Random & passphrase generator, strength estimation
     │   ├── src/config.rs       # App preferences, recent vaults, per-vault sync profiles
     │   ├── src/sync/           # SyncEngine (entry-level KDBX merge, rotating backups)
-    │   │                       # + Dropbox, Google Drive, WebDAV, Local Folder backends
+    │   │                       # + Dropbox, Google Drive (drive.file), OneDrive, WebDAV backends
+    │   │                       # + well-known synced-folder detection (detected.rs)
     │   ├── src/browser/        # KeePassXC-Browser protocol: NaCl crypto, IPC server & session,
     │   │                       # KeePassXC-compatible URL matching, manifest installer, Vault ops
     │   ├── src/passkey.rs      # Passkeys: WebAuthn option validation, P-256/Ed25519/RSA keys,
@@ -82,9 +83,11 @@ KeePassZ vaults are standard KDBX4 files compatible with **KeePassXC**, **KeePas
 
 ## Synchronization Strategy
 
-Built-in synchronization is a core differentiator of KeePassZ. Because mobile companions (**KeePassium**, **KeePassDX**) sync directly with the same cloud files, KeePassZ uses conflict-safe KDBX merging:
+Built-in synchronization is a core differentiator of KeePassZ. Because mobile companions (**KeePassium**, **Strongbox**, **Keepass2Android**, **KeePassDX** + Syncthing/FolderSync) share the same cloud or synced `.kdbx` files, KeePassZ uses conflict-safe KDBX merging (user guide: [SYNC_GUIDE.md](SYNC_GUIDE.md)):
 
-- **Storage Abstraction (`SyncBackend`)**: Uniform trait (`stat`, `download`, `upload`) implemented for **Dropbox**, **Google Drive**, **WebDAV**, and **Local Folder** (future: OneDrive, S3-compatible).
+- **Storage Abstraction (`SyncBackend`)**: Uniform trait (`stat`, `download`, `upload`) implemented for **Dropbox** (Full Dropbox PKCE), **Google Drive** (non-sensitive `drive.file` single-file scope with Google Picker `trigger_onepick=true` for linking existing vaults), **OneDrive** (personal Microsoft accounts via Microsoft Graph PKCE + `eTag` / `If-Match` + refresh-token rotation), and **WebDAV**.
+- **Synced Folder Awareness & External Disk Reload**: `detect_synced_folder` detects when a vault already lives inside a well-known desktop sync directory (Dropbox via `info.json` or `~/Dropbox`, OneDrive via `%OneDrive*` / `Library/CloudStorage`, iCloud Drive, Google Drive, Syncthing `.stfolder`, Nextcloud/ownCloud `.sync_*.db`, Proton Drive, pCloud). When detected and no cloud API sync is configured, the sidebar and Settings → Sync surface that it is already synced via the folder. While unlocked, the workspace cheaply monitors disk `(mtime, size)` on window activation and periodically every 5 seconds, automatically reloading and merging external updates from sync clients or other KeePass apps.
+- **Explicit Cloud Setup Intents**: When attaching cloud sync to an existing local vault in Settings → Sync, the user explicitly chooses **Link existing file** (entry-level merge) vs **Upload as new file**, keeping the local `.kdbx` path unchanged in both cases.
 - **Conflict-Safe Merging**:
   - Local `.kdbx` cache + `SyncState` (`last_local_sha256`, `last_remote_rev`, `last_synced_at`) ensures offline read/write always works.
   - Detects remote divergence before pushing, downloads remote, runs entry-level KDBX merge (`keepass-rs` `_merge`), re-encrypts, and writes a rotating local backup before every overwrite.
@@ -97,8 +100,8 @@ Built-in synchronization is a core differentiator of KeePassZ. Because mobile co
   - `Meta` (`keepass-rs` 0.18): name / description / default username / color / recycle bin take the side with the newer `*Changed` time; `CustomData` (browser associations) is merged per key, newest item wins, removals don't propagate (KeePassXC never removes `KPXC_BROWSER_*` keys in a merge either). Deletion records for objects gone after the merge are carried over. `UsageCount` / `LastAccessTime` take the higher / later value (KeePassZ).
   - Recycle Bin / Archive: if only the other side has a bin, it is adopted (else its entries would leave Trash); if both sides created their own bin or Archive before syncing, the older one (ties: smaller UUID) keeps everything and the other is deleted. KeePassXC's own merge doesn't carry over which group is the Recycle Bin, so a bin created elsewhere becomes a plain "Recycle Bin" group in a KeePassXC-merged copy.
 - **Cloud OAuth & Credentials TODO**:
-  - Dropbox currently ships with a development public PKCE App Key (`Full Dropbox` access); submit for Dropbox Production approval before public release and consider an optional `App Folder Only` mode (mirroring KeePassium's two-scope pattern).
-  - Register official public OAuth apps for Google Drive and OneDrive.
+  - Submit Dropbox public PKCE App Key (`Full Dropbox`) for Dropbox Production approval before public release.
+  - Register official public OAuth Desktop Client IDs for Google Drive (`drive.file` — brand verification only, no CASA audit) and OneDrive (personal Microsoft accounts).
   - Migrate stored OAuth tokens / sync credentials from `chmod 0600` config into the OS keyring (Linux Secret Service / macOS Keychain / Windows Credential Manager).
 
 ## Browser Integration (KeePassXC-Browser Compatibility)

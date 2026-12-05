@@ -25,11 +25,14 @@ pub use password::{
     generate_password,
 };
 pub use sync::{
-    DROPBOX_REDIRECT_URI, DropboxBackend, GOOGLE_REDIRECT_URI, GoogleDriveBackend,
-    LocalFolderBackend, OAuthTokens, PkcePair, RemoteMeta, RemoteVaultFile, SyncBackend,
+    DROPBOX_REDIRECT_URI, DetectedSyncFolder, DropboxBackend, GOOGLE_DRIVE_SCOPE,
+    GOOGLE_REDIRECT_URI, GoogleDriveBackend, OAuthTokens, ONEDRIVE_REDIRECT_URI, ONEDRIVE_SCOPES,
+    OneDriveBackend, PkcePair, RemoteMeta, RemoteVaultFile, SYNC_GUIDE_URL, SyncBackend,
     SyncBackendConfig, SyncBackendKind, SyncError, SyncOutcome, SyncProfile, SyncResult, SyncState,
-    WebDavBackend, build_backend, default_dropbox_app_key, default_google_client_id,
-    default_google_client_secret, run_dropbox_oauth, run_google_oauth, sync_vault,
+    SyncedFolderProvider, WebDavBackend, build_backend, default_dropbox_app_key,
+    default_google_client_id, default_google_client_secret, default_onedrive_client_id,
+    detect_synced_folder, open_in_browser, run_dropbox_oauth, run_google_oauth, run_onedrive_oauth,
+    sync_vault,
 };
 pub use template::{
     ENTRY_TEMPLATE_CUSTOM_DATA_KEY, EntryTemplate, TemplateEditorField, TemplateFieldSpec,

@@ -29,11 +29,12 @@ use gpui_kit::{
     canvas, div, hsla, img, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
 };
 use keepassz_core::{
-    AppConfig, CustomField, DraftAttachment, EntryCategory, EntryDetail, EntryDraft, EntryIcon,
-    EntryIconChoice, EntrySummary, EntryTemplate, IdentitySuggestion, SaveReport, SidebarCollapsed,
-    SidebarFilter, SidebarSnapshot, SortField, SyncBackendConfig, SyncProfile, SyncState, Vault,
-    build_backend, estimate_strength, is_internal_tag, resolve_entry_icon_with_template,
-    same_semantic_field, sync_vault, unique_attachment_name,
+    AppConfig, CustomField, DetectedSyncFolder, DraftAttachment, EntryCategory, EntryDetail,
+    EntryDraft, EntryIcon, EntryIconChoice, EntrySummary, EntryTemplate, IdentitySuggestion,
+    SaveReport, SidebarCollapsed, SidebarFilter, SidebarSnapshot, SortField, SyncBackendConfig,
+    SyncProfile, SyncState, Vault, build_backend, detect_synced_folder, estimate_strength,
+    is_internal_tag, resolve_entry_icon_with_template, same_semantic_field, sync::sha256_hex,
+    sync_vault, unique_attachment_name,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
@@ -117,6 +118,29 @@ pub enum SyncTrigger {
     AfterSave,
     /// Explicit "Sync Now" (menu / shortcut) or a freshly saved sync configuration.
     Manual,
+}
+
+const DISK_WATCH_INTERVAL: Duration = Duration::from_secs(5);
+const DISK_WATCH_ACTIVATION_COOLDOWN: Duration = Duration::from_secs(2);
+
+type DiskMeta = (Option<std::time::SystemTime>, u64);
+
+fn read_disk_meta(path: &std::path::Path) -> Option<DiskMeta> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
+
+enum ExternalDiskCheck {
+    Unchanged(Option<DiskMeta>),
+    Reloaded {
+        vault: Vault,
+        sha256: String,
+        meta: Option<DiskMeta>,
+    },
+    DecryptFailed {
+        sha256: String,
+        meta: Option<DiskMeta>,
+    },
 }
 
 /// Periodic pull while the vault is unlocked. A no-change sync is a single metadata request
@@ -542,6 +566,16 @@ pub struct VaultWorkspace {
     last_sync_attempt: Option<std::time::SystemTime>,
     /// Consecutive failed background syncs (reset by any success).
     background_sync_failures: u32,
+    /// Detected local cloud/P2P sync folder containing the vault file (if any).
+    detected_sync_folder: Option<DetectedSyncFolder>,
+    /// Last observed `(mtime, len)` of the local vault file for cheap external-change detection.
+    disk_meta: Option<DiskMeta>,
+    /// Background disk-reload task currently in flight.
+    reloading_disk: bool,
+    /// Last time we checked disk metadata for external changes.
+    last_disk_check: Option<Instant>,
+    /// SHA-256 of an external on-disk rewrite that failed to decrypt (prevents repeat toasts).
+    failed_disk_sha256: Option<String>,
     status_toast: Option<String>,
     last_toast_text: String,
     toast_generation: u64,
@@ -691,6 +725,7 @@ impl VaultWorkspace {
                             return;
                         }
                         this.maybe_periodic_sync(cx);
+                        this.maybe_check_external_disk_change(false, cx);
                         let has_totp = this
                             .selected_id
                             .and_then(|id| this.unlocked.vault.get_entry(id).ok())
@@ -708,10 +743,11 @@ impl VaultWorkspace {
         })
         .detach();
 
-        // Pull remote changes when the user comes back to the window.
+        // Pull remote changes and check for external disk updates when returning to the window.
         let sub_activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.request_background_sync(ACTIVATION_SYNC_COOLDOWN, cx);
+                this.maybe_check_external_disk_change(true, cx);
             }
         });
 
@@ -720,6 +756,8 @@ impl VaultWorkspace {
         window.focus(&focus_handle, cx);
 
         let should_auto_sync = sync_profile.as_ref().is_some_and(|p| p.auto_sync);
+        let detected_sync_folder = detect_synced_folder(&unlocked.path);
+        let disk_meta = read_disk_meta(&unlocked.path);
         let mut this = Self {
             unlocked,
             clipboard_clear_secs,
@@ -778,6 +816,11 @@ impl VaultWorkspace {
             sync_pending: None,
             last_sync_attempt: None,
             background_sync_failures: 0,
+            detected_sync_folder,
+            disk_meta,
+            reloading_disk: false,
+            last_disk_check: Some(Instant::now()),
+            failed_disk_sha256: None,
             status_toast: None,
             last_toast_text: String::new(),
             toast_generation: 0,
@@ -1110,6 +1153,10 @@ impl VaultWorkspace {
             .and_then(|n| n.to_str())
             .unwrap_or("Personal.kdbx")
             .to_string()
+    }
+
+    pub fn detected_sync_folder(&self) -> Option<DetectedSyncFolder> {
+        self.detected_sync_folder.clone()
     }
 
     pub fn sync_profile_snapshot(&self) -> (PathBuf, Option<SyncProfile>) {
@@ -1468,9 +1515,159 @@ impl VaultWorkspace {
     }
 
     /// Background syncs wait while anything could race with replacing the in-memory vault:
-    /// an in-flight sync/save, or an open editor (its form was seeded from the current entry).
+    /// an in-flight sync/save/reload, or an open editor (its form was seeded from the current entry).
     fn background_sync_blocked(&self) -> bool {
-        self.syncing || self.saving || self.save_pending || self.editor.is_some()
+        self.syncing
+            || self.saving
+            || self.reloading_disk
+            || self.save_pending
+            || self.editor.is_some()
+    }
+
+    /// Detect external modifications to the local `.kdbx` file (e.g. from Dropbox/OneDrive/iCloud/
+    /// Syncthing or another KeePass app) and automatically reload / merge them in.
+    fn maybe_check_external_disk_change(&mut self, on_activation: bool, cx: &mut Context<Self>) {
+        if self.saving
+            || self.syncing
+            || self.reloading_disk
+            || self.save_pending
+            || self.editor.is_some()
+        {
+            return;
+        }
+        let min_gap = if on_activation {
+            DISK_WATCH_ACTIVATION_COOLDOWN
+        } else {
+            DISK_WATCH_INTERVAL
+        };
+        if self.last_disk_check.is_some_and(|t| t.elapsed() < min_gap) {
+            return;
+        }
+        self.last_disk_check = Some(Instant::now());
+
+        let current_meta = read_disk_meta(&self.unlocked.path);
+        if current_meta.is_none() || current_meta == self.disk_meta {
+            return;
+        }
+
+        self.reloading_disk = true;
+        let path = self.unlocked.path.clone();
+        let password =
+            SecretString::from(self.unlocked.master_password.expose_secret().to_string());
+        let keyfile = self.unlocked.keyfile.clone();
+        let known_sha256 = self.unlocked.disk_sha256.clone();
+        let failed_sha256 = self.failed_disk_sha256.clone();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let read_and_open =
+                        || -> Option<(String, Option<DiskMeta>, Result<Vault, ()>)> {
+                            let bytes = std::fs::read(&path).ok()?;
+                            let meta = read_disk_meta(&path);
+                            let sha = sha256_hex(&bytes);
+                            if known_sha256.as_deref() == Some(sha.as_str())
+                                || failed_sha256.as_deref() == Some(sha.as_str())
+                            {
+                                return Some((sha, meta, Err(())));
+                            }
+                            let opened = Vault::open_bytes(&bytes, &password, keyfile.as_deref())
+                                .map_err(|_| ());
+                            Some((sha, meta, opened))
+                        };
+
+                    let Some((sha, meta, first_try)) = read_and_open() else {
+                        return ExternalDiskCheck::Unchanged(current_meta);
+                    };
+                    if known_sha256.as_deref() == Some(sha.as_str())
+                        || failed_sha256.as_deref() == Some(sha.as_str())
+                    {
+                        return ExternalDiskCheck::Unchanged(meta);
+                    }
+                    match first_try {
+                        Ok(vault) => ExternalDiskCheck::Reloaded {
+                            vault,
+                            sha256: sha,
+                            meta,
+                        },
+                        Err(()) => {
+                            // External sync clients occasionally write non-atomically; retry once
+                            // after a brief pause before concluding credentials changed.
+                            std::thread::sleep(Duration::from_millis(180));
+                            let Some((sha2, meta2, second_try)) = read_and_open() else {
+                                return ExternalDiskCheck::Unchanged(meta);
+                            };
+                            if known_sha256.as_deref() == Some(sha2.as_str())
+                                || failed_sha256.as_deref() == Some(sha2.as_str())
+                            {
+                                return ExternalDiskCheck::Unchanged(meta2);
+                            }
+                            match second_try {
+                                Ok(vault) => ExternalDiskCheck::Reloaded {
+                                    vault,
+                                    sha256: sha2,
+                                    meta: meta2,
+                                },
+                                Err(()) => ExternalDiskCheck::DecryptFailed {
+                                    sha256: sha2,
+                                    meta: meta2,
+                                },
+                            }
+                        }
+                    }
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.finish_external_disk_reload(outcome, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_external_disk_reload(&mut self, outcome: ExternalDiskCheck, cx: &mut Context<Self>) {
+        self.reloading_disk = false;
+        // If a save or cloud sync began while reading disk, defer to that path's own merge logic.
+        if self.saving || self.syncing {
+            return;
+        }
+        match outcome {
+            ExternalDiskCheck::Unchanged(meta) => {
+                if meta.is_some() {
+                    self.disk_meta = meta;
+                }
+            }
+            ExternalDiskCheck::Reloaded {
+                mut vault,
+                sha256,
+                meta,
+            } => {
+                if self.save_pending || self.usage_dirty {
+                    if vault.merge_from(&self.unlocked.vault).is_err() {
+                        return;
+                    }
+                }
+                self.unlocked.vault = vault;
+                self.unlocked.disk_sha256 = Some(sha256);
+                self.disk_meta = meta;
+                self.failed_disk_sha256 = None;
+                self.refresh_all_caches();
+                let msg = match &self.detected_sync_folder {
+                    Some(f) => format!("Updated from {} folder", f.provider.label()),
+                    None => "Reloaded vault after external change".to_string(),
+                };
+                self.show_toast(msg, cx);
+            }
+            ExternalDiskCheck::DecryptFailed { sha256, meta } => {
+                self.failed_disk_sha256 = Some(sha256);
+                self.disk_meta = meta;
+                self.show_toast(
+                    "Vault changed on disk and could not be unlocked — master password may have changed.",
+                    cx,
+                );
+            }
+        }
     }
 
     fn start_sync(&mut self, trigger: SyncTrigger, cx: &mut Context<Self>) {
@@ -1530,7 +1727,9 @@ impl VaultWorkspace {
         match result {
             Ok(res) => {
                 let summary = res.outcome.summary();
-                let token_refreshed = res.refreshed_access_token.is_some();
+                let token_refreshed = res.refreshed_access_token.is_some()
+                    || res.refreshed_refresh_token.is_some()
+                    || res.resolved_remote_id.is_some();
                 if let Some(mut updated_vault) = res.updated_vault {
                     if self.save_pending {
                         // The user edited while the sync ran (their save was deferred): keep
@@ -1543,6 +1742,8 @@ impl VaultWorkspace {
                     self.unlocked.vault = updated_vault;
                     // The sync rewrote the local file with exactly this (pulled / merged) vault.
                     self.unlocked.disk_sha256 = res.state.last_local_sha256.clone();
+                    self.disk_meta = read_disk_meta(&self.unlocked.path);
+                    self.failed_disk_sha256 = None;
                     self.refresh_all_caches();
                 }
                 let mut state_changed = token_refreshed;
@@ -1553,8 +1754,36 @@ impl VaultWorkspace {
                     if let Some(fresh_token) = res.refreshed_access_token {
                         match &mut prof.backend {
                             SyncBackendConfig::Dropbox { access_token, .. }
-                            | SyncBackendConfig::GoogleDrive { access_token, .. } => {
+                            | SyncBackendConfig::GoogleDrive { access_token, .. }
+                            | SyncBackendConfig::OneDrive { access_token, .. } => {
                                 *access_token = fresh_token;
+                            }
+                            SyncBackendConfig::WebDav { .. } => {}
+                        }
+                    }
+                    if let Some(fresh_rt) = res.refreshed_refresh_token {
+                        match &mut prof.backend {
+                            SyncBackendConfig::Dropbox { refresh_token, .. }
+                            | SyncBackendConfig::GoogleDrive { refresh_token, .. }
+                            | SyncBackendConfig::OneDrive { refresh_token, .. } => {
+                                *refresh_token = fresh_rt;
+                            }
+                            SyncBackendConfig::WebDav { .. } => {}
+                        }
+                    }
+                    if let Some(remote_id) = res.resolved_remote_id {
+                        match &mut prof.backend {
+                            SyncBackendConfig::GoogleDrive { file_id, .. }
+                                if *file_id != remote_id =>
+                            {
+                                *file_id = remote_id;
+                                state_changed = true;
+                            }
+                            SyncBackendConfig::OneDrive { item_id, .. }
+                                if *item_id != remote_id =>
+                            {
+                                *item_id = remote_id;
+                                state_changed = true;
                             }
                             _ => {}
                         }
@@ -1610,6 +1839,8 @@ impl VaultWorkspace {
     fn adopt_saved(&mut self, mut saved_vault: Vault, report: &SaveReport) -> bool {
         if report.merged_external.is_none() {
             self.unlocked.disk_sha256 = Some(report.sha256.clone());
+            self.disk_meta = read_disk_meta(&self.unlocked.path);
+            self.failed_disk_sha256 = None;
             return false;
         }
         // Edits made while the save ran go on top of the merged vault. If that fails, keep the
@@ -1619,6 +1850,8 @@ impl VaultWorkspace {
         }
         self.unlocked.vault = saved_vault;
         self.unlocked.disk_sha256 = Some(report.sha256.clone());
+        self.disk_meta = read_disk_meta(&self.unlocked.path);
+        self.failed_disk_sha256 = None;
         self.refresh_all_caches();
         true
     }
@@ -3537,6 +3770,15 @@ impl VaultWorkspace {
     /// the bullet changes while saving / syncing, so background syncs don't make it jump.
     fn sync_status_label(&self) -> (String, bool) {
         let Some(prof) = &self.sync_profile else {
+            if let Some(folder) = &self.detected_sync_folder {
+                let provider = folder.provider.label();
+                let label = if self.saving {
+                    format!("{provider} folder • Saving...")
+                } else {
+                    format!("{provider} folder")
+                };
+                return (label, false);
+            }
             let label = if self.saving {
                 "Local vault • Saving..."
             } else {
@@ -8034,6 +8276,8 @@ impl VaultWorkspace {
             "Syncing..."
         } else if self.sync_profile.is_some() {
             "Sync Now"
+        } else if self.detected_sync_folder.is_some() {
+            "Sync Settings..."
         } else {
             "Set Up Sync..."
         };

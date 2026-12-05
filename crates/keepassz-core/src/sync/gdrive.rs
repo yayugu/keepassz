@@ -212,6 +212,7 @@ impl GoogleDriveBackend {
                 .map(|f| RemoteVaultFile {
                     name: f.name,
                     path_or_id: f.id,
+                    display_path: None,
                     size: f.size.as_deref().and_then(|s| s.parse::<u64>().ok()),
                     modified: f.modified_time,
                 })
@@ -316,6 +317,10 @@ impl SyncBackend for GoogleDriveBackend {
         } else {
             None
         }
+    }
+
+    fn resolved_remote_id(&self) -> Option<String> {
+        self.cached_file_id.lock().unwrap().clone()
     }
 
     fn stat(&self) -> SyncResultVal<Option<RemoteMeta>> {
