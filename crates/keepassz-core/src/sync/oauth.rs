@@ -65,6 +65,19 @@ pub struct RemoteVaultFile {
     pub modified: Option<String>,
 }
 
+/// Entry shown in the interactive remote folder browser (folders and `.kdbx` files).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteBrowserItem {
+    pub name: String,
+    pub is_folder: bool,
+    /// Full path for Dropbox (`/Docs/Vault.kdbx`), or Graph item ID for OneDrive.
+    pub path_or_id: String,
+    /// Human-readable full path from the drive root (e.g. `/Docs` or `/Docs/Vault.kdbx`).
+    pub display_path: String,
+    pub size: Option<u64>,
+    pub modified: Option<String>,
+}
+
 pub fn default_dropbox_app_key() -> String {
     std::env::var("KEEPASSZ_DROPBOX_APP_KEY")
         .ok()

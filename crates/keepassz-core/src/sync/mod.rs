@@ -18,9 +18,10 @@ pub use engine::{SyncOutcome, SyncResult, create_rotating_backup, sha256_hex, sy
 pub use gdrive::GoogleDriveBackend;
 pub use oauth::{
     DROPBOX_REDIRECT_URI, GOOGLE_DRIVE_SCOPE, GOOGLE_REDIRECT_URI, OAuthTokens,
-    ONEDRIVE_REDIRECT_URI, ONEDRIVE_SCOPES, PkcePair, RemoteVaultFile, default_dropbox_app_key,
-    default_google_client_id, default_google_client_secret, default_onedrive_client_id,
-    open_in_browser, run_dropbox_oauth, run_google_oauth, run_onedrive_oauth,
+    ONEDRIVE_REDIRECT_URI, ONEDRIVE_SCOPES, PkcePair, RemoteBrowserItem, RemoteVaultFile,
+    default_dropbox_app_key, default_google_client_id, default_google_client_secret,
+    default_onedrive_client_id, open_in_browser, run_dropbox_oauth, run_google_oauth,
+    run_onedrive_oauth,
 };
 pub use onedrive::OneDriveBackend;
 pub use webdav::WebDavBackend;
