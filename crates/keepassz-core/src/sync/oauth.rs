@@ -21,6 +21,67 @@ pub const ONEDRIVE_REDIRECT_URI: &str = "http://localhost:53682/oauth/onedrive/c
 /// Built-in public PKCE App Key for KeePassZ Dropbox integration (dev status; no client secret).
 pub const BUILTIN_DROPBOX_APP_KEY: &str = "n6b3pv7vzfza41o";
 
+/// Salt for the built-in credential obfuscation key (`SHA-256("keepassz" || salt)`).
+///
+/// Google "Desktop app" OAuth clients are distributed inside the binary and Google does not
+/// treat their client secret as confidential (PKCE + loopback redirect protect the flow).
+/// The values below are only obfuscated so they are not trivially grep-able / scraped from
+/// the public repository; this is not a security boundary.
+const BUILTIN_CREDENTIAL_SALT: &[u8] = b"55ExdFiiom3ZoWW36ZkFRDWm";
+
+#[rustfmt::skip]
+const BUILTIN_GOOGLE_CLIENT_ID_ENC: [u8; 72] = [
+    0x42, 0x1b, 0x45, 0xeb, 0x7c, 0x0e, 0x32, 0x76, 0x80, 0xe8, 0x70, 0xaa, 0x7e, 0x40, 0x4a, 0xdc,
+    0xe6, 0x46, 0x83, 0x99, 0x30, 0xef, 0xa7, 0x51, 0xd6, 0x7c, 0x29, 0x9c, 0x46, 0x2f, 0xe7, 0xf0,
+    0xd8, 0x32, 0x58, 0xca, 0x4a, 0x50, 0xf3, 0x4d, 0x70, 0x16, 0x86, 0x89, 0x9f, 0xa9, 0x5f, 0xf9,
+    0xb2, 0x6c, 0xda, 0xff, 0xe0, 0x5f, 0x8c, 0x04, 0xcb, 0x25, 0x3c, 0x19, 0x8e, 0x70, 0xab, 0x88,
+    0x92, 0x88, 0xa9, 0xf3, 0x87, 0x80, 0x37, 0x66,
+];
+
+#[rustfmt::skip]
+const BUILTIN_GOOGLE_CLIENT_SECRET_ENC: [u8; 35] = [
+    0x7a, 0x2f, 0xda, 0x62, 0x3c, 0x94, 0xa5, 0x70, 0x0a, 0xd6, 0xa4, 0x8b, 0x97, 0x60, 0xed, 0x2b,
+    0xc0, 0x5a, 0x54, 0xd1, 0xd7, 0x9e, 0xb6, 0x3e, 0x64, 0x9d, 0x8f, 0x0b, 0xdf, 0x4f, 0x3c, 0xda,
+    0x58, 0x8d, 0x89,
+];
+
+/// Decrypts a built-in credential: XOR with a SHA-256 counter-mode keystream derived from
+/// `SHA-256(SHA-256("keepassz" || salt) || label)`.
+fn decode_builtin_credential(label: &str, data: &[u8]) -> String {
+    let key = Sha256::new()
+        .chain_update(b"keepassz")
+        .chain_update(BUILTIN_CREDENTIAL_SALT)
+        .finalize();
+    let nonce = Sha256::new()
+        .chain_update(key)
+        .chain_update(label.as_bytes())
+        .finalize();
+    let plain: Vec<u8> = data
+        .chunks(32)
+        .enumerate()
+        .flat_map(|(i, chunk)| {
+            let block = Sha256::new()
+                .chain_update(nonce)
+                .chain_update((i as u32).to_le_bytes())
+                .finalize();
+            chunk
+                .iter()
+                .zip(block)
+                .map(|(c, k)| c ^ k)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    String::from_utf8(plain).unwrap_or_default()
+}
+
+fn builtin_google_client_id() -> String {
+    decode_builtin_credential("google_client_id", &BUILTIN_GOOGLE_CLIENT_ID_ENC)
+}
+
+fn builtin_google_client_secret() -> String {
+    decode_builtin_credential("google_client_secret", &BUILTIN_GOOGLE_CLIENT_SECRET_ENC)
+}
+
 /// Non-sensitive Google Drive scope: grants access only to files created by KeePassZ or
 /// explicitly chosen by the user via Google Picker (no CASA audit required).
 pub const GOOGLE_DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
@@ -92,7 +153,7 @@ pub fn default_google_client_id() -> String {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| option_env!("KEEPASSZ_GOOGLE_CLIENT_ID").map(String::from))
-        .unwrap_or_default()
+        .unwrap_or_else(builtin_google_client_id)
 }
 
 pub fn default_google_client_secret() -> String {
@@ -100,7 +161,7 @@ pub fn default_google_client_secret() -> String {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| option_env!("KEEPASSZ_GOOGLE_CLIENT_SECRET").map(String::from))
-        .unwrap_or_default()
+        .unwrap_or_else(builtin_google_client_secret)
 }
 
 pub fn default_onedrive_client_id() -> String {
@@ -770,4 +831,19 @@ pub fn run_onedrive_oauth_cancellable(
         &pkce.verifier,
         &redirect_uri,
     )
+}
+
+#[cfg(test)]
+mod builtin_credential_tests {
+    use super::*;
+
+    #[test]
+    fn builtin_google_credentials_decode() {
+        let id = builtin_google_client_id();
+        assert!(id.ends_with(".apps.googleusercontent.com"));
+        assert!(id.is_ascii() && !id.contains(char::is_whitespace));
+        let secret = builtin_google_client_secret();
+        assert!(secret.starts_with("GOCSPX-"));
+        assert!(secret.is_ascii() && !secret.contains(char::is_whitespace));
+    }
 }
