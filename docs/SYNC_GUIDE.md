@@ -37,8 +37,8 @@ If you don't install desktop sync clients (for example, on Linux or when you pre
 
 When connecting an existing local vault in **Settings → Sync**, your local `.kdbx` file path always stays unchanged:
 
-- **Dropbox & OneDrive**: Sign in, then either select an existing `.kdbx` file to merge with or enter a new path to upload a copy.
-- **Google Drive (`drive.file`)**: Choose **Link existing file** (opens Google Picker so you select an existing `.kdbx` to merge) or **Upload as new file** (creates a new `.kdbx` copy in Google Drive).
+- **Dropbox & OneDrive**: Sign in, then click **Merge** on an existing `.kdbx` file or click **Upload & Sync** to upload a copy at a new path.
+- **Google Drive (`drive.file`)**: Click **Sign in & Pick .kdbx** (opens Google Picker so you select an existing `.kdbx` to merge) or **Sign in & Upload** (creates a new `.kdbx` copy in Google Drive).
 
 ### Dropbox
 - **Permissions**: Dropbox API only offers *App Folder* (`/Apps/<AppName>/`) or *Full Dropbox*. Because each KeePass app receives a different app-specific folder name, sharing a single `.kdbx` file across different apps (such as KeePassZ and KeePassium or Keepass2Android) requires Full Dropbox access on at least one app.
