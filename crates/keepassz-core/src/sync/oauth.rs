@@ -690,53 +690,213 @@ pub fn exchange_onedrive_code(
     })
 }
 
-/// Interactive browser OAuth2 PKCE flow for Dropbox.
-pub fn run_dropbox_oauth(app_key: &str) -> SyncResultVal<OAuthTokens> {
-    let never = AtomicBool::new(false);
-    run_dropbox_oauth_cancellable(app_key, &never)
+/// Interactive browser OAuth2 PKCE flow, split so the caller can open the authorization URL
+/// itself. GUI callers should open [`PendingOAuth::auth_url`] through the toolkit (gpui's
+/// `cx.open_url` passes an `xdg_activation_v1` token on Wayland, so compositors focus the browser
+/// instead of keeping KeePassZ in front), then run [`PendingOAuth::finish`] on a background thread.
+pub struct PendingOAuth {
+    provider: OAuthProvider,
+    listener: TcpListener,
+    pkce: PkcePair,
+    state: String,
+    redirect_uri: String,
+    auth_url: String,
 }
 
-/// Cancellable interactive browser OAuth2 PKCE flow for Dropbox.
-pub fn run_dropbox_oauth_cancellable(
-    app_key: &str,
-    cancel: &AtomicBool,
-) -> SyncResultVal<OAuthTokens> {
+enum OAuthProvider {
+    Dropbox {
+        app_key: String,
+    },
+    Google {
+        client_id: String,
+        client_secret: String,
+    },
+    OneDrive {
+        client_id: String,
+    },
+}
+
+impl PendingOAuth {
+    /// Authorization URL to open in the user's browser.
+    pub fn auth_url(&self) -> &str {
+        &self.auth_url
+    }
+
+    /// Waits for the loopback redirect (up to 3 minutes, or until `cancel` is set) and exchanges
+    /// the authorization code for tokens. Blocking: call from a background thread.
+    pub fn finish(self, cancel: &AtomicBool) -> SyncResultVal<OAuthTokens> {
+        let callback_path = match self.provider {
+            OAuthProvider::Dropbox { .. } => "/oauth/dropbox/callback",
+            OAuthProvider::Google { .. } => "/oauth/google/callback",
+            OAuthProvider::OneDrive { .. } => "/oauth/onedrive/callback",
+        };
+        let code = wait_for_oauth_callback_cancellable(
+            self.listener,
+            callback_path,
+            &self.state,
+            Duration::from_secs(180),
+            cancel,
+        )?;
+        let verifier = &self.pkce.verifier;
+        let redirect_uri = &self.redirect_uri;
+        match &self.provider {
+            OAuthProvider::Dropbox { app_key } => exchange_dropbox_code(
+                DROPBOX_TOKEN_URL,
+                DROPBOX_ACCOUNT_URL,
+                app_key,
+                &code,
+                verifier,
+                redirect_uri,
+            ),
+            OAuthProvider::Google {
+                client_id,
+                client_secret,
+            } => exchange_google_code(
+                GOOGLE_TOKEN_URL,
+                GOOGLE_ABOUT_URL,
+                client_id,
+                client_secret,
+                &code,
+                verifier,
+                redirect_uri,
+            ),
+            OAuthProvider::OneDrive { client_id } => exchange_onedrive_code(
+                ONEDRIVE_TOKEN_URL,
+                ONEDRIVE_PROFILE_URL,
+                client_id,
+                &code,
+                verifier,
+                redirect_uri,
+            ),
+        }
+    }
+
+    /// Opens the authorization URL with the platform launcher (no activation token on Wayland)
+    /// and completes the flow. Blocking.
+    fn open_and_finish(self, cancel: &AtomicBool) -> SyncResultVal<OAuthTokens> {
+        open_in_browser(&self.auth_url)?;
+        self.finish(cancel)
+    }
+}
+
+/// Binds `127.0.0.1:53682`, or an ephemeral port when `allow_fallback` (providers that ignore the
+/// loopback port when matching redirect URIs), and returns the listener with its port.
+fn bind_oauth_listener(allow_fallback: bool) -> SyncResultVal<(TcpListener, u16)> {
+    let listener = TcpListener::bind(("127.0.0.1", DEFAULT_OAUTH_PORT));
+    let listener = if allow_fallback {
+        listener
+            .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
+            .map_err(|e| SyncError::Network(format!("Failed to bind local OAuth callback: {e}")))?
+    } else {
+        listener.map_err(|e| {
+            SyncError::Network(format!(
+                "Failed to bind local OAuth callback port {DEFAULT_OAUTH_PORT}: {e}"
+            ))
+        })?
+    };
+    let port = listener
+        .local_addr()
+        .map_err(|e| SyncError::Network(e.to_string()))?
+        .port();
+    Ok((listener, port))
+}
+
+/// Prepares the Dropbox OAuth2 PKCE flow (binds the loopback callback; non-blocking).
+pub fn begin_dropbox_oauth(app_key: &str) -> SyncResultVal<PendingOAuth> {
     let app_key = app_key.trim();
     if app_key.is_empty() {
         return Err(SyncError::InvalidConfig(
             "Enter your Dropbox App Key first (register redirect URI http://127.0.0.1:53682/oauth/dropbox/callback in Dropbox App Console)".into(),
         ));
     }
-    let listener = TcpListener::bind(("127.0.0.1", DEFAULT_OAUTH_PORT)).map_err(|e| {
-        SyncError::Network(format!(
-            "Failed to bind local OAuth callback port {DEFAULT_OAUTH_PORT}: {e}"
-        ))
-    })?;
+    let (listener, _) = bind_oauth_listener(false)?;
     let pkce = generate_pkce();
     let state = generate_state();
     let auth_url = build_dropbox_auth_url(app_key, &pkce, &state, DROPBOX_REDIRECT_URI)?;
-    open_in_browser(&auth_url)?;
-
-    let code = wait_for_oauth_callback_cancellable(
+    Ok(PendingOAuth {
+        provider: OAuthProvider::Dropbox {
+            app_key: app_key.to_string(),
+        },
         listener,
-        "/oauth/dropbox/callback",
-        &state,
-        Duration::from_secs(180),
-        cancel,
-    )?;
-    exchange_dropbox_code(
-        DROPBOX_TOKEN_URL,
-        DROPBOX_ACCOUNT_URL,
-        app_key,
-        &code,
-        &pkce.verifier,
-        DROPBOX_REDIRECT_URI,
-    )
+        pkce,
+        state,
+        redirect_uri: DROPBOX_REDIRECT_URI.to_string(),
+        auth_url,
+    })
 }
 
-/// Interactive browser OAuth2 PKCE flow for Google Drive (`drive.file` scope).
+/// Prepares the Google Drive OAuth2 PKCE flow (`drive.file` scope; non-blocking).
 /// Set `trigger_picker = true` when linking an existing `.kdbx` file so Google opens
 /// its hosted file picker during sign-in.
+pub fn begin_google_oauth(
+    client_id: &str,
+    client_secret: &str,
+    trigger_picker: bool,
+) -> SyncResultVal<PendingOAuth> {
+    let client_id = client_id.trim();
+    if client_id.is_empty() {
+        return Err(SyncError::InvalidConfig(
+            "Enter a Google OAuth Desktop Client ID in Advanced settings (or set KEEPASSZ_GOOGLE_CLIENT_ID)".into(),
+        ));
+    }
+    let (listener, port) = bind_oauth_listener(true)?;
+    let redirect_uri = format!("http://127.0.0.1:{port}/oauth/google/callback");
+    let pkce = generate_pkce();
+    let state = generate_state();
+    let auth_url = build_google_auth_url(client_id, &pkce, &state, &redirect_uri, trigger_picker)?;
+    Ok(PendingOAuth {
+        provider: OAuthProvider::Google {
+            client_id: client_id.to_string(),
+            client_secret: client_secret.to_string(),
+        },
+        listener,
+        pkce,
+        state,
+        redirect_uri,
+        auth_url,
+    })
+}
+
+/// Prepares the personal OneDrive (Microsoft Account) OAuth2 PKCE flow (non-blocking).
+pub fn begin_onedrive_oauth(client_id: &str) -> SyncResultVal<PendingOAuth> {
+    let client_id = client_id.trim();
+    if client_id.is_empty() {
+        return Err(SyncError::InvalidConfig(
+            "Enter a OneDrive (Microsoft Entra ID) Client ID in Advanced settings (or set KEEPASSZ_ONEDRIVE_CLIENT_ID)".into(),
+        ));
+    }
+    let (listener, port) = bind_oauth_listener(true)?;
+    let redirect_uri = format!("http://localhost:{port}/oauth/onedrive/callback");
+    let pkce = generate_pkce();
+    let state = generate_state();
+    let auth_url = build_onedrive_auth_url(client_id, &pkce, &state, &redirect_uri)?;
+    Ok(PendingOAuth {
+        provider: OAuthProvider::OneDrive {
+            client_id: client_id.to_string(),
+        },
+        listener,
+        pkce,
+        state,
+        redirect_uri,
+        auth_url,
+    })
+}
+
+/// Interactive browser OAuth2 PKCE flow for Dropbox (blocking; opens the browser itself).
+pub fn run_dropbox_oauth(app_key: &str) -> SyncResultVal<OAuthTokens> {
+    let never = AtomicBool::new(false);
+    run_dropbox_oauth_cancellable(app_key, &never)
+}
+
+/// Cancellable variant of [`run_dropbox_oauth`].
+pub fn run_dropbox_oauth_cancellable(
+    app_key: &str,
+    cancel: &AtomicBool,
+) -> SyncResultVal<OAuthTokens> {
+    begin_dropbox_oauth(app_key)?.open_and_finish(cancel)
+}
+
+/// Interactive browser OAuth2 PKCE flow for Google Drive (blocking; opens the browser itself).
 pub fn run_google_oauth(
     client_id: &str,
     client_secret: &str,
@@ -746,95 +906,28 @@ pub fn run_google_oauth(
     run_google_oauth_cancellable(client_id, client_secret, trigger_picker, &never)
 }
 
-/// Cancellable interactive browser OAuth2 PKCE flow for Google Drive (`drive.file` scope).
+/// Cancellable variant of [`run_google_oauth`].
 pub fn run_google_oauth_cancellable(
     client_id: &str,
     client_secret: &str,
     trigger_picker: bool,
     cancel: &AtomicBool,
 ) -> SyncResultVal<OAuthTokens> {
-    let client_id = client_id.trim();
-    if client_id.is_empty() {
-        return Err(SyncError::InvalidConfig(
-            "Enter a Google OAuth Desktop Client ID in Advanced settings (or set KEEPASSZ_GOOGLE_CLIENT_ID)".into(),
-        ));
-    }
-    let listener = TcpListener::bind(("127.0.0.1", DEFAULT_OAUTH_PORT))
-        .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
-        .map_err(|e| SyncError::Network(format!("Failed to bind local OAuth callback: {e}")))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| SyncError::Network(e.to_string()))?
-        .port();
-    let redirect_uri = format!("http://127.0.0.1:{port}/oauth/google/callback");
-    let pkce = generate_pkce();
-    let state = generate_state();
-    let auth_url = build_google_auth_url(client_id, &pkce, &state, &redirect_uri, trigger_picker)?;
-    open_in_browser(&auth_url)?;
-
-    let code = wait_for_oauth_callback_cancellable(
-        listener,
-        "/oauth/google/callback",
-        &state,
-        Duration::from_secs(180),
-        cancel,
-    )?;
-    exchange_google_code(
-        GOOGLE_TOKEN_URL,
-        GOOGLE_ABOUT_URL,
-        client_id,
-        client_secret,
-        &code,
-        &pkce.verifier,
-        &redirect_uri,
-    )
+    begin_google_oauth(client_id, client_secret, trigger_picker)?.open_and_finish(cancel)
 }
 
-/// Interactive browser OAuth2 PKCE flow for personal OneDrive (Microsoft Account).
+/// Interactive browser OAuth2 PKCE flow for personal OneDrive (blocking; opens the browser).
 pub fn run_onedrive_oauth(client_id: &str) -> SyncResultVal<OAuthTokens> {
     let never = AtomicBool::new(false);
     run_onedrive_oauth_cancellable(client_id, &never)
 }
 
-/// Cancellable interactive browser OAuth2 PKCE flow for personal OneDrive (Microsoft Account).
+/// Cancellable variant of [`run_onedrive_oauth`].
 pub fn run_onedrive_oauth_cancellable(
     client_id: &str,
     cancel: &AtomicBool,
 ) -> SyncResultVal<OAuthTokens> {
-    let client_id = client_id.trim();
-    if client_id.is_empty() {
-        return Err(SyncError::InvalidConfig(
-            "Enter a OneDrive (Microsoft Entra ID) Client ID in Advanced settings (or set KEEPASSZ_ONEDRIVE_CLIENT_ID)".into(),
-        ));
-    }
-    let listener = TcpListener::bind(("127.0.0.1", DEFAULT_OAUTH_PORT))
-        .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
-        .map_err(|e| SyncError::Network(format!("Failed to bind local OAuth callback: {e}")))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| SyncError::Network(e.to_string()))?
-        .port();
-    let redirect_uri = format!("http://localhost:{port}/oauth/onedrive/callback");
-    let pkce = generate_pkce();
-    let state = generate_state();
-    let auth_url = build_onedrive_auth_url(client_id, &pkce, &state, &redirect_uri)?;
-    open_in_browser(&auth_url)?;
-
-    let code = wait_for_oauth_callback_cancellable(
-        listener,
-        "/oauth/onedrive/callback",
-        &state,
-        Duration::from_secs(180),
-        cancel,
-    )?;
-    exchange_onedrive_code(
-        ONEDRIVE_TOKEN_URL,
-        ONEDRIVE_PROFILE_URL,
-        client_id,
-        &code,
-        &pkce.verifier,
-        &redirect_uri,
-    )
+    begin_onedrive_oauth(client_id)?.open_and_finish(cancel)
 }
 
 #[cfg(test)]

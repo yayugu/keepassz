@@ -21,10 +21,9 @@ use keepassz_auth::{AuthError, Method, Purpose, SealedSecret};
 use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, ONEDRIVE_REDIRECT_URI,
     OneDriveBackend, PasswordStrength, RemoteVaultFile, SyncBackendConfig, SyncBackendKind,
-    SyncProfile, SyncState, Vault, build_backend, default_dropbox_app_key,
-    default_google_client_id, default_google_client_secret, default_onedrive_client_id,
-    detect_synced_folder, estimate_strength, run_dropbox_oauth, run_google_oauth,
-    run_onedrive_oauth, sync::sha256_hex,
+    SyncProfile, SyncState, Vault, begin_dropbox_oauth, begin_google_oauth, begin_onedrive_oauth,
+    build_backend, default_dropbox_app_key, default_google_client_id, default_google_client_secret,
+    default_onedrive_client_id, detect_synced_folder, estimate_strength, sync::sha256_hex,
 };
 use secrecy::SecretString;
 
@@ -830,13 +829,34 @@ impl UnlockView {
         self.error_message = None;
         cx.notify();
 
+        // Prepare the flow and open the browser on the UI thread so gpui can attach an
+        // xdg-activation token (Wayland compositors then focus the browser).
+        let pending = match kind {
+            SyncBackendKind::Dropbox => Some(begin_dropbox_oauth(&app_key_or_cid)),
+            SyncBackendKind::GoogleDrive => {
+                Some(begin_google_oauth(&app_key_or_cid, &client_secret, true))
+            }
+            SyncBackendKind::OneDrive => Some(begin_onedrive_oauth(&app_key_or_cid)),
+            SyncBackendKind::WebDav => None,
+        };
+        if let Some(Ok(pending)) = &pending {
+            cx.open_url(pending.auth_url());
+        }
+
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
+                    let never = std::sync::atomic::AtomicBool::new(false);
+                    let finish = || match pending {
+                        Some(pending) => pending?.finish(&never),
+                        None => Err(keepassz_core::SyncError::InvalidConfig(
+                            "OAuth only applies to Dropbox, Google Drive, and OneDrive".into(),
+                        )),
+                    };
                     match kind {
                         SyncBackendKind::Dropbox => {
-                            let tokens = run_dropbox_oauth(&app_key_or_cid)?;
+                            let tokens = finish()?;
                             let backend = DropboxBackend::new(
                                 "/placeholder.kdbx",
                                 &tokens.access_token,
@@ -847,7 +867,7 @@ impl UnlockView {
                             Ok((tokens, files))
                         }
                         SyncBackendKind::GoogleDrive => {
-                            let tokens = run_google_oauth(&app_key_or_cid, &client_secret, true)?;
+                            let tokens = finish()?;
                             let backend = GoogleDriveBackend::new(
                                 "placeholder.kdbx",
                                 "",
@@ -860,7 +880,7 @@ impl UnlockView {
                             Ok((tokens, files))
                         }
                         SyncBackendKind::OneDrive => {
-                            let tokens = run_onedrive_oauth(&app_key_or_cid)?;
+                            let tokens = finish()?;
                             let backend = OneDriveBackend::new(
                                 "/placeholder.kdbx",
                                 "",

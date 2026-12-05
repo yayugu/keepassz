@@ -27,13 +27,14 @@ pub use password::{
 pub use sync::{
     DROPBOX_REDIRECT_URI, DetectedSyncFolder, DropboxBackend, GOOGLE_DRIVE_SCOPE,
     GOOGLE_REDIRECT_URI, GoogleDriveBackend, OAuthTokens, ONEDRIVE_REDIRECT_URI, ONEDRIVE_SCOPES,
-    OneDriveBackend, PkcePair, RemoteBrowserItem, RemoteMeta, RemoteVaultFile, SYNC_GUIDE_URL,
-    SyncBackend, SyncBackendConfig, SyncBackendKind, SyncError, SyncOutcome, SyncProfile,
-    SyncResult, SyncState, SyncedFolderProvider, WebDavBackend, build_backend,
-    default_dropbox_app_key, default_google_client_id, default_google_client_secret,
-    default_onedrive_client_id, detect_synced_folder, open_in_browser, run_dropbox_oauth,
-    run_dropbox_oauth_cancellable, run_google_oauth, run_google_oauth_cancellable,
-    run_onedrive_oauth, run_onedrive_oauth_cancellable, sync_vault,
+    OneDriveBackend, PendingOAuth, PkcePair, RemoteBrowserItem, RemoteMeta, RemoteVaultFile,
+    SYNC_GUIDE_URL, SyncBackend, SyncBackendConfig, SyncBackendKind, SyncError, SyncOutcome,
+    SyncProfile, SyncResult, SyncState, SyncedFolderProvider, WebDavBackend, begin_dropbox_oauth,
+    begin_google_oauth, begin_onedrive_oauth, build_backend, default_dropbox_app_key,
+    default_google_client_id, default_google_client_secret, default_onedrive_client_id,
+    detect_synced_folder, open_in_browser, run_dropbox_oauth, run_dropbox_oauth_cancellable,
+    run_google_oauth, run_google_oauth_cancellable, run_onedrive_oauth,
+    run_onedrive_oauth_cancellable, sync_vault,
 };
 pub use template::{
     ENTRY_TEMPLATE_CUSTOM_DATA_KEY, EntryTemplate, TemplateEditorField, TemplateFieldSpec,

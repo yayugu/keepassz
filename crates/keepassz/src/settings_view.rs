@@ -34,9 +34,9 @@ use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DetectedSyncFolder, DropboxBackend, GoogleDriveBackend,
     ONEDRIVE_REDIRECT_URI, OneDriveBackend, RemoteBrowserItem, RemoteVaultFile, SYNC_GUIDE_URL,
     SyncBackend, SyncBackendConfig, SyncBackendKind, SyncError, SyncProfile, SyncState,
-    TrayIconStyle, TrayIconTheme, default_dropbox_app_key, default_google_client_id,
-    default_google_client_secret, default_onedrive_client_id, estimate_strength, open_in_browser,
-    run_dropbox_oauth_cancellable, run_google_oauth_cancellable, run_onedrive_oauth_cancellable,
+    TrayIconStyle, TrayIconTheme, begin_dropbox_oauth, begin_google_oauth, begin_onedrive_oauth,
+    default_dropbox_app_key, default_google_client_id, default_google_client_secret,
+    default_onedrive_client_id, estimate_strength,
 };
 use keepassz_core::{DEFAULT_UI_ZOOM_PERCENT, UI_ZOOM_STEPS};
 use secrecy::SecretString;
@@ -2168,10 +2168,15 @@ impl SettingsView {
         self.oauth_is_gd_upload = true;
         cx.notify();
 
+        let pending = begin_dropbox_oauth(&app_key);
+        if let Ok(pending) = &pending {
+            cx.open_url(pending.auth_url());
+        }
+
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { run_dropbox_oauth_cancellable(&app_key, &cancel) })
+                .spawn(async move { pending?.finish(&cancel) })
                 .await;
 
             let _ = this.update_in(cx, |this, window, cx| {
@@ -2317,13 +2322,18 @@ impl SettingsView {
         self.oauth_is_gd_upload = true;
         cx.notify();
 
+        let pending = begin_google_oauth(&client_id, &client_secret, true);
+        if let Ok(pending) = &pending {
+            cx.open_url(pending.auth_url());
+        }
+
         cx.spawn_in(window, async move |this, cx| {
             let cid = client_id.clone();
             let csec = client_secret.clone();
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let tokens = run_google_oauth_cancellable(&cid, &csec, true, &cancel)?;
+                    let tokens = pending?.finish(&cancel)?;
                     let backend = GoogleDriveBackend::new(
                         "placeholder.kdbx",
                         "",
@@ -2437,12 +2447,15 @@ impl SettingsView {
         self.oauth_is_gd_upload = true;
         cx.notify();
 
+        let pending = begin_google_oauth(&client_id, &client_secret, false);
+        if let Ok(pending) = &pending {
+            cx.open_url(pending.auth_url());
+        }
+
         cx.spawn_in(window, async move |this, cx| {
-            let cid = client_id.clone();
-            let csec = client_secret.clone();
             let res = cx
                 .background_executor()
-                .spawn(async move { run_google_oauth_cancellable(&cid, &csec, false, &cancel) })
+                .spawn(async move { pending?.finish(&cancel) })
                 .await;
 
             let _ = this.update_in(cx, |this, _, cx| {
@@ -2487,10 +2500,15 @@ impl SettingsView {
         self.oauth_is_gd_upload = true;
         cx.notify();
 
+        let pending = begin_onedrive_oauth(&client_id);
+        if let Ok(pending) = &pending {
+            cx.open_url(pending.auth_url());
+        }
+
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { run_onedrive_oauth_cancellable(&client_id, &cancel) })
+                .spawn(async move { pending?.finish(&cancel) })
                 .await;
 
             let _ = this.update_in(cx, |this, window, cx| {
@@ -5134,11 +5152,8 @@ impl SettingsView {
                             .ghost()
                             .icon(IconName::ExternalLink)
                             .label("Sync Guide")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Err(err) = open_in_browser(SYNC_GUIDE_URL) {
-                                    this.last_error = Some(err.to_string());
-                                    cx.notify();
-                                }
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.open_url(SYNC_GUIDE_URL);
                             })),
                     ),
             )
