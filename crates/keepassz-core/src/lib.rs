@@ -32,7 +32,8 @@ pub use sync::{
     SyncResult, SyncState, SyncedFolderProvider, WebDavBackend, build_backend,
     default_dropbox_app_key, default_google_client_id, default_google_client_secret,
     default_onedrive_client_id, detect_synced_folder, open_in_browser, run_dropbox_oauth,
-    run_google_oauth, run_onedrive_oauth, sync_vault,
+    run_dropbox_oauth_cancellable, run_google_oauth, run_google_oauth_cancellable,
+    run_onedrive_oauth, run_onedrive_oauth_cancellable, sync_vault,
 };
 pub use template::{
     ENTRY_TEMPLATE_CUSTOM_DATA_KEY, EntryTemplate, TemplateEditorField, TemplateFieldSpec,
