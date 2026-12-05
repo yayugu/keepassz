@@ -760,6 +760,24 @@ fn oauth_pkce_loopback_callback_and_dropbox_code_exchange() {
     assert_eq!(tokens.access_token, "acc_123");
     assert_eq!(tokens.refresh_token, "ref_456");
     assert_eq!(tokens.account_label, "yayugu@example.com");
+
+    // Verify cancellation exits immediately and frees the listener.
+    let cancel_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_trigger = Arc::clone(&cancel_flag);
+    thread::spawn(move || {
+        thread::sleep(std::time::Duration::from_millis(60));
+        cancel_trigger.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let err = keepassz_core::sync::oauth::wait_for_oauth_callback_cancellable(
+        cancel_listener,
+        "/oauth/dropbox/callback",
+        "st_cancel",
+        std::time::Duration::from_secs(30),
+        &cancel_flag,
+    )
+    .unwrap_err();
+    assert!(matches!(err, keepassz_core::SyncError::Cancelled));
 }
 
 #[test]

@@ -1,4 +1,6 @@
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::brand_icon::{HeroPadlockState, render_hero_padlock};
@@ -21,7 +23,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Animation, AnimationExt as _, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    Focusable, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, hsla,
     prelude::FluentBuilder as _, px,
 };
@@ -34,7 +36,7 @@ use keepassz_core::{
     SyncBackend, SyncBackendConfig, SyncBackendKind, SyncError, SyncProfile, SyncState,
     TrayIconStyle, TrayIconTheme, default_dropbox_app_key, default_google_client_id,
     default_google_client_secret, default_onedrive_client_id, estimate_strength, open_in_browser,
-    run_dropbox_oauth, run_google_oauth, run_onedrive_oauth,
+    run_dropbox_oauth_cancellable, run_google_oauth_cancellable, run_onedrive_oauth_cancellable,
 };
 use keepassz_core::{DEFAULT_UI_ZOOM_PERCENT, UI_ZOOM_STEPS};
 use secrecy::SecretString;
@@ -136,6 +138,9 @@ pub struct SettingsView {
     sync_configured: bool,
     syncing: bool,
     oauth_in_progress: bool,
+    oauth_is_gd_upload: bool,
+    oauth_seq: u64,
+    oauth_cancel: Option<Arc<AtomicBool>>,
     listing_files: bool,
     show_cloud_options_anyway: bool,
     show_dropbox_advanced: bool,
@@ -200,6 +205,14 @@ pub struct SettingsView {
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
+
+impl Drop for SettingsView {
+    fn drop(&mut self) {
+        if let Some(flag) = self.oauth_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+}
 
 impl Focusable for SettingsView {
     fn focus_handle(&self, _cx: &gpui_kit::App) -> FocusHandle {
@@ -423,6 +436,9 @@ impl SettingsView {
             sync_configured,
             syncing: false,
             oauth_in_progress: false,
+            oauth_is_gd_upload: false,
+            oauth_seq: 0,
+            oauth_cancel: None,
             listing_files: false,
             show_cloud_options_anyway: false,
             show_dropbox_advanced: false,
@@ -1754,6 +1770,30 @@ impl SettingsView {
         });
     }
 
+    fn begin_oauth(&mut self) -> (u64, Arc<AtomicBool>) {
+        if let Some(prev) = self.oauth_cancel.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+        self.oauth_seq = self.oauth_seq.wrapping_add(1);
+        let flag = Arc::new(AtomicBool::new(false));
+        self.oauth_cancel = Some(Arc::clone(&flag));
+        self.oauth_in_progress = true;
+        self.oauth_is_gd_upload = false;
+        self.last_error = None;
+        (self.oauth_seq, flag)
+    }
+
+    fn cancel_oauth(&mut self, cx: &mut Context<Self>) {
+        if let Some(flag) = self.oauth_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        if self.oauth_in_progress {
+            self.oauth_seq = self.oauth_seq.wrapping_add(1);
+            self.oauth_in_progress = false;
+            cx.notify();
+        }
+    }
+
     fn reset_remote_browse_state(&mut self) {
         self.remote_files.clear();
         self.listing_files = false;
@@ -1774,6 +1814,7 @@ impl SettingsView {
     ) {
         self.sync_kind = kind;
         self.sync_mode = SyncViewMode::Setup;
+        self.cancel_oauth(cx);
         self.last_error = None;
         self.oauth_session = None;
         self.reset_remote_browse_state();
@@ -2123,18 +2164,22 @@ impl SettingsView {
             }
         };
         self.emit_oauth_app_settings(cx);
-        self.oauth_in_progress = true;
-        self.last_error = None;
+        let (seq, cancel) = self.begin_oauth();
+        self.oauth_is_gd_upload = true;
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { run_dropbox_oauth(&app_key) })
+                .spawn(async move { run_dropbox_oauth_cancellable(&app_key, &cancel) })
                 .await;
 
             let _ = this.update_in(cx, |this, window, cx| {
+                if this.oauth_seq != seq {
+                    return;
+                }
                 this.oauth_in_progress = false;
+                this.oauth_cancel = None;
                 match res {
                     Ok(tokens) => {
                         this.oauth_session = Some(OAuthSession {
@@ -2153,6 +2198,7 @@ impl SettingsView {
                             cx,
                         );
                     }
+                    Err(SyncError::Cancelled) => {}
                     Err(err) => {
                         this.last_error = Some(err.to_string());
                     }
@@ -2202,16 +2248,12 @@ impl SettingsView {
                     backend.list_kdbx_files()
                 })
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_in(cx, |this, _, cx| {
                 this.listing_files = false;
                 match res {
                     Ok(files) => {
-                        let empty = files.is_empty();
                         this.remote_files = files;
                         this.last_error = None;
-                        if empty && !this.remote_browser_open {
-                            this.open_remote_browser("/".into(), window, cx);
-                        }
                     }
                     Err(err) => {
                         this.last_error = Some(format!("Failed to list Dropbox files: {err}"));
@@ -2271,8 +2313,8 @@ impl SettingsView {
         let client_id = self.gd_client_id.read(cx).value().trim().to_string();
         let client_secret = self.gd_client_secret.read(cx).value().trim().to_string();
         self.emit_oauth_app_settings(cx);
-        self.oauth_in_progress = true;
-        self.last_error = None;
+        let (seq, cancel) = self.begin_oauth();
+        self.oauth_is_gd_upload = true;
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -2281,8 +2323,7 @@ impl SettingsView {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let tokens =
-                        run_google_oauth(&cid, &csec, true).map_err(|e| e.to_string())?;
+                    let tokens = run_google_oauth_cancellable(&cid, &csec, true, &cancel)?;
                     let backend = GoogleDriveBackend::new(
                         "placeholder.kdbx",
                         "",
@@ -2290,15 +2331,18 @@ impl SettingsView {
                         &tokens.refresh_token,
                         &cid,
                         &csec,
-                    )
-                    .map_err(|e| e.to_string())?;
-                    let files = backend.list_kdbx_files().map_err(|e| e.to_string())?;
-                    Ok::<_, String>((tokens, files))
+                    )?;
+                    let files = backend.list_kdbx_files()?;
+                    Ok::<_, SyncError>((tokens, files))
                 })
                 .await;
 
             let _ = this.update_in(cx, |this, _, cx| {
+                if this.oauth_seq != seq {
+                    return;
+                }
                 this.oauth_in_progress = false;
+                this.oauth_cancel = None;
                 match res {
                     Ok((tokens, files)) => {
                         if files.len() == 1 {
@@ -2330,6 +2374,7 @@ impl SettingsView {
                             );
                         }
                     }
+                    Err(SyncError::Cancelled) => {}
                     Err(err) => {
                         this.last_error = Some(err.to_string());
                     }
@@ -2388,8 +2433,8 @@ impl SettingsView {
         let client_id = self.gd_client_id.read(cx).value().trim().to_string();
         let client_secret = self.gd_client_secret.read(cx).value().trim().to_string();
         self.emit_oauth_app_settings(cx);
-        self.oauth_in_progress = true;
-        self.last_error = None;
+        let (seq, cancel) = self.begin_oauth();
+        self.oauth_is_gd_upload = true;
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -2397,11 +2442,15 @@ impl SettingsView {
             let csec = client_secret.clone();
             let res = cx
                 .background_executor()
-                .spawn(async move { run_google_oauth(&cid, &csec, false) })
+                .spawn(async move { run_google_oauth_cancellable(&cid, &csec, false, &cancel) })
                 .await;
 
             let _ = this.update_in(cx, |this, _, cx| {
+                if this.oauth_seq != seq {
+                    return;
+                }
                 this.oauth_in_progress = false;
+                this.oauth_cancel = None;
                 match res {
                     Ok(tokens) => {
                         this.commit_sync_profile(
@@ -2417,6 +2466,7 @@ impl SettingsView {
                             cx,
                         );
                     }
+                    Err(SyncError::Cancelled) => {}
                     Err(err) => {
                         this.last_error = Some(err.to_string());
                     }
@@ -2433,18 +2483,22 @@ impl SettingsView {
         }
         let client_id = self.od_client_id.read(cx).value().trim().to_string();
         self.emit_oauth_app_settings(cx);
-        self.oauth_in_progress = true;
-        self.last_error = None;
+        let (seq, cancel) = self.begin_oauth();
+        self.oauth_is_gd_upload = true;
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { run_onedrive_oauth(&client_id) })
+                .spawn(async move { run_onedrive_oauth_cancellable(&client_id, &cancel) })
                 .await;
 
             let _ = this.update_in(cx, |this, window, cx| {
+                if this.oauth_seq != seq {
+                    return;
+                }
                 this.oauth_in_progress = false;
+                this.oauth_cancel = None;
                 match res {
                     Ok(tokens) => {
                         this.oauth_session = Some(OAuthSession {
@@ -2463,6 +2517,7 @@ impl SettingsView {
                             cx,
                         );
                     }
+                    Err(SyncError::Cancelled) => {}
                     Err(err) => {
                         this.last_error = Some(err.to_string());
                     }
@@ -2506,16 +2561,12 @@ impl SettingsView {
                     backend.list_kdbx_files()
                 })
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_in(cx, |this, _, cx| {
                 this.listing_files = false;
                 match res {
                     Ok(files) => {
-                        let empty = files.is_empty();
                         this.remote_files = files;
                         this.last_error = None;
-                        if empty && !this.remote_browser_open {
-                            this.open_remote_browser("/".into(), window, cx);
-                        }
                     }
                     Err(err) => {
                         this.last_error = Some(format!("Failed to list OneDrive files: {err}"));
@@ -3016,13 +3067,15 @@ impl SettingsView {
             })
     }
 
-    fn render_remote_folder_browser(
-        &self,
-        kind: SyncBackendKind,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn render_remote_browser_modal(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let kind = self
+            .oauth_session
+            .as_ref()
+            .map(|s| s.kind)
+            .unwrap_or(self.sync_kind);
         let bg = cx.theme().background;
         let secondary = cx.theme().secondary;
+        let popover = cx.theme().popover;
         let border = cx.theme().border;
         let fg = cx.theme().foreground;
         let muted_fg = cx.theme().muted_foreground;
@@ -3041,6 +3094,7 @@ impl SettingsView {
             }
         };
         let use_dir = cur_dir.clone();
+        let has_entries = !self.remote_browser_entries.is_empty();
 
         let rows: Vec<_> = self
             .remote_browser_entries
@@ -3056,29 +3110,31 @@ impl SettingsView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap_2()
-                        .px_2p5()
-                        .py_1p5()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
                         .rounded_md()
                         .cursor_pointer()
                         .hover(move |s| s.bg(list_hover))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_remote_browser(display_path.clone(), window, cx);
+                            if !this.remote_browser_loading {
+                                this.open_remote_browser(display_path.clone(), window, cx);
+                            }
                         }))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap_2p5()
                                 .min_w_0()
                                 .child(
                                     Icon::new(IconName::Folder)
-                                        .size_3p5()
+                                        .size_4()
                                         .text_color(detail_label_color(is_dark)),
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_sm()
                                         .font_medium()
                                         .text_color(fg)
                                         .truncate()
@@ -3087,7 +3143,7 @@ impl SettingsView {
                         )
                         .child(
                             Icon::new(IconName::ChevronRight)
-                                .size_3p5()
+                                .size_4()
                                 .text_color(muted_fg),
                         )
                         .into_any_element()
@@ -3101,9 +3157,9 @@ impl SettingsView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap_2()
-                        .px_2p5()
-                        .py_1p5()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
                         .rounded_md()
                         .cursor_pointer()
                         .hover(move |s| s.bg(list_hover))
@@ -3115,21 +3171,19 @@ impl SettingsView {
                                 window,
                                 cx,
                             );
+                            this.remote_browser_open = false;
+                            cx.notify();
                         }))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap_2p5()
                                 .min_w_0()
-                                .child(
-                                    Icon::new(IconName::KeyRound)
-                                        .size_3p5()
-                                        .text_color(muted_fg),
-                                )
+                                .child(Icon::new(IconName::KeyRound).size_4().text_color(muted_fg))
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_sm()
                                         .font_medium()
                                         .text_color(fg)
                                         .truncate()
@@ -3139,7 +3193,6 @@ impl SettingsView {
                         .child(
                             Button::new(SharedString::from(format!("remote-file-merge-{idx}")))
                                 .primary()
-                                .xsmall()
                                 .label("Merge")
                                 .disabled(self.syncing)
                                 .on_click(cx.listener(move |this, _, _, cx| match kind {
@@ -3161,132 +3214,221 @@ impl SettingsView {
             })
             .collect();
 
+        let title = format!("Browse {}", kind.label());
+
         div()
+            .id("remote-browser-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(hsla(0.0, 0.0, 0.0, if is_dark { 0.56 } else { 0.36 }))
             .flex()
-            .flex_col()
-            .rounded_lg()
-            .bg(bg)
-            .border_1()
-            .border_color(border)
-            .overflow_hidden()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.remote_browser_open = false;
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
+                    .w(px(560.0))
+                    .max_w_full()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_2p5()
-                    .py_1p5()
-                    .bg(secondary)
-                    .border_b_1()
+                    .flex_col()
+                    .rounded_xl()
+                    .bg(popover)
+                    .border_1()
                     .border_color(border)
+                    .shadow_xl()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // Header
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .min_w_0()
-                            .when(can_go_up, |row| {
-                                row.child(
-                                    Button::new("remote-browser-up")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::ArrowLeft)
-                                        .label("Up")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.open_remote_browser(
-                                                parent_dir.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        })),
-                                )
-                            })
+                            .items_start()
+                            .justify_between()
+                            .gap_3()
+                            .px_5()
+                            .py_4()
+                            .border_b_1()
+                            .border_color(border)
                             .child(
                                 div()
-                                    .font_family(MONO_FONT_FAMILY)
-                                    .text_xs()
-                                    .text_color(fg)
-                                    .truncate()
-                                    .child(SharedString::from(cur_dir)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .flex_shrink_0()
-                            .child(
-                                Button::new("remote-browser-use-dir")
-                                    .outline()
-                                    .xsmall()
-                                    .label("Use this folder")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.apply_browser_folder(kind, &use_dir, window, cx);
-                                    })),
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(fg)
+                                            .child(SharedString::from(title)),
+                                    )
+                                    .child(div().text_xs().text_color(muted_fg).child(
+                                        "Pick an existing .kdbx file or open a folder to upload into.",
+                                    )),
                             )
                             .child(
                                 Button::new("remote-browser-close")
                                     .ghost()
-                                    .xsmall()
+                                    .w(px(28.0))
+                                    .h(px(28.0))
                                     .icon(IconName::X)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.remote_browser_open = false;
                                         cx.notify();
                                     })),
                             ),
-                    ),
-            )
-            .child(
-                div()
-                    .id("remote-browser-scroll")
-                    .max_h(px(210.0))
-                    .overflow_y_scrollbar()
-                    .p_1p5()
-                    .when(self.remote_browser_loading, |c| {
-                        c.child(
-                            div()
-                                .px_2()
-                                .py_3()
-                                .text_xs()
-                                .text_color(muted_fg)
-                                .child("Loading folder…"),
-                        )
-                    })
-                    .when_some(
-                        (!self.remote_browser_loading)
-                            .then(|| self.remote_browser_error.clone())
-                            .flatten(),
-                        |c, err| {
-                            c.child(
-                                div()
-                                    .px_2()
-                                    .py_2()
-                                    .text_xs()
-                                    .text_color(hsla(0.0, 0.80, 0.58, 1.0))
-                                    .child(SharedString::from(err)),
-                            )
-                        },
                     )
-                    .when(
-                        !self.remote_browser_loading
-                            && self.remote_browser_error.is_none()
-                            && rows.is_empty(),
-                        |c| {
-                            c.child(
+                    // Navigation / current path bar
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_4()
+                            .py_2p5()
+                            .bg(secondary)
+                            .border_b_1()
+                            .border_color(border)
+                            .child(
                                 div()
-                                    .px_2()
-                                    .py_3()
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .child("No subfolders or .kdbx files in this folder."),
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(
+                                        Button::new("remote-browser-up")
+                                            .outline()
+                                            .icon(IconName::ArrowLeft)
+                                            .label("Up")
+                                            .disabled(!can_go_up || self.remote_browser_loading)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_remote_browser(
+                                                    parent_dir.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(MONO_FONT_FAMILY)
+                                            .text_xs()
+                                            .text_color(fg)
+                                            .truncate()
+                                            .child(SharedString::from(cur_dir)),
+                                    ),
                             )
-                        },
+                            .when(self.remote_browser_loading, |bar| {
+                                bar.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(muted_fg)
+                                        .child("Loading…"),
+                                )
+                            }),
                     )
-                    .when(
-                        !self.remote_browser_loading && self.remote_browser_error.is_none(),
-                        |c| c.children(rows),
+                    // Fixed-height scrollable body (keeps existing items dimmed while loading)
+                    .child(
+                        div()
+                            .id("remote-browser-scroll")
+                            .h(px(340.0))
+                            .bg(bg)
+                            .overflow_y_scrollbar()
+                            .p_2()
+                            .when(self.remote_browser_loading && !has_entries, |c| {
+                                c.child(
+                                    div()
+                                        .px_3()
+                                        .py_4()
+                                        .text_xs()
+                                        .text_color(muted_fg)
+                                        .child("Loading folder…"),
+                                )
+                            })
+                            .when_some(
+                                (!self.remote_browser_loading)
+                                    .then(|| self.remote_browser_error.clone())
+                                    .flatten(),
+                                |c, err| {
+                                    c.child(
+                                        div()
+                                            .px_3()
+                                            .py_3()
+                                            .text_xs()
+                                            .text_color(hsla(0.0, 0.80, 0.58, 1.0))
+                                            .child(SharedString::from(err)),
+                                    )
+                                },
+                            )
+                            .when(
+                                !self.remote_browser_loading
+                                    && self.remote_browser_error.is_none()
+                                    && !has_entries,
+                                |c| {
+                                    c.child(
+                                        div()
+                                            .px_3()
+                                            .py_4()
+                                            .text_xs()
+                                            .text_color(muted_fg)
+                                            .child("No subfolders or .kdbx files in this folder."),
+                                    )
+                                },
+                            )
+                            .when(has_entries && self.remote_browser_error.is_none(), |c| {
+                                c.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .when(self.remote_browser_loading, |el| el.opacity(0.5))
+                                        .children(rows),
+                                )
+                            }),
+                    )
+                    // Footer
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .px_5()
+                            .py_3p5()
+                            .border_t_1()
+                            .border_color(border)
+                            .child(
+                                Button::new("remote-browser-cancel")
+                                    .outline()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.remote_browser_open = false;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("remote-browser-use-dir")
+                                    .primary()
+                                    .label("Use This Folder")
+                                    .disabled(self.remote_browser_loading)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.apply_browser_folder(kind, &use_dir, window, cx);
+                                        this.remote_browser_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
     }
@@ -3360,7 +3502,7 @@ impl SettingsView {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_2p5()
             .child(div().text_xs().font_medium().text_color(fg).child(heading))
             .child(
                 div()
@@ -3371,71 +3513,42 @@ impl SettingsView {
                     .child(
                         Button::new("remote-path-browse")
                             .outline()
-                            .small()
                             .icon(IconName::FolderOpen)
-                            .label(if self.remote_browser_open {
-                                "Hide Browser"
-                            } else {
-                                "Browse…"
-                            })
+                            .label("Browse…")
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.remote_browser_open {
-                                    this.remote_browser_open = false;
-                                    cx.notify();
+                                let start_dir = if current_folder_hint.is_empty() {
+                                    "/".to_string()
                                 } else {
-                                    // Try the parent directory of the typed path, or root if empty.
-                                    let start_dir = if current_folder_hint.is_empty() {
-                                        "/".to_string()
-                                    } else {
-                                        current_folder_hint.clone()
-                                    };
-                                    this.open_remote_browser(start_dir, window, cx);
-                                }
+                                    current_folder_hint.clone()
+                                };
+                                this.open_remote_browser(start_dir, window, cx);
                             })),
                     ),
             )
-            .when(self.remote_browser_open, |c| {
-                c.child(self.render_remote_folder_browser(kind, cx))
-            })
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .pt_0p5()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(status_color)
-                            .child(SharedString::from(status_text)),
-                    )
-                    .child(
-                        div().flex_shrink_0().child(
-                            Button::new("remote-path-submit")
-                                .primary()
-                                .small()
-                                .label(cta_label)
-                                .disabled(self.syncing || !can_submit)
-                                .on_click(cx.listener(move |this, _, _, cx| match kind {
-                                    SyncBackendKind::Dropbox => {
-                                        let path = this.dbx_path.read(cx).value().to_string();
-                                        this.connect_dropbox_path(path, cx);
-                                    }
-                                    SyncBackendKind::OneDrive => {
-                                        let path = this.od_path.read(cx).value().to_string();
-                                        this.connect_onedrive_target(
-                                            path,
-                                            matched_item_id.clone(),
-                                            cx,
-                                        );
-                                    }
-                                    _ => {}
-                                })),
-                        ),
-                    ),
+                    .text_xs()
+                    .text_color(status_color)
+                    .child(SharedString::from(status_text)),
+            )
+            .child(
+                div().flex().justify_end().child(
+                    Button::new("remote-path-submit")
+                        .primary()
+                        .label(cta_label)
+                        .disabled(self.syncing || !can_submit)
+                        .on_click(cx.listener(move |this, _, _, cx| match kind {
+                            SyncBackendKind::Dropbox => {
+                                let path = this.dbx_path.read(cx).value().to_string();
+                                this.connect_dropbox_path(path, cx);
+                            }
+                            SyncBackendKind::OneDrive => {
+                                let path = this.od_path.read(cx).value().to_string();
+                                this.connect_onedrive_target(path, matched_item_id.clone(), cx);
+                            }
+                            _ => {}
+                        })),
+                ),
             )
     }
 
@@ -3496,7 +3609,6 @@ impl SettingsView {
                         .child(
                             Button::new("set-dbx-adv")
                                 .ghost()
-                                .xsmall()
                                 .label(if self.show_dropbox_advanced {
                                     "Hide advanced OAuth settings"
                                 } else {
@@ -3508,19 +3620,34 @@ impl SettingsView {
                                 })),
                         )
                         .child(
-                            Button::new("set-dbx-oauth")
-                                .primary()
-                                .small()
-                                .icon(IconName::ExternalLink)
-                                .disabled(self.oauth_in_progress)
-                                .label(if self.oauth_in_progress {
-                                    "Waiting for browser..."
-                                } else {
-                                    "Sign in with Dropbox"
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .when(self.oauth_in_progress, |row| {
+                                    row.child(
+                                        Button::new("set-dbx-oauth-cancel")
+                                            .outline()
+                                            .label("Cancel")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.cancel_oauth(cx);
+                                            })),
+                                    )
                                 })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.start_dropbox_oauth(window, cx);
-                                })),
+                                .child(
+                                    Button::new("set-dbx-oauth")
+                                        .primary()
+                                        .icon(IconName::ExternalLink)
+                                        .disabled(self.oauth_in_progress)
+                                        .label(if self.oauth_in_progress {
+                                            "Waiting for browser..."
+                                        } else {
+                                            "Sign in with Dropbox"
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_dropbox_oauth(window, cx);
+                                        })),
+                                ),
                         ),
                 );
         };
@@ -3570,7 +3697,6 @@ impl SettingsView {
                     .child(
                         Button::new(SharedString::from(format!("set-dbx-merge-{idx}")))
                             .primary()
-                            .xsmall()
                             .label("Merge")
                             .disabled(self.syncing)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -3617,7 +3743,6 @@ impl SettingsView {
                             .child(
                                 Button::new("set-dbx-refresh")
                                     .ghost()
-                                    .xsmall()
                                     .icon(IconName::RefreshCw)
                                     .label(if self.listing_files {
                                         "Searching..."
@@ -3635,11 +3760,24 @@ impl SettingsView {
                                         );
                                     })),
                             )
+                            .when(self.oauth_in_progress, |row| {
+                                row.child(
+                                    Button::new("set-dbx-switch-cancel")
+                                        .outline()
+                                        .label("Cancel")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_oauth(cx);
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new("set-dbx-switch")
                                     .ghost()
-                                    .xsmall()
-                                    .label("Switch account")
+                                    .label(if self.oauth_in_progress {
+                                        "Waiting..."
+                                    } else {
+                                        "Switch account"
+                                    })
                                     .disabled(self.oauth_in_progress)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.start_dropbox_oauth(window, cx);
@@ -3742,7 +3880,6 @@ impl SettingsView {
                         .child(
                             Button::new(SharedString::from(format!("set-gd-merge-{idx}")))
                                 .primary()
-                                .xsmall()
                                 .label("Merge")
                                 .disabled(self.syncing)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -3781,14 +3918,33 @@ impl SettingsView {
                                 .child(div().truncate().child(SharedString::from(acc_text))),
                         )
                         .child(
-                            Button::new("set-gd-repick")
-                                .ghost()
-                                .xsmall()
-                                .label("Pick again")
-                                .disabled(self.oauth_in_progress)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.start_google_link_existing(window, cx);
-                                })),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .when(self.oauth_in_progress, |row| {
+                                    row.child(
+                                        Button::new("set-gd-repick-cancel")
+                                            .outline()
+                                            .label("Cancel")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.cancel_oauth(cx);
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    Button::new("set-gd-repick")
+                                        .ghost()
+                                        .label(if self.oauth_in_progress {
+                                            "Waiting..."
+                                        } else {
+                                            "Pick again"
+                                        })
+                                        .disabled(self.oauth_in_progress)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_google_link_existing(window, cx);
+                                        })),
+                                ),
                         ),
                 )
                 .child(
@@ -3830,10 +3986,9 @@ impl SettingsView {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .p_3()
+                    .flex_col()
+                    .gap_2p5()
+                    .p_3p5()
                     .rounded_lg()
                     .bg(bg)
                     .border_1()
@@ -3842,8 +3997,6 @@ impl SettingsView {
                         div()
                             .flex()
                             .flex_col()
-                            .flex_1()
-                            .min_w_0()
                             .gap_0p5()
                             .child(
                                 div()
@@ -3857,29 +4010,43 @@ impl SettingsView {
                             )),
                     )
                     .child(
-                        div().flex_shrink_0().child(
-                            Button::new("set-gd-pick")
-                                .primary()
-                                .small()
-                                .icon(IconName::ExternalLink)
-                                .disabled(self.oauth_in_progress || self.syncing)
-                                .label(if self.oauth_in_progress {
-                                    "Waiting for browser..."
-                                } else {
-                                    "Sign in & Pick .kdbx"
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.start_google_link_existing(window, cx);
-                                })),
-                        ),
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .when(self.oauth_in_progress && !self.oauth_is_gd_upload, |row| {
+                                row.child(
+                                    Button::new("set-gd-pick-cancel")
+                                        .outline()
+                                        .label("Cancel")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_oauth(cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("set-gd-pick")
+                                    .primary()
+                                    .icon(IconName::ExternalLink)
+                                    .disabled(self.oauth_in_progress || self.syncing)
+                                    .label(if self.oauth_in_progress && !self.oauth_is_gd_upload {
+                                        "Waiting for browser..."
+                                    } else {
+                                        "Sign in & Pick .kdbx"
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.start_google_link_existing(window, cx);
+                                    })),
+                            ),
                     ),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .p_3()
+                    .gap_2p5()
+                    .p_3p5()
                     .rounded_lg()
                     .bg(bg)
                     .border_1()
@@ -3911,14 +4078,23 @@ impl SettingsView {
                                     .min_w_0()
                                     .child(Input::new(&self.gd_file_name)),
                             )
+                            .when(self.oauth_in_progress && self.oauth_is_gd_upload, |row| {
+                                row.child(
+                                    Button::new("set-gd-upload-cancel")
+                                        .outline()
+                                        .label("Cancel")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_oauth(cx);
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new("set-gd-upload")
                                     .outline()
-                                    .small()
                                     .icon(IconName::ExternalLink)
                                     .disabled(self.oauth_in_progress || self.syncing)
-                                    .label(if self.oauth_in_progress {
-                                        "Waiting..."
+                                    .label(if self.oauth_in_progress && self.oauth_is_gd_upload {
+                                        "Waiting for browser..."
                                     } else {
                                         "Sign in & Upload"
                                     })
@@ -3932,7 +4108,6 @@ impl SettingsView {
                 div().flex().child(
                     Button::new("set-gd-adv")
                         .ghost()
-                        .xsmall()
                         .label(if self.show_google_advanced {
                             "Hide advanced OAuth settings"
                         } else {
@@ -4015,7 +4190,6 @@ impl SettingsView {
                         .child(
                             Button::new("set-od-adv")
                                 .ghost()
-                                .xsmall()
                                 .label(if self.show_onedrive_advanced {
                                     "Hide advanced OAuth settings"
                                 } else {
@@ -4027,19 +4201,34 @@ impl SettingsView {
                                 })),
                         )
                         .child(
-                            Button::new("set-od-oauth")
-                                .primary()
-                                .small()
-                                .icon(IconName::ExternalLink)
-                                .disabled(self.oauth_in_progress)
-                                .label(if self.oauth_in_progress {
-                                    "Waiting for browser..."
-                                } else {
-                                    "Sign in with Microsoft"
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .when(self.oauth_in_progress, |row| {
+                                    row.child(
+                                        Button::new("set-od-oauth-cancel")
+                                            .outline()
+                                            .label("Cancel")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.cancel_oauth(cx);
+                                            })),
+                                    )
                                 })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.start_onedrive_oauth(window, cx);
-                                })),
+                                .child(
+                                    Button::new("set-od-oauth")
+                                        .primary()
+                                        .icon(IconName::ExternalLink)
+                                        .disabled(self.oauth_in_progress)
+                                        .label(if self.oauth_in_progress {
+                                            "Waiting for browser..."
+                                        } else {
+                                            "Sign in with Microsoft"
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_onedrive_oauth(window, cx);
+                                        })),
+                                ),
                         ),
                 );
         };
@@ -4093,7 +4282,6 @@ impl SettingsView {
                     .child(
                         Button::new(SharedString::from(format!("set-od-merge-{idx}")))
                             .primary()
-                            .xsmall()
                             .label("Merge")
                             .disabled(self.syncing)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -4140,7 +4328,6 @@ impl SettingsView {
                             .child(
                                 Button::new("set-od-refresh")
                                     .ghost()
-                                    .xsmall()
                                     .icon(IconName::RefreshCw)
                                     .label(if self.listing_files {
                                         "Searching..."
@@ -4158,11 +4345,24 @@ impl SettingsView {
                                         );
                                     })),
                             )
+                            .when(self.oauth_in_progress, |row| {
+                                row.child(
+                                    Button::new("set-od-switch-cancel")
+                                        .outline()
+                                        .label("Cancel")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_oauth(cx);
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new("set-od-switch")
                                     .ghost()
-                                    .xsmall()
-                                    .label("Switch account")
+                                    .label(if self.oauth_in_progress {
+                                        "Waiting..."
+                                    } else {
+                                        "Switch account"
+                                    })
                                     .disabled(self.oauth_in_progress)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.start_onedrive_oauth(window, cx);
@@ -4245,7 +4445,6 @@ impl SettingsView {
                 div().flex().justify_end().child(
                     Button::new("set-webdav-connect")
                         .primary()
-                        .small()
                         .icon(IconName::RefreshCw)
                         .disabled(self.syncing)
                         .label(if self.syncing {
@@ -4378,7 +4577,6 @@ impl SettingsView {
                         .child(
                             Button::new("sync-overview-back-conn")
                                 .ghost()
-                                .small()
                                 .icon(IconName::ArrowLeft)
                                 .label("Back to Current Sync")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -4485,7 +4683,6 @@ impl SettingsView {
                             .child(
                                 Button::new("sync-toggle-cloud-anyway")
                                     .ghost()
-                                    .xsmall()
                                     .label(if self.show_cloud_options_anyway {
                                         "Hide"
                                     } else {
@@ -4695,7 +4892,6 @@ impl SettingsView {
                             .child(
                                 Button::new("sync-conn-change")
                                     .outline()
-                                    .small()
                                     .label("Change…")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.sync_mode = SyncViewMode::Overview;
@@ -4707,7 +4903,6 @@ impl SettingsView {
                             .child(
                                 Button::new("sync-conn-now")
                                     .primary()
-                                    .small()
                                     .icon(IconName::RefreshCw)
                                     .label(if self.syncing {
                                         "Syncing..."
@@ -4815,7 +5010,6 @@ impl SettingsView {
                 .child(
                     Button::new("set-sync-disconnect-conn")
                         .outline()
-                        .small()
                         .icon(IconName::Unlink)
                         .label("Disconnect")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -4858,10 +5052,10 @@ impl SettingsView {
                     .child(
                         Button::new("sync-setup-back")
                             .ghost()
-                            .small()
                             .icon(IconName::ArrowLeft)
                             .label("All Sync Services")
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_oauth(cx);
                                 this.last_error = None;
                                 this.oauth_session = None;
                                 this.reset_remote_browse_state();
@@ -4938,7 +5132,6 @@ impl SettingsView {
                     .child(
                         Button::new("sync-open-guide")
                             .ghost()
-                            .small()
                             .icon(IconName::ExternalLink)
                             .label("Sync Guide")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -5224,10 +5417,17 @@ impl Render for SettingsView {
 
         let radii = gpui_kit::component::window_corner_radii(window, cx);
         div()
+            .relative()
             .key_context("KeePassZSettings")
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|_, _: &CloseSettings, _, cx| {
-                cx.emit(SettingsEvent::Close);
+            .on_action(cx.listener(|this, _: &CloseSettings, _, cx| {
+                if this.remote_browser_open {
+                    this.remote_browser_open = false;
+                    cx.notify();
+                } else {
+                    this.cancel_oauth(cx);
+                    cx.emit(SettingsEvent::Close);
+                }
             }))
             .flex()
             .flex_col()
@@ -5264,7 +5464,8 @@ impl Render for SettingsView {
                                 .small()
                                 .icon(IconName::ArrowLeft)
                                 .label("Back to Vault")
-                                .on_click(cx.listener(|_, _, _, cx| {
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_oauth(cx);
                                     cx.emit(SettingsEvent::Close);
                                 })),
                         ),
@@ -5343,6 +5544,9 @@ impl Render for SettingsView {
                             ),
                     ),
             )
+            .when(self.remote_browser_open, |root| {
+                root.child(self.render_remote_browser_modal(cx))
+            })
             .with_animation(
                 "settings-screen-enter",
                 Animation::new(Duration::from_millis(160)).with_easing(|t| 1.0 - (1.0 - t).powi(3)),

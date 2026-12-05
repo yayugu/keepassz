@@ -28,6 +28,9 @@ Practical constraints and patterns learned while building KeePassZ on `gpui-pre`
 
 ## Styling, Animation & Painting
 
+- **Avoid stock `Button::small()` / `Button::xsmall()` on labeled buttons**:
+  - With `gpui-kit`'s stock button sizing, `.small()` and `.xsmall()` give labeled buttons (especially `.primary()` / `.outline()` CTAs and row actions like `Merge`) cramped horizontal/vertical padding and mismatch default-size `Input` height.
+  - Prefer the default (medium) `Button` size for labeled buttons, or explicitly set dimensions/padding for compact icon-only controls (e.g. `.w(px(28.0)).h(px(28.0))`).
 - **Recompute theme tokens after mutating `theme.colors`**:
   - In `crates/keepassz/src/theme.rs`, always run both `theme.tokens = ThemeTokens::from(&theme.colors);` and `Theme::sync_base(cx);` after changing `theme.colors`; otherwise `Button::primary()`, inputs, and overlays keep stale defaults.
 - **Register non-default Lucide icons in `ExtraIcons`**:

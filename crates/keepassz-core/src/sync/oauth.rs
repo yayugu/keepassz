@@ -2,6 +2,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -254,12 +255,28 @@ pub fn wait_for_oauth_callback(
     expected_state: &str,
     timeout: Duration,
 ) -> SyncResultVal<String> {
+    let never = AtomicBool::new(false);
+    wait_for_oauth_callback_cancellable(listener, expected_path, expected_state, timeout, &never)
+}
+
+/// Cancellable variant of [`wait_for_oauth_callback`]. Returns `Err(SyncError::Cancelled)` promptly
+/// when `cancel` is set to `true`, dropping `listener` so the loopback port is freed immediately.
+pub fn wait_for_oauth_callback_cancellable(
+    listener: TcpListener,
+    expected_path: &str,
+    expected_state: &str,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> SyncResultVal<String> {
     listener
         .set_nonblocking(true)
         .map_err(|e| SyncError::Network(e.to_string()))?;
     let deadline = Instant::now() + timeout;
 
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(SyncError::Cancelled);
+        }
         if Instant::now() >= deadline {
             return Err(SyncError::AuthFailed(
                 "Timed out waiting for browser authorization".into(),
@@ -610,6 +627,15 @@ pub fn exchange_onedrive_code(
 
 /// Interactive browser OAuth2 PKCE flow for Dropbox.
 pub fn run_dropbox_oauth(app_key: &str) -> SyncResultVal<OAuthTokens> {
+    let never = AtomicBool::new(false);
+    run_dropbox_oauth_cancellable(app_key, &never)
+}
+
+/// Cancellable interactive browser OAuth2 PKCE flow for Dropbox.
+pub fn run_dropbox_oauth_cancellable(
+    app_key: &str,
+    cancel: &AtomicBool,
+) -> SyncResultVal<OAuthTokens> {
     let app_key = app_key.trim();
     if app_key.is_empty() {
         return Err(SyncError::InvalidConfig(
@@ -626,11 +652,12 @@ pub fn run_dropbox_oauth(app_key: &str) -> SyncResultVal<OAuthTokens> {
     let auth_url = build_dropbox_auth_url(app_key, &pkce, &state, DROPBOX_REDIRECT_URI)?;
     open_in_browser(&auth_url)?;
 
-    let code = wait_for_oauth_callback(
+    let code = wait_for_oauth_callback_cancellable(
         listener,
         "/oauth/dropbox/callback",
         &state,
         Duration::from_secs(180),
+        cancel,
     )?;
     exchange_dropbox_code(
         DROPBOX_TOKEN_URL,
@@ -649,6 +676,17 @@ pub fn run_google_oauth(
     client_id: &str,
     client_secret: &str,
     trigger_picker: bool,
+) -> SyncResultVal<OAuthTokens> {
+    let never = AtomicBool::new(false);
+    run_google_oauth_cancellable(client_id, client_secret, trigger_picker, &never)
+}
+
+/// Cancellable interactive browser OAuth2 PKCE flow for Google Drive (`drive.file` scope).
+pub fn run_google_oauth_cancellable(
+    client_id: &str,
+    client_secret: &str,
+    trigger_picker: bool,
+    cancel: &AtomicBool,
 ) -> SyncResultVal<OAuthTokens> {
     let client_id = client_id.trim();
     if client_id.is_empty() {
@@ -669,11 +707,12 @@ pub fn run_google_oauth(
     let auth_url = build_google_auth_url(client_id, &pkce, &state, &redirect_uri, trigger_picker)?;
     open_in_browser(&auth_url)?;
 
-    let code = wait_for_oauth_callback(
+    let code = wait_for_oauth_callback_cancellable(
         listener,
         "/oauth/google/callback",
         &state,
         Duration::from_secs(180),
+        cancel,
     )?;
     exchange_google_code(
         GOOGLE_TOKEN_URL,
@@ -688,6 +727,15 @@ pub fn run_google_oauth(
 
 /// Interactive browser OAuth2 PKCE flow for personal OneDrive (Microsoft Account).
 pub fn run_onedrive_oauth(client_id: &str) -> SyncResultVal<OAuthTokens> {
+    let never = AtomicBool::new(false);
+    run_onedrive_oauth_cancellable(client_id, &never)
+}
+
+/// Cancellable interactive browser OAuth2 PKCE flow for personal OneDrive (Microsoft Account).
+pub fn run_onedrive_oauth_cancellable(
+    client_id: &str,
+    cancel: &AtomicBool,
+) -> SyncResultVal<OAuthTokens> {
     let client_id = client_id.trim();
     if client_id.is_empty() {
         return Err(SyncError::InvalidConfig(
@@ -707,11 +755,12 @@ pub fn run_onedrive_oauth(client_id: &str) -> SyncResultVal<OAuthTokens> {
     let auth_url = build_onedrive_auth_url(client_id, &pkce, &state, &redirect_uri)?;
     open_in_browser(&auth_url)?;
 
-    let code = wait_for_oauth_callback(
+    let code = wait_for_oauth_callback_cancellable(
         listener,
         "/oauth/onedrive/callback",
         &state,
         Duration::from_secs(180),
+        cancel,
     )?;
     exchange_onedrive_code(
         ONEDRIVE_TOKEN_URL,

@@ -20,8 +20,9 @@ pub use oauth::{
     DROPBOX_REDIRECT_URI, GOOGLE_DRIVE_SCOPE, GOOGLE_REDIRECT_URI, OAuthTokens,
     ONEDRIVE_REDIRECT_URI, ONEDRIVE_SCOPES, PkcePair, RemoteBrowserItem, RemoteVaultFile,
     default_dropbox_app_key, default_google_client_id, default_google_client_secret,
-    default_onedrive_client_id, open_in_browser, run_dropbox_oauth, run_google_oauth,
-    run_onedrive_oauth,
+    default_onedrive_client_id, open_in_browser, run_dropbox_oauth, run_dropbox_oauth_cancellable,
+    run_google_oauth, run_google_oauth_cancellable, run_onedrive_oauth,
+    run_onedrive_oauth_cancellable,
 };
 pub use onedrive::OneDriveBackend;
 pub use webdav::WebDavBackend;
@@ -36,6 +37,9 @@ pub enum SyncError {
 
     #[error("authentication failed: {0}")]
     AuthFailed(String),
+
+    #[error("cancelled")]
+    Cancelled,
 
     #[error("remote file not found")]
     NotFound,
