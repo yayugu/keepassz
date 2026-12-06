@@ -40,6 +40,8 @@ fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// The lock screen's padlock (the fingerprint view's fingerprint takes the same canvas).
+const HERO_MARK_SIZE: f32 = 68.0;
 /// Lock-screen form height with Quick Unlock: large field + gap + Unlock + gap + link.
 const QUICK_FORM_MIN_HEIGHT: f32 = 124.0;
 /// A text link under the form (`py_1` + a `text_sm` line).
@@ -1921,14 +1923,51 @@ impl UnlockView {
         links
     }
 
-    /// The fingerprint view (like macOS's Touch ID prompt): a large fingerprint, one line that
-    /// says what to do (or what went wrong), and the way to the master password. Typing goes
-    /// straight to the password field, so the instruction offers both.
-    fn render_fingerprint_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The fingerprint view's hero (like macOS's Touch ID prompt), in the padlock's place and
+    /// size: red after a mismatch, a spinner while polkit's dialog is open.
+    fn render_fingerprint_hero(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let fg = theme.foreground;
         let primary = theme.primary;
         let tint = if theme.is_dark() { 0.18 } else { 0.12 };
+        let busy = self.unlocking;
+        let accent = if !busy && self.error_message.is_some() {
+            hsla(0.0, 0.80, 0.56, 1.0)
+        } else {
+            primary
+        };
+        div()
+            .w(px(HERO_MARK_SIZE * 2.7))
+            .h(px(HERO_MARK_SIZE * 1.56))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .size(px(88.0))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(accent.opacity(tint))
+                    .child(if busy {
+                        Spinner::new()
+                            .icon(IconName::LoaderCircle)
+                            .color(primary)
+                            .with_size(px(36.0))
+                            .into_any_element()
+                    } else {
+                        Icon::new(IconName::FingerprintPattern)
+                            .size(px(50.0))
+                            .text_color(accent)
+                            .into_any_element()
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// The fingerprint view's one line: what to do, a retry hint, what went wrong, or progress.
+    fn render_fingerprint_line(&self, cx: &mut Context<Self>) -> AnyElement {
+        let fg = cx.theme().foreground;
         let red = hsla(0.0, 0.80, 0.56, 1.0);
         let busy = self.unlocking;
         let failed = !busy && self.error_message.is_some();
@@ -1941,43 +1980,12 @@ impl UnlockView {
         } else {
             self.fingerprint_instruction().into()
         };
-        let accent = if failed { red } else { primary };
-
         div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_3()
-            .child(
-                div()
-                    .size(px(64.0))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(accent.opacity(tint))
-                    .child(if busy {
-                        Spinner::new()
-                            .icon(IconName::LoaderCircle)
-                            .color(primary)
-                            .with_size(px(28.0))
-                            .into_any_element()
-                    } else {
-                        Icon::new(IconName::FingerprintPattern)
-                            .size(px(34.0))
-                            .text_color(accent)
-                            .into_any_element()
-                    }),
-            )
-            .child(
-                div()
-                    .min_h(px(20.0))
-                    .text_sm()
-                    .text_center()
-                    .text_color(if failed { red } else { fg })
-                    .when(failed, |d| d.font_medium())
-                    .child(text),
-            )
+            .text_sm()
+            .text_center()
+            .text_color(if failed { red } else { fg })
+            .when(failed, |d| d.font_medium())
+            .child(text)
             .into_any_element()
     }
 
@@ -2036,8 +2044,9 @@ impl UnlockView {
 
         let content = div().relative().flex().flex_col().w_full().gap_2p5();
         let content = match quick_method.filter(|_| quick_mode) {
+            // The fingerprint and its instruction sit in the padlock's and the vault name's
+            // places (see `render_quick_unlock`).
             Some(_) if in_app_fingerprint => content
-                .child(self.render_fingerprint_view(cx))
                 .child(use_master_password(cx))
                 .children(dialog_links),
             Some(method) => content
@@ -2151,7 +2160,8 @@ impl UnlockView {
         );
 
         let form = div().relative().w_full().child(content);
-        let form = if shake_gen > 0 {
+        // The fingerprint view shakes its fingerprint instead.
+        let form = if shake_gen > 0 && !fingerprint_view {
             form.with_animation(
                 SharedString::from(format!("pw-shake-{shake_gen}")),
                 Animation::new(Duration::from_millis(320)),
@@ -2286,17 +2296,62 @@ impl UnlockView {
         let subtitle: Option<String> = match (&self.sync_label_hint, file_name.is_empty()) {
             (Some(sync), false) => Some(format!("{sync} · {file_name}")),
             (Some(sync), true) => Some(sync.clone()),
-            (None, false) => Some(file_name),
+            (None, false) => Some(file_name.clone()),
             (None, true) => None,
         };
 
-        let has_multiple_vaults = self
-            .recent_vaults
-            .iter()
-            .any(|p| p.display().to_string() != current_path_str);
-        let all_recents = self.recent_vaults.clone();
+        // The switcher lists the current vault even when it isn't a recent one yet.
+        let mut all_recents = self.recent_vaults.clone();
+        if !current_path_str.is_empty() && !all_recents.contains(&current_path) {
+            all_recents.insert(0, current_path.clone());
+        }
 
         let form = self.render_quick_form(cx);
+
+        // The fingerprint view takes the padlock's place (its line, the vault name's) until the
+        // padlock opens; both keep their sizes so nothing moves when switching.
+        let fingerprint_view = quick_mode && self.in_app_fingerprint(cx);
+        let fingerprint_hero = fingerprint_view && self.padlock_opening.is_none();
+        let hero = if fingerprint_hero {
+            let hero = self.render_fingerprint_hero(cx);
+            let shake_gen = self.error_shake_gen;
+            if shake_gen > 0 {
+                div()
+                    .relative()
+                    .child(hero)
+                    .with_animation(
+                        SharedString::from(format!("fp-shake-{shake_gen}")),
+                        Animation::new(Duration::from_millis(320)),
+                        |el, delta| {
+                            let decay = 1.0 - delta;
+                            let offset = (delta * std::f32::consts::TAU * 3.0).sin() * 7.0 * decay;
+                            el.left(px(offset))
+                        },
+                    )
+                    .into_any_element()
+            } else {
+                hero
+            }
+        } else {
+            // Hero padlock with realistic mechanical stiction, pop, bounce & 180° swing
+            render_hero_padlock(
+                HERO_MARK_SIZE,
+                true,
+                bg,
+                is_dark,
+                HeroPadlockState::LockScreen {
+                    opening: self.padlock_opening,
+                    revert: self.padlock_revert,
+                },
+            )
+            .into_any_element()
+        };
+        let hero = div().child(hero).with_animation(
+            SharedString::from(format!("hero-{fingerprint_hero}")),
+            Animation::new(Duration::from_millis(160)).with_easing(ease_out_cubic),
+            |el, delta| el.opacity(delta),
+        );
+        let fingerprint_line = fingerprint_view.then(|| self.render_fingerprint_line(cx));
 
         let radii = gpui_kit::component::window_corner_radii(window, cx);
         div()
@@ -2343,67 +2398,53 @@ impl UnlockView {
                             .items_center()
                             .w_full()
                             .max_w(px(320.0))
-                            // Hero padlock with realistic mechanical stiction, pop, bounce & 180° swing
-                            .child(render_hero_padlock(
-                                68.0,
-                                true,
-                                bg,
-                                is_dark,
-                                HeroPadlockState::LockScreen {
-                                    opening: self.padlock_opening,
-                                    revert: self.padlock_revert,
-                                },
-                            ))
-                            // Vault identity
+                            .child(hero)
+                            // Vault identity; the fingerprint view's line takes its place (the
+                            // name stays, invisible, to keep the height).
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
+                                    .relative()
                                     .w_full()
                                     .mt_1()
-                                    .gap_0p5()
                                     .child(
                                         div()
-                                            .text_xl()
-                                            .font_semibold()
-                                            .text_color(fg)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .child(SharedString::from(vault_title)),
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .w_full()
+                                            .gap_0p5()
+                                            .when(fingerprint_line.is_some(), |d| d.invisible())
+                                            .child(
+                                                div()
+                                                    .text_xl()
+                                                    .font_semibold()
+                                                    .text_color(fg)
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .child(SharedString::from(vault_title)),
+                                            )
+                                            .when_some(subtitle, |el, sub| {
+                                                el.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(muted_fg)
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .text_ellipsis()
+                                                        .child(SharedString::from(sub)),
+                                                )
+                                            }),
                                     )
-                                    .when_some(subtitle, |el, sub| {
+                                    .when_some(fingerprint_line, |el, line| {
                                         el.child(
                                             div()
-                                                .text_xs()
-                                                .text_color(muted_fg)
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .child(SharedString::from(sub)),
-                                        )
-                                    })
-                                    .when_some(self.browser_unlock_hint.clone(), |el, hint| {
-                                        el.child(
-                                            div()
-                                                .mt_2()
-                                                .px_2p5()
-                                                .py_1()
-                                                .rounded_full()
-                                                .bg(hsla(0.54, 0.72, 0.48, 0.14))
-                                                .text_color(if is_dark {
-                                                    hsla(0.54, 0.78, 0.72, 1.0)
-                                                } else {
-                                                    hsla(0.54, 0.78, 0.34, 1.0)
-                                                })
+                                                .absolute()
+                                                .inset_0()
                                                 .flex()
                                                 .items_center()
-                                                .gap_1p5()
-                                                .text_xs()
-                                                .font_medium()
-                                                .child(Icon::new(IconName::Plug).size_3())
-                                                .child(SharedString::from(hint)),
+                                                .justify_center()
+                                                .child(line),
                                         )
                                     }),
                             )
@@ -2448,40 +2489,68 @@ impl UnlockView {
                         )
                         .child(div().text_xs().text_color(muted_fg).child("·"))
                     })
-                    .when(has_multiple_vaults, |el| {
-                        el.child(
-                            Button::new("quick-switch-popover-btn")
-                                .ghost()
-                                .xsmall()
-                                .text_color(muted_fg)
-                                .icon(Icon::new(IconName::ChevronUp).size_3())
-                                .label("Switch vault")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.unlocking {
-                                        return;
-                                    }
-                                    this.show_vault_switcher = !this.show_vault_switcher;
-                                    if this.show_vault_switcher {
-                                        this.browser_unlock_hint = None;
-                                        cx.emit(UnlockEvent::UserNavigated);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(!has_multiple_vaults, |el| {
-                        el.child(
-                            Button::new("quick-other-vault")
-                                .ghost()
-                                .xsmall()
-                                .text_color(muted_fg)
-                                .label("Open or create vault…")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.goto_wizard(WizardStep::Welcome, window, cx);
-                                })),
-                        )
-                    }),
+                    // The current vault, opening the switcher (recent vaults, open or create).
+                    .child(
+                        Button::new("quick-switch-popover-btn")
+                            .ghost()
+                            .xsmall()
+                            .text_color(muted_fg)
+                            .label(if file_name.is_empty() {
+                                "Open or create vault…".to_string()
+                            } else {
+                                file_name.clone()
+                            })
+                            .child(Icon::new(IconName::ChevronUp).size_3())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.unlocking {
+                                    return;
+                                }
+                                this.show_vault_switcher = !this.show_vault_switcher;
+                                if this.show_vault_switcher {
+                                    this.browser_unlock_hint = None;
+                                    cx.emit(UnlockEvent::UserNavigated);
+                                }
+                                cx.notify();
+                            })),
+                    ),
             )
+            // Why the window just came up: a browser asked for the vault (cleared after 30s or
+            // on navigation). At the top, out of the centered stack, so nothing moves.
+            .when_some(self.browser_unlock_hint.clone(), |root, hint| {
+                root.child(
+                    div()
+                        .absolute()
+                        .top(px(TOP_BAR_HEIGHT))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px_2p5()
+                                .py_1()
+                                .rounded_full()
+                                .bg(hsla(0.54, 0.72, 0.48, 0.14))
+                                .text_color(if is_dark {
+                                    hsla(0.54, 0.78, 0.72, 1.0)
+                                } else {
+                                    hsla(0.54, 0.78, 0.34, 1.0)
+                                })
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .font_medium()
+                                .child(Icon::new(IconName::Plug).size_3())
+                                .child(SharedString::from(hint)),
+                        )
+                        .with_animation(
+                            "browser-unlock-hint",
+                            Animation::new(Duration::from_millis(200)).with_easing(ease_out_cubic),
+                            |el, delta| el.opacity(delta),
+                        ),
+                )
+            })
             // Vault switcher popover anchored neatly above the footer
             .when(self.show_vault_switcher, |root| {
                 root.child(
