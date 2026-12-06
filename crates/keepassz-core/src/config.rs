@@ -76,10 +76,6 @@ pub struct SidebarCollapsed {
 pub struct AppConfig {
     #[serde(default)]
     pub recent_vaults: Vec<PathBuf>,
-    /// Last-seen customizable KDBX `Meta/DatabaseName` per vault path, so the lock screen
-    /// and recent-vault switcher can show the user's vault name even before decryption.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub vault_names: BTreeMap<String, String>,
     #[serde(default)]
     pub dark_mode: bool,
     #[serde(default)]
@@ -224,7 +220,6 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             recent_vaults: Vec::new(),
-            vault_names: BTreeMap::new(),
             dark_mode: false,
             compact_density: false,
             clipboard_clear_secs: default_clipboard_clear_secs(),
@@ -342,40 +337,6 @@ impl AppConfig {
             .unwrap_or_else(|_| vault_path.to_path_buf())
             .display()
             .to_string()
-    }
-
-    pub fn get_vault_name(&self, vault_path: &Path) -> Option<&str> {
-        let key = Self::vault_key(vault_path);
-        self.vault_names
-            .get(&key)
-            .or_else(|| self.vault_names.get(&vault_path.display().to_string()))
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-    }
-
-    /// Record or clear the cached display name for `vault_path`. Returns `true` if changed.
-    pub fn set_vault_name(&mut self, vault_path: &Path, name: Option<&str>) -> bool {
-        let key = Self::vault_key(vault_path);
-        let raw_key = vault_path.display().to_string();
-        match name.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(trimmed) => {
-                let mut changed = self.vault_names.get(&key).map(String::as_str) != Some(trimmed);
-                if raw_key != key && self.vault_names.remove(&raw_key).is_some() {
-                    changed = true;
-                }
-                if changed {
-                    self.vault_names.insert(key, trimmed.to_string());
-                }
-                changed
-            }
-            None => {
-                let mut removed = self.vault_names.remove(&key).is_some();
-                if raw_key != key && self.vault_names.remove(&raw_key).is_some() {
-                    removed = true;
-                }
-                removed
-            }
-        }
     }
 
     pub fn get_sync_profile(&self, vault_path: &Path) -> Option<&SyncProfile> {
@@ -524,23 +485,5 @@ mod tests {
 
         let json = serde_json::to_string(&modern).expect("serialize config");
         assert!(json.contains(r#""sort":"frequently_used""#));
-    }
-
-    #[test]
-    fn vault_names_round_trip_and_clear() {
-        let mut cfg = AppConfig::default();
-        let path = Path::new("/vaults/CloudVault.kdbx");
-        assert_eq!(cfg.get_vault_name(path), None);
-        assert!(cfg.set_vault_name(path, Some("  Personal  ")));
-        assert!(!cfg.set_vault_name(path, Some("Personal")));
-        assert_eq!(cfg.get_vault_name(path), Some("Personal"));
-
-        let json = serde_json::to_string(&cfg).expect("serialize config");
-        let parsed: AppConfig = serde_json::from_str(&json).expect("deserialize config");
-        assert_eq!(parsed.get_vault_name(path), Some("Personal"));
-
-        assert!(cfg.set_vault_name(path, Some("   ")));
-        assert_eq!(cfg.get_vault_name(path), None);
-        assert!(!cfg.set_vault_name(path, None));
     }
 }

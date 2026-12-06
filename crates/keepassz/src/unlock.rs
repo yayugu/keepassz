@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -141,42 +140,17 @@ pub struct UnlockedVault {
 #[derive(Clone)]
 pub struct QuickUnlockTicket {
     pub path: PathBuf,
-    /// Customizable KDBX `Meta/DatabaseName` captured while the vault was decrypted in memory.
-    pub vault_name: Option<String>,
     pub keyfile: Option<PathBuf>,
     secret: Arc<SealedSecret>,
 }
 
 impl QuickUnlockTicket {
-    pub fn seal(
-        path: PathBuf,
-        vault_name: Option<String>,
-        password: &SecretString,
-        keyfile: Option<PathBuf>,
-    ) -> Option<Self> {
-        let vault_name = vault_name
-            .map(|n| n.trim().to_string())
-            .filter(|n| !n.is_empty());
+    pub fn seal(path: PathBuf, password: &SecretString, keyfile: Option<PathBuf>) -> Option<Self> {
         Some(Self {
             path,
-            vault_name,
             keyfile,
             secret: Arc::new(SealedSecret::seal(password)?),
         })
-    }
-
-    /// Best human-facing name for this vault: explicit KDBX `DatabaseName`, falling back to
-    /// the `.kdbx` file stem.
-    pub fn display_name(&self) -> Option<&str> {
-        self.vault_name
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                self.path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .filter(|s| !s.is_empty())
-            })
     }
 }
 
@@ -203,7 +177,6 @@ pub struct UnlockView {
     /// Whether at least one vault was configured before entering the wizard (shows "Back to Unlock").
     has_configured_vault: bool,
     recent_vaults: Vec<PathBuf>,
-    vault_names: BTreeMap<String, String>,
     sync_label_hint: Option<String>,
     browser_unlock_hint: Option<String>,
     show_keyfile: bool,
@@ -277,7 +250,6 @@ impl UnlockView {
         cx: &mut Context<Self>,
     ) -> Self {
         let recent_vaults = app_config.recent_vaults.clone();
-        let vault_names = app_config.vault_names.clone();
         let active_path = initial_path.or_else(|| recent_vaults.first().cloned());
         let sync_label_hint = active_path.as_deref().and_then(|p| {
             app_config
@@ -452,7 +424,6 @@ impl UnlockView {
             cold_launch,
             has_configured_vault,
             recent_vaults,
-            vault_names,
             sync_label_hint,
             browser_unlock_hint: None,
             show_keyfile: false,
@@ -528,33 +499,6 @@ impl UnlockView {
             self.browser_unlock_hint = hint;
             cx.notify();
         }
-    }
-
-    /// Best human-facing name for `path`: live in-memory vault name from the active Quick Unlock
-    /// ticket (when matching), then persisted `AppConfig::vault_names`, then file stem, then
-    /// `fallback`.
-    fn vault_display_name(&self, path: &Path, fallback: &'static str) -> String {
-        if let Some((ticket, _)) = &self.quick_unlock
-            && ticket.path == path
-            && let Some(name) = ticket.vault_name.as_deref().filter(|s| !s.is_empty())
-        {
-            return name.to_string();
-        }
-        let key = AppConfig::vault_key(path);
-        if let Some(name) = self
-            .vault_names
-            .get(&key)
-            .or_else(|| self.vault_names.get(&path.display().to_string()))
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-        {
-            return name.to_string();
-        }
-        path.file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(fallback)
-            .to_string()
     }
 
     /// Quick Unlock applies to the vault currently shown on the lock screen.
@@ -834,7 +778,7 @@ impl UnlockView {
         if self.unlocking || self.cloud_busy {
             return;
         }
-        let Some((ticket, method)) = self.quick_offer(cx) else {
+        let Some((_, method)) = self.quick_offer(cx) else {
             return;
         };
         let in_app_fingerprint = self.in_app_fingerprint(cx);
@@ -853,13 +797,13 @@ impl UnlockView {
         let reader_released = self.stop_fingerprint();
         cx.notify();
 
-        let vault_name = ticket.display_name().unwrap_or("your vault").to_string();
         cx.spawn_in(window, async move |this, cx| {
             if let Some(released) = reader_released {
                 released.await;
             }
             let result =
-                os_auth::authenticate(Purpose::Unlock, format!("Unlock {vault_name}")).await;
+                os_auth::authenticate(Purpose::Unlock, "KeePassZ is trying to unlock.".to_string())
+                    .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Err(err) = result {
                     this.trigger_padlock_revert();
@@ -2310,7 +2254,12 @@ impl UnlockView {
 
         let current_path_str = self.open_path_input.read(cx).value().trim().to_string();
         let current_path = PathBuf::from(&current_path_str);
-        let vault_title = self.vault_display_name(&current_path, "KeePassZ Vault");
+        let vault_title = current_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("KeePassZ Vault")
+            .to_string();
         let file_name = current_path
             .file_name()
             .and_then(|s| s.to_str())
@@ -2619,7 +2568,11 @@ impl UnlockView {
                                             |(idx, path)| {
                                                 let active =
                                                     path.display().to_string() == current_path_str;
-                                                let name = self.vault_display_name(&path, "Vault");
+                                                let name = path
+                                                    .file_stem()
+                                                    .and_then(|n| n.to_str())
+                                                    .unwrap_or("Vault")
+                                                    .to_string();
                                                 let short_path = compact_display_path(&path);
                                                 div()
                                                     .id(SharedString::from(format!(
@@ -3434,7 +3387,11 @@ impl UnlockView {
                                 .border_color(border)
                                 .overflow_hidden()
                                 .children(recents.into_iter().enumerate().map(|(idx, path)| {
-                                    let name = self.vault_display_name(&path, "Vault");
+                                    let name = path
+                                        .file_stem()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("Vault")
+                                        .to_string();
                                     let short = compact_display_path(&path);
                                     div()
                                         .id(SharedString::from(format!("wizard-recent-{idx}")))
@@ -3546,7 +3503,12 @@ impl UnlockView {
     fn render_wizard_local_unlock(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let path_str = self.open_path_input.read(cx).value().trim().to_string();
         let path = PathBuf::from(&path_str);
-        let vault_name = self.vault_display_name(&path, "Vault");
+        let vault_name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Vault")
+            .to_string();
         let short_path = compact_display_path(&path);
         let busy = self.unlocking;
 
@@ -4552,27 +4514,5 @@ mod tests {
         );
         assert_eq!(cloud_local_filename("", false), "Vault.kdbx");
         assert_eq!(cloud_local_filename(".kdbx", false), "Vault.kdbx");
-    }
-
-    #[test]
-    fn quick_unlock_ticket_prefers_vault_database_name() {
-        let secret = SecretString::from("demo1234".to_string());
-        let named = QuickUnlockTicket::seal(
-            PathBuf::from("/docs/CloudVault.kdbx"),
-            Some("Personal".into()),
-            &secret,
-            None,
-        )
-        .unwrap();
-        assert_eq!(named.display_name(), Some("Personal"));
-
-        let fallback = QuickUnlockTicket::seal(
-            PathBuf::from("/docs/Work.kdbx"),
-            Some("   ".into()),
-            &secret,
-            None,
-        )
-        .unwrap();
-        assert_eq!(fallback.display_name(), Some("Work"));
     }
 }

@@ -156,11 +156,6 @@ pub fn availability() -> Availability {
 }
 
 /// Ask the OS to verify the user. Blocks until the user answers.
-///
-/// `reason` should be a plain sentence-case phrase without trailing punctuation (e.g.
-/// `"Unlock Personal"` or `"Sign in to example.com with a passkey"`). Each platform adapts
-/// the casing to match its native system dialog (Windows Hello shows it verbatim as a
-/// standalone prompt; macOS embeds it after `"<App> is trying to "`).
 pub fn authenticate(purpose: Purpose, reason: &str) -> Result<(), AuthError> {
     #[cfg(debug_assertions)]
     if let Some(mock) = mock_mode() {
@@ -276,82 +271,9 @@ impl SealedSecret {
     }
 }
 
-/// Format a reason string for Windows Hello's standalone prompt (sentence case).
-#[allow(dead_code)]
-pub(crate) fn format_windows_reason(reason: &str) -> String {
-    let trimmed = reason.trim();
-    let mut chars = trimmed.chars();
-    match chars.next() {
-        Some(first) => {
-            let mut out = String::with_capacity(trimmed.len());
-            for ch in first.to_uppercase() {
-                out.push(ch);
-            }
-            out.push_str(chars.as_str());
-            out
-        }
-        None => String::new(),
-    }
-}
-
-/// Format a reason string for macOS LocalAuthentication, where the system prepends
-/// `"<AppName> is trying to "` before `localizedReason`.
-#[allow(dead_code)]
-pub(crate) fn format_macos_reason(reason: &str) -> String {
-    let trimmed = reason.trim();
-    let mut chars = trimmed.chars();
-    let Some(first) = chars.next() else {
-        return String::new();
-    };
-    let rest = chars.as_str();
-    let should_lowercase = first.is_uppercase()
-        && rest
-            .chars()
-            .next()
-            .is_none_or(|second| second.is_lowercase() || second.is_whitespace());
-    if !should_lowercase {
-        return trimmed.to_string();
-    }
-    let mut out = String::with_capacity(trimmed.len());
-    for ch in first.to_lowercase() {
-        out.push(ch);
-    }
-    out.push_str(rest);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reason_formatting_matches_platform_conventions() {
-        assert_eq!(format_windows_reason("Unlock Personal"), "Unlock Personal");
-        assert_eq!(format_windows_reason("unlock Personal"), "Unlock Personal");
-        assert_eq!(
-            format_windows_reason("sign in to github.com with a passkey"),
-            "Sign in to github.com with a passkey"
-        );
-        assert_eq!(
-            format_windows_reason("  unlock My Vault "),
-            "Unlock My Vault"
-        );
-        assert_eq!(format_windows_reason(""), "");
-
-        assert_eq!(format_macos_reason("Unlock Personal"), "unlock Personal");
-        assert_eq!(format_macos_reason("unlock Personal"), "unlock Personal");
-        assert_eq!(
-            format_macos_reason("Sign in to github.com with a passkey"),
-            "sign in to github.com with a passkey"
-        );
-        assert_eq!(
-            format_macos_reason("Save a passkey for example.com"),
-            "save a passkey for example.com"
-        );
-        // Preserve leading acronyms like "SSH".
-        assert_eq!(format_macos_reason("SSH key access"), "SSH key access");
-        assert_eq!(format_macos_reason(""), "");
-    }
 
     #[test]
     fn seal_roundtrip() {

@@ -46,8 +46,7 @@ pub fn authenticate(_purpose: Purpose, reason: &str) -> Result<(), AuthError> {
         };
         let _ = tx.send(result);
     });
-    let reason = crate::format_macos_reason(reason);
-    let reason = NSString::from_str(&reason);
+    let reason = NSString::from_str(reason);
     unsafe { context.evaluatePolicy_localizedReason_reply(POLICY, &reason, &reply) };
     rx.recv().unwrap_or_else(|_| {
         Err(AuthError::Failed(

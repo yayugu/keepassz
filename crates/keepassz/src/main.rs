@@ -1239,8 +1239,6 @@ impl KeePassZApp {
     ) -> (Entity<VaultWorkspace>, Option<u64>) {
         self.last_vault_path = Some(unlocked.path.clone());
         self.config.remember_vault(unlocked.path.clone());
-        self.config
-            .set_vault_name(&unlocked.path, unlocked.vault.database_name());
         if let Some(initial_profile) = unlocked.initial_sync_profile.take() {
             self.config
                 .set_sync_profile(&unlocked.path, initial_profile);
@@ -1414,13 +1412,6 @@ impl KeePassZApp {
         // Flush deferred KDBX usage_count/last_access updates locally in the background without
         // blocking the lock transition or triggering cloud sync.
         if let Some(ws) = &self.workspace {
-            let (vault_path, db_name) = {
-                let w = ws.read(cx);
-                (w.vault_path(), w.vault_database_name())
-            };
-            if self.config.set_vault_name(&vault_path, db_name.as_deref()) {
-                let _ = self.config.save();
-            }
             ws.update(cx, |w, cx| {
                 w.flush_usage_in_background(cx);
                 // Dropping the workspace below would cancel its clear timer.
@@ -2334,15 +2325,7 @@ impl KeePassZRoot {
                 });
             }
             SettingsEvent::RenameVault(new_name) => {
-                let vault_path = ws.read(cx).vault_path();
                 let res = ws.update(cx, |w, cx| w.rename_vault(new_name.clone(), cx));
-                if let Ok(ref name) = res {
-                    this.app.update(cx, |app, _| {
-                        if app.config.set_vault_name(&vault_path, Some(name)) {
-                            let _ = app.config.save();
-                        }
-                    });
-                }
                 sv.update(cx, |s, cx| s.set_rename_result(res, window, cx));
             }
             SettingsEvent::ChangeMasterPassword => {

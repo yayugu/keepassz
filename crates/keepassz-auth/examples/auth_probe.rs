@@ -8,7 +8,7 @@ fn main() {
         _ => return,
     };
     let started = std::time::Instant::now();
-    let result = keepassz_auth::authenticate(purpose, "Verify the auth probe");
+    let result = keepassz_auth::authenticate(purpose, "verify the auth probe");
     println!(
         "authenticate({purpose:?}): {result:?} after {:?}",
         started.elapsed()

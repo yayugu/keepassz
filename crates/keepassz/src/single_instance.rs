@@ -398,7 +398,9 @@ impl SingleInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    #[cfg(unix)]
+    use std::time::Duration;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_test_endpoint(name: &str) -> PathBuf {
         let nanos = SystemTime::now()

@@ -6,7 +6,9 @@
 //! - **macOS**: User LaunchAgent plist (`~/Library/LaunchAgents/org.keepassz.KeePassZ.plist`).
 
 use std::io;
-use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", test))]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// CLI flag passed by autostart entries so KeePassZ opens directly in the system tray.
 pub const MINIMIZED_FLAG: &str = "--minimized";
