@@ -243,7 +243,7 @@ impl SettingsView {
         let last_state = existing_sync.map(|p| p.state.clone()).unwrap_or_default();
         let sync_kind = existing_sync
             .map(|p| p.backend.kind())
-            .unwrap_or(SyncBackendKind::Dropbox);
+            .unwrap_or(SyncBackendKind::GoogleDrive);
 
         let mut wd_url = String::new();
         let mut wd_user = String::new();
@@ -3599,7 +3599,7 @@ impl SettingsView {
                         )
                         .child(
                             div().text_xs().text_color(muted_fg).child(
-                                "Sign in to find existing .kdbx vaults to merge, or upload this vault as a new file. Full Dropbox access is needed so your vault works with other KeePass apps; if you prefer isolation, consider a separate cloud account dedicated to your vault.",
+                                "Sign in to find existing .kdbx vaults to merge, or upload this vault as a new file. Requires full Dropbox permission so your vault works with other KeePass apps — if that concerns you, use another sync method or a separate empty cloud drive.",
                             ),
                         ),
                 )
@@ -4487,37 +4487,41 @@ impl SettingsView {
         let list_hover = theme.list_hover;
         let primary = theme.primary;
 
-        let providers: [(SyncBackendKind, IconName, &str, &str); 4] = [
-            (
-                SyncBackendKind::Dropbox,
-                IconName::Cloud,
-                "Dropbox",
-                "Direct sync via Dropbox API",
-            ),
+        let providers: [(SyncBackendKind, IconName, &str, &str, bool); 4] = [
             (
                 SyncBackendKind::GoogleDrive,
                 IconName::Cloud,
                 "Google Drive",
                 "Single-file access via Google Picker",
+                true,
+            ),
+            (
+                SyncBackendKind::Dropbox,
+                IconName::Cloud,
+                "Dropbox",
+                "Direct sync via Dropbox API",
+                false,
             ),
             (
                 SyncBackendKind::OneDrive,
                 IconName::Cloud,
                 "OneDrive",
                 "Direct sync with a personal Microsoft account",
+                false,
             ),
             (
                 SyncBackendKind::WebDav,
                 IconName::Globe,
                 "WebDAV",
                 "Nextcloud, ownCloud, NAS, or any WebDAV server",
+                false,
             ),
         ];
 
         let rows: Vec<_> = providers
             .into_iter()
             .enumerate()
-            .map(|(idx, (kind, icon, title, desc))| {
+            .map(|(idx, (kind, icon, title, desc, recommended))| {
                 let has_divider = idx < 3;
                 div()
                     .id(SharedString::from(format!("sync-pick-{title}")))
@@ -4551,7 +4555,33 @@ impl SettingsView {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_sm().font_medium().text_color(fg).child(title))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div().text_sm().font_medium().text_color(fg).child(title),
+                                    )
+                                    .when(recommended, |row| {
+                                        row.child(
+                                            div()
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_full()
+                                                .bg(hsla(
+                                                    0.475,
+                                                    0.55,
+                                                    0.45,
+                                                    if is_dark { 0.16 } else { 0.12 },
+                                                ))
+                                                .text_xs()
+                                                .font_medium()
+                                                .text_color(detail_label_color(is_dark))
+                                                .child("Recommended"),
+                                        )
+                                    }),
+                            )
                             .child(div().text_xs().text_color(muted_fg).child(desc)),
                     )
                     .child(

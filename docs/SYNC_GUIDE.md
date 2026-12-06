@@ -11,7 +11,7 @@ Because KeePassZ uses conflict-safe entry-level merging, you can safely edit you
 | Approach | Best for | Setup effort | Cloud API permissions |
 |---|---|---|---|
 | **Synced Folder** (Dropbox, OneDrive, iCloud Drive, Google Drive, Syncthing, Nextcloud) | You already run a desktop sync client | **Easiest** — just open the `.kdbx` file in that folder | **None** |
-| **Built-in Cloud API** (Dropbox, Google Drive, OneDrive) | You don't run a local sync client (e.g. Linux desktop, or cloud used only on mobile/web) | **Easy** — sign in once in Settings → Sync | Provider-dependent (see below) |
+| **Built-in Cloud API** (Google Drive, Dropbox, OneDrive) | You don't have a desktop sync client installed on this machine | **Easy** — sign in once in Settings → Sync | Provider-dependent (see below) |
 | **WebDAV** | Self-hosted servers, NAS, or WebDAV-compatible cloud storage | **Manual** — enter file URL and credentials | Server credentials only |
 
 ---
@@ -33,25 +33,26 @@ KeePassZ automatically detects well-known synced folders (showing e.g. `Dropbox 
 
 ## Option 2: Built-in Cloud API Sync
 
-If you don't install desktop sync clients (for example, on Linux or when you prefer not to sync your entire cloud drive locally), connect KeePassZ directly in **Settings → Sync** (or during first-run setup).
+If you don't have a desktop sync client installed on this machine (or prefer not to sync your entire cloud drive locally), connect KeePassZ directly in **Settings → Sync** (or during first-run setup).
 
 When connecting an existing local vault in **Settings → Sync**, your local `.kdbx` file path always stays unchanged:
 
+- **Google Drive (`drive.file`, recommended)**: Click **Sign in & Pick .kdbx** (opens Google Picker so you select an existing `.kdbx` to merge) or **Sign in & Upload** (creates a new `.kdbx` copy in Google Drive).
 - **Dropbox & OneDrive**: Sign in, then click **Merge** on an existing `.kdbx` file or click **Upload & Sync** to upload a copy at a new path.
-- **Google Drive (`drive.file`)**: Click **Sign in & Pick .kdbx** (opens Google Picker so you select an existing `.kdbx` to merge) or **Sign in & Upload** (creates a new `.kdbx` copy in Google Drive).
 
-### Dropbox
-- **Permissions**: Dropbox API only offers *App Folder* (`/Apps/<AppName>/`) or *Full Dropbox*. Because each KeePass app receives a different app-specific folder name, sharing a single `.kdbx` file across different apps (such as KeePassZ and KeePassium or Keepass2Android) requires Full Dropbox access on at least one app.
-- **Privacy tip**: Your `.kdbx` file is already encrypted end-to-end, so Dropbox cannot read your passwords. If you still prefer not to grant Full Dropbox access to your main account, consider creating a **separate cloud account dedicated solely to your vault** (or using a cloud service you don't otherwise store personal files in).
-
-### Google Drive
-- **Permissions (`drive.file` single-file access)**: KeePassZ strictly uses Google's non-sensitive `drive.file` scope.
+### Google Drive (Recommended)
+- **Permissions (`drive.file` single-file access)**: Recommended for built-in API sync because KeePassZ strictly uses Google's non-sensitive `drive.file` scope, granting access only to the single `.kdbx` file rather than your entire drive.
   - When linking an existing vault, Google opens its hosted file picker so you choose the exact `.kdbx` file to share with KeePassZ.
   - When uploading a new vault, KeePassZ creates a new `.kdbx` file and only accesses that file.
   - KeePassZ **cannot** list or read any other files in your Google Drive, while still interoperating seamlessly with `.kdbx` files created by other KeePass apps.
 
+### Dropbox
+- **Permissions**: Dropbox API only offers *App Folder* (`/Apps/<AppName>/`) or *Full Dropbox*. Because each KeePass app receives a different app-specific folder name, sharing a single `.kdbx` file across different apps (such as KeePassZ and KeePassium or Keepass2Android) requires **Full Dropbox** permission.
+- If you prefer not to grant full permission, use another sync method (such as **Google Drive** above or a **Synced Folder**) or a separate empty cloud drive.
+
 ### OneDrive
 - **Accounts**: Supports personal Microsoft accounts (`@outlook.com`, `@hotmail.com`, `@live.com`, etc.).
+- **Permissions**: Uses `Files.ReadWrite` (full OneDrive access) so KeePassZ can share the same `.kdbx` file with other KeePass apps. If you prefer not to grant full permission, use another sync method or a separate empty cloud drive.
 - **Unverified publisher notice**: Because KeePassZ is an independent open-source project without a corporate Microsoft Partner registration, Microsoft's sign-in prompt may display an "Unverified" publisher notice. This is expected; you can safely proceed if you downloaded KeePassZ from the official release channel.
 
 ---
@@ -67,11 +68,11 @@ If you self-host (Nextcloud, ownCloud, Synology/QNAP NAS, etc.) or use a WebDAV-
 KeePassZ is designed to share standard KDBX 4 vaults cleanly with mobile KeePass clients:
 
 ### iOS / iPadOS
-- **[KeePassium](https://keepassium.com/)**: Recommended for direct cloud sync. Supports **Dropbox**, **Google Drive**, **OneDrive**, and **WebDAV** via Direct Connection (more reliable than iOS Files app providers). If syncing via Dropbox with KeePassZ, choose the **Full Access** Dropbox option in KeePassium (not *App Folder Only*) so both apps can open the exact same `.kdbx` path.
-- **[Strongbox](https://strongboxsafe.com/)**: Also supports native sync with **Dropbox**, **Google Drive**, **OneDrive**, **iCloud Drive**, and **WebDAV**.
+- **[KeePassium](https://keepassium.com/)**: Recommended for direct cloud sync. Supports **Google Drive**, **Dropbox**, **OneDrive**, and **WebDAV** via Direct Connection (more reliable than iOS Files app providers). If syncing via Dropbox with KeePassZ, choose the **Full Access** Dropbox option in KeePassium (not *App Folder Only*) so both apps can open the exact same `.kdbx` path.
+- **[Strongbox](https://strongboxsafe.com/)**: Also supports native sync with **Google Drive**, **Dropbox**, **OneDrive**, **iCloud Drive**, and **WebDAV**.
 
 ### Android
-- **[Keepass2Android](https://github.com/PhilippC/keepass2android)**: Recommended if you want built-in direct cloud API sync on Android (**Dropbox**, **Google Drive**, **OneDrive**, **WebDAV**).
+- **[Keepass2Android](https://github.com/PhilippC/keepass2android)**: Recommended if you want built-in direct cloud API sync on Android (**Google Drive**, **Dropbox**, **OneDrive**, **WebDAV**).
 - **[KeePassDX](https://www.keepassdx.com/)**: Strictly offline by design (no internet permission). Pair it with an external sync app such as **Syncthing**, **FolderSync**, or **Round Sync** (works especially well alongside KeePassZ's synced-folder mode).
 - **[Keyguard](https://github.com/AChep/keyguard-app)**: Supports KeePass vaults with **Google Drive**, **WebDAV**, and **S3**.
 

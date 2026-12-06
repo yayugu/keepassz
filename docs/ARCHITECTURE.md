@@ -34,7 +34,7 @@ keepassz/
     │   ├── src/password.rs     # Random & passphrase generator, strength estimation
     │   ├── src/config.rs       # App preferences, recent vaults, per-vault sync profiles
     │   ├── src/sync/           # SyncEngine (entry-level KDBX merge, rotating backups)
-    │   │                       # + Dropbox, Google Drive (drive.file), OneDrive, WebDAV backends
+    │   │                       # + Google Drive (drive.file), Dropbox, OneDrive, WebDAV backends
     │   │                       # + well-known synced-folder detection (detected.rs)
     │   ├── src/browser/        # KeePassXC-Browser protocol: NaCl crypto, IPC server & session,
     │   │                       # KeePassXC-compatible URL matching, manifest installer, Vault ops
@@ -85,9 +85,9 @@ KeePassZ vaults are standard KDBX4 files compatible with **KeePassXC**, **KeePas
 
 Built-in synchronization is a core differentiator of KeePassZ. Because mobile companions (**KeePassium**, **Strongbox**, **Keepass2Android**, **KeePassDX** + Syncthing/FolderSync) share the same cloud or synced `.kdbx` files, KeePassZ uses conflict-safe KDBX merging (user guide: [SYNC_GUIDE.md](SYNC_GUIDE.md)):
 
-- **Storage Abstraction (`SyncBackend`)**: Uniform trait (`stat`, `download`, `upload`) implemented for **Dropbox** (Full Dropbox PKCE), **Google Drive** (non-sensitive `drive.file` single-file scope with Google Picker `trigger_onepick=true` for linking existing vaults), **OneDrive** (personal Microsoft accounts via Microsoft Graph PKCE + `eTag` / `If-Match` + refresh-token rotation), and **WebDAV**.
+- **Storage Abstraction (`SyncBackend`)**: Uniform trait (`stat`, `download`, `upload`) implemented for **Google Drive** (recommended — non-sensitive `drive.file` single-file scope with Google Picker `trigger_onepick=true` for linking existing vaults), **Dropbox** (Full Dropbox PKCE), **OneDrive** (personal Microsoft accounts via Microsoft Graph PKCE + `eTag` / `If-Match` + refresh-token rotation), and **WebDAV**.
 - **Synced Folder Awareness & External Disk Reload**: `detect_synced_folder` detects when a vault already lives inside a well-known desktop sync directory (Dropbox via `info.json` or `~/Dropbox`, OneDrive via `%OneDrive*` / `Library/CloudStorage`, iCloud Drive, Google Drive, Syncthing `.stfolder`, Nextcloud/ownCloud `.sync_*.db`, Proton Drive, pCloud). When detected and no cloud API sync is configured, the sidebar and Settings → Sync surface that it is already synced via the folder. While unlocked, the workspace cheaply monitors disk `(mtime, size)` on window activation and periodically every 5 seconds, automatically reloading and merging external updates from sync clients or other KeePass apps.
-- **Simple Cloud Setup & Always-On Auto-Sync**: In Settings → Sync, Dropbox and OneDrive use a single flow (pick an existing `.kdbx` to merge or enter a new path to upload), while Google Drive (`drive.file`) explicitly splits **Link existing file** (Google Picker) vs **Upload as new file**; local `.kdbx` paths never change. Connected vaults always auto-sync (on unlock, focus, save, and periodically) without a separate auto-sync toggle, and `Change…` switches to any provider without disconnecting the active sync first.
+- **Simple Cloud Setup & Always-On Auto-Sync**: In Settings → Sync, Google Drive (`drive.file`, listed first) explicitly splits **Link existing file** (Google Picker) vs **Upload as new file**, while Dropbox and OneDrive use a single flow (pick an existing `.kdbx` to merge or enter a new path to upload); local `.kdbx` paths never change. Connected vaults always auto-sync (on unlock, focus, save, and periodically) without a separate auto-sync toggle, and `Change…` switches to any provider without disconnecting the active sync first.
 - **Conflict-Safe Merging**:
   - Local `.kdbx` cache + `SyncState` (`last_local_sha256`, `last_remote_rev`, `last_synced_at`) ensures offline read/write always works.
   - Detects remote divergence before pushing, downloads remote, runs entry-level KDBX merge (`keepass-rs` `_merge`), re-encrypts, and writes a rotating local backup before every overwrite.

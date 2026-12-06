@@ -7,7 +7,7 @@ KeePassZ aims to deliver a password manager that anyone can use effortlessly —
 ## Goals & Principles
 
 - **Good Enough UI**: A clean, modern, and intuitive desktop interface with no unnecessary quirks. Designed so people coming from mainstream password managers like 1Password or Enpass feel right at home immediately.
-- **Built-in Sync**: Native synchronization out of the box (something KeePassXC intentionally leaves to external tools). Supports **Dropbox**, **Google Drive** (single-file `drive.file` access), **OneDrive**, and **WebDAV** — plus automatic detection and live reload for locally synced folders (Dropbox, OneDrive, iCloud Drive, Google Drive, Syncthing, Nextcloud). See [docs/SYNC_GUIDE.md](docs/SYNC_GUIDE.md).
+- **Built-in Sync**: Native synchronization out of the box (something KeePassXC intentionally leaves to external tools). Supports **Google Drive** (recommended — single-file `drive.file` access), **Dropbox**, **OneDrive**, and **WebDAV** — plus automatic detection and live reload for locally synced folders (Dropbox, OneDrive, iCloud Drive, Google Drive, Syncthing, Nextcloud). See [docs/SYNC_GUIDE.md](docs/SYNC_GUIDE.md).
 - **Low Memory & Fast**: Implemented natively in Rust with GPU-accelerated rendering, keeping memory consumption minimal and startup/interaction snappy even on older hardware.
 - **100% Open Source & Free**: MIT-licensed, zero paywalls, zero vendor lock-in, built on the standard KDBX format.
 

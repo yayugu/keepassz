@@ -46,7 +46,7 @@ enum WizardStep {
     CreateDetails,
     /// Route A (new) — Step 3: Master password & confirmation.
     CreatePassword,
-    /// Route B (existing) — Step 2: Where is your vault? (This computer / Dropbox / Google Drive / WebDAV).
+    /// Route B (existing) — Step 2: Where is your vault? (This computer / Google Drive / Dropbox / OneDrive / WebDAV).
     ExistingSource,
     /// Route B-local — Step 3: Pick a `.kdbx` file.
     LocalFile,
@@ -204,10 +204,10 @@ impl UnlockView {
             UnlockScreen::Wizard(WizardStep::Welcome)
         };
 
-        let dbx_app_key = if !app_config.oauth_dropbox_app_key.is_empty() {
-            app_config.oauth_dropbox_app_key.clone()
+        let gd_cid = if !app_config.oauth_google_client_id.is_empty() {
+            app_config.oauth_google_client_id.clone()
         } else {
-            default_dropbox_app_key()
+            default_google_client_id()
         };
         let gd_csec = if !app_config.oauth_google_client_secret.is_empty() {
             app_config.oauth_google_client_secret.clone()
@@ -251,8 +251,8 @@ impl UnlockView {
 
         let cloud_app_key = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Dropbox App Key")
-                .default_value(dbx_app_key)
+                .placeholder("Google OAuth Desktop Client ID")
+                .default_value(gd_cid)
         });
         let cloud_client_secret = cx.new(|cx| {
             InputState::new(window, cx)
@@ -261,7 +261,7 @@ impl UnlockView {
                 .default_value(gd_csec)
         });
         let cloud_remote_path =
-            cx.new(|cx| InputState::new(window, cx).placeholder("/Apps/KeePassZ/Personal.kdbx"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Personal.kdbx"));
         let cloud_file_id =
             cx.new(|cx| InputState::new(window, cx).placeholder("Optional Google Drive File ID"));
         let cloud_webdav_url = cx.new(|cx| {
@@ -372,7 +372,7 @@ impl UnlockView {
             padlock_revert: None,
             unlock_status: String::new(),
             error_shake_gen: 0,
-            cloud_kind: SyncBackendKind::Dropbox,
+            cloud_kind: SyncBackendKind::GoogleDrive,
             cloud_busy: false,
             show_cloud_advanced: false,
             cloud_account: String::new(),
@@ -2557,17 +2557,6 @@ impl UnlockView {
                 }),
             ))
             .child(source_row(
-                "src-dropbox",
-                IconName::Cloud,
-                "Dropbox",
-                "Sign in and sync directly via Dropbox API",
-                true,
-                Box::new(|this, window, cx| {
-                    this.switch_cloud_provider(SyncBackendKind::Dropbox, window, cx);
-                    this.goto_wizard(WizardStep::CloudConnect, window, cx);
-                }),
-            ))
-            .child(source_row(
                 "src-gdrive",
                 IconName::Cloud,
                 "Google Drive",
@@ -2575,6 +2564,17 @@ impl UnlockView {
                 true,
                 Box::new(|this, window, cx| {
                     this.switch_cloud_provider(SyncBackendKind::GoogleDrive, window, cx);
+                    this.goto_wizard(WizardStep::CloudConnect, window, cx);
+                }),
+            ))
+            .child(source_row(
+                "src-dropbox",
+                IconName::Cloud,
+                "Dropbox",
+                "Sign in and sync directly via Dropbox API",
+                true,
+                Box::new(|this, window, cx| {
+                    this.switch_cloud_provider(SyncBackendKind::Dropbox, window, cx);
                     this.goto_wizard(WizardStep::CloudConnect, window, cx);
                 }),
             ))
