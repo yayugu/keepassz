@@ -349,8 +349,10 @@ impl Session {
                 _ => return error_reply(action, ErrorCode::ClientPublicKeyNotReceived),
             }
         };
+        let explicit_unlock_action =
+            matches!(action, "passkeys-get" | "passkeys-register" | "associate");
         let ctx = CallContext {
-            trigger_unlock: str_field(msg, "triggerUnlock") == "true",
+            trigger_unlock: str_field(msg, "triggerUnlock") == "true" || explicit_unlock_action,
             client: self.client(),
             connection_id: self.id,
         };
@@ -1590,6 +1592,64 @@ mod tests {
         server.stop();
         assert!(!path.exists());
         assert!(read_frame(&mut c).unwrap().is_none());
+    }
+
+    #[test]
+    fn explicit_actions_and_passkeys_set_trigger_unlock() {
+        struct RecordingHost {
+            triggers: Mutex<Vec<bool>>,
+        }
+        impl BrowserHost for RecordingHost {
+            fn call(&self, _request: HostRequest, ctx: &CallContext) -> HostResult {
+                self.triggers.lock().unwrap().push(ctx.trigger_unlock);
+                Err(ErrorCode::DatabaseNotOpened)
+            }
+        }
+
+        let host = RecordingHost {
+            triggers: Mutex::new(Vec::new()),
+        };
+        let session = Session::new();
+        let mut client = FakeExtension::new();
+        client.handshake(&session, &host);
+
+        let send = |action: &str, trigger_flag: Option<&str>| {
+            let nonce = random_nonce();
+            let sbox = client.sbox.as_ref().unwrap();
+            let message = sbox
+                .encrypt(
+                    serde_json::to_vec(&json!({"action": action}))
+                        .unwrap()
+                        .as_slice(),
+                    &nonce,
+                )
+                .unwrap();
+            let mut req = json!({
+                "action": action,
+                "message": message,
+                "nonce": nonce,
+                "clientID": client.client_id,
+            });
+            if let Some(flag) = trigger_flag {
+                req["triggerUnlock"] = json!(flag);
+            }
+            let reply = session.handle(&req, &host).unwrap();
+            assert_eq!(reply["errorCode"], "1");
+        };
+
+        // Background poll without triggerUnlock must stay silent.
+        send("get-databasehash", None);
+        send("get-logins", Some("false"));
+        // Explicit triggerUnlock flag, associate, and passkey actions all trigger unlock.
+        send("get-databasehash", Some("true"));
+        send("associate", None);
+        send("passkeys-get", None);
+        send("passkeys-register", None);
+
+        assert_eq!(
+            *host.triggers.lock().unwrap(),
+            vec![false, false, true, true, true, true]
+        );
     }
 
     #[cfg(windows)]

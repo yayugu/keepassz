@@ -81,6 +81,7 @@ pub enum SettingsEvent {
     /// UI zoom in percent (one of `UI_ZOOM_STEPS`).
     SetUiZoom(u32),
     SetCompactDensity(bool),
+    SetLaunchAtLogin(bool),
     SetCloseToTray(bool),
     SetTrayIconAppearance {
         style: TrayIconStyle,
@@ -124,6 +125,8 @@ pub struct SettingsView {
     dark_mode: bool,
     ui_zoom_percent: u32,
     compact_density: bool,
+    launch_at_login: bool,
+    launch_at_login_error: Option<String>,
     close_to_tray: bool,
     tray_icon_style: TrayIconStyle,
     tray_icon_theme: TrayIconTheme,
@@ -424,6 +427,8 @@ impl SettingsView {
             dark_mode: app_config.dark_mode,
             ui_zoom_percent: keepassz_core::normalize_ui_zoom_percent(app_config.ui_zoom_percent),
             compact_density: app_config.compact_density,
+            launch_at_login: false,
+            launch_at_login_error: None,
             close_to_tray: app_config.close_to_tray,
             tray_icon_style: app_config.tray_icon_style,
             tray_icon_theme: app_config.tray_icon_theme,
@@ -558,6 +563,17 @@ impl SettingsView {
             self.tray_available = available;
             cx.notify();
         }
+    }
+
+    pub fn set_launch_at_login(
+        &mut self,
+        enabled: bool,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.launch_at_login = enabled;
+        self.launch_at_login_error = error;
+        cx.notify();
     }
 
     pub fn set_browser_associations(
@@ -2740,7 +2756,7 @@ impl SettingsView {
                         div()
                             .text_xs()
                             .text_color(muted_fg)
-                            .child("Customize appearance, list density, and system tray behavior."),
+                            .child("Customize appearance, startup, and system tray behavior."),
                     ),
             )
             .child(
@@ -2756,7 +2772,7 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(settings_group_label("System Tray", muted_fg))
+                    .child(settings_group_label("Startup & System Tray", muted_fg))
                     .child(self.render_general_tray_card(cx)),
             )
     }
@@ -3034,10 +3050,39 @@ impl SettingsView {
         let border = theme.border;
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
+        let launch_at_login = self.launch_at_login;
+        let launch_at_login_error = self.launch_at_login_error.clone();
         let close_to_tray = self.close_to_tray;
         let tray_available = self.tray_available;
 
         grouped_card(secondary, border)
+            .child(setting_row(
+                "Start at login",
+                Some(SharedString::from(
+                    "Launch KeePassZ minimized in the system tray when you sign in.",
+                )),
+                Switch::new("launch-at-login-toggle")
+                    .checked(launch_at_login)
+                    .on_click(cx.listener(|this, v: &bool, _, cx| {
+                        this.launch_at_login = *v;
+                        this.launch_at_login_error = None;
+                        cx.emit(SettingsEvent::SetLaunchAtLogin(*v));
+                        cx.notify();
+                    })),
+                fg,
+                muted_fg,
+            ))
+            .when_some(launch_at_login_error, |card, err| {
+                card.child(grouped_divider(border)).child(
+                    div()
+                        .px_4()
+                        .py_2()
+                        .text_xs()
+                        .text_color(hsla(0.0, 0.78, 0.54, 1.0))
+                        .child(SharedString::from(err)),
+                )
+            })
+            .child(grouped_divider(border))
             .child(setting_row(
                 "Keep running in system tray",
                 Some(SharedString::from(

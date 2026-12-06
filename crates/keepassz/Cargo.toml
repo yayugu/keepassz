@@ -15,6 +15,7 @@ secrecy.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 async-channel.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico", "bmp"] }
 resvg = "0.46"
@@ -34,9 +35,11 @@ raw-window-handle = "0.6"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Storage_FileSystem",
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_SystemServices",
     "Win32_UI_Shell",

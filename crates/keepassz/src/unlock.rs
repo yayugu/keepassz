@@ -101,6 +101,9 @@ pub enum UnlockEvent {
     Unlocked,
     /// Quick Unlock credentials no longer open the vault (password changed / keyfile moved).
     QuickUnlockInvalid,
+    /// The user navigated to the vault switcher or setup wizard (leaves any transient
+    /// browser-triggered unlock flow).
+    UserNavigated,
     OAuthAppUpdated {
         dropbox_app_key: String,
         google_client_id: String,
@@ -118,6 +121,7 @@ pub struct UnlockView {
     has_configured_vault: bool,
     recent_vaults: Vec<PathBuf>,
     sync_label_hint: Option<String>,
+    browser_unlock_hint: Option<String>,
     show_keyfile: bool,
     show_vault_switcher: bool,
     show_manual_local_path: bool,
@@ -355,6 +359,7 @@ impl UnlockView {
             has_configured_vault,
             recent_vaults,
             sync_label_hint,
+            browser_unlock_hint: None,
             show_keyfile: false,
             show_vault_switcher: false,
             show_manual_local_path: false,
@@ -415,6 +420,13 @@ impl UnlockView {
         cx.notify();
     }
 
+    pub fn set_browser_unlock_hint(&mut self, hint: Option<String>, cx: &mut Context<Self>) {
+        if self.browser_unlock_hint != hint {
+            self.browser_unlock_hint = hint;
+            cx.notify();
+        }
+    }
+
     /// Quick Unlock applies to the vault currently shown on the lock screen.
     fn quick_offer(&self, cx: &Context<Self>) -> Option<(QuickUnlockTicket, Method)> {
         let (ticket, method) = self.quick_unlock.as_ref()?;
@@ -429,8 +441,10 @@ impl UnlockView {
         }
         self.screen = UnlockScreen::Wizard(step);
         self.show_vault_switcher = false;
+        self.browser_unlock_hint = None;
         self.error_message = None;
         self.wizard_transition_gen += 1;
+        cx.emit(UnlockEvent::UserNavigated);
 
         match step {
             WizardStep::CreateDetails => {
@@ -1621,6 +1635,28 @@ impl UnlockView {
                                                 .text_ellipsis()
                                                 .child(SharedString::from(sub)),
                                         )
+                                    })
+                                    .when_some(self.browser_unlock_hint.clone(), |el, hint| {
+                                        el.child(
+                                            div()
+                                                .mt_2()
+                                                .px_2p5()
+                                                .py_1()
+                                                .rounded_full()
+                                                .bg(hsla(0.54, 0.72, 0.48, 0.14))
+                                                .text_color(if is_dark {
+                                                    hsla(0.54, 0.78, 0.72, 1.0)
+                                                } else {
+                                                    hsla(0.54, 0.78, 0.34, 1.0)
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .text_xs()
+                                                .font_medium()
+                                                .child(Icon::new(IconName::Plug).size_3())
+                                                .child(SharedString::from(hint)),
+                                        )
                                     }),
                             )
                             // Symmetric 320px form column (password + optional keyfile + unlock + OS auth)
@@ -1783,6 +1819,10 @@ impl UnlockView {
                                         return;
                                     }
                                     this.show_vault_switcher = !this.show_vault_switcher;
+                                    if this.show_vault_switcher {
+                                        this.browser_unlock_hint = None;
+                                        cx.emit(UnlockEvent::UserNavigated);
+                                    }
                                     cx.notify();
                                 })),
                         )

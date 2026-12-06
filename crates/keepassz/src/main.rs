@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app_icon;
+mod autostart;
 mod brand_icon;
 mod browser;
 #[cfg(debug_assertions)]
@@ -11,6 +12,7 @@ mod generator;
 mod os_auth;
 mod secret_clipboard;
 mod settings_view;
+mod single_instance;
 mod theme;
 mod tray;
 mod ui_helpers;
@@ -52,6 +54,7 @@ use crate::browser::{
     PromptSelectPrev, passkey_error,
 };
 use crate::settings_view::{SettingsEvent, SettingsSection, SettingsView};
+use crate::single_instance::{AcquireOutcome, InstanceCommand, SingleInstance};
 use crate::theme::{apply_keepassz_theme, register_bundled_fonts};
 use crate::tray::{SystemTray, TrayEvent};
 use crate::unlock::{QuickUnlockTicket, UnlockEvent, UnlockView, UnlockedVault};
@@ -125,8 +128,56 @@ impl AssetSource for AppAssets {
     }
 }
 
+/// Maximum time after a browser-triggered tray popup appears during which unlocking will
+/// automatically tuck the window back into the system tray. Beyond this, assume the user
+/// forgot why the window was opened and keep it visible after unlock.
+const BROWSER_UNLOCK_AUTO_HIDE_MAX_AGE: Duration = Duration::from_secs(30);
+/// Maximum time a `triggerUnlock` browser call waits while the vault stays locked.
+const BROWSER_UNLOCK_HOLD_TIMEOUT: Duration = Duration::from_secs(120);
+/// Brief pause after unlock before auto-hiding back to the tray so immediate follow-up prompts
+/// (such as browser association or passkey selection) cancel the auto-hide cleanly.
+const BROWSER_UNLOCK_POST_HIDE_DELAY: Duration = Duration::from_millis(250);
+
+struct LaunchArgs {
+    minimized: bool,
+    vault_path: Option<PathBuf>,
+}
+
+fn parse_launch_args<I: IntoIterator<Item = String>>(args: I) -> LaunchArgs {
+    let mut minimized = false;
+    let mut vault_path = None;
+    for arg in args.into_iter().skip(1) {
+        if arg == autostart::MINIMIZED_FLAG {
+            minimized = true;
+        } else if !arg.starts_with('-') && vault_path.is_none() {
+            vault_path = Some(PathBuf::from(arg));
+        }
+    }
+    LaunchArgs {
+        minimized,
+        vault_path,
+    }
+}
+
 fn main() {
-    let initial_vault_path = std::env::args().nth(1).map(PathBuf::from);
+    let launch = parse_launch_args(std::env::args());
+    let command = if launch.minimized {
+        InstanceCommand::Noop
+    } else {
+        InstanceCommand::Activate {
+            vault_path: launch.vault_path.clone(),
+        }
+    };
+    let (single_instance_guard, instance_rx) = match SingleInstance::acquire(&command) {
+        Ok(AcquireOutcome::Forwarded) => return,
+        Ok(AcquireOutcome::Primary { guard, rx }) => (Some(guard), Some(rx)),
+        Err(err) => {
+            eprintln!("keepassz: single-instance guard unavailable: {err}");
+            (None, None)
+        }
+    };
+    let initial_vault_path = launch.vault_path;
+    let start_minimized = launch.minimized;
 
     gpui_kit::application()
         .with_assets(AppAssets)
@@ -173,7 +224,10 @@ fn main() {
             let app = cx.new(|cx| {
                 KeePassZApp::new(
                     initial_vault_path.clone(),
+                    start_minimized,
                     config,
+                    single_instance_guard,
+                    instance_rx,
                     #[cfg(debug_assertions)]
                     Some(debug_launch),
                     cx,
@@ -204,7 +258,9 @@ fn main() {
             })
             .detach();
 
-            open_main_window(app, cx);
+            if !start_minimized {
+                open_main_window(app, cx);
+            }
         });
 }
 
@@ -217,6 +273,20 @@ struct ActivePrompt {
     view: Entity<BrowserPromptView>,
     pending: PendingPrompt,
     _sub: Subscription,
+}
+
+/// A `triggerUnlock` browser call waiting for the user to unlock the vault.
+struct PendingUnlockCall {
+    call: BrowserCall,
+    arrived_at: Instant,
+}
+
+/// Tracks an unlock screen brought up specifically by a browser `triggerUnlock` request.
+struct BrowserUnlockSession {
+    /// True only when the window was closed in the tray and opened solely for this request.
+    opened_from_tray: bool,
+    opened_at: Instant,
+    hint: String,
 }
 
 /// Application-wide state that persists while the window is closed into the system tray.
@@ -232,6 +302,8 @@ struct KeePassZApp {
     pending_debug_launch: Option<debug_launch::DebugLaunchOptions>,
     last_vault_path: Option<PathBuf>,
     first_window_opened: bool,
+    /// Launched with `--minimized` and waiting in the system tray before the first window opens.
+    pending_minimized_start: bool,
 
     /// Currently unlocked vault workspace (survives window close -> tray -> reopen).
     workspace: Option<Entity<VaultWorkspace>>,
@@ -244,13 +316,23 @@ struct KeePassZApp {
     browser_notice: Option<String>,
     browser_error: Option<String>,
     browser_queue: VecDeque<PendingPrompt>,
+    pending_unlock_calls: Vec<PendingUnlockCall>,
+    browser_unlock_session: Option<BrowserUnlockSession>,
+    os_auth_verifying: usize,
     _browser_task: Option<Task<()>>,
     _browser_watch_task: Option<Task<()>>,
+    _unlock_hold_timeout_task: Option<Task<()>>,
+    _browser_unlock_expiry_task: Option<Task<()>>,
+    _auto_hide_task: Option<Task<()>>,
 
     /// OS authentication (polkit / Touch ID / Windows Hello); `None` until probed.
     auth_availability: Option<Availability>,
     /// Sealed credentials of the vault locked last, for Quick Unlock (memory only).
     quick_unlock: Option<QuickUnlockTicket>,
+
+    // Single-instance IPC listener
+    single_instance: Option<SingleInstance>,
+    _instance_task: Option<Task<()>>,
 
     // Platform system tray
     tray: Option<SystemTray>,
@@ -268,7 +350,10 @@ struct KeePassZApp {
 impl KeePassZApp {
     fn new(
         initial_path: Option<PathBuf>,
+        start_minimized: bool,
         config: AppConfig,
+        single_instance: Option<SingleInstance>,
+        instance_rx: Option<async_channel::Receiver<InstanceCommand>>,
         #[cfg(debug_assertions)] debug_launch: Option<debug_launch::DebugLaunchOptions>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -284,6 +369,7 @@ impl KeePassZApp {
             pending_debug_launch: debug_launch,
             last_vault_path,
             first_window_opened: false,
+            pending_minimized_start: start_minimized,
             workspace: None,
             _workspace_sub: None,
             browser_server: None,
@@ -292,10 +378,18 @@ impl KeePassZApp {
             browser_notice: None,
             browser_error: None,
             browser_queue: VecDeque::new(),
+            pending_unlock_calls: Vec::new(),
+            browser_unlock_session: None,
+            os_auth_verifying: 0,
             _browser_task: None,
             _browser_watch_task: None,
+            _unlock_hold_timeout_task: None,
+            _browser_unlock_expiry_task: None,
+            _auto_hide_task: None,
             auth_availability: None,
             quick_unlock: None,
+            single_instance,
+            _instance_task: None,
             tray: None,
             tray_available: false,
             _tray_task: None,
@@ -306,6 +400,9 @@ impl KeePassZApp {
         };
 
         this.sync_quit_mode(cx);
+        if let Some(rx) = instance_rx {
+            this.start_instance_listener(rx, cx);
+        }
         this.start_tray(cx);
         if browser_enabled {
             this.start_browser(cx);
@@ -314,10 +411,43 @@ impl KeePassZApp {
         this
     }
 
+    // ----------------------------------------------------------------- single-instance IPC
+
+    fn start_instance_listener(
+        &mut self,
+        rx: async_channel::Receiver<InstanceCommand>,
+        cx: &mut Context<Self>,
+    ) {
+        let app_handle = cx.entity().clone();
+        self._instance_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(cmd) = rx.recv().await {
+                match cmd {
+                    InstanceCommand::Activate { vault_path } => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.cancel_browser_unlock_auto_hide(cx);
+                            if this.workspace.is_none()
+                                && let Some(path) = vault_path
+                            {
+                                this.last_vault_path = Some(path.clone());
+                                if this.active_window.is_none() {
+                                    this.pending_initial_path = Some(path);
+                                }
+                            }
+                        });
+                        let app = app_handle.clone();
+                        cx.update(|cx| show_or_activate_window(&app, cx));
+                    }
+                    InstanceCommand::Noop => {}
+                }
+            }
+        }));
+    }
+
     // ----------------------------------------------------------------- system tray & lifecycle
 
     fn should_keep_running_in_tray(&self) -> bool {
-        !self.quitting && self.config.close_to_tray && self.tray_available
+        !self.quitting
+            && ((self.config.close_to_tray && self.tray_available) || self.pending_minimized_start)
     }
 
     fn sync_quit_mode(&self, cx: &mut App) {
@@ -338,6 +468,9 @@ impl KeePassZApp {
             while let Ok(event) = rx.recv().await {
                 match event {
                     TrayEvent::Activate => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.cancel_browser_unlock_auto_hide(cx);
+                        });
                         let app = app_handle.clone();
                         cx.update(|cx| show_or_activate_window(&app, cx));
                     }
@@ -356,10 +489,22 @@ impl KeePassZApp {
     }
 
     fn set_tray_available(&mut self, available: bool, cx: &mut Context<Self>) {
-        if self.tray_available == available {
+        let changed = self.tray_available != available;
+        self.tray_available = available;
+
+        // If started with `--minimized` on a desktop without a system tray (e.g. stock GNOME
+        // without AppIndicator), open the window so KeePassZ doesn't stay unreachable.
+        if !available && self.pending_minimized_start && self.active_window.is_none() {
+            self.pending_minimized_start = false;
+            self.sync_quit_mode(cx);
+            let app = cx.entity().clone();
+            cx.defer(move |cx| show_or_activate_window(&app, cx));
             return;
         }
-        self.tray_available = available;
+
+        if !changed {
+            return;
+        }
         self.sync_quit_mode(cx);
         if let Some(win) = &self.active_window {
             let root = win.root.clone();
@@ -417,8 +562,14 @@ impl KeePassZApp {
         }
         self.flush_window_bounds();
         self.active_window = None;
+        self.browser_unlock_session = None;
+        self._browser_unlock_expiry_task = None;
+        self._auto_hide_task = None;
         if let Some(ws) = &self.workspace {
             ws.update(cx, |w, cx| w.on_window_detached(cx));
+        } else {
+            // Closing the unlock window cancels any held browser `triggerUnlock` calls immediately.
+            self.reject_pending_unlock_calls(ErrorCode::DatabaseNotOpened);
         }
         // Any queued prompts waiting for the window that the user just closed are cancelled.
         while let Some(pending) = self.browser_queue.pop_front() {
@@ -436,6 +587,7 @@ impl KeePassZApp {
             return;
         }
         self.quitting = true;
+        self.pending_minimized_start = false;
         self.flush_window_bounds();
         self.sync_quit_mode(cx);
         // Before the platform hands the clipboard to an X11 clipboard manager on exit.
@@ -447,6 +599,10 @@ impl KeePassZApp {
         self.workspace = None;
         self.quick_unlock = None;
         self.stop_browser(cx);
+        if let Some(mut guard) = self.single_instance.take() {
+            guard.shutdown();
+        }
+        self._instance_task = None;
         if let Some(mut tray) = self.tray.take() {
             tray.shutdown();
         }
@@ -688,6 +844,8 @@ impl KeePassZApp {
         while let Some(pending) = self.browser_queue.pop_front() {
             pending.answer(Err(ErrorCode::ActionCancelledOrDenied));
         }
+        self.reject_pending_unlock_calls(ErrorCode::DatabaseNotOpened);
+        self.cancel_browser_unlock_auto_hide(cx);
         self.browser_error = None;
         self.browser_notice = None;
         for state in install::browser_slot_states() {
@@ -855,20 +1013,121 @@ impl KeePassZApp {
         }
     }
 
+    fn reject_pending_unlock_calls(&mut self, code: ErrorCode) {
+        self._unlock_hold_timeout_task = None;
+        for pending in self.pending_unlock_calls.drain(..) {
+            let _ = pending.call.reply.send(Err(code));
+        }
+    }
+
+    fn cancel_browser_unlock_auto_hide(&mut self, cx: &mut Context<Self>) {
+        self.browser_unlock_session = None;
+        self._browser_unlock_expiry_task = None;
+        self._auto_hide_task = None;
+        self.push_browser_unlock_hint_to_window(None, cx);
+    }
+
+    fn push_browser_unlock_hint_to_window(&self, hint: Option<String>, cx: &mut Context<Self>) {
+        let Some(win) = &self.active_window else {
+            return;
+        };
+        let root = win.root.clone();
+        cx.defer(move |cx| {
+            root.update(cx, |r, cx| r.push_browser_unlock_hint(hint, cx));
+        });
+    }
+
+    fn active_browser_unlock_hint(&self) -> Option<String> {
+        self.browser_unlock_session
+            .as_ref()
+            .filter(|s| s.opened_at.elapsed() <= BROWSER_UNLOCK_AUTO_HIDE_MAX_AGE)
+            .map(|s| s.hint.clone())
+    }
+
+    fn schedule_unlock_hold_timeout(&mut self, cx: &mut Context<Self>) {
+        if self.pending_unlock_calls.is_empty() {
+            self._unlock_hold_timeout_task = None;
+            return;
+        }
+        let Some(oldest) = self.pending_unlock_calls.iter().map(|c| c.arrived_at).min() else {
+            return;
+        };
+        let wait = BROWSER_UNLOCK_HOLD_TIMEOUT.saturating_sub(oldest.elapsed());
+        self._unlock_hold_timeout_task = Some(cx.spawn(async move |this, cx| {
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                let now = Instant::now();
+                let mut still_pending = Vec::new();
+                for item in this.pending_unlock_calls.drain(..) {
+                    if now.saturating_duration_since(item.arrived_at) >= BROWSER_UNLOCK_HOLD_TIMEOUT
+                    {
+                        let _ = item.call.reply.send(Err(ErrorCode::DatabaseNotOpened));
+                    } else {
+                        still_pending.push(item);
+                    }
+                }
+                this.pending_unlock_calls = still_pending;
+                this.schedule_unlock_hold_timeout(cx);
+            });
+        }));
+    }
+
     fn on_browser_call(&mut self, call: BrowserCall, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspace.clone() else {
+            if !call.ctx.trigger_unlock {
+                let _ = call.reply.send(Err(ErrorCode::DatabaseNotOpened));
+                return;
+            }
+            let browser = call.ctx.client.browser.trim();
+            let hint = if browser.is_empty() {
+                "Unlock to continue in browser".to_string()
+            } else {
+                format!("Unlock to continue in {browser}")
+            };
+            self.pending_unlock_calls.push(PendingUnlockCall {
+                call,
+                arrived_at: Instant::now(),
+            });
+            self.schedule_unlock_hold_timeout(cx);
+
+            if self.browser_unlock_session.is_none() {
+                let opened_from_tray = self.active_window.is_none();
+                self.browser_unlock_session = Some(BrowserUnlockSession {
+                    opened_from_tray,
+                    opened_at: Instant::now(),
+                    hint: hint.clone(),
+                });
+                self._browser_unlock_expiry_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(BROWSER_UNLOCK_AUTO_HIDE_MAX_AGE)
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        // Once the freshness window elapses, drop the auto-hide intent and the
+                        // browser hint so unlocking later never surprises the user by hiding the
+                        // window.
+                        if this.browser_unlock_session.as_ref().is_some_and(|s| {
+                            s.opened_at.elapsed() >= BROWSER_UNLOCK_AUTO_HIDE_MAX_AGE
+                        }) {
+                            this.browser_unlock_session = None;
+                            this._browser_unlock_expiry_task = None;
+                            this.push_browser_unlock_hint_to_window(None, cx);
+                        }
+                    });
+                }));
+                self.push_browser_unlock_hint_to_window(Some(hint), cx);
+            }
+
+            let app = cx.entity().clone();
+            cx.defer(move |cx| show_or_activate_window(&app, cx));
+            return;
+        };
         let BrowserCall {
             request,
             ctx,
             reply,
         } = call;
-        let Some(ws) = self.workspace.clone() else {
-            if ctx.trigger_unlock {
-                let app = cx.entity().clone();
-                cx.defer(move |cx| show_or_activate_window(&app, cx));
-            }
-            let _ = reply.send(Err(ErrorCode::DatabaseNotOpened));
-            return;
-        };
         let step = ws.update(cx, |w, cx| w.browser_request(request, &ctx, cx));
         self.handle_step(step, vec![reply], cx);
     }
@@ -897,6 +1156,7 @@ impl KeePassZApp {
         replies: Vec<std::sync::mpsc::Sender<HostResult>>,
         cx: &mut Context<Self>,
     ) {
+        self._auto_hide_task = None;
         self.browser_queue
             .push_back(PendingPrompt { kind, replies });
         let app = cx.entity().clone();
@@ -912,6 +1172,7 @@ impl KeePassZApp {
         replies: Vec<std::sync::mpsc::Sender<HostResult>>,
         cx: &mut Context<Self>,
     ) {
+        self._auto_hide_task = None;
         let Some(ws) = self.workspace.clone() else {
             for reply in replies {
                 let _ = reply.send(Err(ErrorCode::DatabaseNotOpened));
@@ -927,9 +1188,11 @@ impl KeePassZApp {
             w.show_toast(format!("Verify with {} to continue", method.label()), cx);
         });
         let reason = pending.reason();
+        self.os_auth_verifying += 1;
         cx.spawn(async move |this, cx| {
             let result = os_auth::authenticate(Purpose::VerifyUser, reason).await;
             let _ = this.update(cx, |this, cx| {
+                this.os_auth_verifying = this.os_auth_verifying.saturating_sub(1);
                 // The vault may have been locked while the OS dialog was open.
                 let Some(ws) = this
                     .workspace
@@ -1080,7 +1343,67 @@ impl KeePassZApp {
 
         self.workspace = Some(ws.clone());
         self._workspace_sub = Some(sub);
+
+        let browser_session = self.browser_unlock_session.take();
+        self._browser_unlock_expiry_task = None;
+        self._unlock_hold_timeout_task = None;
+
+        // Replay any browser `triggerUnlock` calls that waited for this unlock.
+        let held_calls = std::mem::take(&mut self.pending_unlock_calls);
+        for pending in held_calls {
+            let BrowserCall {
+                request,
+                ctx,
+                reply,
+            } = pending.call;
+            let step = ws.update(cx, |w, cx| w.browser_request(request, &ctx, cx));
+            self.handle_step(step, vec![reply], cx);
+        }
+
         self.browser_broadcast(ACTION_DATABASE_UNLOCKED);
+
+        // If this window was opened from the system tray solely for a fresh browser unlock,
+        // tuck it back into the tray once unlock settles — unless a follow-up prompt or manual
+        // interaction needs the window to stay open.
+        let auto_hide_eligible = browser_session.is_some_and(|s| {
+            s.opened_from_tray && s.opened_at.elapsed() <= BROWSER_UNLOCK_AUTO_HIDE_MAX_AGE
+        }) && reveal_sweep_ms.is_some()
+            && self.should_keep_running_in_tray()
+            && self.browser_queue.is_empty()
+            && self.os_auth_verifying == 0;
+
+        if auto_hide_eligible {
+            self._auto_hide_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(BROWSER_UNLOCK_POST_HIDE_DELAY)
+                    .await;
+                let handle = this
+                    .update(cx, |this, cx| {
+                        this._auto_hide_task = None;
+                        if this.quitting
+                            || this.workspace.is_none()
+                            || !this.should_keep_running_in_tray()
+                            || !this.browser_queue.is_empty()
+                            || this.os_auth_verifying > 0
+                        {
+                            return None;
+                        }
+                        let win = this.active_window.as_ref()?;
+                        if !win.root.read(cx).can_auto_hide_to_tray() {
+                            return None;
+                        }
+                        Some(win.handle)
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(handle) = handle {
+                    let _ = cx.update(|cx| {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    });
+                }
+            }));
+        }
+
         (ws, reveal_sweep_ms)
     }
 
@@ -1380,11 +1703,13 @@ fn open_main_window(app: Entity<KeePassZApp>, cx: &mut App) {
     );
     match result {
         Ok((handle, root)) => {
-            app.update(cx, |app, _| {
+            app.update(cx, |app, cx| {
+                app.pending_minimized_start = false;
                 app.active_window = Some(ActiveWindow {
                     handle,
                     root: root.clone(),
                 });
+                app.sync_quit_mode(cx);
             });
             let _ = handle.update(cx, |_, window, cx| {
                 window.activate_window();
@@ -1438,7 +1763,7 @@ impl KeePassZRoot {
             _window_subs.push(cx.observe_button_layout_changed(window, |_, _, cx| cx.notify()));
         }
 
-        let (workspace, cold_launch, initial_path, config, quick_unlock_offer) =
+        let (workspace, cold_launch, initial_path, config, quick_unlock_offer, browser_unlock_hint) =
             app.update(cx, |app, _| {
                 let cold = !app.first_window_opened;
                 app.first_window_opened = true;
@@ -1452,6 +1777,7 @@ impl KeePassZRoot {
                     path,
                     app.config.clone(),
                     app.quick_unlock_offer(),
+                    app.active_browser_unlock_hint(),
                 )
             });
 
@@ -1487,6 +1813,7 @@ impl KeePassZRoot {
                     cold_launch,
                     &config,
                     quick_unlock_offer,
+                    browser_unlock_hint,
                     window,
                     cx,
                 );
@@ -1501,6 +1828,7 @@ impl KeePassZRoot {
                     cold_launch,
                     &config,
                     quick_unlock_offer,
+                    browser_unlock_hint,
                     window,
                     cx,
                 );
@@ -1549,12 +1877,14 @@ impl KeePassZRoot {
         cold_launch: bool,
         config: &AppConfig,
         quick_unlock_offer: Option<(QuickUnlockTicket, keepassz_auth::Method)>,
+        browser_unlock_hint: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<UnlockView>, Subscription) {
         let view = cx.new(|cx| {
             let mut v = UnlockView::new(initial_path, cold_launch, config, window, cx);
             v.set_quick_unlock(quick_unlock_offer, cx);
+            v.set_browser_unlock_hint(browser_unlock_hint, cx);
             v
         });
         let sub = cx.subscribe_in(&view, window, |this, view, ev, window, cx| match ev {
@@ -1570,6 +1900,10 @@ impl KeePassZRoot {
                 if let Some(v) = &this.unlock_view {
                     v.update(cx, |v, cx| v.set_quick_unlock(None, cx));
                 }
+            }
+            UnlockEvent::UserNavigated => {
+                this.app
+                    .update(cx, |app, cx| app.cancel_browser_unlock_auto_hide(cx));
             }
             UnlockEvent::OAuthAppUpdated {
                 dropbox_app_key,
@@ -1640,7 +1974,8 @@ impl KeePassZRoot {
                 app.quick_unlock_offer(),
             )
         };
-        let (view, sub) = Self::build_unlock_screen(last_path, false, &config, offer, window, cx);
+        let (view, sub) =
+            Self::build_unlock_screen(last_path, false, &config, offer, None, window, cx);
         self.unlock_view = Some(view);
         self._unlock_sub = Some(sub);
         cx.notify();
@@ -1714,6 +2049,16 @@ impl KeePassZRoot {
         if let Some(settings) = &self.settings {
             settings.update(cx, |s, cx| s.set_tray_available(available, cx));
         }
+    }
+
+    fn push_browser_unlock_hint(&mut self, hint: Option<String>, cx: &mut Context<Self>) {
+        if let Some(view) = &self.unlock_view {
+            view.update(cx, |v, cx| v.set_browser_unlock_hint(hint, cx));
+        }
+    }
+
+    fn can_auto_hide_to_tray(&self) -> bool {
+        self.browser_prompt.is_none() && self.settings.is_none()
     }
 
     fn push_master_password_result(
@@ -1904,6 +2249,7 @@ impl KeePassZRoot {
             sv.set_browser_associations(associations, cx);
             sv.set_auth_availability(auth_availability, cx);
             sv.set_tray_available(tray_available, cx);
+            sv.set_launch_at_login(autostart::is_enabled(), None, cx);
             sv
         });
 
@@ -1939,6 +2285,22 @@ impl KeePassZRoot {
                 });
                 ws.update(cx, |w, cx| w.apply_preferences(*compact, clip, lock, cx));
             }
+            SettingsEvent::SetLaunchAtLogin(enabled) => match autostart::set_enabled(*enabled) {
+                Ok(()) => {
+                    sv.update(cx, |s, cx| {
+                        s.set_launch_at_login(autostart::is_enabled(), None, cx);
+                    });
+                }
+                Err(err) => {
+                    sv.update(cx, |s, cx| {
+                        s.set_launch_at_login(
+                            autostart::is_enabled(),
+                            Some(format!("Could not update login startup: {err}")),
+                            cx,
+                        );
+                    });
+                }
+            },
             SettingsEvent::SetCloseToTray(enabled) => {
                 this.app
                     .update(cx, |app, cx| app.set_close_to_tray(*enabled, cx));
@@ -2200,5 +2562,28 @@ mod tests {
         // Barely grazing the right edge (< 120px visible) should also re-center.
         let sliver = Bounds::new(point(px(1860.0), px(100.0)), size(px(1200.0), px(760.0)));
         assert!(!rect_is_visible_on_displays(sliver, &displays));
+    }
+
+    #[test]
+    fn parses_minimized_flag_and_optional_vault_path() {
+        let a = parse_launch_args(["keepassz", "--minimized"].into_iter().map(String::from));
+        assert!(a.minimized);
+        assert_eq!(a.vault_path, None);
+
+        let b = parse_launch_args(
+            ["keepassz", "--minimized", "/tmp/vault.kdbx"]
+                .into_iter()
+                .map(String::from),
+        );
+        assert!(b.minimized);
+        assert_eq!(b.vault_path, Some(PathBuf::from("/tmp/vault.kdbx")));
+
+        let c = parse_launch_args(
+            ["keepassz", "/tmp/vault.kdbx", "--minimized"]
+                .into_iter()
+                .map(String::from),
+        );
+        assert!(c.minimized);
+        assert_eq!(c.vault_path, Some(PathBuf::from("/tmp/vault.kdbx")));
     }
 }
