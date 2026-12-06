@@ -10,6 +10,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     input::{Escape as InputEscape, Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
+    spinner::Spinner,
 };
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Entity, EventEmitter,
@@ -17,7 +18,7 @@ use gpui_kit::{
     ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, div, hsla, prelude::FluentBuilder as _, px, relative,
 };
-use keepassz_auth::fingerprint::{self, RetryHint, ScanType};
+use keepassz_auth::fingerprint::{self, RetryHint};
 use keepassz_auth::{AuthError, DialogMethods, Method, Purpose, SealedSecret};
 use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, ONEDRIVE_REDIRECT_URI,
@@ -41,9 +42,8 @@ fn ease_out_cubic(t: f32) -> f32 {
 
 /// Lock-screen form height with Quick Unlock: large field + gap + Unlock + gap + link.
 const QUICK_FORM_MIN_HEIGHT: f32 = 124.0;
-/// The in-app fingerprint's prompt row plus the error slot under it: a mismatch, or the prompt
-/// giving way to "too many attempts", doesn't move the links below.
-const FINGERPRINT_BLOCK_MIN_HEIGHT: f32 = 28.0 + 22.0;
+/// A text link under the form (`py_1` + a `text_sm` line).
+const LINK_ROW_HEIGHT: f32 = 28.0;
 
 fn method_icon(method: Method) -> IconName {
     if method.is_biometric() {
@@ -509,11 +509,11 @@ impl UnlockView {
             .then(|| (ticket.clone(), *method))
     }
 
-    /// The lock screen leads with a button for the OS authentication dialog: Quick Unlock is
-    /// offered, the user hasn't switched to the master password, and the fingerprint isn't
-    /// verified in-app (which happens next to the password field instead).
+    /// The lock screen leads with OS authentication (the button for its dialog, or the
+    /// fingerprint view): Quick Unlock is offered and the user hasn't switched to the master
+    /// password (or been switched to it because the reader can't be used).
     fn quick_mode(&self, cx: &Context<Self>) -> bool {
-        !self.password_mode && self.quick_offer(cx).is_some() && !self.in_app_fingerprint(cx)
+        !self.password_mode && self.quick_offer(cx).is_some()
     }
 
     /// Switch to the master password field, optionally typing `initial` into it (typing on the
@@ -570,7 +570,9 @@ impl UnlockView {
         let m = ks.modifiers;
         let plain = !m.control && !m.alt && !m.platform && !m.function;
         match ks.key.as_str() {
-            "enter" | "space" if plain && !m.shift => {
+            // The fingerprint view has nothing to press (`Space` types, as any character).
+            "enter" if self.in_app_fingerprint(cx) => {}
+            "enter" | "space" if plain && !m.shift && !self.in_app_fingerprint(cx) => {
                 cx.stop_propagation();
                 self.start_quick_unlock(window, cx);
             }
@@ -898,6 +900,21 @@ impl UnlockView {
                 .is_some_and(|(_, method)| method == Method::Fingerprint)
     }
 
+    /// The reader is (or will be, once the window is active) waiting for a finger.
+    fn fingerprint_listening(&self) -> bool {
+        matches!(
+            self.fingerprint.status,
+            FingerprintStatus::Ready | FingerprintStatus::Hint(_)
+        )
+    }
+
+    /// The reader can't be used for now: on to the master password field (and stay there).
+    fn fingerprint_unusable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.password_mode {
+            self.use_master_password(None, window, cx);
+        }
+    }
+
     /// Start or stop waiting for a finger: only while this lock screen is in front (the
     /// reader is unusable for sudo, the screen locker and polkit while we hold it).
     fn sync_fingerprint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -918,10 +935,7 @@ impl UnlockView {
             && window.is_window_active()
             && !self.unlocking
             && !self.unlocked
-            && matches!(
-                self.fingerprint.status,
-                FingerprintStatus::Ready | FingerprintStatus::Hint(_)
-            );
+            && self.fingerprint_listening();
         if !wanted {
             // Closing the channel cancels it; the reader is released before `Done` arrives,
             // and only then can the next verification claim it.
@@ -999,6 +1013,7 @@ impl UnlockView {
                             // Don't use up the reader's own attempts (Touch ID then wants the
                             // login password): the master password is right here.
                             self.fingerprint.status = FingerprintStatus::TooManyAttempts;
+                            self.fingerprint_unusable(window, cx);
                             self.error_message =
                                 Some("Too many attempts. Enter your master password.".into());
                         } else {
@@ -1007,11 +1022,16 @@ impl UnlockView {
                     }
                     Outcome::PasswordRequired => {
                         self.fingerprint.status = FingerprintStatus::PasswordRequired;
+                        self.fingerprint_unusable(window, cx);
                     }
-                    Outcome::LidClosed => self.fingerprint.status = FingerprintStatus::Paused,
+                    Outcome::LidClosed => {
+                        self.fingerprint.status = FingerprintStatus::Paused;
+                        self.fingerprint_unusable(window, cx);
+                    }
                     Outcome::Unavailable(reason) => {
                         eprintln!("keepassz: fingerprint reader unavailable: {reason}");
                         self.fingerprint.status = FingerprintStatus::Paused;
+                        self.fingerprint_unusable(window, cx);
                     }
                     Outcome::Cancelled => {}
                 }
@@ -1840,106 +1860,134 @@ impl UnlockView {
     // Lock Screen (once a vault is configured)
     // -------------------------------------------------------------------------
 
-    /// Below the Unlock button while the reader waits: the prompt (or a retry hint) or the
-    /// notice when the reader wants the login password first, then links to the OS dialog for
-    /// what it offers besides (face, security key).
-    fn fingerprint_rows(
+    /// What to call the in-app fingerprint ("Touch ID" on a Mac's sensor).
+    fn fingerprint_name(&self) -> &'static str {
+        let touch_id = self
+            .fingerprint
+            .probe
+            .as_ref()
+            .and_then(|(reader, _)| reader.as_ref())
+            .is_some_and(|r| r.is_touch_id());
+        if touch_id {
+            "Touch ID"
+        } else {
+            Method::Fingerprint.label()
+        }
+    }
+
+    /// The fingerprint view's instruction (empty until the reader is known).
+    fn fingerprint_instruction(&self) -> &'static str {
+        let Some((reader, _)) = &self.fingerprint.probe else {
+            return "";
+        };
+        // One line in the 320px column, like macOS's "Touch ID or enter your password".
+        match reader {
+            Some(r) if r.is_touch_id() => "Touch ID or enter your master password",
+            _ => "Use your fingerprint or master password",
+        }
+    }
+
+    /// Links to polkit's dialog for what it offers besides the fingerprint.
+    fn fingerprint_dialog_links(
         &self,
         link: &dyn Fn(&'static str, Option<IconName>, String) -> gpui_kit::Stateful<gpui_kit::Div>,
         cx: &mut Context<Self>,
-    ) -> (Option<AnyElement>, Vec<AnyElement>) {
-        let muted_fg = cx.theme().muted_foreground;
-        let Some((reader, dialog)) = &self.fingerprint.probe else {
-            return (None, Vec::new());
+    ) -> Vec<AnyElement> {
+        let Some((_, dialog)) = &self.fingerprint.probe else {
+            return Vec::new();
         };
-        let touch_id = reader.as_ref().is_some_and(|r| r.is_touch_id());
-        let swipe = reader
-            .as_ref()
-            .is_some_and(|r| r.scan_type == ScanType::Swipe);
-        let open_dialog = |id: &'static str, icon: Option<IconName>, label: &str| {
-            link(id, icon, label.to_string())
+        let open_dialog = |id: &'static str, icon: IconName, label: &str| {
+            link(id, Some(icon), label.to_string())
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.start_quick_unlock(window, cx);
                 }))
                 .into_any_element()
         };
-
-        let status = match self.fingerprint.status {
-            FingerprintStatus::Ready | FingerprintStatus::Hint(_) => {
-                let text = match self.fingerprint.status {
-                    FingerprintStatus::Hint(hint) => retry_hint_text(hint),
-                    _ if touch_id => "Or use Touch ID",
-                    _ if swipe => "Or swipe your finger on the sensor",
-                    _ => "Or touch the fingerprint sensor",
-                };
-                Some(
-                    div()
-                        .self_center()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .px_2()
-                        .py_1()
-                        .text_sm()
-                        .text_color(muted_fg)
-                        .child(Icon::new(IconName::FingerprintPattern).size_3p5())
-                        .child(text)
-                        // The reader isn't listening while unlocking (or while polkit's dialog
-                        // has it); keep the row's space so nothing below moves.
-                        .when(self.unlocking, |d| d.invisible())
-                        .into_any_element(),
-                )
-            }
-            FingerprintStatus::PasswordRequired => Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(
-                        div()
-                            .pt_1()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .text_center()
-                            .child(if touch_id {
-                                "Your login password is required to enable Touch ID."
-                            } else {
-                                "Your login password is required to use your fingerprint."
-                            }),
-                    )
-                    .child(open_dialog(
-                        "enter-login-password",
-                        None,
-                        "Enter login password…",
-                    ))
-                    .into_any_element(),
-            ),
-            FingerprintStatus::TooManyAttempts | FingerprintStatus::Paused => None,
-        };
         let mut links = Vec::new();
         if dialog.face {
             links.push(open_dialog(
                 "unlock-with-face",
-                Some(IconName::ScanFace),
+                IconName::ScanFace,
                 "Unlock with face…",
             ));
         }
         if dialog.security_key {
             links.push(open_dialog(
                 "unlock-with-security-key",
-                Some(IconName::KeyRound),
+                IconName::KeyRound,
                 "Unlock with security key…",
             ));
         }
-        (status, links)
+        links
     }
 
-    /// The lock screen's form. With Quick Unlock through an OS dialog it leads with a single
-    /// button (`Enter`); typing, pasting or the link below switches to the master password, and
-    /// `Esc` in the empty field (or the link) comes back. With the in-app fingerprint (Linux) the
-    /// password field stays in front while the reader waits, and links open the OS dialog for
-    /// what it offers besides. The form keeps at least the password layout's height, so the
-    /// padlock stays put when switching modes or when a message comes and goes.
+    /// The fingerprint view (like macOS's Touch ID prompt): a large fingerprint, one line that
+    /// says what to do (or what went wrong), and the way to the master password. Typing goes
+    /// straight to the password field, so the instruction offers both.
+    fn render_fingerprint_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let fg = theme.foreground;
+        let primary = theme.primary;
+        let tint = if theme.is_dark() { 0.18 } else { 0.12 };
+        let red = hsla(0.0, 0.80, 0.56, 1.0);
+        let busy = self.unlocking;
+        let failed = !busy && self.error_message.is_some();
+        let text: SharedString = if busy {
+            self.unlock_status.clone().into()
+        } else if let Some(err) = &self.error_message {
+            err.clone().into()
+        } else if let FingerprintStatus::Hint(hint) = self.fingerprint.status {
+            retry_hint_text(hint).into()
+        } else {
+            self.fingerprint_instruction().into()
+        };
+        let accent = if failed { red } else { primary };
+
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .size(px(64.0))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(accent.opacity(tint))
+                    .child(if busy {
+                        Spinner::new()
+                            .icon(IconName::LoaderCircle)
+                            .color(primary)
+                            .with_size(px(28.0))
+                            .into_any_element()
+                    } else {
+                        Icon::new(IconName::FingerprintPattern)
+                            .size(px(34.0))
+                            .text_color(accent)
+                            .into_any_element()
+                    }),
+            )
+            .child(
+                div()
+                    .min_h(px(20.0))
+                    .text_sm()
+                    .text_center()
+                    .text_color(if failed { red } else { fg })
+                    .when(failed, |d| d.font_medium())
+                    .child(text),
+            )
+            .into_any_element()
+    }
+
+    /// The lock screen's form, leading with OS authentication when Quick Unlock is offered:
+    /// - through an OS dialog, a single button (`Enter`);
+    /// - with the in-app fingerprint (Linux), the fingerprint view, which needs no click.
+    ///
+    /// Typing, pasting or "Use master password" switches to the master password; `Esc` in the
+    /// empty field or the link under it comes back. The form keeps at least the password
+    /// layout's height, so the padlock stays put when switching modes.
     fn render_quick_form(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let fg = theme.foreground;
@@ -1969,32 +2017,29 @@ impl UnlockView {
                     d.cursor_pointer().hover(move |s| s.text_color(fg))
                 })
         };
-
-        // Fixed-height error slot (no vertical shift on error): right below the form, or with the
-        // in-app fingerprint, below its prompt and above the links to the OS dialog.
-        let error = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .min_h(px(22.0))
-            .when_some(self.error_message.clone(), |el, err| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .font_medium()
-                        .text_color(hsla(0.0, 0.80, 0.56, 1.0))
-                        .child(SharedString::from(err)),
-                )
-            });
-        let (fingerprint_status, dialog_links) = if in_app_fingerprint {
-            self.fingerprint_rows(&link, cx)
-        } else {
-            (None, Vec::new())
+        let use_master_password = |cx: &mut Context<Self>| {
+            link("use-master-password", None, "Use master password".into()).on_click(cx.listener(
+                |this, _, window, cx| {
+                    if !this.unlocking {
+                        this.use_master_password(None, window, cx);
+                    }
+                },
+            ))
         };
-        let mut error = Some(error);
+        let dialog_links = if in_app_fingerprint {
+            self.fingerprint_dialog_links(&link, cx)
+        } else {
+            Vec::new()
+        };
+        let extra_links = dialog_links.len();
+        let fingerprint_view = quick_mode && in_app_fingerprint;
 
         let content = div().relative().flex().flex_col().w_full().gap_2p5();
         let content = match quick_method.filter(|_| quick_mode) {
+            Some(_) if in_app_fingerprint => content
+                .child(self.render_fingerprint_view(cx))
+                .child(use_master_password(cx))
+                .children(dialog_links),
             Some(method) => content
                 .child(
                     Button::new("quick-unlock-os")
@@ -2013,98 +2058,91 @@ impl UnlockView {
                             this.start_quick_unlock(window, cx);
                         })),
                 )
-                .child(
-                    link("use-master-password", None, "Use master password".into()).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            if !this.unlocking {
-                                this.use_master_password(None, window, cx);
-                            }
-                        }),
-                    ),
-                ),
-            None => content
-                .child(
-                    div()
-                        .w_full()
-                        // `Esc` in the empty field goes back to OS authentication.
-                        .when(quick_method.is_some() && !in_app_fingerprint, |d| {
-                            d.capture_action(cx.listener(|this, _: &InputEscape, window, cx| {
-                                if this.open_password_input.read(cx).value().is_empty() {
-                                    cx.stop_propagation();
-                                    this.use_quick_unlock(false, window, cx);
-                                }
-                            }))
-                        })
-                        .child(Input::new(&self.open_password_input).large().mask_toggle()),
-                )
-                .when(self.show_keyfile, |col| {
-                    col.child(
+                .child(use_master_password(cx)),
+            None => {
+                // The way back to OS authentication: always for an OS dialog, for the in-app
+                // fingerprint while the reader is listening.
+                let back =
+                    quick_method.filter(|_| !in_app_fingerprint || self.fingerprint_listening());
+                content
+                    .child(
                         div()
-                            .flex()
-                            .items_center()
                             .w_full()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&self.open_keyfile_input).small()),
-                            )
-                            .child(
-                                Button::new("quick-browse-kf")
-                                    .outline()
-                                    .small()
-                                    .label("Browse")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.browse_keyfile(window, cx);
-                                    })),
-                            ),
+                            // `Esc` in the empty field goes back to OS authentication.
+                            .when(back.is_some(), |d| {
+                                d.capture_action(cx.listener(
+                                    |this, _: &InputEscape, window, cx| {
+                                        if this.open_password_input.read(cx).value().is_empty() {
+                                            cx.stop_propagation();
+                                            this.use_quick_unlock(false, window, cx);
+                                        }
+                                    },
+                                ))
+                            })
+                            .child(Input::new(&self.open_password_input).large().mask_toggle()),
                     )
-                })
-                .child(
-                    Button::new("unlock-submit")
-                        .primary()
-                        .large()
-                        .w_full()
-                        .disabled(busy)
-                        .when(busy, |b| b.icon(Icon::new(IconName::LoaderCircle).size_4()))
-                        .label(if busy {
-                            self.unlock_status.clone()
-                        } else {
-                            "Unlock".to_string()
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.submit_open(window, cx);
-                        })),
-                )
-                .when_some(
-                    quick_method.filter(|_| !in_app_fingerprint),
-                    |col, method| {
+                    .when(self.show_keyfile, |col| {
                         col.child(
-                            link(
-                                "use-quick-unlock",
-                                Some(method_icon(method)),
-                                format!("Use {}", method.label()),
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.use_quick_unlock(true, window, cx);
-                                },
-                            )),
+                            div()
+                                .flex()
+                                .items_center()
+                                .w_full()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(&self.open_keyfile_input).small()),
+                                )
+                                .child(
+                                    Button::new("quick-browse-kf")
+                                        .outline()
+                                        .small()
+                                        .label("Browse")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.browse_keyfile(window, cx);
+                                        })),
+                                ),
                         )
-                    },
-                )
-                .when(in_app_fingerprint, |col| {
-                    col.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_h(px(FINGERPRINT_BLOCK_MIN_HEIGHT))
-                            .children(fingerprint_status)
-                            .children(error.take()),
+                    })
+                    .child(
+                        Button::new("unlock-submit")
+                            .primary()
+                            .large()
+                            .w_full()
+                            .disabled(busy)
+                            .when(busy, |b| b.icon(Icon::new(IconName::LoaderCircle).size_4()))
+                            .label(if busy {
+                                self.unlock_status.clone()
+                            } else {
+                                "Unlock".to_string()
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.submit_open(window, cx);
+                            })),
                     )
-                    .children(dialog_links)
-                }),
+                    .when_some(back, |col, method| {
+                        let (icon, label) = if in_app_fingerprint {
+                            (IconName::FingerprintPattern, self.fingerprint_name())
+                        } else {
+                            (method_icon(method), method.label())
+                        };
+                        // An OS dialog opens right away; the fingerprint view just waits.
+                        let prompt = !in_app_fingerprint;
+                        col.child(
+                            link("use-quick-unlock", Some(icon), format!("Use {label}")).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.use_quick_unlock(prompt, window, cx);
+                                }),
+                            ),
+                        )
+                    })
+                    .when(
+                        in_app_fingerprint
+                            && self.fingerprint.status == FingerprintStatus::PasswordRequired,
+                        |col| col.child(self.render_password_required(&link, cx)),
+                    )
+            }
         };
         let content = content.with_animation(
             SharedString::from(format!("quick-form-{quick_mode}")),
@@ -2128,15 +2166,76 @@ impl UnlockView {
             form.into_any_element()
         };
 
+        // Fixed-height error slot right below the form (no vertical shift on error). The
+        // fingerprint view shows its errors in place of the instruction instead.
+        let error = (!fingerprint_view).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .min_h(px(22.0))
+                .mt_2p5()
+                .when_some(self.error_message.clone(), |el, err| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(hsla(0.0, 0.80, 0.56, 1.0))
+                            .child(SharedString::from(err)),
+                    )
+                })
+        });
         div()
             .w_full()
             .mt_6()
-            // Both modes take the password layout's height, so the padlock never moves.
+            // Every mode takes the password layout's height (plus the links to the OS
+            // dialog), so the padlock never moves.
             .when(quick_method.is_some(), |d| {
-                d.min_h(px(QUICK_FORM_MIN_HEIGHT + 10.0 + 22.0))
+                d.min_h(px(QUICK_FORM_MIN_HEIGHT
+                    + 10.0
+                    + 22.0
+                    + extra_links as f32 * (LINK_ROW_HEIGHT + 10.0)))
             })
             .child(form)
-            .children(error.map(|e| e.mt_2p5()))
+            .children(error)
+            .into_any_element()
+    }
+
+    /// The reader wants the login password first (Touch ID after boot or a lockout): say so
+    /// and open polkit's dialog, which asks for it.
+    fn render_password_required(
+        &self,
+        link: &dyn Fn(&'static str, Option<IconName>, String) -> gpui_kit::Stateful<gpui_kit::Div>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted_fg = cx.theme().muted_foreground;
+        let touch_id = self.fingerprint_name() == "Touch ID";
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(
+                div()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .text_center()
+                    .child(if touch_id {
+                        "Your login password is required to enable Touch ID."
+                    } else {
+                        "Your login password is required to use your fingerprint."
+                    }),
+            )
+            .child(
+                link(
+                    "enter-login-password",
+                    None,
+                    "Enter login password…".to_string(),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.start_quick_unlock(window, cx);
+                })),
+            )
             .into_any_element()
     }
 
