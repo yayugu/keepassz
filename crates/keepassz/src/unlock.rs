@@ -347,7 +347,7 @@ impl UnlockView {
             InputState::new(window, cx)
                 .placeholder("Local .kdbx path")
                 .default_value(
-                    default_vault_save_path(DEFAULT_CLOUD_VAULT_FILENAME)
+                    default_vault_save_path(DEFAULT_VAULT_FILENAME)
                         .display()
                         .to_string(),
                 )
@@ -1061,7 +1061,7 @@ impl UnlockView {
         });
         self.cloud_local_cache.update(cx, |s, cx| {
             s.set_value(
-                default_vault_save_path(DEFAULT_CLOUD_VAULT_FILENAME)
+                default_vault_save_path(DEFAULT_VAULT_FILENAME)
                     .display()
                     .to_string(),
                 window,
@@ -1575,14 +1575,14 @@ impl UnlockView {
             .file_name()
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_CLOUD_VAULT_FILENAME)
+            .unwrap_or(DEFAULT_VAULT_FILENAME)
             .to_string();
         let default_dir = current
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                default_vault_save_path(DEFAULT_CLOUD_VAULT_FILENAME)
+                default_vault_save_path(DEFAULT_VAULT_FILENAME)
                     .parent()
                     .map(PathBuf::from)
                     .unwrap_or_else(|| PathBuf::from("."))
@@ -4332,7 +4332,7 @@ fn strength_bar_style(strength: PasswordStrength) -> (f32, Hsla) {
     }
 }
 
-const DEFAULT_CLOUD_VAULT_FILENAME: &str = "Vault.kdbx";
+const DEFAULT_VAULT_FILENAME: &str = "Vault.kdbx";
 
 fn hex_val(b: u8) -> Option<u8> {
     match b {
@@ -4367,7 +4367,7 @@ fn percent_decode_utf8(input: &str) -> String {
 fn cloud_local_filename(remote: &str, is_url: bool) -> String {
     let trimmed = remote.trim();
     if trimmed.is_empty() {
-        return DEFAULT_CLOUD_VAULT_FILENAME.to_string();
+        return DEFAULT_VAULT_FILENAME.to_string();
     }
 
     let segment = if is_url {
@@ -4414,7 +4414,7 @@ fn cloud_local_filename(remote: &str, is_url: bool) -> String {
     };
 
     if stem.is_empty() {
-        DEFAULT_CLOUD_VAULT_FILENAME.to_string()
+        DEFAULT_VAULT_FILENAME.to_string()
     } else {
         format!("{stem}.kdbx")
     }
