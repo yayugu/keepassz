@@ -647,13 +647,18 @@ impl Vault {
         written
     }
 
-    pub fn name(&self) -> &str {
+    /// Explicit vault name from `Meta/DatabaseName`, if set and non-empty.
+    pub fn database_name(&self) -> Option<&str> {
         self.db
             .meta
             .database_name
             .as_deref()
+            .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("Vault")
+    }
+
+    pub fn name(&self) -> &str {
+        self.database_name().unwrap_or("Vault")
     }
 
     /// Rename the vault (`Meta/DatabaseName` + `DatabaseNameChanged`).

@@ -1994,10 +1994,20 @@ impl VaultWorkspace {
             .detach();
     }
 
+    pub fn vault_path(&self) -> PathBuf {
+        self.unlocked.path.clone()
+    }
+
+    /// Explicit KDBX `Meta/DatabaseName`, if set and non-empty.
+    pub fn vault_database_name(&self) -> Option<String> {
+        self.unlocked.vault.database_name().map(str::to_string)
+    }
+
     /// Seal the credentials this vault was unlocked with, for Quick Unlock after locking.
     pub fn quick_unlock_ticket(&self) -> Option<crate::unlock::QuickUnlockTicket> {
         crate::unlock::QuickUnlockTicket::seal(
             self.unlocked.path.clone(),
+            self.vault_database_name(),
             &self.unlocked.master_password,
             self.unlocked.keyfile.clone(),
         )

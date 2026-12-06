@@ -101,10 +101,11 @@ pub fn availability() -> Availability {
 pub fn authenticate(_purpose: Purpose, reason: &str) -> Result<(), AuthError> {
     let _ro = RoInitGuard::init_sta();
     let placement = capture_placement_context();
+    let reason = crate::format_windows_reason(reason);
 
     let result = match AnchorWindow::create(placement) {
-        Some(anchor) => authenticate_with_anchor(&anchor, placement, reason),
-        None => UserConsentVerifier::RequestVerificationAsync(&HSTRING::from(reason))
+        Some(anchor) => authenticate_with_anchor(&anchor, placement, &reason),
+        None => UserConsentVerifier::RequestVerificationAsync(&HSTRING::from(reason.as_str()))
             .and_then(|op| op.join())
             .map_err(|e| AuthError::Failed(e.to_string())),
     }?;

@@ -126,9 +126,9 @@ impl PendingPasskey {
     /// Reason shown by the OS authentication dialog (where the OS lets us set one).
     pub fn reason(&self) -> String {
         if self.is_register() {
-            format!("save a passkey for {}", self.rp_id)
+            format!("Save a passkey for {}", self.rp_id)
         } else {
-            format!("sign in to {} with a passkey", self.rp_id)
+            format!("Sign in to {} with a passkey", self.rp_id)
         }
     }
 }

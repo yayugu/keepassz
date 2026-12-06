@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -140,17 +141,42 @@ pub struct UnlockedVault {
 #[derive(Clone)]
 pub struct QuickUnlockTicket {
     pub path: PathBuf,
+    /// Customizable KDBX `Meta/DatabaseName` captured while the vault was decrypted in memory.
+    pub vault_name: Option<String>,
     pub keyfile: Option<PathBuf>,
     secret: Arc<SealedSecret>,
 }
 
 impl QuickUnlockTicket {
-    pub fn seal(path: PathBuf, password: &SecretString, keyfile: Option<PathBuf>) -> Option<Self> {
+    pub fn seal(
+        path: PathBuf,
+        vault_name: Option<String>,
+        password: &SecretString,
+        keyfile: Option<PathBuf>,
+    ) -> Option<Self> {
+        let vault_name = vault_name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
         Some(Self {
             path,
+            vault_name,
             keyfile,
             secret: Arc::new(SealedSecret::seal(password)?),
         })
+    }
+
+    /// Best human-facing name for this vault: explicit KDBX `DatabaseName`, falling back to
+    /// the `.kdbx` file stem.
+    pub fn display_name(&self) -> Option<&str> {
+        self.vault_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+            })
     }
 }
 
@@ -177,6 +203,7 @@ pub struct UnlockView {
     /// Whether at least one vault was configured before entering the wizard (shows "Back to Unlock").
     has_configured_vault: bool,
     recent_vaults: Vec<PathBuf>,
+    vault_names: BTreeMap<String, String>,
     sync_label_hint: Option<String>,
     browser_unlock_hint: Option<String>,
     show_keyfile: bool,
@@ -250,6 +277,7 @@ impl UnlockView {
         cx: &mut Context<Self>,
     ) -> Self {
         let recent_vaults = app_config.recent_vaults.clone();
+        let vault_names = app_config.vault_names.clone();
         let active_path = initial_path.or_else(|| recent_vaults.first().cloned());
         let sync_label_hint = active_path.as_deref().and_then(|p| {
             app_config
@@ -347,7 +375,7 @@ impl UnlockView {
             InputState::new(window, cx)
                 .placeholder("Local .kdbx path")
                 .default_value(
-                    default_vault_save_path("CloudVault.kdbx")
+                    default_vault_save_path(DEFAULT_CLOUD_VAULT_FILENAME)
                         .display()
                         .to_string(),
                 )
@@ -424,6 +452,7 @@ impl UnlockView {
             cold_launch,
             has_configured_vault,
             recent_vaults,
+            vault_names,
             sync_label_hint,
             browser_unlock_hint: None,
             show_keyfile: false,
@@ -499,6 +528,33 @@ impl UnlockView {
             self.browser_unlock_hint = hint;
             cx.notify();
         }
+    }
+
+    /// Best human-facing name for `path`: live in-memory vault name from the active Quick Unlock
+    /// ticket (when matching), then persisted `AppConfig::vault_names`, then file stem, then
+    /// `fallback`.
+    fn vault_display_name(&self, path: &Path, fallback: &'static str) -> String {
+        if let Some((ticket, _)) = &self.quick_unlock
+            && ticket.path == path
+            && let Some(name) = ticket.vault_name.as_deref().filter(|s| !s.is_empty())
+        {
+            return name.to_string();
+        }
+        let key = AppConfig::vault_key(path);
+        if let Some(name) = self
+            .vault_names
+            .get(&key)
+            .or_else(|| self.vault_names.get(&path.display().to_string()))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            return name.to_string();
+        }
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback)
+            .to_string()
     }
 
     /// Quick Unlock applies to the vault currently shown on the lock screen.
@@ -697,12 +753,7 @@ impl UnlockView {
                     cx.notify();
                     return;
                 }
-                let name = Path::new(&remote)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("CloudVault.kdbx")
-                    .to_string();
+                let name = cloud_local_filename(&remote, false);
                 self.cloud_local_cache.update(cx, |s, cx| {
                     s.set_value(
                         default_vault_save_path(&name).display().to_string(),
@@ -724,13 +775,7 @@ impl UnlockView {
                     cx.notify();
                     return;
                 }
-                let local_name = if name.is_empty() {
-                    "CloudVault.kdbx".to_string()
-                } else if name.ends_with(".kdbx") {
-                    name
-                } else {
-                    format!("{name}.kdbx")
-                };
+                let local_name = cloud_local_filename(&name, false);
                 self.cloud_local_cache.update(cx, |s, cx| {
                     s.set_value(
                         default_vault_save_path(&local_name).display().to_string(),
@@ -752,12 +797,7 @@ impl UnlockView {
                     cx.notify();
                     return;
                 }
-                let name = Path::new(&remote)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("CloudVault.kdbx")
-                    .to_string();
+                let name = cloud_local_filename(&remote, false);
                 self.cloud_local_cache.update(cx, |s, cx| {
                     s.set_value(
                         default_vault_save_path(&name).display().to_string(),
@@ -774,12 +814,7 @@ impl UnlockView {
                     cx.notify();
                     return;
                 }
-                let name = url
-                    .rsplit('/')
-                    .next()
-                    .filter(|s| !s.is_empty() && s.contains('.'))
-                    .unwrap_or("CloudVault.kdbx")
-                    .to_string();
+                let name = cloud_local_filename(&url, true);
                 self.cloud_local_cache.update(cx, |s, cx| {
                     s.set_value(
                         default_vault_save_path(&name).display().to_string(),
@@ -818,18 +853,13 @@ impl UnlockView {
         let reader_released = self.stop_fingerprint();
         cx.notify();
 
-        let vault_name = ticket
-            .path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("your vault")
-            .to_string();
+        let vault_name = ticket.display_name().unwrap_or("your vault").to_string();
         cx.spawn_in(window, async move |this, cx| {
             if let Some(released) = reader_released {
                 released.await;
             }
             let result =
-                os_auth::authenticate(Purpose::Unlock, format!("unlock “{vault_name}”")).await;
+                os_auth::authenticate(Purpose::Unlock, format!("Unlock {vault_name}")).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Err(err) = result {
                     this.trigger_padlock_revert();
@@ -1082,6 +1112,18 @@ impl UnlockView {
         self.cloud_access_token.clear();
         self.cloud_refresh_token.clear();
         self.cloud_files.clear();
+        self.cloud_file_id.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+        });
+        self.cloud_local_cache.update(cx, |s, cx| {
+            s.set_value(
+                default_vault_save_path(DEFAULT_CLOUD_VAULT_FILENAME)
+                    .display()
+                    .to_string(),
+                window,
+                cx,
+            );
+        });
         self.error_message = None;
 
         let cfg = AppConfig::load();
@@ -1269,7 +1311,7 @@ impl UnlockView {
                             tokens.account_label
                         };
                         if let Some(first) = files.first() {
-                            let local_name = first.name.clone();
+                            let local_name = cloud_local_filename(&first.name, false);
                             this.cloud_local_cache.update(cx, |s, cx| {
                                 s.set_value(
                                     default_vault_save_path(&local_name).display().to_string(),
@@ -1589,14 +1631,14 @@ impl UnlockView {
             .file_name()
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("CloudVault.kdbx")
+            .unwrap_or(DEFAULT_CLOUD_VAULT_FILENAME)
             .to_string();
         let default_dir = current
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                default_vault_save_path("CloudVault.kdbx")
+                default_vault_save_path(DEFAULT_CLOUD_VAULT_FILENAME)
                     .parent()
                     .map(PathBuf::from)
                     .unwrap_or_else(|| PathBuf::from("."))
@@ -2268,12 +2310,7 @@ impl UnlockView {
 
         let current_path_str = self.open_path_input.read(cx).value().trim().to_string();
         let current_path = PathBuf::from(&current_path_str);
-        let vault_title = current_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("KeePassZ Vault")
-            .to_string();
+        let vault_title = self.vault_display_name(&current_path, "KeePassZ Vault");
         let file_name = current_path
             .file_name()
             .and_then(|s| s.to_str())
@@ -2582,11 +2619,7 @@ impl UnlockView {
                                             |(idx, path)| {
                                                 let active =
                                                     path.display().to_string() == current_path_str;
-                                                let name = path
-                                                    .file_stem()
-                                                    .and_then(|n| n.to_str())
-                                                    .unwrap_or("Vault")
-                                                    .to_string();
+                                                let name = self.vault_display_name(&path, "Vault");
                                                 let short_path = compact_display_path(&path);
                                                 div()
                                                     .id(SharedString::from(format!(
@@ -3401,11 +3434,7 @@ impl UnlockView {
                                 .border_color(border)
                                 .overflow_hidden()
                                 .children(recents.into_iter().enumerate().map(|(idx, path)| {
-                                    let name = path
-                                        .file_stem()
-                                        .and_then(|s| s.to_str())
-                                        .unwrap_or("Vault")
-                                        .to_string();
+                                    let name = self.vault_display_name(&path, "Vault");
                                     let short = compact_display_path(&path);
                                     div()
                                         .id(SharedString::from(format!("wizard-recent-{idx}")))
@@ -3517,12 +3546,7 @@ impl UnlockView {
     fn render_wizard_local_unlock(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let path_str = self.open_path_input.read(cx).value().trim().to_string();
         let path = PathBuf::from(&path_str);
-        let vault_name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Vault")
-            .to_string();
+        let vault_name = self.vault_display_name(&path, "Vault");
         let short_path = compact_display_path(&path);
         let busy = self.unlocking;
 
@@ -3635,9 +3659,10 @@ impl UnlockView {
                     .when(idx > 0, |el| el.border_t_1().border_color(border))
                     .hover(move |s| s.bg(list_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        let local_name = cloud_local_filename(&name, false);
                         this.cloud_local_cache.update(cx, |s, cx| {
                             s.set_value(
-                                default_vault_save_path(&name).display().to_string(),
+                                default_vault_save_path(&local_name).display().to_string(),
                                 window,
                                 cx,
                             );
@@ -4217,15 +4242,18 @@ impl UnlockView {
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
 
-        let remote_label = match self.cloud_kind {
-            SyncBackendKind::WebDav => self.cloud_webdav_url.read(cx).value().trim().to_string(),
-            _ => self.cloud_remote_path.read(cx).value().trim().to_string(),
+        let is_webdav = self.cloud_kind == SyncBackendKind::WebDav;
+        let remote_label = if is_webdav {
+            self.cloud_webdav_url.read(cx).value().trim().to_string()
+        } else {
+            self.cloud_remote_path.read(cx).value().trim().to_string()
         };
-        let vault_name = Path::new(&remote_label)
+        let derived_file = cloud_local_filename(&remote_label, is_webdav);
+        let vault_name = Path::new(&derived_file)
             .file_stem()
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("Cloud Vault")
+            .unwrap_or("Vault")
             .to_string();
         let cache_preview =
             compact_display_path(Path::new(self.cloud_local_cache.read(cx).value().trim()));
@@ -4342,6 +4370,94 @@ fn strength_bar_style(strength: PasswordStrength) -> (f32, Hsla) {
     }
 }
 
+const DEFAULT_CLOUD_VAULT_FILENAME: &str = "Vault.kdbx";
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+/// Derive a safe local `.kdbx` filename from a cloud path, filename, or WebDAV URL,
+/// preserving the original remote file name whenever possible.
+fn cloud_local_filename(remote: &str, is_url: bool) -> String {
+    let trimmed = remote.trim();
+    if trimmed.is_empty() {
+        return DEFAULT_CLOUD_VAULT_FILENAME.to_string();
+    }
+
+    let segment = if is_url {
+        let without_fragment = trimmed.split('#').next().unwrap_or(trimmed);
+        let without_query = without_fragment
+            .split('?')
+            .next()
+            .unwrap_or(without_fragment);
+        let path_part = without_query
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split_once('/').map(|(_, p)| p))
+            .unwrap_or("");
+        let raw_seg = path_part
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("");
+        percent_decode_utf8(raw_seg)
+    } else {
+        trimmed
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
+
+    let cleaned: String = segment
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            _ => c,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string();
+
+    let has_kdbx_ext = cleaned.len() >= 5
+        && cleaned.as_bytes()[cleaned.len() - 5..].eq_ignore_ascii_case(b".kdbx");
+    let stem = if has_kdbx_ext {
+        cleaned[..cleaned.len() - 5].trim().trim_matches('.')
+    } else {
+        cleaned.trim_matches('.')
+    };
+
+    if stem.is_empty() {
+        DEFAULT_CLOUD_VAULT_FILENAME.to_string()
+    } else {
+        format!("{stem}.kdbx")
+    }
+}
+
 fn sanitize_vault_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -4352,13 +4468,15 @@ fn sanitize_vault_filename(name: &str) -> String {
         .collect::<String>()
         .trim()
         .to_string();
-    let stem = if cleaned.is_empty() {
-        "Personal".to_string()
+    let has_kdbx_ext = cleaned.len() >= 5
+        && cleaned.as_bytes()[cleaned.len() - 5..].eq_ignore_ascii_case(b".kdbx");
+    let stem = if has_kdbx_ext {
+        cleaned[..cleaned.len() - 5].trim().trim_matches('.')
     } else {
-        cleaned
+        cleaned.trim_matches('.')
     };
-    if stem.ends_with(".kdbx") {
-        stem
+    if stem.is_empty() {
+        "Personal.kdbx".to_string()
     } else {
         format!("{stem}.kdbx")
     }
@@ -4391,5 +4509,70 @@ impl Render for UnlockView {
             UnlockScreen::QuickUnlock => self.render_quick_unlock(window, cx).into_any_element(),
             UnlockScreen::Wizard(step) => self.render_wizard(step, window, cx).into_any_element(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_local_filename_preserves_remote_names() {
+        assert_eq!(
+            cloud_local_filename("/KeePassZ/Personal.kdbx", false),
+            "Personal.kdbx"
+        );
+        assert_eq!(
+            cloud_local_filename("My Passwords.kdbx", false),
+            "My Passwords.kdbx"
+        );
+        assert_eq!(cloud_local_filename("/Sub/Work.KDBX", false), "Work.kdbx");
+        assert_eq!(cloud_local_filename("Personal", false), "Personal.kdbx");
+        assert_eq!(
+            cloud_local_filename(
+                "https://cloud.example.com/dav/My%20Vault.kdbx?download=1",
+                true
+            ),
+            "My Vault.kdbx"
+        );
+        assert_eq!(
+            cloud_local_filename(
+                "https://cloud.example.com/dav/%E3%83%91%E3%82%B9%E3%83%AF%E3%83%BC%E3%83%89.kdbx",
+                true
+            ),
+            "パスワード.kdbx"
+        );
+        assert_eq!(
+            cloud_local_filename("https://cloud.example.com/dav/Secrets/", true),
+            "Secrets.kdbx"
+        );
+        assert_eq!(
+            cloud_local_filename("https://cloud.example.com/", true),
+            "Vault.kdbx"
+        );
+        assert_eq!(cloud_local_filename("", false), "Vault.kdbx");
+        assert_eq!(cloud_local_filename(".kdbx", false), "Vault.kdbx");
+    }
+
+    #[test]
+    fn quick_unlock_ticket_prefers_vault_database_name() {
+        let secret = SecretString::from("demo1234".to_string());
+        let named = QuickUnlockTicket::seal(
+            PathBuf::from("/docs/CloudVault.kdbx"),
+            Some("Personal".into()),
+            &secret,
+            None,
+        )
+        .unwrap();
+        assert_eq!(named.display_name(), Some("Personal"));
+
+        let fallback = QuickUnlockTicket::seal(
+            PathBuf::from("/docs/Work.kdbx"),
+            Some("   ".into()),
+            &secret,
+            None,
+        )
+        .unwrap();
+        assert_eq!(fallback.display_name(), Some("Work"));
     }
 }
