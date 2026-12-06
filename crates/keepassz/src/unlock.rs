@@ -40,12 +40,10 @@ fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-/// The lock screen's padlock (the fingerprint view's fingerprint takes the same canvas).
+/// The lock screen's padlock.
 const HERO_MARK_SIZE: f32 = 68.0;
-/// Lock-screen form height with Quick Unlock: large field + gap + Unlock + gap + link.
-const QUICK_FORM_MIN_HEIGHT: f32 = 124.0;
-/// A text link under the form (`py_1` + a `text_sm` line).
-const LINK_ROW_HEIGHT: f32 = 28.0;
+/// The fingerprint view's fingerprint (circle).
+const FINGERPRINT_HERO_SIZE: f32 = 88.0;
 
 fn method_icon(method: Method) -> IconName {
     if method.is_biometric() {
@@ -1923,8 +1921,8 @@ impl UnlockView {
         links
     }
 
-    /// The fingerprint view's hero (like macOS's Touch ID prompt), in the padlock's place and
-    /// size: red after a mismatch, a spinner while polkit's dialog is open.
+    /// The fingerprint view's hero (like macOS's Touch ID prompt), in the padlock's place: red
+    /// after a mismatch, a spinner while polkit's dialog is open.
     fn render_fingerprint_hero(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let primary = theme.primary;
@@ -1936,14 +1934,11 @@ impl UnlockView {
             primary
         };
         div()
-            .w(px(HERO_MARK_SIZE * 2.7))
-            .h(px(HERO_MARK_SIZE * 1.56))
             .flex()
-            .items_center()
             .justify_center()
             .child(
                 div()
-                    .size(px(88.0))
+                    .size(px(FINGERPRINT_HERO_SIZE))
                     .rounded_full()
                     .flex()
                     .items_center()
@@ -1994,8 +1989,8 @@ impl UnlockView {
     /// - with the in-app fingerprint (Linux), the fingerprint view, which needs no click.
     ///
     /// Typing, pasting or "Use master password" switches to the master password; `Esc` in the
-    /// empty field or the link under it comes back. The form keeps at least the password
-    /// layout's height, so the padlock stays put when switching modes.
+    /// empty field or the link under it comes back. Errors overlay below the form, so the
+    /// centered stack is laid out on what's visible.
     fn render_quick_form(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let fg = theme.foreground;
@@ -2039,7 +2034,6 @@ impl UnlockView {
         } else {
             Vec::new()
         };
-        let extra_links = dialog_links.len();
         let fingerprint_view = quick_mode && in_app_fingerprint;
 
         let content = div().relative().flex().flex_col().w_full().gap_2p5();
@@ -2153,12 +2147,6 @@ impl UnlockView {
                     )
             }
         };
-        let content = content.with_animation(
-            SharedString::from(format!("quick-form-{quick_mode}")),
-            Animation::new(Duration::from_millis(160)).with_easing(ease_out_cubic),
-            |el, delta| el.opacity(delta).top(px(4.0 * (1.0 - delta))),
-        );
-
         let form = div().relative().w_full().child(content);
         // The fingerprint view shakes its fingerprint instead.
         let form = if shake_gen > 0 && !fingerprint_view {
@@ -2176,36 +2164,34 @@ impl UnlockView {
             form.into_any_element()
         };
 
-        // Fixed-height error slot right below the form (no vertical shift on error). The
-        // fingerprint view shows its errors in place of the instruction instead.
-        let error = (!fingerprint_view).then(|| {
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .min_h(px(22.0))
-                .mt_2p5()
-                .when_some(self.error_message.clone(), |el, err| {
-                    el.child(
+        // Errors show right below the form without taking layout space, so the centered stack
+        // neither shifts when one appears nor carries an empty slot. The fingerprint view shows
+        // its errors in place of the instruction instead.
+        let error = self
+            .error_message
+            .clone()
+            .filter(|_| !fingerprint_view)
+            .map(|err| {
+                div()
+                    .absolute()
+                    .top(relative(1.0))
+                    .left_0()
+                    .right_0()
+                    .mt_2p5()
+                    .flex()
+                    .justify_center()
+                    .child(
                         div()
                             .text_xs()
                             .font_medium()
                             .text_color(hsla(0.0, 0.80, 0.56, 1.0))
                             .child(SharedString::from(err)),
                     )
-                })
-        });
+            });
         div()
+            .relative()
             .w_full()
             .mt_6()
-            // Every mode takes the password layout's height (plus the links to the OS
-            // dialog), so the padlock never moves.
-            .when(quick_method.is_some(), |d| {
-                d.min_h(px(QUICK_FORM_MIN_HEIGHT
-                    + 10.0
-                    + 22.0
-                    + extra_links as f32 * (LINK_ROW_HEIGHT + 10.0)))
-            })
             .child(form)
             .children(error)
             .into_any_element()
@@ -2334,7 +2320,7 @@ impl UnlockView {
             }
         } else {
             // Hero padlock with realistic mechanical stiction, pop, bounce & 180° swing
-            render_hero_padlock(
+            let padlock = render_hero_padlock(
                 HERO_MARK_SIZE,
                 true,
                 bg,
@@ -2343,8 +2329,20 @@ impl UnlockView {
                     opening: self.padlock_opening,
                     revert: self.padlock_revert,
                 },
-            )
-            .into_any_element()
+            );
+            if fingerprint_view {
+                // Opening after a match: in the fingerprint's layout height (the canvas keeps
+                // its motion room as overflow), so the screen doesn't shift as it unlocks.
+                let overflow = (HERO_MARK_SIZE * 1.56 - FINGERPRINT_HERO_SIZE) / 2.0;
+                div()
+                    .flex()
+                    .justify_center()
+                    .my(px(-overflow))
+                    .child(padlock)
+                    .into_any_element()
+            } else {
+                padlock.into_any_element()
+            }
         };
         let hero = div().child(hero).with_animation(
             SharedString::from(format!("hero-{fingerprint_hero}")),
@@ -2399,60 +2397,50 @@ impl UnlockView {
                             .w_full()
                             .max_w(px(320.0))
                             .child(hero)
-                            // Vault identity; the fingerprint view's line takes its place (the
-                            // name stays, invisible, to keep the height).
-                            .child(
-                                div()
-                                    .relative()
-                                    .w_full()
-                                    .mt_1()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .items_center()
-                                            .w_full()
-                                            .gap_0p5()
-                                            .when(fingerprint_line.is_some(), |d| d.invisible())
-                                            .child(
+                            // Vault identity, or the fingerprint view's line right under it.
+                            .when_some(fingerprint_line, |col, line| {
+                                col.child(div().w_full().mt_3().flex().justify_center().child(line))
+                            })
+                            .when(!fingerprint_view, |col| {
+                                col.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .w_full()
+                                        .mt_1()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_xl()
+                                                .font_semibold()
+                                                .text_color(fg)
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .child(SharedString::from(vault_title)),
+                                        )
+                                        .when_some(subtitle, |el, sub| {
+                                            el.child(
                                                 div()
-                                                    .text_xl()
-                                                    .font_semibold()
-                                                    .text_color(fg)
+                                                    .text_xs()
+                                                    .text_color(muted_fg)
                                                     .overflow_hidden()
                                                     .whitespace_nowrap()
                                                     .text_ellipsis()
-                                                    .child(SharedString::from(vault_title)),
+                                                    .child(SharedString::from(sub)),
                                             )
-                                            .when_some(subtitle, |el, sub| {
-                                                el.child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(muted_fg)
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap()
-                                                        .text_ellipsis()
-                                                        .child(SharedString::from(sub)),
-                                                )
-                                            }),
-                                    )
-                                    .when_some(fingerprint_line, |el, line| {
-                                        el.child(
-                                            div()
-                                                .absolute()
-                                                .inset_0()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(line),
-                                        )
-                                    }),
-                            )
+                                        }),
+                                )
+                            })
                             // Symmetric 320px form column (OS authentication or master password)
                             // with its error slot
                             .child(form)
+                            // Each view is centered on its own content: switching views
+                            // (OS authentication ↔ master password) re-enters the column, so the
+                            // new position reads as a transition rather than a jump.
                             .with_animation(
-                                "quick-unlock-enter",
+                                SharedString::from(format!("quick-unlock-enter-{quick_mode}")),
                                 Animation::new(Duration::from_millis(200))
                                     .with_easing(ease_out_cubic),
                                 |el, delta| el.opacity(delta).top(px(6.0 * (1.0 - delta))),
