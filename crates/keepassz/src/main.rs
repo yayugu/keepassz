@@ -91,6 +91,7 @@ gpui_kit::assets::icon_assets!(
         Plug,
         Puzzle,
         RotateCcw,
+        ScanFace,
         Server,
         Sparkles,
         StickyNote,

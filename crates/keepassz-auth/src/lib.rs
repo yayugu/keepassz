@@ -1,8 +1,9 @@
 //! OS user authentication for KeePassZ.
 //!
 //! - **Linux**: polkit (`org.keepassz.KeePassZ.*` actions, `auth_self`). polkit runs the
-//!   `polkit-1` PAM stack, so a fingerprint reader configured through `pam_fprintd` is used
-//!   before the account password. fprintd is only queried to label the button.
+//!   `polkit-1` PAM stack in its own dialog (fingerprint through `pam_fprintd`, face, security
+//!   keys, the account password). Where that stack uses `pam_fprintd`, the lock screen also
+//!   verifies fingerprints itself through fprintd, without a dialog ([`fingerprint`]).
 //! - **macOS**: LocalAuthentication (Touch ID / Face ID / Optic ID, falling back to the
 //!   account password or a paired Apple Watch).
 //! - **Windows**: Windows Hello (`UserConsentVerifier`).
@@ -14,6 +15,7 @@
 use secrecy::{ExposeSecret as _, SecretString};
 use zeroize::Zeroizing;
 
+pub mod fingerprint;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -33,9 +35,11 @@ pub enum Purpose {
 /// How the OS will verify the user (for button labels and settings text).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
-    /// Fingerprint via polkit + fprintd (account password as fallback).
+    /// Fingerprint (Linux: in-app through fprintd on the lock screen, polkit's dialog for
+    /// passkeys).
     Fingerprint,
-    /// polkit without an enrolled fingerprint: the account password.
+    /// polkit without an enrolled fingerprint: the account's login password (or whatever else
+    /// the PAM stack asks for, such as a face).
     SystemPassword,
     TouchId,
     FaceId,
@@ -50,7 +54,7 @@ impl Method {
     pub fn label(self) -> &'static str {
         match self {
             Method::Fingerprint => "Fingerprint",
-            Method::SystemPassword => "System Password",
+            Method::SystemPassword => "Login Password",
             Method::TouchId => "Touch ID",
             Method::FaceId => "Face ID",
             Method::OpticId => "Optic ID",
@@ -69,6 +73,36 @@ impl Method {
                 | Method::OpticId
                 | Method::WindowsHello
         )
+    }
+}
+
+/// What the OS authentication dialog offers besides the login password (Linux: the
+/// `polkit-1` PAM stack, best effort), so the lock screen can name it in a link.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DialogMethods {
+    /// Face recognition (Howdy or another `pam_*face*` module).
+    pub face: bool,
+    /// A FIDO security key (`pam_u2f`).
+    pub security_key: bool,
+}
+
+/// See [`DialogMethods`]. Reads PAM configuration files; cheap but blocking.
+pub fn dialog_methods() -> DialogMethods {
+    #[cfg(debug_assertions)]
+    if mock_mode().is_some() {
+        let list = std::env::var("KEEPASSZ_AUTH_MOCK_DIALOG").unwrap_or_default();
+        return DialogMethods {
+            face: list.split(',').any(|m| m.trim() == "face"),
+            security_key: list.split(',').any(|m| m.trim() == "key"),
+        };
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::dialog_methods()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        DialogMethods::default()
     }
 }
 
@@ -107,9 +141,15 @@ pub enum AuthError {
 pub fn availability() -> Availability {
     #[cfg(debug_assertions)]
     if let Some(mock) = mock_mode() {
+        let method = match std::env::var("KEEPASSZ_AUTH_MOCK_METHOD").as_deref() {
+            Ok("login-password") => Method::SystemPassword,
+            Ok("windows-hello") => Method::WindowsHello,
+            Ok("touch-id") => Method::TouchId,
+            _ => Method::Fingerprint,
+        };
         return match mock.as_str() {
             "off" => Availability::Unavailable("Disabled by KEEPASSZ_AUTH_MOCK=off.".into()),
-            _ => Availability::Available(Method::Fingerprint),
+            _ => Availability::Available(method),
         };
     }
     platform_availability()
@@ -133,7 +173,10 @@ pub fn authenticate(purpose: Purpose, reason: &str) -> Result<(), AuthError> {
 }
 
 /// Debug builds only: `KEEPASSZ_AUTH_MOCK=allow|deny|cancel|off` replaces the OS
-/// authenticator so GUI flows can be exercised headlessly.
+/// authenticator so GUI flows can be exercised headlessly. `KEEPASSZ_AUTH_MOCK_METHOD`
+/// (`fingerprint` (default), `login-password`, `windows-hello`, `touch-id`) picks the reported
+/// method, `KEEPASSZ_AUTH_MOCK_DIALOG=face,key` what the dialog offers; fingerprints are
+/// mocked too (see [`fingerprint`]).
 #[cfg(debug_assertions)]
 fn mock_mode() -> Option<String> {
     std::env::var("KEEPASSZ_AUTH_MOCK")

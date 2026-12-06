@@ -15,9 +15,12 @@ getrandom.workspace = true
 secrecy.workspace = true
 zeroize = "1"
 crypto_secretbox = "0.1"
+async-channel.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+futures-lite = "2"
+async-io = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use zbus::blocking::Connection;
 use zbus::zvariant::Value;
 
-use crate::{AuthError, Availability, Method, Purpose};
+use crate::{AuthError, Availability, DialogMethods, Method, Purpose};
 
 const POLKIT_DEST: &str = "org.freedesktop.PolicyKit1";
 const POLKIT_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
@@ -106,31 +106,92 @@ fn fingerprint_enrolled(conn: &Connection) -> bool {
     .is_some_and(|fingers| !fingers.is_empty())
 }
 
-/// Heuristic: the `polkit-1` PAM service (or a file it includes) loads `pam_fprintd`.
+/// Heuristic: the `polkit-1` PAM service (or a file it includes) loads `pam_fprintd`. When
+/// the service can't be read, assume the distribution default, which does.
 fn pam_uses_fprintd() -> bool {
-    fn mentions(name: &str, depth: u8) -> bool {
-        let Ok(text) = std::fs::read_to_string(format!("/etc/pam.d/{name}")) else {
+    pam_auth_lines("polkit-1", &read_pam_service).is_none_or(|lines| uses_fprintd(&lines))
+}
+
+/// What polkit's dialog offers besides the password, from the `polkit-1` PAM stack.
+pub fn dialog_methods() -> DialogMethods {
+    pam_auth_lines("polkit-1", &read_pam_service)
+        .map(|lines| methods_in(&lines))
+        .unwrap_or_default()
+}
+
+fn uses_fprintd(lines: &[String]) -> bool {
+    lines.iter().any(|l| module_name(l).contains("pam_fprintd"))
+}
+
+fn methods_in(lines: &[String]) -> DialogMethods {
+    DialogMethods {
+        // Howdy 3 is `pam_howdy.so`, Howdy 2 `pam_python.so .../howdy/pam.py`.
+        face: lines
+            .iter()
+            .any(|l| l.contains("howdy") || module_name(l).contains("face")),
+        security_key: lines.iter().any(|l| module_name(l).contains("pam_u2f")),
+    }
+}
+
+/// File name of the module in an `auth` line (`module-path [args...]`).
+fn module_name(line: &str) -> &str {
+    let path = line.split_whitespace().next().unwrap_or("");
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// A PAM service file: `/etc/pam.d` overrides the vendor directories.
+fn read_pam_service(name: &str) -> Option<String> {
+    ["/etc/pam.d", "/usr/lib/pam.d", "/usr/share/pam.d"]
+        .iter()
+        .find_map(|dir| std::fs::read_to_string(format!("{dir}/{name}")).ok())
+}
+
+/// The `auth` lines (`module-path [args...]`) of a PAM service, following `include`,
+/// `substack` and Debian's `@include`. `None` when the service itself can't be read.
+fn pam_auth_lines(service: &str, read: &dyn Fn(&str) -> Option<String>) -> Option<Vec<String>> {
+    fn walk(
+        name: &str,
+        read: &dyn Fn(&str) -> Option<String>,
+        depth: u8,
+        out: &mut Vec<String>,
+    ) -> bool {
+        let Some(text) = read(name) else {
             return false;
         };
-        text.lines()
-            .map(str::trim)
-            .filter(|l| !l.starts_with('#'))
-            .any(|line| {
-                if line.contains("pam_fprintd") {
-                    return true;
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let include = |file: &str, out: &mut Vec<String>| {
+                if depth > 0 && !file.contains('/') {
+                    walk(file, read, depth - 1, out);
                 }
-                let words: Vec<&str> = line.split_whitespace().collect();
-                let included = match words.as_slice() {
-                    [kind, "include" | "substack", file, ..] if kind.starts_with("auth") => {
-                        Some(*file)
+            };
+            match words.as_slice() {
+                ["@include", file, ..] => include(file, out),
+                [kind, rest @ ..] if kind.trim_start_matches('-') == "auth" => {
+                    // The control is a keyword or a bracketed list that may contain spaces.
+                    let module_at = match rest.first() {
+                        Some(w) if w.starts_with('[') => rest
+                            .iter()
+                            .position(|w| w.ends_with(']'))
+                            .map_or(rest.len(), |i| i + 1),
+                        Some(_) => 1,
+                        None => continue,
+                    };
+                    let module = &rest[module_at.min(rest.len())..];
+                    match (rest[0], module.first()) {
+                        ("include" | "substack", Some(file)) => include(file, out),
+                        (_, Some(_)) => out.push(module.join(" ")),
+                        _ => {}
                     }
-                    [w, file, ..] if *w == "@include" => Some(*file),
-                    _ => None,
-                };
-                depth > 0 && included.is_some_and(|f| !f.contains('/') && mentions(f, depth - 1))
-            })
+                }
+                _ => {}
+            }
+        }
+        true
     }
-    mentions("polkit-1", 2) || !std::path::Path::new("/etc/pam.d/polkit-1").exists()
+    let mut out = Vec::new();
+    walk(service, read, 3, &mut out).then_some(out)
 }
 
 pub fn authenticate(purpose: Purpose, _reason: &str) -> Result<(), AuthError> {
@@ -197,4 +258,83 @@ pub fn authenticate(purpose: Purpose, _reason: &str) -> Result<(), AuthError> {
         ));
     }
     Err(AuthError::Denied)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files(list: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |name| {
+            list.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, t)| t.to_string())
+        }
+    }
+
+    #[test]
+    fn follows_includes_and_bracketed_controls() {
+        // Omarchy's polkit-1 (lid check with a bracketed control) including Arch's system-auth.
+        let read = files(&[
+            (
+                "polkit-1",
+                "auth [success=1 default=ignore] pam_exec.so quiet /usr/bin/lid-closed\n\
+                 auth sufficient pam_fprintd.so\n\
+                 auth include system-auth\n\
+                 -auth optional pam_aurora_touchid.so\n\
+                 account include system-auth\n",
+            ),
+            (
+                "system-auth",
+                "#%PAM-1.0\n\
+                 auth required pam_faillock.so preauth\n\
+                 auth [success=2 default=ignore] pam_unix.so try_first_pass nullok\n",
+            ),
+        ]);
+        let lines = pam_auth_lines("polkit-1", &read).unwrap();
+        let modules: Vec<&str> = lines.iter().map(|l| module_name(l)).collect();
+        assert_eq!(
+            modules,
+            [
+                "pam_exec.so",
+                "pam_fprintd.so",
+                "pam_faillock.so",
+                "pam_unix.so",
+                "pam_aurora_touchid.so"
+            ]
+        );
+        assert!(uses_fprintd(&lines));
+        assert_eq!(methods_in(&lines), DialogMethods::default());
+    }
+
+    #[test]
+    fn detects_face_and_security_keys() {
+        let read = files(&[
+            (
+                "polkit-1",
+                "@include common-auth\n\
+                 auth sufficient /usr/lib/security/pam_u2f.so cue\n",
+            ),
+            (
+                "common-auth",
+                "auth sufficient pam_python.so /lib/security/howdy/pam.py\n\
+                 auth [success=1 default=ignore] pam_unix.so nullok\n",
+            ),
+        ]);
+        let lines = pam_auth_lines("polkit-1", &read).unwrap();
+        assert!(!uses_fprintd(&lines));
+        assert_eq!(
+            methods_in(&lines),
+            DialogMethods {
+                face: true,
+                security_key: true
+            }
+        );
+    }
+
+    #[test]
+    fn missing_service_is_none() {
+        let read = files(&[]);
+        assert!(pam_auth_lines("polkit-1", &read).is_none());
+    }
 }

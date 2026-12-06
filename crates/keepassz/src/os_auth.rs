@@ -29,3 +29,19 @@ pub async fn authenticate(purpose: Purpose, reason: String) -> Result<(), AuthEr
         .await
         .unwrap_or_else(|| Err(AuthError::Failed("authentication thread failed".into())))
 }
+
+/// The fingerprint reader (for the lock screen's wording) and what the OS dialog offers
+/// besides the login password (for its links).
+pub async fn fingerprint_details() -> (
+    Option<keepassz_auth::fingerprint::Reader>,
+    keepassz_auth::DialogMethods,
+) {
+    on_thread(|| {
+        (
+            keepassz_auth::fingerprint::reader(),
+            keepassz_auth::dialog_methods(),
+        )
+    })
+    .await
+    .unwrap_or_default()
+}
