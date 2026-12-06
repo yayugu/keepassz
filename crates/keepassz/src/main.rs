@@ -203,10 +203,10 @@ fn main() {
                 KeyBinding::new("up", PromptSelectPrev, Some("KeePassZBrowserPrompt")),
                 KeyBinding::new("down", PromptSelectNext, Some("KeePassZBrowserPrompt")),
                 // UI zoom (browser-style). `=`/`+` both zoom in so it works with and without Shift.
+                // No `ctrl-shift-*` variants: every platform reports a shifted symbol key as the
+                // character the layout produces (Shift+= → `+`) with Shift removed.
                 KeyBinding::new("ctrl-=", ZoomIn, None),
                 KeyBinding::new("ctrl-+", ZoomIn, None),
-                KeyBinding::new("ctrl-shift-=", ZoomIn, None),
-                KeyBinding::new("ctrl-shift-+", ZoomIn, None),
                 KeyBinding::new("ctrl--", ZoomOut, None),
                 KeyBinding::new("ctrl-0", ZoomReset, None),
             ]);
