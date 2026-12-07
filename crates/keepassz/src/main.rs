@@ -10,6 +10,7 @@ mod detail_row;
 mod entry_icon;
 mod generator;
 mod os_auth;
+mod quick_unlock_store;
 mod secret_clipboard;
 mod settings_view;
 mod single_instance;
@@ -22,7 +23,7 @@ mod workspace;
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 #[cfg(any(windows, test))]
@@ -53,6 +54,7 @@ use crate::browser::{
     PendingPrompt, PromptCancel, PromptConfirm, PromptDecision, PromptKind, PromptSelectNext,
     PromptSelectPrev, passkey_error,
 };
+use crate::quick_unlock_store::StoredQuickUnlock;
 use crate::settings_view::{SettingsEvent, SettingsSection, SettingsView};
 use crate::single_instance::{AcquireOutcome, InstanceCommand, SingleInstance};
 use crate::theme::{apply_keepassz_theme, register_bundled_fonts};
@@ -63,6 +65,7 @@ use crate::workspace::{
     SelectNext, SelectPrev, SyncNow, ToggleGenerator, VaultWorkspace, WorkspaceEvent, ZoomIn,
     ZoomOut, ZoomReset,
 };
+use secrecy::SecretString;
 
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
@@ -330,6 +333,9 @@ struct KeePassZApp {
     auth_availability: Option<Availability>,
     /// Sealed credentials of the vault locked last, for Quick Unlock (memory only).
     quick_unlock: Option<QuickUnlockTicket>,
+    /// Windows, Keep after restart: the Windows Hello key and the vault kept with it
+    /// (`quick-unlock.json`), once the first Quick Unlock has made the key.
+    stored_quick_unlock: Option<StoredQuickUnlock>,
 
     // Single-instance IPC listener
     single_instance: Option<SingleInstance>,
@@ -362,6 +368,9 @@ impl KeePassZApp {
             .clone()
             .or_else(|| config.recent_vaults.first().cloned());
         let browser_enabled = config.browser_integration;
+        let stored_quick_unlock = keeps_quick_unlock(&config)
+            .then(quick_unlock_store::load)
+            .flatten();
 
         let mut this = Self {
             config,
@@ -389,6 +398,7 @@ impl KeePassZApp {
             _auto_hide_task: None,
             auth_availability: None,
             quick_unlock: None,
+            stored_quick_unlock,
             single_instance,
             _instance_task: None,
             tray: None,
@@ -632,10 +642,48 @@ impl KeePassZApp {
     }
 
     fn quick_unlock_offer(&self) -> Option<(QuickUnlockTicket, keepassz_auth::Method)> {
-        match (self.config.quick_unlock, self.os_auth_method()) {
-            (true, Some(method)) => self.quick_unlock.clone().map(|t| (t, method)),
-            _ => None,
+        let method = self.os_auth_method().filter(|_| self.config.quick_unlock)?;
+        if !keeps_quick_unlock(&self.config) {
+            return self.quick_unlock.clone().map(|t| (t, method));
         }
+        // The vault kept after a restart; else this session's, making the Windows Hello key
+        // that keeps it on the way.
+        let saved = self
+            .stored_quick_unlock
+            .as_ref()
+            .and_then(QuickUnlockTicket::saved);
+        saved
+            .or_else(|| {
+                self.quick_unlock
+                    .clone()
+                    .map(QuickUnlockTicket::keeping_after_restart)
+            })
+            .map(|t| (t, method))
+    }
+
+    /// Keep `path`'s credentials for after a restart, sealed to the Windows Hello key (no
+    /// prompt), in place of the vault kept so far. Nothing until the first Quick Unlock has
+    /// made the key.
+    fn keep_credentials(&mut self, path: &Path, password: &SecretString, keyfile: Option<&Path>) {
+        if !keeps_quick_unlock(&self.config) {
+            return;
+        }
+        let Some(next) = self
+            .stored_quick_unlock
+            .as_ref()
+            .and_then(|stored| stored.with_vault(path, password, keyfile))
+        else {
+            return;
+        };
+        quick_unlock_store::save(&next);
+        self.stored_quick_unlock = Some(next);
+    }
+
+    /// Drop what Keep after restart saved: the file, and the Windows Hello key with it.
+    fn forget_kept_quick_unlock(&mut self) {
+        self.stored_quick_unlock = None;
+        quick_unlock_store::remove();
+        os_auth::forget_hello_key();
     }
 
     fn push_auth_state_to_window(&self, cx: &mut Context<Self>) {
@@ -1238,6 +1286,11 @@ impl KeePassZApp {
         cx: &mut Context<Self>,
     ) -> (Entity<VaultWorkspace>, Option<u64>) {
         self.last_vault_path = Some(unlocked.path.clone());
+        self.keep_credentials(
+            &unlocked.path,
+            &unlocked.master_password,
+            unlocked.keyfile.as_deref(),
+        );
         self.config.remember_vault(unlocked.path.clone());
         if let Some(initial_profile) = unlocked.initial_sync_profile.take() {
             self.config
@@ -1326,6 +1379,13 @@ impl KeePassZApp {
             WorkspaceEvent::MasterPasswordChanged(res) => {
                 if res.is_ok() {
                     this.quick_unlock = None;
+                    let (path, password, keyfile) = ws.read(cx).credentials();
+                    let (path, password, keyfile) = (
+                        path.to_path_buf(),
+                        password.clone(),
+                        keyfile.map(Path::to_path_buf),
+                    );
+                    this.keep_credentials(&path, &password, keyfile.as_deref());
                 }
                 if let Some(win) = &this.active_window {
                     let handle = win.handle;
@@ -1470,6 +1530,13 @@ impl KeePassZApp {
 }
 
 /// Open the main window if closed to the system tray, or activate/focus it if already open.
+/// Windows: Quick Unlock is kept after a restart (Settings → Security → Keep after restart).
+fn keeps_quick_unlock(config: &AppConfig) -> bool {
+    keepassz_auth::persist::supported()
+        && config.quick_unlock
+        && config.quick_unlock_keep_after_restart
+}
+
 fn show_or_activate_window(app: &Entity<KeePassZApp>, cx: &mut App) {
     if app.read(cx).quitting {
         return;
@@ -1896,8 +1963,32 @@ impl KeePassZRoot {
                 }
             }
             UnlockEvent::QuickUnlockInvalid => {
-                // The master password changed (or the keyfile moved): require it again.
-                this.app.update(cx, |app, _| app.quick_unlock = None);
+                // The master password changed (or the keyfile moved): require it again. The
+                // Windows Hello key stays, to keep the password typed next.
+                this.app.update(cx, |app, _| {
+                    app.quick_unlock = None;
+                    if let Some(stored) = &app.stored_quick_unlock {
+                        let stored = stored.without_vault();
+                        quick_unlock_store::save(&stored);
+                        app.stored_quick_unlock = Some(stored);
+                    }
+                });
+                if let Some(v) = &this.unlock_view {
+                    v.update(cx, |v, cx| v.set_quick_unlock(None, cx));
+                }
+            }
+            UnlockEvent::QuickUnlockKept(stored) => {
+                quick_unlock_store::save(stored);
+                this.app
+                    .update(cx, |app, _| app.stored_quick_unlock = Some(stored.clone()));
+            }
+            UnlockEvent::QuickUnlockKeyLost => {
+                // Windows Hello (or the TPM) was reset: the saved password is gone for good. The
+                // next Quick Unlock in this session makes a new key.
+                this.app.update(cx, |app, _| {
+                    app.stored_quick_unlock = None;
+                    quick_unlock_store::remove();
+                });
                 if let Some(v) = &this.unlock_view {
                     v.update(cx, |v, cx| v.set_quick_unlock(None, cx));
                 }
@@ -2396,11 +2487,18 @@ impl KeePassZRoot {
                     let _ = app.config.save();
                     if !*enabled {
                         app.quick_unlock = None;
+                        app.forget_kept_quick_unlock();
                     }
                 });
             }
-            SettingsEvent::RefreshOsAuth => {
-                this.app.update(cx, |app, cx| app.probe_os_auth(cx));
+            SettingsEvent::SetQuickUnlockKeepAfterRestart(enabled) => {
+                this.app.update(cx, |app, _| {
+                    app.config.quick_unlock_keep_after_restart = *enabled;
+                    let _ = app.config.save();
+                    if !*enabled {
+                        app.forget_kept_quick_unlock();
+                    }
+                });
             }
             SettingsEvent::RemoveBrowserAssociation(id) => {
                 ws.update(cx, |w, cx| w.remove_browser_association(id, cx));

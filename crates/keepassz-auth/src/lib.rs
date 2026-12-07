@@ -6,11 +6,13 @@
 //!   verifies fingerprints itself through fprintd, without a dialog ([`fingerprint`]).
 //! - **macOS**: LocalAuthentication (Touch ID / Face ID / Optic ID, falling back to the
 //!   account password or a paired Apple Watch).
-//! - **Windows**: Windows Hello (`UserConsentVerifier`).
+//! - **Windows**: Windows Hello (`UserConsentVerifier`), only together with TPM 2.0 (see
+//!   [`WINDOWS_REQUIREMENT`]).
 //!
 //! Used for Quick Unlock (re-opening a vault that was unlocked with the master password
-//! earlier in this session, see [`SealedSecret`]) and for passkey user verification.
-//! Every call is blocking: run it on a background thread.
+//! earlier in this session, see [`SealedSecret`]; on Windows also after a restart, see
+//! [`persist`]) and for passkey user verification. Every call is blocking: run it on a
+//! background thread.
 
 use secrecy::{ExposeSecret as _, SecretString};
 use zeroize::Zeroizing;
@@ -20,6 +22,7 @@ pub mod fingerprint;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+pub mod persist;
 #[cfg(windows)]
 mod windows;
 
@@ -106,6 +109,11 @@ pub fn dialog_methods() -> DialogMethods {
     }
 }
 
+/// Why OS authentication is unavailable on Windows. One fixed text for every missing piece:
+/// Windows Hello and TPM 2.0 are checked as a set.
+pub const WINDOWS_REQUIREMENT: &str =
+    "Requires TPM 2.0 and Windows Hello (PIN, face, or fingerprint) set up on this PC.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Availability {
     Available(Method),
@@ -133,6 +141,10 @@ pub enum AuthError {
     /// No usable authenticator (not installed / not configured / no agent).
     #[error("{0}")]
     Unavailable(String),
+    /// The Windows Hello key behind a saved master password is gone (Windows Hello or the TPM
+    /// was reset), so the saved password can't be opened any more ([`persist`]).
+    #[error("Windows Hello was reset on this PC.")]
+    KeyLost,
     #[error("System authentication error: {0}")]
     Failed(String),
 }
@@ -148,6 +160,9 @@ pub fn availability() -> Availability {
             _ => Method::Fingerprint,
         };
         return match mock.as_str() {
+            "off" if method == Method::WindowsHello => {
+                Availability::Unavailable(WINDOWS_REQUIREMENT.into())
+            }
             "off" => Availability::Unavailable("Disabled by KEEPASSZ_AUTH_MOCK=off.".into()),
             _ => Availability::Available(method),
         };
@@ -176,9 +191,10 @@ pub fn authenticate(purpose: Purpose, reason: &str) -> Result<(), AuthError> {
 /// authenticator so GUI flows can be exercised headlessly. `KEEPASSZ_AUTH_MOCK_METHOD`
 /// (`fingerprint` (default), `login-password`, `windows-hello`, `touch-id`) picks the reported
 /// method, `KEEPASSZ_AUTH_MOCK_DIALOG=face,key` what the dialog offers; fingerprints are
-/// mocked too (see [`fingerprint`]).
+/// mocked too (see [`fingerprint`]), and so is the Windows Hello key of [`persist`]
+/// (`KEEPASSZ_AUTH_MOCK_KEY=lost` acts as if Windows Hello had been reset).
 #[cfg(debug_assertions)]
-fn mock_mode() -> Option<String> {
+pub(crate) fn mock_mode() -> Option<String> {
     std::env::var("KEEPASSZ_AUTH_MOCK")
         .ok()
         .filter(|v| !v.is_empty())
@@ -226,8 +242,9 @@ fn platform_authenticate(_purpose: Purpose, _reason: &str) -> Result<(), AuthErr
 
 /// A secret (the master password) kept in memory only in encrypted form while the vault is
 /// locked, so it is not lying around as plaintext. The key is a random per-seal key held next
-/// to it: this is memory hygiene, the access gate is [`authenticate`]. Never persisted —
-/// Quick Unlock ends when the app quits, like KeePassXC's polkit quick unlock.
+/// to it: this is memory hygiene, the access gate is [`authenticate`]. Never persisted — this
+/// Quick Unlock ends when the app quits, like KeePassXC's polkit quick unlock (keeping it
+/// after a restart is [`persist`]'s job).
 pub struct SealedSecret {
     key: Zeroizing<[u8; 32]>,
     nonce: [u8; 24],

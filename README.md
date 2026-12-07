@@ -7,7 +7,7 @@ A fast, open-source KDBX4 desktop password manager built in Rust.
 - **Modern Desktop UI**: Clean, familiar interface like mainstream password managers, across Linux, macOS, and Windows.
 - **Built-in Sync**: Native Google Drive, Dropbox, OneDrive, and WebDAV sync with conflict-safe KDBX merging, plus live reload for locally synced folders. See [docs/SYNC_GUIDE.md](docs/SYNC_GUIDE.md).
 - **Fast & Lightweight**: Native Rust with GPU-accelerated rendering and low memory usage.
-- **Quick Unlock**: Fingerprint, Touch ID, and Windows Hello support after initial unlock.
+- **Quick Unlock**: Fingerprint, Touch ID, and Windows Hello support after initial unlock. On Windows with TPM 2.0, Windows Hello keeps working after a restart.
 - **Open & Interoperable**: MIT-licensed, standard KDBX4 format, zero vendor lock-in.
 
 ## Ecosystem

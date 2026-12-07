@@ -1,4 +1,6 @@
-//! Windows Hello through WinRT `IUserConsentVerifierInterop` (face, fingerprint, or PIN).
+//! Windows Hello through WinRT `IUserConsentVerifierInterop` (face, fingerprint, or PIN), only
+//! together with TPM 2.0, and the Windows Hello credential (`KeyCredentialManager`) that keeps a
+//! saved master password ([`crate::persist`]).
 //!
 //! Desktop apps calling plain `UserConsentVerifier::RequestVerificationAsync` have no
 //! `CoreWindow`, which causes `CredentialUIBroker.exe` to spawn the Windows Hello dialog at
@@ -22,6 +24,10 @@ use std::time::{Duration, Instant};
 use windows::Security::Credentials::UI::{
     UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
 };
+use windows::Security::Credentials::{
+    KeyCredentialCreationOption, KeyCredentialManager, KeyCredentialStatus,
+};
+use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, RPC_E_CHANGED_MODE, WPARAM,
 };
@@ -32,6 +38,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::System::TpmBaseServices::{
+    TBS_SUCCESS, TPM_DEVICE_INFO, TPM_VERSION_20, Tbsi_GetDeviceInfo,
+};
 use windows::Win32::System::WinRT::{
     IUserConsentVerifierInterop, RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize,
 };
@@ -46,12 +55,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetLayeredWindowAttributes, SetTimer, SetWindowPos, TranslateMessage, WM_APP, WM_TIMER,
     WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::core::{BOOL, HSTRING, PCWSTR, w};
+use windows::core::{Array, BOOL, HSTRING, PCWSTR, RuntimeType, w};
 use windows_future::{AsyncOperationCompletedHandler, IAsyncOperation};
 
-use crate::{AuthError, Availability, Method, Purpose};
+use crate::{AuthError, Availability, Method, Purpose, WINDOWS_REQUIREMENT};
 
 const ANCHOR_CLASS_NAME: PCWSTR = w!("KeePassZWindowsHelloAnchor");
+/// Name of the Windows Hello credential that wraps the saved master password's key.
+const CREDENTIAL_NAME: &str = "KeePassZ Quick Unlock";
 const WM_AUTH_COMPLETE: u32 = WM_APP + 1;
 const TIMER_POSITION_DIALOG: usize = 1;
 const POSITION_TIMER_MS: u32 = 15;
@@ -74,28 +85,32 @@ const MIN_DIALOG_DIM_PX: i32 = 100;
 /// Window class of the modern Windows Security / Windows Hello XAML dialog.
 const CRED_DIALOG_CLASS: PCWSTR = w!("Credential Dialog Xaml Host");
 
-fn describe(availability: UserConsentVerifierAvailability) -> &'static str {
-    match availability {
-        UserConsentVerifierAvailability::DeviceNotPresent => {
-            "No Windows Hello device is available."
-        }
-        UserConsentVerifierAvailability::NotConfiguredForUser => {
-            "Windows Hello is not set up for this account."
-        }
-        UserConsentVerifierAvailability::DisabledByPolicy => "Windows Hello is disabled by policy.",
-        UserConsentVerifierAvailability::DeviceBusy => "The Windows Hello device is busy.",
-        _ => "Windows Hello is unavailable.",
+/// Windows Hello and TPM 2.0, checked as a set: Quick Unlock keeps the master password with a
+/// TPM-backed Windows Hello credential, so neither is any use without the other.
+pub fn availability() -> Availability {
+    let hello = matches!(
+        UserConsentVerifier::CheckAvailabilityAsync().and_then(|op| op.join()),
+        Ok(UserConsentVerifierAvailability::Available)
+    );
+    let credentials =
+        hello && KeyCredentialManager::IsSupportedAsync().and_then(|op| op.join()) == Ok(true);
+    if credentials && tpm20_present() {
+        Availability::Available(Method::WindowsHello)
+    } else {
+        Availability::Unavailable(WINDOWS_REQUIREMENT.into())
     }
 }
 
-pub fn availability() -> Availability {
-    match UserConsentVerifier::CheckAvailabilityAsync().and_then(|op| op.join()) {
-        Ok(UserConsentVerifierAvailability::Available) => {
-            Availability::Available(Method::WindowsHello)
-        }
-        Ok(other) => Availability::Unavailable(describe(other).into()),
-        Err(e) => Availability::Unavailable(format!("Windows Hello is unavailable: {e}")),
-    }
+/// A TPM 2.0 is present and enabled (TPM Base Services; no admin rights needed).
+fn tpm20_present() -> bool {
+    let mut info = TPM_DEVICE_INFO::default();
+    let rc = unsafe {
+        Tbsi_GetDeviceInfo(
+            size_of::<TPM_DEVICE_INFO>() as u32,
+            (&raw mut info).cast::<c_void>(),
+        )
+    };
+    rc == TBS_SUCCESS && info.tpmVersion == TPM_VERSION_20
 }
 
 pub fn authenticate(_purpose: Purpose, reason: &str) -> Result<(), AuthError> {
@@ -134,11 +149,6 @@ fn authenticate_with_anchor(
     placement: PlacementContext,
     reason: &str,
 ) -> Result<UserConsentVerificationResult, AuthError> {
-    unsafe {
-        bring_window_to_foreground(anchor.hwnd);
-        let _ = AllowSetForegroundWindow(ASFW_ANY);
-    }
-
     let msg = HSTRING::from(reason);
     let op: IAsyncOperation<UserConsentVerificationResult> = match windows::core::factory::<
         UserConsentVerifier,
@@ -150,6 +160,20 @@ fn authenticate_with_anchor(
         Err(_) => UserConsentVerifier::RequestVerificationAsync(&msg)
             .map_err(|e| AuthError::Failed(e.to_string()))?,
     };
+    await_with_anchor(anchor, placement, op)
+}
+
+/// Wait for `op` while pumping messages on this thread, bringing the Windows Hello dialog it
+/// may open to the cursor and to the front (see the module docs).
+fn await_with_anchor<T: RuntimeType + 'static>(
+    anchor: &AnchorWindow,
+    placement: PlacementContext,
+    op: IAsyncOperation<T>,
+) -> Result<T, AuthError> {
+    unsafe {
+        bring_window_to_foreground(anchor.hwnd);
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
 
     let done = Arc::new(AtomicBool::new(false));
     let done_cb = Arc::clone(&done);
@@ -206,6 +230,82 @@ fn authenticate_with_anchor(
     tracker.stop();
     op.GetResults()
         .map_err(|e| AuthError::Failed(e.to_string()))
+}
+
+// ------------------------------------------------------------------------ saved master password
+
+/// Sign `challenge` with the Windows Hello credential (creating or replacing it first when
+/// `create` is set). Shows the Windows Hello dialog; creating the credential also verifies the
+/// user.
+pub fn hello_sign(challenge: &[u8], create: bool) -> Result<Vec<u8>, AuthError> {
+    let _ro = RoInitGuard::init_sta();
+    let placement = capture_placement_context();
+    let anchor = AnchorWindow::create(placement);
+    let name = HSTRING::from(CREDENTIAL_NAME);
+
+    let retrieval = if create {
+        let op = KeyCredentialManager::RequestCreateAsync(
+            &name,
+            KeyCredentialCreationOption::ReplaceExisting,
+        )
+        .map_err(failed)?;
+        wait_for(anchor.as_ref(), placement, op)?
+    } else {
+        let op = KeyCredentialManager::OpenAsync(&name).map_err(failed)?;
+        wait_for(anchor.as_ref(), placement, op)?
+    };
+    let status = retrieval.Status().map_err(failed)?;
+    if status != KeyCredentialStatus::Success {
+        return Err(map_credential_status(status));
+    }
+    let credential = retrieval.Credential().map_err(failed)?;
+
+    let data = CryptographicBuffer::CreateFromByteArray(challenge).map_err(failed)?;
+    let op = credential.RequestSignAsync(&data).map_err(failed)?;
+    let result = wait_for(anchor.as_ref(), placement, op)?;
+    let status = result.Status().map_err(failed)?;
+    if status != KeyCredentialStatus::Success {
+        return Err(map_credential_status(status));
+    }
+    let buffer = result.Result().map_err(failed)?;
+    let mut signature = Array::<u8>::new();
+    CryptographicBuffer::CopyToByteArray(&buffer, &mut signature).map_err(failed)?;
+    Ok(signature.to_vec())
+}
+
+/// Delete the Windows Hello credential (best effort).
+pub fn delete_hello_key() {
+    if let Ok(op) = KeyCredentialManager::DeleteAsync(&HSTRING::from(CREDENTIAL_NAME)) {
+        let _ = op.join();
+    }
+}
+
+fn wait_for<T: RuntimeType + 'static>(
+    anchor: Option<&AnchorWindow>,
+    placement: PlacementContext,
+    op: IAsyncOperation<T>,
+) -> Result<T, AuthError> {
+    match anchor {
+        Some(anchor) => await_with_anchor(anchor, placement, op),
+        None => op.join().map_err(failed),
+    }
+}
+
+fn failed(e: windows::core::Error) -> AuthError {
+    AuthError::Failed(e.to_string())
+}
+
+fn map_credential_status(status: KeyCredentialStatus) -> AuthError {
+    match status {
+        KeyCredentialStatus::NotFound => AuthError::KeyLost,
+        KeyCredentialStatus::UserCanceled | KeyCredentialStatus::UserPrefersPassword => {
+            AuthError::Cancelled
+        }
+        KeyCredentialStatus::SecurityDeviceLocked => AuthError::Failed(
+            "Windows Hello is locked after too many attempts. Try again later.".into(),
+        ),
+        _ => AuthError::Failed("Windows Hello couldn’t complete the request.".into()),
+    }
 }
 
 // ------------------------------------------------------------------------ placement & math

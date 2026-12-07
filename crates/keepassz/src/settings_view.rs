@@ -114,8 +114,8 @@ pub enum SettingsEvent {
     RefreshBrowserSlots,
     RemoveBrowserAssociation(String),
     SetQuickUnlock(bool),
-    /// Probe system authentication again (e.g. after installing the polkit policy).
-    RefreshOsAuth,
+    /// Windows: keep Quick Unlock after a restart.
+    SetQuickUnlockKeepAfterRestart(bool),
 }
 
 /// Dedicated full-window Settings screen (modeled after 1Password / Enpass settings).
@@ -198,6 +198,7 @@ pub struct SettingsView {
     browser_auto_restore: bool,
     browser_status: BrowserServerStatus,
     quick_unlock: bool,
+    quick_unlock_keep_after_restart: bool,
     /// `None` while being probed.
     auth_availability: Option<Availability>,
     browser_slots: Vec<BrowserSlotState>,
@@ -533,6 +534,7 @@ impl SettingsView {
             browser_auto_restore: app_config.browser_auto_restore,
             browser_status: BrowserServerStatus::Disabled,
             quick_unlock: app_config.quick_unlock,
+            quick_unlock_keep_after_restart: app_config.quick_unlock_keep_after_restart,
             auth_availability: None,
             browser_slots: install::browser_slot_states(),
             browser_associations: Vec::new(),
@@ -1039,33 +1041,172 @@ impl SettingsView {
             )
     }
 
-    /// Settings → Security: Quick Unlock / passkey verification through the OS.
+    /// Settings → Security: Quick Unlock through the OS and, on Windows, keeping it after a
+    /// restart. When OS authentication can't be used, the whole card is disabled and its
+    /// description says why.
     fn render_os_auth_card(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let secondary = theme.secondary;
         let border = theme.border;
+        let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
-        let ok = hsla(0.40, 0.62, 0.45, 1.0);
-        let warn = hsla(0.09, 0.85, 0.52, 1.0);
+        let accent = hsla(0.42, 0.66, 0.48, 1.0);
+        let accent_bg = hsla(0.42, 0.62, 0.45, 0.14);
 
         let method = self
             .auth_availability
             .as_ref()
             .and_then(Availability::method);
-        let label = method.map_or("System Authentication", |m| m.label());
-        let (status_color, status): (Hsla, String) = match &self.auth_availability {
-            None => (muted_fg, "Checking system authentication…".into()),
-            Some(Availability::Available(m)) => (
-                ok,
-                format!(
-                    "{} is ready. Websites that require passkey verification also ask for it.",
-                    m.label()
-                ),
-            ),
-            Some(Availability::Unavailable(reason)) => (warn, reason.clone()),
+        let available = method.is_some();
+        // While probing, the card reads as available with its switches waiting.
+        let unavailable_reason = match &self.auth_availability {
+            Some(Availability::Unavailable(reason)) => Some(reason.clone()),
+            _ => None,
+        };
+        let keep_supported = keepassz_auth::persist::supported();
+        let label = method.map_or(
+            if cfg!(windows) {
+                "Windows Hello"
+            } else {
+                "System Authentication"
+            },
+            |m| m.label(),
+        );
+        let description: SharedString = match unavailable_reason.clone() {
+            Some(reason) => reason.into(),
+            None if keep_supported => {
+                "After you unlock with your master password, unlock again without typing it.".into()
+            }
+            None => "After you unlock with your master password, unlock again without typing it \
+                     until KeePassZ quits. The password stays encrypted in memory and is never \
+                     saved to disk."
+                .into(),
         };
         let enabled = self.quick_unlock;
-        let available = method.is_some();
+        let keep = self.quick_unlock_keep_after_restart;
+        let disabled_card = unavailable_reason.is_some();
+
+        let main_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded_lg()
+                            .bg(if disabled_card {
+                                muted_fg.opacity(0.12)
+                            } else {
+                                accent_bg
+                            })
+                            .text_color(if disabled_card { muted_fg } else { accent })
+                            .child(
+                                Icon::new(if method.is_none_or(|m| m.is_biometric()) {
+                                    IconName::FingerprintPattern
+                                } else {
+                                    IconName::KeyRound
+                                })
+                                .size_4(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .text_color(if disabled_card { muted_fg } else { fg })
+                                    .child(SharedString::from(format!("Unlock with {label}"))),
+                            )
+                            .child(div().text_xs().text_color(muted_fg).child(description)),
+                    ),
+            )
+            .child(
+                Switch::new("quick-unlock-enable")
+                    .checked(enabled && available)
+                    .disabled(!available)
+                    .on_click(cx.listener(|this, v: &bool, _, cx| {
+                        this.quick_unlock = *v;
+                        cx.emit(SettingsEvent::SetQuickUnlock(*v));
+                        cx.notify();
+                    })),
+            );
+
+        // Windows: under the Quick Unlock switch, aligned with its text.
+        let keep_row = (keep_supported && !disabled_card).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .ml(px(44.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(if enabled { fg } else { muted_fg })
+                                        .child("Keep after restart"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .h(px(18.0))
+                                        .px_1p5()
+                                        .rounded_md()
+                                        .bg(accent_bg)
+                                        .text_color(accent)
+                                        .text_xs()
+                                        .font_medium()
+                                        .child(Icon::new(IconName::Cpu).size_3())
+                                        .child("TPM 2.0"),
+                                ),
+                        )
+                        .child(div().text_xs().text_color(muted_fg).child(
+                            "Windows Hello keeps working after KeePassZ or Windows restarts. Your \
+                             master password is saved on this PC, encrypted with a key that \
+                             stays in the TPM and only Windows Hello can use.",
+                        )),
+                )
+                .child(
+                    Switch::new("quick-unlock-keep-after-restart")
+                        .checked(keep && enabled && available)
+                        .disabled(!enabled || !available)
+                        .on_click(cx.listener(|this, v: &bool, _, cx| {
+                            this.quick_unlock_keep_after_restart = *v;
+                            cx.emit(SettingsEvent::SetQuickUnlockKeepAfterRestart(*v));
+                            cx.notify();
+                        })),
+                )
+        });
 
         div()
             .flex()
@@ -1076,106 +1217,8 @@ impl SettingsView {
             .bg(secondary)
             .border_1()
             .border_color(border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap_3()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .justify_center()
-                                    .w(px(32.0))
-                                    .h(px(32.0))
-                                    .rounded_lg()
-                                    .bg(hsla(0.42, 0.62, 0.45, 0.14))
-                                    .text_color(hsla(0.42, 0.66, 0.48, 1.0))
-                                    .child(
-                                        Icon::new(if method.is_none_or(|m| m.is_biometric()) {
-                                            IconName::FingerprintPattern
-                                        } else {
-                                            IconName::KeyRound
-                                        })
-                                        .size_4(),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_medium()
-                                            .child(SharedString::from(format!("Unlock with {label}"))),
-                                    )
-                                    .child(
-                                        div().text_xs().text_color(muted_fg).child(
-                                            "After you unlock with your master password, unlock again without typing it until KeePassZ quits. The password stays encrypted in memory and is never saved to disk.",
-                                        ),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        Switch::new("quick-unlock-enable")
-                            .checked(enabled && available)
-                            .disabled(!available)
-                            .on_click(cx.listener(|this, v: &bool, _, cx| {
-                                this.quick_unlock = *v;
-                                cx.emit(SettingsEvent::SetQuickUnlock(*v));
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(status_color)
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .w(px(7.0))
-                                    .h(px(7.0))
-                                    .rounded_full()
-                                    .bg(status_color),
-                            )
-                            .child(SharedString::from(status)),
-                    )
-                    .when(!available && self.auth_availability.is_some(), |row| {
-                        row.child(
-                            Button::new("os-auth-recheck")
-                                .outline()
-                                .small()
-                                .label("Check Again")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.auth_availability = None;
-                                    cx.emit(SettingsEvent::RefreshOsAuth);
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            )
+            .child(main_row)
+            .children(keep_row)
     }
 
     fn toggle_browser_integration(&mut self, enabled: bool, cx: &mut Context<Self>) {

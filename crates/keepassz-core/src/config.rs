@@ -110,10 +110,16 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub browser_auto_restore: bool,
     /// After a master-password unlock, allow unlocking again with OS authentication
-    /// (fingerprint / Touch ID / Windows Hello) until the app quits. On by default; only
-    /// takes effect when system authentication is available.
+    /// (fingerprint / Touch ID / Windows Hello) until the app quits (on Windows, also after a
+    /// restart: `quick_unlock_keep_after_restart`). On by default; only takes effect when
+    /// system authentication is available.
     #[serde(default = "default_true")]
     pub quick_unlock: bool,
+    /// Windows: keep Quick Unlock after KeePassZ or Windows restarts, with the master password
+    /// saved on this PC behind a TPM-backed Windows Hello key. On by default; only takes effect
+    /// with `quick_unlock`.
+    #[serde(default = "default_true")]
+    pub quick_unlock_keep_after_restart: bool,
     /// Keep KeePassZ running in the system tray when the window is closed. On by default;
     /// falls back to quitting when the desktop environment has no system tray host.
     #[serde(default = "default_true")]
@@ -234,6 +240,7 @@ impl Default for AppConfig {
             browser_disabled_slots: Vec::new(),
             browser_auto_restore: true,
             quick_unlock: true,
+            quick_unlock_keep_after_restart: true,
             close_to_tray: true,
             tray_icon_style: TrayIconStyle::default(),
             tray_icon_theme: TrayIconTheme::default(),

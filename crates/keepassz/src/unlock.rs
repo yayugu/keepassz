@@ -19,6 +19,7 @@ use gpui_kit::{
     Styled as _, Subscription, Task, Window, div, hsla, prelude::FluentBuilder as _, px, relative,
 };
 use keepassz_auth::fingerprint::{self, RetryHint};
+use keepassz_auth::persist::HelloKey;
 use keepassz_auth::{AuthError, DialogMethods, Method, Purpose, SealedSecret};
 use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, ONEDRIVE_REDIRECT_URI,
@@ -33,6 +34,7 @@ use crate::brand_icon::{
     HeroPadlockState, PADLOCK_OPEN_BASE_SECS, PadlockPose, eval_open_pose, render_hero_padlock,
 };
 use crate::os_auth;
+use crate::quick_unlock_store::StoredQuickUnlock;
 use crate::ui_helpers::strength_badge;
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 
@@ -135,13 +137,27 @@ pub struct UnlockedVault {
     pub reveal_sweep_ms: Option<u64>,
 }
 
-/// Credentials of a vault unlocked earlier in this session, sealed in memory so it can be
-/// re-opened after OS authentication (Quick Unlock). Dropped when the app quits.
+/// Credentials of a vault to re-open after OS authentication (Quick Unlock): sealed in memory
+/// from earlier in this session, or saved on this PC (Windows, Keep after restart).
 #[derive(Clone)]
 pub struct QuickUnlockTicket {
     pub path: PathBuf,
     pub keyfile: Option<PathBuf>,
-    secret: Arc<SealedSecret>,
+    secret: TicketSecret,
+}
+
+#[derive(Clone)]
+enum TicketSecret {
+    /// This session's master password; the OS confirms the user. Dropped when the app quits.
+    Memory(Arc<SealedSecret>),
+    /// The same, and the unlock creates the Windows Hello key that keeps it after a restart
+    /// (Windows Hello verifies the user while doing so).
+    MemoryKeep(Arc<SealedSecret>),
+    /// Saved on this PC; Windows Hello opens it.
+    Saved {
+        key: Arc<HelloKey>,
+        sealed_password: Arc<Vec<u8>>,
+    },
 }
 
 impl QuickUnlockTicket {
@@ -149,15 +165,51 @@ impl QuickUnlockTicket {
         Some(Self {
             path,
             keyfile,
-            secret: Arc::new(SealedSecret::seal(password)?),
+            secret: TicketSecret::Memory(Arc::new(SealedSecret::seal(password)?)),
         })
     }
+
+    /// The vault kept after a restart, if any.
+    pub fn saved(stored: &StoredQuickUnlock) -> Option<Self> {
+        let vault = stored.vault.as_ref()?;
+        Some(Self {
+            path: vault.path.clone(),
+            keyfile: vault.keyfile.clone(),
+            secret: TicketSecret::Saved {
+                key: Arc::clone(&stored.key),
+                sealed_password: Arc::clone(&vault.sealed_password),
+            },
+        })
+    }
+
+    /// This session's ticket, set to also keep the password after a restart.
+    pub fn keeping_after_restart(self) -> Self {
+        let secret = match self.secret {
+            TicketSecret::Memory(sealed) => TicketSecret::MemoryKeep(sealed),
+            other => other,
+        };
+        Self { secret, ..self }
+    }
+}
+
+/// OS authentication for a Quick Unlock went through.
+enum QuickAuthorized {
+    /// The OS confirmed the user: the ticket's sealed password opens the vault.
+    Confirmed,
+    /// The Windows Hello key was created: keep the password with it, then open the vault.
+    KeyCreated(HelloKey),
+    /// Windows Hello opened the saved password.
+    Opened(SecretString),
 }
 
 pub enum UnlockEvent {
     Unlocked,
     /// Quick Unlock credentials no longer open the vault (password changed / keyfile moved).
     QuickUnlockInvalid,
+    /// The Windows Hello key was created and the password kept with it (Keep after restart).
+    QuickUnlockKept(StoredQuickUnlock),
+    /// The Windows Hello key of the saved password is gone (Windows Hello or the TPM was reset).
+    QuickUnlockKeyLost,
     /// The user navigated to the vault switcher or setup wizard (leaves any transient
     /// browser-triggered unlock flow).
     UserNavigated,
@@ -772,13 +824,14 @@ impl UnlockView {
     }
 
     /// Unlock with OS authentication (fingerprint / Touch ID / Windows Hello) using the
-    /// sealed credentials from the previous unlock. With the in-app fingerprint, this is
-    /// polkit's dialog for what the reader can't do (face, security key, login password).
+    /// sealed credentials from the previous unlock, or the ones saved on this PC (Windows Hello
+    /// opens them). With the in-app fingerprint, this is polkit's dialog for what the reader
+    /// can't do (face, security key, login password).
     fn start_quick_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.unlocking || self.cloud_busy {
             return;
         }
-        let Some((_, method)) = self.quick_offer(cx) else {
+        let Some((ticket, method)) = self.quick_offer(cx) else {
             return;
         };
         let in_app_fingerprint = self.in_app_fingerprint(cx);
@@ -801,57 +854,105 @@ impl UnlockView {
             if let Some(released) = reader_released {
                 released.await;
             }
-            let result =
-                os_auth::authenticate(Purpose::Unlock, "KeePassZ is trying to unlock.".to_string())
-                    .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if let Err(err) = result {
-                    this.trigger_padlock_revert();
-                    this.unlocking = false;
-                    this.unlock_status.clear();
-                    this.error_message = match err {
-                        AuthError::Cancelled => None,
-                        AuthError::Denied => {
-                            this.error_shake_gen += 1;
-                            Some(match method {
-                                _ if in_app_fingerprint => {
-                                    "Couldn’t verify you. Try again.".to_string()
-                                }
-                                // "Use master password" sits right above.
-                                Method::SystemPassword => {
-                                    "Login password didn’t match. Try again.".to_string()
-                                }
-                                m => format!("{} didn’t match. Try again.", m.label()),
-                            })
-                        }
-                        other => Some(other.to_string()),
-                    };
-                    if this.quick_mode(cx) {
-                        window.focus(&this.focus_handle, cx);
-                    } else {
-                        this.open_password_input
-                            .update(cx, |s, cx| s.focus(window, cx));
-                    }
-                    this.sync_fingerprint(window, cx);
-                    cx.notify();
-                    return;
-                }
-                this.open_with_quick_ticket(window, cx);
+            let result = match ticket.secret {
+                TicketSecret::Memory(_) => os_auth::authenticate(
+                    Purpose::Unlock,
+                    "KeePassZ is trying to unlock.".to_string(),
+                )
+                .await
+                .map(|()| QuickAuthorized::Confirmed),
+                TicketSecret::MemoryKeep(_) => os_auth::create_hello_key()
+                    .await
+                    .map(QuickAuthorized::KeyCreated),
+                TicketSecret::Saved {
+                    key,
+                    sealed_password,
+                } => os_auth::open_saved_password(key, sealed_password)
+                    .await
+                    .map(QuickAuthorized::Opened),
+            };
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(authorized) => this.finish_quick_unlock(authorized, window, cx),
+                Err(err) => this.quick_unlock_failed(err, method, in_app_fingerprint, window, cx),
             });
         })
         .detach();
     }
 
+    fn quick_unlock_failed(
+        &mut self,
+        err: AuthError,
+        method: Method,
+        in_app_fingerprint: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.trigger_padlock_revert();
+        self.unlocking = false;
+        self.unlock_status.clear();
+        self.error_message = match err {
+            AuthError::Cancelled => None,
+            AuthError::Denied => {
+                self.error_shake_gen += 1;
+                Some(match method {
+                    _ if in_app_fingerprint => "Couldn’t verify you. Try again.".to_string(),
+                    // "Use master password" sits right above.
+                    Method::SystemPassword => "Login password didn’t match. Try again.".to_string(),
+                    m => format!("{} didn’t match. Try again.", m.label()),
+                })
+            }
+            // The saved password can't be opened any more: the app drops it, which leaves the
+            // master password field.
+            AuthError::KeyLost => {
+                self.error_shake_gen += 1;
+                cx.emit(UnlockEvent::QuickUnlockKeyLost);
+                Some("Your master password is needed again. Enter it to unlock.".to_string())
+            }
+            other => Some(other.to_string()),
+        };
+        if self.quick_mode(cx) {
+            window.focus(&self.focus_handle, cx);
+        } else {
+            self.open_password_input
+                .update(cx, |s, cx| s.focus(window, cx));
+        }
+        self.sync_fingerprint(window, cx);
+        cx.notify();
+    }
+
     /// The OS (or the in-app fingerprint) verified the user: open the vault with the sealed
-    /// master password.
-    fn open_with_quick_ticket(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// master password (keeping it after a restart first, when the Windows Hello key was just
+    /// created for that).
+    fn finish_quick_unlock(
+        &mut self,
+        authorized: QuickAuthorized,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((ticket, _)) = self.quick_offer(cx) else {
             self.unlocking = false;
             self.unlock_status.clear();
             cx.notify();
             return;
         };
-        let Some(password) = ticket.secret.unseal() else {
+        let session_password = || match &ticket.secret {
+            TicketSecret::Memory(sealed) | TicketSecret::MemoryKeep(sealed) => sealed.unseal(),
+            TicketSecret::Saved { .. } => None,
+        };
+        let password = match authorized {
+            QuickAuthorized::Opened(password) => Some(password),
+            QuickAuthorized::Confirmed => session_password(),
+            QuickAuthorized::KeyCreated(key) => session_password().inspect(|password| {
+                if let Some(kept) = StoredQuickUnlock::new(key).with_vault(
+                    &ticket.path,
+                    password,
+                    ticket.keyfile.as_deref(),
+                ) {
+                    cx.emit(UnlockEvent::QuickUnlockKept(kept));
+                }
+            }),
+        };
+        let Some(password) = password else {
             self.trigger_padlock_revert();
             self.unlocking = false;
             self.unlock_status.clear();
@@ -977,7 +1078,7 @@ impl UnlockView {
                         if !self.unlocking && !self.unlocked {
                             self.unlocking = true;
                             self.error_message = None;
-                            self.open_with_quick_ticket(window, cx);
+                            self.finish_quick_unlock(QuickAuthorized::Confirmed, window, cx);
                         }
                     }
                     Outcome::NoMatch => {

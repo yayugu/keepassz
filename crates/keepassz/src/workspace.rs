@@ -1995,6 +1995,15 @@ impl VaultWorkspace {
     }
 
     /// Seal the credentials this vault was unlocked with, for Quick Unlock after locking.
+    /// The open vault's path, master password, and keyfile.
+    pub fn credentials(&self) -> (&std::path::Path, &SecretString, Option<&std::path::Path>) {
+        (
+            &self.unlocked.path,
+            &self.unlocked.master_password,
+            self.unlocked.keyfile.as_deref(),
+        )
+    }
+
     pub fn quick_unlock_ticket(&self) -> Option<crate::unlock::QuickUnlockTicket> {
         crate::unlock::QuickUnlockTicket::seal(
             self.unlocked.path.clone(),

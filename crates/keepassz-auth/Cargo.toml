@@ -15,6 +15,8 @@ getrandom.workspace = true
 secrecy.workspace = true
 zeroize = "1"
 crypto_secretbox = "0.1"
+crypto_box = { workspace = true, features = ["seal"] }
+sha2.workspace = true
 async-channel.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -31,12 +33,16 @@ objc2-local-authentication = { version = "0.3", default-features = false, featur
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Foundation",
+    "Security_Credentials",
     "Security_Credentials_UI",
+    "Security_Cryptography",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
+    "Win32_System_TpmBaseServices",
     "Win32_System_WinRT",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",

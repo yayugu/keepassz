@@ -675,6 +675,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "blake2"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
+dependencies = [
+ "digest 0.10.7",
+]
+
+[[package]]
 name = "blake2b_simd"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1484,6 +1493,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "16182b4f39a82ec8a6851155cc4c0cda3065bb1db33651726a29e1951de0f009"
 dependencies = [
  "aead",
+ "blake2",
  "crypto_secretbox",
  "curve25519-dalek",
  "salsa20 0.10.2",
@@ -4279,6 +4289,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "async-io",
+ "base64 0.22.1",
  "chrono",
  "futures-util",
  "gpui-kit",
@@ -4304,6 +4315,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "block2 0.6.2",
+ "crypto_box",
  "crypto_secretbox",
  "futures-lite",
  "getrandom 0.4.3",
@@ -4311,6 +4323,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-local-authentication",
  "secrecy",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
  "windows 0.62.2",
  "windows-future 0.3.2",

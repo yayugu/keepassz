@@ -3,7 +3,7 @@
     Sandboxed Windows build, launch, UI inspection, and screenshot verification helper for KeePassZ.
 
 .DESCRIPTION
-    Isolates APPDATA, browser manifest/registry/named-pipe paths, and uses a synthetic KDBX4 fixture
+    Isolates APPDATA, LOCALAPPDATA, browser manifest/registry/named-pipe paths, and uses a synthetic KDBX4 fixture
     vault so GUI verification never touches real user vaults or browser settings.
 
     Key Windows details handled automatically:
@@ -375,6 +375,8 @@ function Run-ThemePass {
     $psi.WorkingDirectory = $repoRoot
     $psi.UseShellExecute = $false
     $psi.EnvironmentVariables["APPDATA"] = $appData
+    # Quick Unlock's saved master password (quick-unlock.json) lives under LOCALAPPDATA.
+    $psi.EnvironmentVariables["LOCALAPPDATA"] = (Join-Path $SandboxDir "localappdata-$tag")
     $psi.EnvironmentVariables["KEEPASSZ_BROWSER_HOME"] = (Join-Path $SandboxDir "browser-home")
     $psi.EnvironmentVariables["KEEPASSZ_BROWSER_REG_PREFIX"] = "Software\KeePassZDevSandbox"
     $psi.EnvironmentVariables["KEEPASSZ_BROWSER_SOCKET"] = "\\.\pipe\keepassz-win-verify-$tag"
