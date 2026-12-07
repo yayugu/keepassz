@@ -47,6 +47,9 @@ cargo test --workspace
 # Probe Touch ID / LocalAuthentication availability on this Mac
 cargo run -p keepassz-auth --example auth_probe
 
+# Build, sign, and launch KeePassZ.app in one shot (debug build -> target/dev/KeePassZ.app; add --release for release, --fg for terminal logs)
+scripts/run-macos-app.sh
+
 # Build release binaries and package KeePassZ.app + .dmg
 cargo build --release --locked -p keepassz -p keepassz-proxy
 scripts/build-macos-app.sh target/release target/dist
