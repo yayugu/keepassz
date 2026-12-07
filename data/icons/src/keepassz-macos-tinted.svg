@@ -1,16 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <title>KeePassZ macOS (Tinted / Clear Reference)</title>
   <defs>
     <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#313744"/>
       <stop offset="100%" stop-color="#1E222B"/>
     </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="124%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.34"/>
+    </filter>
   </defs>
-  <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#plate)"/>
-  <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="26.25" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="1.5"/>
-  <path d="M47 61 V47 C47 35.5 54.4 29 64 29 C73.6 29 81 35.5 81 47 V61"
-        fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="10.8" stroke-linecap="round"/>
+  <!-- Apple macOS HIG 824x824 squircle centered in 1024x1024 (100px margin per side) -->
+  <rect x="100" y="100" width="824" height="824" rx="185.4" fill="url(#plate)" filter="url(#shadow)"/>
+  <rect x="103" y="103" width="818" height="818" rx="182.4" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="6"/>
+  <!-- Shackle -->
+  <path d="M366 486 V374 C366 286 426 244 512 244 C598 244 658 286 658 374 V486"
+        fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="92" stroke-linecap="round"/>
+  <!-- Lock body with transparent keyhole cutout -->
   <path fill="#FFFFFF" fill-opacity="0.96" fill-rule="evenodd"
-        d="M46.5 56 H81.5 A14.5 14.5 0 0 1 96 70.5 V88.5 A14.5 14.5 0 0 1 81.5 103 H46.5 A14.5 14.5 0 0 1 32 88.5 V70.5 A14.5 14.5 0 0 1 46.5 56 Z
-           M68.3 81.645 V88.5 A4.3 4.3 0 0 1 59.7 88.5 V81.645 A7.5 7.5 0 1 1 68.3 81.645 Z"/>
+        d="M354 446 H670 A114 114 0 0 1 784 560 V708 A114 114 0 0 1 670 822 H354 A114 114 0 0 1 240 708 V560 A114 114 0 0 1 354 446 Z
+           M548 660.915 V720 A36 36 0 0 1 476 720 V660.915 A64 64 0 1 1 548 660.915 Z"/>
 </svg>

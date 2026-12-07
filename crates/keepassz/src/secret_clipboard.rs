@@ -6,12 +6,17 @@
 //!   `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0` and
 //!   `CanUploadToCloudClipboard = 0`. The markers have to go in with the text: once the clipboard
 //!   is closed, history has already taken a copy. Clearing empties the clipboard.
+//! - **macOS**: writes the text to `NSPasteboard.generalPasteboard()` alongside the standard
+//!   `org.nspasteboard.ConcealedType` and `org.nspasteboard.TransientType` markers in a single
+//!   `NSPasteboardItem`, so clipboard managers (Raycast, Alfred, Maccy, Paste, etc.) skip it and
+//!   Universal Clipboard / Handoff does not sync it to other Apple devices. Clearing calls
+//!   `clearContents()` only if the pasteboard still holds the secret.
 //! - **Elsewhere**: a plain GPUI text write. Clearing replaces the contents with an empty string
 //!   rather than releasing the selection: on release, GNOME (Mutter) and KDE (Klipper) put back
 //!   the copy they kept, which would be the secret.
 
 use gpui_kit::App;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use gpui_kit::ClipboardItem;
 
 /// Puts `secret` on the clipboard. Returns `false` if the clipboard could not be written.
@@ -27,7 +32,12 @@ pub fn write(secret: &str, cx: &mut App) -> bool {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        mac::write(secret)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         cx.write_to_clipboard(ClipboardItem::new_string(secret.to_owned()));
         true
@@ -43,7 +53,12 @@ pub fn clear_if_holds(secret: &str, cx: &mut App) {
             eprintln!("keepassz: failed to clear the clipboard: {e}");
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        mac::clear_if_holds(secret);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let current = cx.read_from_clipboard().and_then(|item| item.text());
         if current.as_deref() == Some(secret) {
@@ -237,5 +252,90 @@ mod tests {
     fn wide_text_uses_crlf_and_replaces_nul() {
         let wide = win::to_wide("a\nb\r\nc\0d");
         assert_eq!(String::from_utf16(&wide).unwrap(), "a\r\nb\r\nc d\0");
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use objc2::runtime::ProtocolObject;
+    use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeString};
+    use objc2_foundation::{NSArray, NSData, NSString};
+
+    pub(super) const CONCEALED_TYPE: &str = "org.nspasteboard.ConcealedType";
+    pub(super) const TRANSIENT_TYPE: &str = "org.nspasteboard.TransientType";
+
+    pub(super) fn write(secret: &str) -> bool {
+        let pb = NSPasteboard::generalPasteboard();
+        write_to(&pb, secret)
+    }
+
+    pub(super) fn clear_if_holds(secret: &str) {
+        let pb = NSPasteboard::generalPasteboard();
+        clear_if_holds_on(&pb, secret);
+    }
+
+    pub(super) fn write_to(pb: &NSPasteboard, secret: &str) -> bool {
+        let item = NSPasteboardItem::new();
+        let text = NSString::from_str(secret);
+        let empty = NSData::new();
+        let concealed = NSString::from_str(CONCEALED_TYPE);
+        let transient = NSString::from_str(TRANSIENT_TYPE);
+
+        if !item.setString_forType(&text, unsafe { NSPasteboardTypeString }) {
+            return false;
+        }
+        let _ = item.setData_forType(&empty, &concealed);
+        let _ = item.setData_forType(&empty, &transient);
+
+        pb.clearContents();
+        let objects = NSArray::from_slice(&[ProtocolObject::from_ref(&*item)]);
+        pb.writeObjects(&objects)
+    }
+
+    pub(super) fn clear_if_holds_on(pb: &NSPasteboard, secret: &str) {
+        let current = pb
+            .stringForType(unsafe { NSPasteboardTypeString })
+            .map(|s| s.to_string());
+        if current.as_deref() == Some(secret) {
+            pb.clearContents();
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod mac_tests {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+    use objc2_foundation::NSString;
+
+    use super::mac;
+
+    #[test]
+    fn secret_carries_nspasteboard_markers_and_clears_only_itself() {
+        // Uses a private unique pasteboard so the user's real clipboard is untouched.
+        let pb = NSPasteboard::pasteboardWithUniqueName();
+        let secret = "keepassz-macos-secret-✓";
+        assert!(mac::write_to(&pb, secret));
+
+        let read_text = || {
+            pb.stringForType(unsafe { NSPasteboardTypeString })
+                .map(|s| s.to_string())
+        };
+        let has_type = |t: &str| {
+            let ns = NSString::from_str(t);
+            pb.types().is_some_and(|types| types.containsObject(&ns))
+        };
+
+        assert_eq!(read_text().as_deref(), Some(secret));
+        assert!(has_type(mac::CONCEALED_TYPE));
+        assert!(has_type(mac::TRANSIENT_TYPE));
+
+        // Different secret must leave the pasteboard intact.
+        mac::clear_if_holds_on(&pb, "something-else");
+        assert_eq!(read_text().as_deref(), Some(secret));
+
+        // Matching secret clears the pasteboard completely.
+        mac::clear_if_holds_on(&pb, secret);
+        assert_eq!(read_text(), None);
+        assert!(!has_type(mac::CONCEALED_TYPE));
     }
 }

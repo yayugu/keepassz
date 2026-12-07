@@ -584,29 +584,22 @@ impl Render for GeneratorDrawer {
             )
             // Header (standalone modal only; popover is dismissed via Cancel / Esc / outside click)
             .when(!is_popover, |el| {
-                el.child(
+                el.child(crate::window_chrome::closable_header(
+                    cx,
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_semibold()
-                                .text_color(fg)
-                                .child("Password Generator"),
-                        )
-                        .child(
-                            Button::new("gen-close")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::X)
-                                .tooltip("Close (Esc)")
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(GeneratorEvent::Close);
-                                })),
-                        ),
-                )
+                        .text_base()
+                        .font_semibold()
+                        .text_color(fg)
+                        .child("Password Generator"),
+                    Button::new("gen-close")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::X)
+                        .tooltip("Close (Esc)")
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(GeneratorEvent::Close);
+                        })),
+                ))
             })
             // Syntax-colored password box + slim strength bar directly underneath
             .child(

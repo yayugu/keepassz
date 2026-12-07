@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 824 824" width="1024" height="1024">
   <title>KeePassZ macOS Icon Composer Layer - Foreground Light</title>
-  <path d="M47 61 V47 C47 35.5 54.4 29 64 29 C73.6 29 81 35.5 81 47 V61"
-        fill="none" stroke="#8595A4" stroke-width="10.8" stroke-linecap="round"/>
-  <rect x="32" y="56" width="64" height="47" rx="14.5" fill="#34B5A2"/>
-  <path d="M68.3 81.645 V88.5 A4.3 4.3 0 0 1 59.7 88.5 V81.645 A7.5 7.5 0 1 1 68.3 81.645 Z" fill="#1C3030"/>
+  <path d="M366 486 V374 C366 286 426 244 512 244 C598 244 658 286 658 374 V486"
+        fill="none" stroke="#8595A4" stroke-width="92" stroke-linecap="round"/>
+  <rect x="240" y="446" width="544" height="376" rx="114" fill="#34B5A2"/>
+  <path d="M548 660.915 V720 A36 36 0 0 1 476 720 V660.915 A64 64 0 1 1 548 660.915 Z" fill="#1C3030"/>
 </svg>

@@ -12,11 +12,14 @@
 //!   and clip their outer corner to `window_corner_radii` so hover fills never spill past rounded
 //!   floating corners. Drag regions also support left-drag move, double-click maximize/restore,
 //!   and right-click native window menu (`window.show_window_menu`).
-//! - **macOS**: All helpers remain no-ops so macOS keeps its native chrome untouched.
+//! - **macOS**: Sets `TitlebarOptions { appears_transparent: true, traffic_light_position: None, .. }`
+//!   and `app_owns_titlebar_drag: true` so AppKit renders the native traffic lights at their
+//!   system position (concentric with the window corner radius) while drag regions drive
+//!   `start_window_move()` / `titlebar_double_click()` without AppKit intercepting buttons.
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::cell::Cell;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::rc::Rc;
 
 #[cfg(any(target_os = "linux", test))]
@@ -24,12 +27,14 @@ use gpui_kit::WindowControls;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, window_corner_radii};
 use gpui_kit::{
-    AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement as _, Pixels,
+    AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement as _, Pixels,
     StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window, WindowButton,
     WindowControlArea, WindowDecorations, div, hsla, px, rgb,
 };
 #[cfg(target_os = "linux")]
-use gpui_kit::{Decorations, MouseButton, MouseMoveEvent, WindowButtonLayout};
+use gpui_kit::{Decorations, WindowButtonLayout};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use gpui_kit::{MouseButton, MouseMoveEvent};
 
 /// Shared height of the top header bar across Workspace, Unlock/Setup, and Settings screens.
 pub const TOP_BAR_HEIGHT: f32 = 52.0;
@@ -37,19 +42,121 @@ pub const TOP_BAR_HEIGHT: f32 = 52.0;
 /// Full-height flat caption button width (`46px` × 3 = `138px`), unified across Windows & Linux.
 pub const CONTROL_BUTTON_WIDTH: f32 = 46.0;
 
-/// Whether KeePassZ renders an integrated frameless titlebar on the current target OS.
-pub const INTEGRATED_CHROME: bool = cfg!(any(target_os = "windows", target_os = "linux"));
+/// Height of the dedicated top window-controls strip on Linux CSD when buttons are placed on the
+/// left (matches macOS's dedicated top-strip pattern so left-controls layouts share one code path).
+pub const LINUX_LEADING_BAR_HEIGHT: f32 = 36.0;
+
+/// Native macOS traffic-light bar height in OS logical points (`9pt` top + `14pt` button +
+/// `9pt` bottom = `32pt` on macOS 27 Tahoe; clears earlier macOS titlebars as well).
+#[cfg(any(target_os = "macos", test))]
+const MACOS_TRAFFIC_LIGHT_BAR_OS_PX: f32 = 32.0;
+
+/// Whether KeePassZ renders an integrated frameless/transparent titlebar on the current target OS.
+pub const INTEGRATED_CHROME: bool = cfg!(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "macos"
+));
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_bar_height_for_zoom(zoom: f32) -> f32 {
+    MACOS_TRAFFIC_LIGHT_BAR_OS_PX / zoom.max(0.25)
+}
+
+/// Height (in GPUI logical pixels) of the dedicated top window-controls strip when window buttons
+/// live on the top-left (macOS traffic lights when not fullscreen, or Linux CSD left-aligned
+/// buttons). All screens place their leading navigation/title rows cleanly below this strip so
+/// macOS and left-aligned Linux desktops share the exact same layout code.
+///
+/// Returns `None` on Windows, right-aligned Linux desktops, and macOS fullscreen.
+pub fn leading_controls_bar_height(window: &Window, cx: &App) -> Option<f32> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        (!window.is_fullscreen()).then(|| macos_bar_height_for_zoom(window.zoom()))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        (!resolved_buttons(window, cx).0.is_empty()).then_some(LINUX_LEADING_BAR_HEIGHT)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (window, cx);
+        None
+    }
+}
+
+/// Dedicated top drag strip reserved for left-aligned window controls (macOS traffic lights or
+/// Linux CSD left-side caption buttons). Returns `None` when no leading controls are shown.
+pub fn leading_controls_top_strip(window: &Window, cx: &App) -> Option<AnyElement> {
+    leading_controls_bar_height(window, cx)
+        .map(|h| with_window_drag(div().w_full().h(px(h)).flex_shrink_0()).into_any_element())
+}
+
+/// Whether modal and popover header close (`×`) buttons belong on the left instead of the right.
+///
+/// Always `true` on macOS (including fullscreen), follows `button-layout` on Linux (left when
+/// `Close` is on the left side), and `false` on Windows.
+pub fn leading_close_buttons(cx: &App) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        cx.button_layout()
+            .unwrap_or_else(WindowButtonLayout::linux_default)
+            .left
+            .iter()
+            .flatten()
+            .any(|b| matches!(b, WindowButton::Close))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = cx;
+        false
+    }
+}
+
+/// Build a modal or popover header row with the close (`×`) button positioned on the platform's
+/// native side (`[×] [Title]` on macOS / left-close Linux, `[Title] [×]` on Windows / right-close).
+pub fn closable_header(cx: &App, title: impl IntoElement, close_btn: impl IntoElement) -> Div {
+    if leading_close_buttons(cx) {
+        div()
+            .flex()
+            .items_center()
+            .gap_2p5()
+            .child(div().flex_shrink_0().child(close_btn))
+            .child(div().flex_1().min_w_0().child(title))
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(div().flex_1().min_w_0().child(title))
+            .child(div().flex_shrink_0().child(close_btn))
+    }
+}
 
 /// `TitlebarOptions` passed to `gpui_kit::open_window`.
 ///
-/// Always keeps `"KeePassZ"` as the OS window title (for taskbar / Alt-Tab / Task Manager)
-/// while hiding the native top chrome on Windows and Linux.
+/// Always keeps `"KeePassZ"` as the OS window title (for taskbar / Alt-Tab / Window menu)
+/// while merging the native titlebar into the inline header and letting AppKit place macOS
+/// traffic lights at their native corner-concentric position (`traffic_light_position: None`).
 pub fn titlebar_options() -> TitlebarOptions {
     TitlebarOptions {
         title: Some("KeePassZ".into()),
         appears_transparent: INTEGRATED_CHROME,
-        ..Default::default()
+        traffic_light_position: None,
     }
+}
+
+/// Passed to `WindowOptions::app_owns_titlebar_drag` so AppKit lets [`with_window_drag`] own
+/// titlebar moves and double-clicks on macOS instead of delaying clicks on header controls.
+pub fn app_owns_titlebar_drag() -> bool {
+    cfg!(target_os = "macos")
 }
 
 /// Preferred `WindowDecorations` passed to `WindowOptions`.
@@ -67,22 +174,25 @@ pub fn window_decorations() -> Option<WindowDecorations> {
     }
 }
 
-/// Whether this window is currently rendering custom inline caption controls.
+/// Whether this window is currently rendering custom inline caption controls (Windows / Linux CSD).
 ///
+/// On macOS, AppKit renders the native traffic lights, so custom inline buttons are not drawn.
 /// On Linux, if the compositor/X11 server forced server-side decorations (`Decorations::Server`),
 /// we skip custom controls to avoid duplicate close/maximize buttons.
 pub fn uses_inline_controls(window: &Window) -> bool {
-    if !INTEGRATED_CHROME {
-        return false;
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window;
+        true
     }
     #[cfg(target_os = "linux")]
     {
         matches!(window.window_decorations(), Decorations::Client { .. })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = window;
-        true
+        false
     }
 }
 
@@ -212,36 +322,49 @@ pub fn with_window_drag<E: InteractiveElement>(el: E) -> E {
                 }
             })
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        let should_move = Rc::new(Cell::new(false));
+        let should_move_down = should_move.clone();
+        let should_move_up = should_move.clone();
+        let should_move_move = should_move;
+
+        el.on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            if window.default_prevented() {
+                should_move_down.set(false);
+                return;
+            }
+            if ev.click_count >= 2 {
+                should_move_down.set(false);
+                window.titlebar_double_click();
+                cx.stop_propagation();
+            } else {
+                should_move_down.set(true);
+            }
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, _| {
+            should_move_up.set(false);
+        })
+        .on_mouse_move(move |ev: &MouseMoveEvent, window, cx| {
+            if ev.pressed_button != Some(MouseButton::Left) {
+                should_move_move.set(false);
+                return;
+            }
+            if should_move_move.replace(false) {
+                cx.stop_active_drag(window);
+                window.start_window_move();
+            }
+        })
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         el
     }
 }
 
-/// Whether the left side of the top bar currently holds floating window controls.
-pub fn has_leading_controls(window: &Window, cx: &App) -> bool {
-    !resolved_buttons(window, cx).0.is_empty()
-}
-
 /// Whether the right side of the top bar currently holds floating window controls.
 pub fn has_trailing_controls(window: &Window, cx: &App) -> bool {
     !resolved_buttons(window, cx).1.is_empty()
-}
-
-/// Left-side reserve inside a 52px top bar so leading header elements never collide with
-/// left-aligned window controls. Returns `None` when no leading controls are present so flex
-/// containers with `gap_*` never insert a phantom gap.
-pub fn leading_controls_reserve(window: &Window, cx: &App) -> Option<AnyElement> {
-    let (left, _) = resolved_buttons(window, cx);
-    let width = controls_reserve_width(left.len());
-    (width > 0.0).then(|| {
-        div()
-            .mr_3()
-            .w(px(width))
-            .h_full()
-            .flex_shrink_0()
-            .into_any_element()
-    })
 }
 
 /// Right-side reserve inside a 52px top bar so header actions never collide with right-aligned
@@ -391,15 +514,16 @@ pub fn render_window_controls(window: &Window, cx: &App) -> Vec<AnyElement> {
 
     let mut strips = Vec::with_capacity(2);
 
-    // 51px height stops 1px above the 52px header's bottom hairline border so button hover fills
-    // never overwrite the separator line.
+    // Left-aligned Linux CSD buttons sit inside their own dedicated top strip (`LINUX_LEADING_BAR_HEIGHT`)
+    // so screen headers below never collide with them; right-aligned buttons span the 52px top bar
+    // (stopping 1px above its hairline border).
     if !left_buttons.is_empty() {
         let strip = div()
             .id("win-caption-controls-left")
             .absolute()
             .top_0()
             .left_0()
-            .h(px(TOP_BAR_HEIGHT - 1.0))
+            .h(px(LINUX_LEADING_BAR_HEIGHT))
             .flex()
             .items_center()
             .flex_shrink_0()
@@ -487,5 +611,15 @@ mod tests {
         assert_eq!(controls_reserve_width(0), 0.0);
         assert_eq!(controls_reserve_width(1), CONTROL_BUTTON_WIDTH);
         assert_eq!(controls_reserve_width(3), CONTROL_BUTTON_WIDTH * 3.0);
+    }
+
+    #[test]
+    fn macos_traffic_light_bar_height_stays_constant_in_os_points() {
+        assert!((macos_bar_height_for_zoom(1.0) - MACOS_TRAFFIC_LIGHT_BAR_OS_PX).abs() < 0.01);
+        for zoom in [0.75_f32, 1.0, 1.25, 1.5, 2.0] {
+            let h = macos_bar_height_for_zoom(zoom);
+            assert!((h * zoom - MACOS_TRAFFIC_LIGHT_BAR_OS_PX).abs() < 0.01);
+        }
+        assert!(titlebar_options().traffic_light_position.is_none());
     }
 }

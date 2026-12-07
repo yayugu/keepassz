@@ -6,7 +6,7 @@
 //! - **macOS**: User LaunchAgent plist (`~/Library/LaunchAgents/org.keepassz.KeePassZ.plist`).
 
 use std::io;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -259,6 +259,47 @@ mod imp {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[cfg(test)]
+fn render_launch_agent_plist(exe: &Path) -> String {
+    render_launch_agent_plist_with_bundle_id(exe, "org.keepassz.KeePassZ")
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn render_launch_agent_plist_with_bundle_id(exe: &Path, bundle_id: &str) -> String {
+    let exe_xml = xml_escape(&exe.to_string_lossy());
+    let bundle_xml = xml_escape(bundle_id);
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\
+         <dict>\n\
+           <key>Label</key>\n\
+           <string>org.keepassz.KeePassZ</string>\n\
+           <key>AssociatedBundleIdentifiers</key>\n\
+           <string>{bundle_xml}</string>\n\
+           <key>ProgramArguments</key>\n\
+           <array>\n\
+             <string>{exe_xml}</string>\n\
+             <string>{MINIMIZED_FLAG}</string>\n\
+           </array>\n\
+           <key>ProcessType</key>\n\
+           <string>Interactive</string>\n\
+           <key>RunAtLoad</key>\n\
+           <true/>\n\
+         </dict>\n\
+         </plist>\n"
+    )
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use super::*;
@@ -278,14 +319,16 @@ mod imp {
             })
     }
 
-    fn xml_escape(s: &str) -> String {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    }
-
     pub fn is_enabled() -> bool {
         plist_path().is_some_and(|p| p.exists())
+    }
+
+    fn active_bundle_id() -> String {
+        objc2_foundation::NSBundle::mainBundle()
+            .bundleIdentifier()
+            .map(|id| id.to_string())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| "org.keepassz.KeePassZ".to_string())
     }
 
     pub fn set_enabled(enabled: bool) -> io::Result<()> {
@@ -300,25 +343,11 @@ mod imp {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let exe_xml = xml_escape(&exe.to_string_lossy());
-            let plist = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-                 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-                 <plist version=\"1.0\">\n\
-                 <dict>\n\
-                   <key>Label</key>\n\
-                   <string>org.keepassz.KeePassZ</string>\n\
-                   <key>ProgramArguments</key>\n\
-                   <array>\n\
-                     <string>{exe_xml}</string>\n\
-                     <string>{MINIMIZED_FLAG}</string>\n\
-                   </array>\n\
-                   <key>RunAtLoad</key>\n\
-                   <true/>\n\
-                 </dict>\n\
-                 </plist>\n"
-            );
-            fs::write(&path, plist)
+            let bundle_id = active_bundle_id();
+            fs::write(
+                &path,
+                render_launch_agent_plist_with_bundle_id(&exe, &bundle_id),
+            )
         } else {
             match fs::remove_file(&path) {
                 Ok(()) => Ok(()),
@@ -358,5 +387,18 @@ mod tests {
         assert!(!desktop_entry_is_active(
             "[Desktop Entry]\nX-GNOME-Autostart-enabled=false\n"
         ));
+    }
+
+    #[test]
+    fn launch_agent_plist_escapes_xml_and_binds_bundle_id() {
+        let plist = render_launch_agent_plist(Path::new(
+            "/Applications/KeePassZ & Co.app/Contents/MacOS/keepassz",
+        ));
+        assert!(plist.contains("<string>org.keepassz.KeePassZ</string>"));
+        assert!(plist.contains("<key>AssociatedBundleIdentifiers</key>"));
+        assert!(plist.contains(
+            "<string>/Applications/KeePassZ &amp; Co.app/Contents/MacOS/keepassz</string>"
+        ));
+        assert!(plist.contains("<string>--minimized</string>"));
     }
 }

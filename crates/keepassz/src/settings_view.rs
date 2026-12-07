@@ -7,8 +7,8 @@ use crate::brand_icon::{HeroPadlockState, render_hero_padlock};
 use crate::browser::BrowserServerStatus;
 use crate::theme::{MONO_FONT_FAMILY, MONO_FONT_WEIGHT, detail_label_color, tabular_font_features};
 use crate::ui_helpers::{
-    grouped_card, grouped_divider, segmented_option, segmented_track, setting_row,
-    settings_group_label, strength_indicator,
+    OAUTH_RETRY_COOLDOWN, grouped_card, grouped_divider, open_browser_url, segmented_option,
+    segmented_track, setting_row, settings_group_label, strength_indicator,
 };
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 use crate::workspace::CloseSettings;
@@ -34,9 +34,9 @@ use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DetectedSyncFolder, DropboxBackend, GoogleDriveBackend,
     ONEDRIVE_REDIRECT_URI, OneDriveBackend, RemoteBrowserItem, RemoteVaultFile, SYNC_GUIDE_URL,
     SyncBackend, SyncBackendConfig, SyncBackendKind, SyncError, SyncProfile, SyncState,
-    TrayIconStyle, TrayIconTheme, begin_dropbox_oauth, begin_google_oauth, begin_onedrive_oauth,
-    default_dropbox_app_key, default_google_client_id, default_google_client_secret,
-    default_onedrive_client_id, estimate_strength,
+    ThemePreference, TrayIconStyle, TrayIconTheme, begin_dropbox_oauth, begin_google_oauth,
+    begin_onedrive_oauth, default_dropbox_app_key, default_google_client_id,
+    default_google_client_secret, default_onedrive_client_id, estimate_strength,
 };
 use keepassz_core::{DEFAULT_UI_ZOOM_PERCENT, UI_ZOOM_STEPS};
 use secrecy::SecretString;
@@ -77,7 +77,7 @@ enum RemotePathStatus {
 
 pub enum SettingsEvent {
     Close,
-    SetDarkMode(bool),
+    SetTheme(ThemePreference),
     /// UI zoom in percent (one of `UI_ZOOM_STEPS`).
     SetUiZoom(u32),
     SetCompactDensity(bool),
@@ -122,7 +122,7 @@ pub enum SettingsEvent {
 pub struct SettingsView {
     focus_handle: FocusHandle,
     section: SettingsSection,
-    dark_mode: bool,
+    theme: ThemePreference,
     ui_zoom_percent: u32,
     compact_density: bool,
     launch_at_login: bool,
@@ -141,9 +141,11 @@ pub struct SettingsView {
     sync_configured: bool,
     syncing: bool,
     oauth_in_progress: bool,
+    oauth_cooldown: bool,
     oauth_is_gd_upload: bool,
     oauth_seq: u64,
     oauth_cancel: Option<Arc<AtomicBool>>,
+    oauth_url: Option<String>,
     listing_files: bool,
     show_cloud_options_anyway: bool,
     show_dropbox_advanced: bool,
@@ -425,7 +427,7 @@ impl SettingsView {
         Self {
             focus_handle,
             section: initial_section,
-            dark_mode: app_config.dark_mode,
+            theme: app_config.theme,
             ui_zoom_percent: keepassz_core::normalize_ui_zoom_percent(app_config.ui_zoom_percent),
             compact_density: app_config.compact_density,
             launch_at_login: false,
@@ -442,9 +444,11 @@ impl SettingsView {
             sync_configured,
             syncing: false,
             oauth_in_progress: false,
+            oauth_cooldown: false,
             oauth_is_gd_upload: false,
             oauth_seq: 0,
             oauth_cancel: None,
+            oauth_url: None,
             listing_files: false,
             show_cloud_options_anyway: false,
             show_dropbox_advanced: false,
@@ -1187,13 +1191,23 @@ impl SettingsView {
                                         .text_xs()
                                         .font_medium()
                                         .child(Icon::new(IconName::Cpu).size_3())
-                                        .child("TPM 2.0"),
+                                        .child(if cfg!(target_os = "macos") {
+                                            "Secure Enclave"
+                                        } else {
+                                            "TPM 2.0"
+                                        }),
                                 ),
                         )
                         .child(div().text_xs().text_color(muted_fg).child(
-                            "Windows Hello keeps working after KeePassZ or Windows restarts. Your \
-                             master password is saved on this PC, encrypted with a key that \
-                             stays in the TPM and only Windows Hello can use.",
+                            if cfg!(target_os = "macos") {
+                                "Touch ID keeps working after KeePassZ or macOS restarts. Your \
+                                 master password is saved on this Mac, encrypted with a key that \
+                                 stays in the Secure Enclave and only Touch ID can use."
+                            } else {
+                                "Windows Hello keeps working after KeePassZ or Windows restarts. Your \
+                                 master password is saved on this PC, encrypted with a key that \
+                                 stays in the TPM and only Windows Hello can use."
+                            },
                         )),
                 )
                 .child(
@@ -1793,8 +1807,8 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub fn set_dark_mode_indicator(&mut self, dark: bool, cx: &mut Context<Self>) {
-        self.dark_mode = dark;
+    pub fn set_theme_indicator(&mut self, theme: ThemePreference, cx: &mut Context<Self>) {
+        self.theme = theme;
         cx.notify();
     }
 
@@ -1837,18 +1851,64 @@ impl SettingsView {
         let flag = Arc::new(AtomicBool::new(false));
         self.oauth_cancel = Some(Arc::clone(&flag));
         self.oauth_in_progress = true;
+        self.oauth_cooldown = false;
         self.oauth_is_gd_upload = false;
+        self.oauth_url = None;
         self.last_error = None;
         (self.oauth_seq, flag)
+    }
+
+    fn arm_oauth_cooldown(&mut self, seq: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.oauth_cooldown = true;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(OAUTH_RETRY_COOLDOWN).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.oauth_seq == seq && this.oauth_cooldown {
+                    this.oauth_cooldown = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reopen the active OAuth URL in the browser if a matching flow is already waiting.
+    fn try_reopen_active_oauth(
+        &mut self,
+        expected_gd_upload: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.oauth_in_progress {
+            return false;
+        }
+        if let Some(expected) = expected_gd_upload
+            && self.oauth_is_gd_upload != expected
+        {
+            return false;
+        }
+        let Some(url) = self.oauth_url.clone() else {
+            return false;
+        };
+        let seq = self.oauth_seq;
+        self.last_error = None;
+        if let Err(err) = open_browser_url(&url, cx) {
+            self.last_error = Some(err);
+        }
+        self.arm_oauth_cooldown(seq, window, cx);
+        cx.notify();
+        true
     }
 
     fn cancel_oauth(&mut self, cx: &mut Context<Self>) {
         if let Some(flag) = self.oauth_cancel.take() {
             flag.store(true, Ordering::Relaxed);
         }
-        if self.oauth_in_progress {
+        if self.oauth_in_progress || self.oauth_cooldown || self.oauth_url.is_some() {
             self.oauth_seq = self.oauth_seq.wrapping_add(1);
             self.oauth_in_progress = false;
+            self.oauth_cooldown = false;
+            self.oauth_url = None;
             cx.notify();
         }
     }
@@ -2211,7 +2271,10 @@ impl SettingsView {
     }
 
     fn start_dropbox_oauth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.oauth_in_progress {
+        if self.oauth_cooldown {
+            return;
+        }
+        if self.try_reopen_active_oauth(None, window, cx) {
             return;
         }
         let app_key = {
@@ -2224,13 +2287,17 @@ impl SettingsView {
         };
         self.emit_oauth_app_settings(cx);
         let (seq, cancel) = self.begin_oauth();
-        self.oauth_is_gd_upload = true;
-        cx.notify();
 
         let pending = begin_dropbox_oauth(&app_key);
         if let Ok(pending) = &pending {
-            cx.open_url(pending.auth_url());
+            let url = pending.auth_url().to_string();
+            self.oauth_url = Some(url.clone());
+            if let Err(err) = open_browser_url(&url, cx) {
+                self.last_error = Some(err);
+            }
+            self.arm_oauth_cooldown(seq, window, cx);
         }
+        cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
@@ -2243,7 +2310,9 @@ impl SettingsView {
                     return;
                 }
                 this.oauth_in_progress = false;
+                this.oauth_cooldown = false;
                 this.oauth_cancel = None;
+                this.oauth_url = None;
                 match res {
                     Ok(tokens) => {
                         this.oauth_session = Some(OAuthSession {
@@ -2371,20 +2440,28 @@ impl SettingsView {
     }
 
     fn start_google_link_existing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.oauth_in_progress || self.syncing {
+        if self.oauth_cooldown || self.syncing {
+            return;
+        }
+        if self.try_reopen_active_oauth(Some(false), window, cx) {
             return;
         }
         let client_id = self.gd_client_id.read(cx).value().trim().to_string();
         let client_secret = self.gd_client_secret.read(cx).value().trim().to_string();
         self.emit_oauth_app_settings(cx);
         let (seq, cancel) = self.begin_oauth();
-        self.oauth_is_gd_upload = true;
-        cx.notify();
+        self.oauth_is_gd_upload = false;
 
         let pending = begin_google_oauth(&client_id, &client_secret, true);
         if let Ok(pending) = &pending {
-            cx.open_url(pending.auth_url());
+            let url = pending.auth_url().to_string();
+            self.oauth_url = Some(url.clone());
+            if let Err(err) = open_browser_url(&url, cx) {
+                self.last_error = Some(err);
+            }
+            self.arm_oauth_cooldown(seq, window, cx);
         }
+        cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
             let cid = client_id.clone();
@@ -2411,7 +2488,9 @@ impl SettingsView {
                     return;
                 }
                 this.oauth_in_progress = false;
+                this.oauth_cooldown = false;
                 this.oauth_cancel = None;
+                this.oauth_url = None;
                 match res {
                     Ok((tokens, files)) => {
                         if files.len() == 1 {
@@ -2490,7 +2569,10 @@ impl SettingsView {
     }
 
     fn start_google_upload_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.oauth_in_progress || self.syncing {
+        if self.oauth_cooldown || self.syncing {
+            return;
+        }
+        if self.try_reopen_active_oauth(Some(true), window, cx) {
             return;
         }
         let file_name = self.gd_file_name.read(cx).value().trim().to_string();
@@ -2504,12 +2586,17 @@ impl SettingsView {
         self.emit_oauth_app_settings(cx);
         let (seq, cancel) = self.begin_oauth();
         self.oauth_is_gd_upload = true;
-        cx.notify();
 
         let pending = begin_google_oauth(&client_id, &client_secret, false);
         if let Ok(pending) = &pending {
-            cx.open_url(pending.auth_url());
+            let url = pending.auth_url().to_string();
+            self.oauth_url = Some(url.clone());
+            if let Err(err) = open_browser_url(&url, cx) {
+                self.last_error = Some(err);
+            }
+            self.arm_oauth_cooldown(seq, window, cx);
         }
+        cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
@@ -2522,7 +2609,9 @@ impl SettingsView {
                     return;
                 }
                 this.oauth_in_progress = false;
+                this.oauth_cooldown = false;
                 this.oauth_cancel = None;
+                this.oauth_url = None;
                 match res {
                     Ok(tokens) => {
                         this.commit_sync_profile(
@@ -2550,19 +2639,26 @@ impl SettingsView {
     }
 
     fn start_onedrive_oauth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.oauth_in_progress {
+        if self.oauth_cooldown {
+            return;
+        }
+        if self.try_reopen_active_oauth(None, window, cx) {
             return;
         }
         let client_id = self.od_client_id.read(cx).value().trim().to_string();
         self.emit_oauth_app_settings(cx);
         let (seq, cancel) = self.begin_oauth();
-        self.oauth_is_gd_upload = true;
-        cx.notify();
 
         let pending = begin_onedrive_oauth(&client_id);
         if let Ok(pending) = &pending {
-            cx.open_url(pending.auth_url());
+            let url = pending.auth_url().to_string();
+            self.oauth_url = Some(url.clone());
+            if let Err(err) = open_browser_url(&url, cx) {
+                self.last_error = Some(err);
+            }
+            self.arm_oauth_cooldown(seq, window, cx);
         }
+        cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
@@ -2575,7 +2671,9 @@ impl SettingsView {
                     return;
                 }
                 this.oauth_in_progress = false;
+                this.oauth_cooldown = false;
                 this.oauth_cancel = None;
+                this.oauth_url = None;
                 match res {
                     Ok(tokens) => {
                         this.oauth_session = Some(OAuthSession {
@@ -2795,12 +2893,13 @@ impl SettingsView {
                     .flex_col()
                     .gap_1()
                     .child(div().text_lg().font_semibold().child("General"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child("Customize appearance, startup, and system tray behavior."),
-                    ),
+                    .child(div().text_xs().text_color(muted_fg).child(
+                        if cfg!(target_os = "macos") {
+                            "Customize appearance, startup, and menu bar behavior."
+                        } else {
+                            "Customize appearance, startup, and system tray behavior."
+                        },
+                    )),
             )
             .child(
                 div()
@@ -2815,7 +2914,14 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(settings_group_label("Startup & System Tray", muted_fg))
+                    .child(settings_group_label(
+                        if cfg!(target_os = "macos") {
+                            "Startup & Menu Bar"
+                        } else {
+                            "Startup & System Tray"
+                        },
+                        muted_fg,
+                    ))
                     .child(self.render_general_tray_card(cx)),
             )
     }
@@ -2828,7 +2934,7 @@ impl SettingsView {
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
 
-        let is_dark = self.dark_mode;
+        let theme_pref = self.theme;
         let is_compact = self.compact_density;
         let zoom_percent = self.ui_zoom_percent;
         let zoom_hint = if cfg!(target_os = "macos") {
@@ -2839,17 +2945,32 @@ impl SettingsView {
 
         let theme_control = segmented_track(is_dark_theme)
             .child(segmented_option(
-                "theme-light-btn",
-                "Light",
-                Some(IconName::Sun),
-                !is_dark,
+                "theme-system-btn",
+                "System",
+                None,
+                theme_pref == ThemePreference::System,
                 false,
                 is_dark_theme,
                 fg,
                 muted_fg,
                 cx.listener(|this, _, _, cx| {
-                    this.dark_mode = false;
-                    cx.emit(SettingsEvent::SetDarkMode(false));
+                    this.theme = ThemePreference::System;
+                    cx.emit(SettingsEvent::SetTheme(ThemePreference::System));
+                    cx.notify();
+                }),
+            ))
+            .child(segmented_option(
+                "theme-light-btn",
+                "Light",
+                Some(IconName::Sun),
+                theme_pref == ThemePreference::Light,
+                false,
+                is_dark_theme,
+                fg,
+                muted_fg,
+                cx.listener(|this, _, _, cx| {
+                    this.theme = ThemePreference::Light;
+                    cx.emit(SettingsEvent::SetTheme(ThemePreference::Light));
                     cx.notify();
                 }),
             ))
@@ -2857,14 +2978,14 @@ impl SettingsView {
                 "theme-dark-btn",
                 "Dark",
                 Some(IconName::Moon),
-                is_dark,
+                theme_pref == ThemePreference::Dark,
                 false,
                 is_dark_theme,
                 fg,
                 muted_fg,
                 cx.listener(|this, _, _, cx| {
-                    this.dark_mode = true;
-                    cx.emit(SettingsEvent::SetDarkMode(true));
+                    this.theme = ThemePreference::Dark;
+                    cx.emit(SettingsEvent::SetTheme(ThemePreference::Dark));
                     cx.notify();
                 }),
             ));
@@ -3101,9 +3222,11 @@ impl SettingsView {
         grouped_card(secondary, border)
             .child(setting_row(
                 "Start at login",
-                Some(SharedString::from(
-                    "Launch KeePassZ minimized in the system tray when you sign in.",
-                )),
+                Some(SharedString::from(if cfg!(target_os = "macos") {
+                    "Launch KeePassZ in the menu bar when you sign in."
+                } else {
+                    "Launch KeePassZ minimized in the system tray when you sign in."
+                })),
                 Switch::new("launch-at-login-toggle")
                     .checked(launch_at_login)
                     .on_click(cx.listener(|this, v: &bool, _, cx| {
@@ -3127,9 +3250,17 @@ impl SettingsView {
             })
             .child(grouped_divider(border))
             .child(setting_row(
-                "Keep running in system tray",
+                if cfg!(target_os = "macos") {
+                    "Keep running in menu bar"
+                } else {
+                    "Keep running in system tray"
+                },
                 Some(SharedString::from(
-                    "Closing the window leaves KeePassZ active for browser autofill and background sync.",
+                    if cfg!(target_os = "macos") {
+                    "Closing the window hides KeePassZ from the Dock and keeps it in the menu bar."
+                } else {
+                    "Closing the window leaves KeePassZ active for browser autofill and background sync."
+                },
                 )),
                 Switch::new("close-to-tray-toggle")
                     .checked(close_to_tray)
@@ -3143,7 +3274,11 @@ impl SettingsView {
             ))
             .child(grouped_divider(border))
             .child(setting_row(
-                "Tray icon style",
+                if cfg!(target_os = "macos") {
+                    "Menu bar icon style"
+                } else {
+                    "Tray icon style"
+                },
                 None,
                 self.render_general_tray_style_control(cx),
                 fg,
@@ -3151,7 +3286,11 @@ impl SettingsView {
             ))
             .child(grouped_divider(border))
             .child(setting_row(
-                "Tray icon theme",
+                if cfg!(target_os = "macos") {
+                    "Menu bar icon theme"
+                } else {
+                    "Tray icon theme"
+                },
                 Some(SharedString::from(
                     "System automatically follows your OS light and dark theme.",
                 )),
@@ -3356,42 +3495,37 @@ impl SettingsView {
                     })
                     // Header
                     .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .justify_between()
-                            .gap_3()
-                            .px_5()
-                            .py_4()
-                            .border_b_1()
-                            .border_color(border)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_semibold()
-                                            .text_color(fg)
-                                            .child(SharedString::from(title)),
-                                    )
-                                    .child(div().text_xs().text_color(muted_fg).child(
-                                        "Pick an existing .kdbx file or open a folder to upload into.",
-                                    )),
-                            )
-                            .child(
-                                Button::new("remote-browser-close")
-                                    .ghost()
-                                    .w(px(28.0))
-                                    .h(px(28.0))
-                                    .icon(IconName::X)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.remote_browser_open = false;
-                                        cx.notify();
-                                    })),
-                            ),
+                        window_chrome::closable_header(
+                            cx,
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(fg)
+                                        .child(SharedString::from(title)),
+                                )
+                                .child(div().text_xs().text_color(muted_fg).child(
+                                    "Pick an existing .kdbx file or open a folder to upload into.",
+                                )),
+                            Button::new("remote-browser-close")
+                                .ghost()
+                                .w(px(28.0))
+                                .h(px(28.0))
+                                .icon(IconName::X)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.remote_browser_open = false;
+                                    cx.notify();
+                                })),
+                        )
+                        .gap_3()
+                        .px_5()
+                        .py_4()
+                        .border_b_1()
+                        .border_color(border),
                     )
                     // Navigation / current path bar
                     .child(
@@ -3744,9 +3878,11 @@ impl SettingsView {
                                     Button::new("set-dbx-oauth")
                                         .primary()
                                         .icon(IconName::ExternalLink)
-                                        .disabled(self.oauth_in_progress)
-                                        .label(if self.oauth_in_progress {
-                                            "Waiting for browser..."
+                                        .disabled(self.oauth_cooldown)
+                                        .label(if self.oauth_cooldown {
+                                            "Opening browser…"
+                                        } else if self.oauth_in_progress {
+                                            "Open browser again"
                                         } else {
                                             "Sign in with Dropbox"
                                         })
@@ -3879,12 +4015,14 @@ impl SettingsView {
                             .child(
                                 Button::new("set-dbx-switch")
                                     .ghost()
-                                    .label(if self.oauth_in_progress {
-                                        "Waiting..."
+                                    .label(if self.oauth_cooldown {
+                                        "Opening…"
+                                    } else if self.oauth_in_progress {
+                                        "Open again"
                                     } else {
                                         "Switch account"
                                     })
-                                    .disabled(self.oauth_in_progress)
+                                    .disabled(self.oauth_cooldown)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.start_dropbox_oauth(window, cx);
                                     })),
@@ -4041,12 +4179,14 @@ impl SettingsView {
                                 .child(
                                     Button::new("set-gd-repick")
                                         .ghost()
-                                        .label(if self.oauth_in_progress {
-                                            "Waiting..."
+                                        .label(if self.oauth_cooldown {
+                                            "Opening…"
+                                        } else if self.oauth_in_progress {
+                                            "Open again"
                                         } else {
                                             "Pick again"
                                         })
-                                        .disabled(self.oauth_in_progress)
+                                        .disabled(self.oauth_cooldown)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.start_google_link_existing(window, cx);
                                         })),
@@ -4135,9 +4275,13 @@ impl SettingsView {
                                 Button::new("set-gd-pick")
                                     .primary()
                                     .icon(IconName::ExternalLink)
-                                    .disabled(self.oauth_in_progress || self.syncing)
+                                    .disabled(self.oauth_cooldown || self.syncing)
                                     .label(if self.oauth_in_progress && !self.oauth_is_gd_upload {
-                                        "Waiting for browser..."
+                                        if self.oauth_cooldown {
+                                            "Opening browser…"
+                                        } else {
+                                            "Open browser again"
+                                        }
                                     } else {
                                         "Sign in & Pick .kdbx"
                                     })
@@ -4198,9 +4342,13 @@ impl SettingsView {
                                 Button::new("set-gd-upload")
                                     .outline()
                                     .icon(IconName::ExternalLink)
-                                    .disabled(self.oauth_in_progress || self.syncing)
+                                    .disabled(self.oauth_cooldown || self.syncing)
                                     .label(if self.oauth_in_progress && self.oauth_is_gd_upload {
-                                        "Waiting for browser..."
+                                        if self.oauth_cooldown {
+                                            "Opening browser…"
+                                        } else {
+                                            "Open browser again"
+                                        }
                                     } else {
                                         "Sign in & Upload"
                                     })
@@ -4325,9 +4473,11 @@ impl SettingsView {
                                     Button::new("set-od-oauth")
                                         .primary()
                                         .icon(IconName::ExternalLink)
-                                        .disabled(self.oauth_in_progress)
-                                        .label(if self.oauth_in_progress {
-                                            "Waiting for browser..."
+                                        .disabled(self.oauth_cooldown)
+                                        .label(if self.oauth_cooldown {
+                                            "Opening browser…"
+                                        } else if self.oauth_in_progress {
+                                            "Open browser again"
                                         } else {
                                             "Sign in with Microsoft"
                                         })
@@ -4464,12 +4614,14 @@ impl SettingsView {
                             .child(
                                 Button::new("set-od-switch")
                                     .ghost()
-                                    .label(if self.oauth_in_progress {
-                                        "Waiting..."
+                                    .label(if self.oauth_cooldown {
+                                        "Opening…"
+                                    } else if self.oauth_in_progress {
+                                        "Open again"
                                     } else {
                                         "Switch account"
                                     })
-                                    .disabled(self.oauth_in_progress)
+                                    .disabled(self.oauth_cooldown)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.start_onedrive_oauth(window, cx);
                                     })),
@@ -5271,7 +5423,7 @@ impl SettingsView {
                             .icon(IconName::ExternalLink)
                             .label("Sync Guide")
                             .on_click(cx.listener(|_, _, _, cx| {
-                                cx.open_url(SYNC_GUIDE_URL);
+                                let _ = open_browser_url(SYNC_GUIDE_URL, cx);
                             })),
                     ),
             )
@@ -5571,50 +5723,55 @@ impl Render for SettingsView {
             .rounded_bl(radii.bottom_left)
             .rounded_br(radii.bottom_right)
             .text_color(fg)
-            // Integrated top bar with Back to Vault + drag region + window controls reserve
-            .child(
+            // Integrated top bar with Back to Vault + drag region + window controls
+            .child({
+                let top_strip = window_chrome::leading_controls_top_strip(window, cx);
+                let has_top_strip = top_strip.is_some();
                 div()
                     .flex()
-                    .items_center()
-                    .h(px(TOP_BAR_HEIGHT))
+                    .flex_col()
                     .flex_shrink_0()
-                    .when(!window_chrome::has_leading_controls(window, cx), |el| {
-                        el.pl_4()
-                    })
-                    .when(!window_chrome::has_trailing_controls(window, cx), |el| {
-                        el.pr_4()
-                    })
                     .bg(sidebar_bg)
                     .rounded_tl(radii.top_left)
                     .rounded_tr(radii.top_right)
                     .border_b_1()
                     .border_color(sidebar_border)
-                    .children(window_chrome::leading_controls_reserve(window, cx))
+                    .children(top_strip)
                     .child(
-                        div().flex_shrink_0().child(
-                            Button::new("settings-back-btn")
-                                .ghost()
-                                .small()
-                                .icon(IconName::ArrowLeft)
-                                .label("Back to Vault")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cancel_oauth(cx);
-                                    cx.emit(SettingsEvent::Close);
-                                })),
-                        ),
-                    )
-                    .child(window_chrome::with_window_drag(
                         div()
                             .flex()
                             .items_center()
-                            .flex_1()
-                            .h_full()
-                            .min_w_0()
-                            .pl_3()
-                            .child(div().text_sm().font_semibold().child("Settings")),
-                    ))
-                    .children(window_chrome::trailing_controls_reserve(window, cx)),
-            )
+                            .h(px(if has_top_strip { 40.0 } else { TOP_BAR_HEIGHT }))
+                            .pl_4()
+                            .when(!window_chrome::has_trailing_controls(window, cx), |el| {
+                                el.pr_4()
+                            })
+                            .child(
+                                div().flex_shrink_0().child(
+                                    Button::new("settings-back-btn")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::ArrowLeft)
+                                        .label("Back to Vault")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_oauth(cx);
+                                            cx.emit(SettingsEvent::Close);
+                                        })),
+                                ),
+                            )
+                            .child(window_chrome::with_window_drag(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .flex_1()
+                                    .h_full()
+                                    .min_w_0()
+                                    .pl_3()
+                                    .child(div().text_sm().font_semibold().child("Settings")),
+                            ))
+                            .children(window_chrome::trailing_controls_reserve(window, cx)),
+                    )
+            })
             // Body: left rail + right content (stacks neatly on narrow screens)
             .child(
                 div()

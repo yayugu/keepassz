@@ -34,15 +34,22 @@ pub async fn authenticate(purpose: Purpose, reason: String) -> Result<(), AuthEr
         .unwrap_or_else(|| Err(AuthError::Failed("authentication thread failed".into())))
 }
 
-/// Create the Windows Hello key that keeps the master password after a restart (shows the
-/// Windows Hello dialog).
+/// Create the OS hardware key that keeps the master password after a restart (shows the
+/// Windows Hello / Touch ID dialog).
 pub async fn create_hello_key() -> Result<HelloKey, AuthError> {
     on_thread(HelloKey::create)
         .await
         .unwrap_or_else(|| Err(AuthError::Failed("authentication thread failed".into())))
 }
 
-/// Open a master password saved with `key` (shows the Windows Hello dialog).
+/// Create the macOS Secure Enclave key silently after a master-password unlock (no prompt).
+pub async fn create_hello_key_silent() -> Result<HelloKey, AuthError> {
+    on_thread(HelloKey::create_silent)
+        .await
+        .unwrap_or_else(|| Err(AuthError::Failed("authentication thread failed".into())))
+}
+
+/// Open a master password saved with `key` (shows the Windows Hello / Touch ID dialog).
 pub async fn open_saved_password(
     key: Arc<HelloKey>,
     sealed: Arc<Vec<u8>>,
@@ -50,6 +57,23 @@ pub async fn open_saved_password(
     on_thread(move || key.open(&sealed))
         .await
         .unwrap_or_else(|| Err(AuthError::Failed("authentication thread failed".into())))
+}
+
+/// Open a master password saved with `key` using an already Touch-ID-authenticated macOS
+/// `LAContext` (from `LAAuthenticationView`) so no floating system dialog appears.
+#[cfg(target_os = "macos")]
+pub async fn open_saved_password_with_context(
+    key: Arc<HelloKey>,
+    sealed: Arc<Vec<u8>>,
+    ctx: keepassz_auth::MacAuthContext,
+) -> Result<SecretString, AuthError> {
+    on_thread(move || {
+        let res = key.open_with_macos_context(&sealed, &ctx);
+        ctx.invalidate();
+        res
+    })
+    .await
+    .unwrap_or_else(|| Err(AuthError::Failed("authentication thread failed".into())))
 }
 
 /// Delete the Windows Hello key (Keep after restart turned off). Fire and forget.

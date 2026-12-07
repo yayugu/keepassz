@@ -8,6 +8,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 fn main() {
     println!("availability: {:?}", keepassz_auth::availability());
+    println!("persist_supported: {}", keepassz_auth::persist::supported());
     let purpose = match std::env::args().nth(1).as_deref() {
         Some("unlock") => keepassz_auth::Purpose::Unlock,
         Some("verify") => keepassz_auth::Purpose::VerifyUser,

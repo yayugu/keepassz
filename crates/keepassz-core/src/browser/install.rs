@@ -213,7 +213,7 @@ fn home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn config_home() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|p| !p.is_empty())
@@ -1133,6 +1133,89 @@ mod win_tests {
             std::env::remove_var("KEEPASSZ_BROWSER_REG_PREFIX");
             let prefix_w: Vec<u16> = reg_prefix.encode_utf16().chain(Some(0)).collect();
             let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(prefix_w.as_ptr()));
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn macos_detection_install_backup_and_restore() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let support = home.join("Library/Application Support");
+
+        // Firefox profile dir lives under `Firefox`, manifests under `Mozilla/NativeMessagingHosts`.
+        fs::create_dir_all(support.join("Firefox/Profiles")).unwrap();
+        // Chrome with an active profile and an existing KeePassXC manifest.
+        fs::create_dir_all(support.join("Google/Chrome/Default")).unwrap();
+        fs::create_dir_all(support.join("Google/Chrome/NativeMessagingHosts")).unwrap();
+        let kpxc =
+            support.join("Google/Chrome/NativeMessagingHosts/org.keepassxc.keepassxc_browser.json");
+        fs::write(
+            &kpxc,
+            r#"{"path":"/Applications/KeePassXC.app/Contents/MacOS/keepassxc-proxy"}"#,
+        )
+        .unwrap();
+        // Stub Brave dir with only NativeMessagingHosts must NOT be detected.
+        fs::create_dir_all(support.join("BraveSoftware/Brave-Browser/NativeMessagingHosts"))
+            .unwrap();
+
+        unsafe {
+            std::env::set_var("KEEPASSZ_BROWSER_HOME", &home);
+        }
+
+        assert!(SupportedBrowser::Firefox.is_detected());
+        assert!(SupportedBrowser::Chrome.is_detected());
+        assert!(!SupportedBrowser::Brave.is_detected());
+
+        let proxy_a = Path::new("/Applications/KeePassZ.app/Contents/MacOS/keepassz-proxy");
+        let done = ensure_manifests(proxy_a);
+        assert!(
+            done.iter()
+                .any(|(s, o)| s.id == "firefox" && matches!(o, EnsureOutcome::Installed))
+        );
+        assert_eq!(
+            SupportedBrowser::Firefox.manifest_path().unwrap(),
+            support.join("Mozilla/NativeMessagingHosts/org.keepassxc.keepassxc_browser.json")
+        );
+        assert!(matches!(
+            manifest_status(SupportedBrowser::Chrome),
+            ManifestStatus::Other { .. }
+        ));
+        assert_eq!(
+            manifest_status(SupportedBrowser::Brave),
+            ManifestStatus::NotInstalled
+        );
+
+        // Take over Chrome, then uninstall to restore KeePassXC's manifest.
+        assert!(!has_backup(SupportedBrowser::Chrome));
+        install(SupportedBrowser::Chrome, proxy_a).unwrap();
+        assert!(has_backup(SupportedBrowser::Chrome));
+        assert!(matches!(
+            manifest_status(SupportedBrowser::Chrome),
+            ManifestStatus::KeePassZ { .. }
+        ));
+        uninstall(SupportedBrowser::Chrome).unwrap();
+        assert!(matches!(
+            manifest_status(SupportedBrowser::Chrome),
+            ManifestStatus::Other { .. }
+        ));
+
+        uninstall(SupportedBrowser::Firefox).unwrap();
+        assert_eq!(
+            manifest_status(SupportedBrowser::Firefox),
+            ManifestStatus::NotInstalled
+        );
+
+        unsafe {
+            std::env::remove_var("KEEPASSZ_BROWSER_HOME");
         }
     }
 }

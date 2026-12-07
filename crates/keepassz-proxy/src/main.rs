@@ -15,7 +15,7 @@ use std::process::ExitCode;
 
 /// Must match `keepassz_core::browser::server::{SOCKET_NAME, socket_path}`.
 const SOCKET_NAME: &str = "org.keepassz.KeePassZ.BrowserServer";
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 const APP_DIR: &str = "org.keepassz.KeePassZ";
 const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
 
@@ -39,11 +39,19 @@ fn socket_path() -> PathBuf {
         let user = if user.is_empty() { "user" } else { &user };
         PathBuf::from(format!(r"\\.\pipe\{SOCKET_NAME}.{user}"))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        if cfg!(not(target_os = "macos"))
-            && let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|p| !p.is_empty())
-        {
+        if let Some(tmpdir) = std::env::var_os("TMPDIR").filter(|p| !p.is_empty()) {
+            return PathBuf::from(tmpdir).join(SOCKET_NAME);
+        }
+        let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
+        std::env::temp_dir()
+            .join(format!("keepassz-{user}"))
+            .join(SOCKET_NAME)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|p| !p.is_empty()) {
             return PathBuf::from(rt)
                 .join("app")
                 .join(APP_DIR)
@@ -99,7 +107,7 @@ fn json_escape(s: &str) -> String {
 /// Map a process name to a friendly browser label.
 fn browser_label(comm: &str) -> Option<&'static str> {
     let c = comm.to_ascii_lowercase();
-    let table: [(&str, &str); 12] = [
+    let table: [(&str, &str); 14] = [
         ("librewolf", "LibreWolf"),
         ("firefox", "Firefox"),
         ("floorp", "Floorp"),
@@ -108,8 +116,10 @@ fn browser_label(comm: &str) -> Option<&'static str> {
         ("vivaldi", "Vivaldi"),
         ("msedge", "Microsoft Edge"),
         ("microsoft-edge", "Microsoft Edge"),
+        ("microsoft edge", "Microsoft Edge"),
         ("chromium", "Chromium"),
         ("google-chrome", "Google Chrome"),
+        ("google chrome", "Google Chrome"),
         ("chrome", "Google Chrome"),
         ("thorium", "Thorium"),
     ];
@@ -119,7 +129,7 @@ fn browser_label(comm: &str) -> Option<&'static str> {
         .map(|(_, label)| *label)
 }
 
-/// Best-effort name of the browser that spawned us (walks up the process tree on Linux/Windows).
+/// Best-effort name of the browser that spawned us (walks up the process tree on Linux/macOS/Windows).
 fn detect_browser(args: &[String]) -> String {
     #[cfg(target_os = "linux")]
     {
@@ -149,6 +159,12 @@ fn detect_browser(args: &[String]) -> String {
             pid = ppid;
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(label) = mac_proc::detect_parent_browser() {
+            return label.to_string();
+        }
+    }
     #[cfg(windows)]
     {
         if let Some(label) = win_pipe::detect_parent_browser() {
@@ -163,6 +179,103 @@ fn detect_browser(args: &[String]) -> String {
         return "Firefox-based browser".into();
     }
     String::new()
+}
+
+#[cfg(target_os = "macos")]
+mod mac_proc {
+    use std::ffi::{CStr, c_char, c_int, c_void};
+    use std::mem::{MaybeUninit, size_of};
+
+    use super::browser_label;
+
+    const PROC_PIDTBSDINFO: c_int = 3;
+    const MAXCOMLEN: usize = 16;
+
+    /// Matches `struct proc_bsdinfo` in `<sys/proc_info.h>`.
+    #[repr(C)]
+    struct ProcBsdInfo {
+        pbi_flags: u32,
+        pbi_status: u32,
+        pbi_xstatus: u32,
+        pbi_pid: u32,
+        pbi_ppid: u32,
+        pbi_uid: u32,
+        pbi_gid: u32,
+        pbi_ruid: u32,
+        pbi_rgid: u32,
+        pbi_svuid: u32,
+        pbi_svgid: u32,
+        rfu_1: u32,
+        pbi_comm: [c_char; MAXCOMLEN],
+        pbi_name: [c_char; 2 * MAXCOMLEN],
+        pbi_nfiles: u32,
+        pbi_pgid: u32,
+        pbi_pjobc: u32,
+        e_tdev: u32,
+        e_tpgid: u32,
+        pbi_nice: i32,
+        pbi_start_tvsec: u64,
+        pbi_start_tvusec: u64,
+    }
+
+    unsafe extern "C" {
+        fn proc_pidinfo(
+            pid: c_int,
+            flavor: c_int,
+            arg: u64,
+            buffer: *mut c_void,
+            buffersize: c_int,
+        ) -> c_int;
+    }
+
+    fn c_buf_str(buf: &[c_char]) -> &str {
+        let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), len) };
+        std::str::from_utf8(bytes).unwrap_or_else(|_| {
+            // Fallback for any non-UTF-8 byte; NUL-safe because we bounded by `len`.
+            let _ = CStr::from_bytes_until_nul;
+            ""
+        })
+    }
+
+    pub(super) fn detect_parent_browser() -> Option<&'static str> {
+        let mut pid = std::process::id() as c_int;
+        for _ in 0..8 {
+            let mut info = MaybeUninit::<ProcBsdInfo>::zeroed();
+            let sz = size_of::<ProcBsdInfo>() as c_int;
+            let got = unsafe {
+                proc_pidinfo(
+                    pid,
+                    PROC_PIDTBSDINFO,
+                    0,
+                    info.as_mut_ptr().cast::<c_void>(),
+                    sz,
+                )
+            };
+            if got != sz {
+                break;
+            }
+            let info = unsafe { info.assume_init() };
+            let name = c_buf_str(&info.pbi_name);
+            if !name.is_empty()
+                && let Some(label) = browser_label(name)
+            {
+                return Some(label);
+            }
+            let comm = c_buf_str(&info.pbi_comm);
+            if !comm.is_empty()
+                && let Some(label) = browser_label(comm)
+            {
+                return Some(label);
+            }
+            let ppid = info.pbi_ppid as c_int;
+            if ppid <= 1 || ppid == pid {
+                break;
+            }
+            pid = ppid;
+        }
+        None
+    }
 }
 
 #[cfg(unix)]
@@ -644,7 +757,23 @@ mod tests {
     fn labels_and_escaping() {
         assert_eq!(browser_label("chromium"), Some("Chromium"));
         assert_eq!(browser_label("firefox-bin"), Some("Firefox"));
+        assert_eq!(browser_label("Google Chrome"), Some("Google Chrome"));
+        assert_eq!(browser_label("Microsoft Edge"), Some("Microsoft Edge"));
+        assert_eq!(browser_label("Brave Browser"), Some("Brave"));
         assert_eq!(browser_label("python3"), None);
         assert_eq!(json_escape("a\"b\\c"), "a\\\"b\\\\c");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_socket_path_fits_sun_path_limit() {
+        // macOS sockaddr_un.sun_path is 104 bytes including the trailing NUL.
+        let path = socket_path();
+        assert!(
+            path.as_os_str().len() < 104,
+            "socket path too long for macOS sun_path: {} ({} bytes)",
+            path.display(),
+            path.as_os_str().len()
+        );
     }
 }

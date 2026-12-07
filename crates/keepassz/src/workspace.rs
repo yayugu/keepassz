@@ -4010,27 +4010,29 @@ impl VaultWorkspace {
             .rounded_bl(radii.bottom_left)
             // 1Password-style 2-tier spacious sidebar header (~96px), intentionally sitting well
             // below the 52px content top bar so the two lines never awkwardly near-align and the
-            // top-left corner has generous breathing room.
-            .child(
+            // top-left corner has generous breathing room. Whenever window controls live on the
+            // top-left (macOS non-fullscreen or left-aligned Linux CSD), they get their own clean
+            // top drag strip and `"KeePassZ"` + `⋮` sit one row below.
+            .child({
+                let top_strip = window_chrome::leading_controls_top_strip(window, cx);
+                let has_top_strip = top_strip.is_some();
                 div()
                     .flex()
                     .flex_col()
                     .border_b_1()
                     .border_color(sidebar_border)
-                    // Tier 1: quiet brand title (or left window-controls reserve) + vertical `⋮` menu
+                    .children(top_strip)
+                    // Tier 1: quiet brand title + vertical `⋮` menu
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .h(px(44.0))
-                            .pt_1()
-                            .when(!window_chrome::has_leading_controls(window, cx), |el| {
-                                el.pl_5()
-                            })
+                            .when(has_top_strip, |el| el.h(px(34.0)))
+                            .when(!has_top_strip, |el| el.h(px(44.0)).pt_1())
+                            .pl_5()
                             .pr_2p5()
-                            .children(window_chrome::leading_controls_reserve(window, cx))
                             .child(window_chrome::with_window_drag(
                                 div()
                                     .flex()
@@ -4114,8 +4116,8 @@ impl VaultWorkspace {
                                             .child(SharedString::from(sync_subtitle)),
                                     ),
                             ),
-                    )),
-            )
+                    ))
+            })
             // Scrollable navigation body with scrollbar
             .child(
                 div()
@@ -6930,12 +6932,13 @@ impl VaultWorkspace {
                             .size_8()
                             .text_color(theme.muted_foreground),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("Select an item or press Ctrl+N to create one"),
-                    ),
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(
+                        if cfg!(target_os = "macos") {
+                            "Select an item or press ⌘N to create one"
+                        } else {
+                            "Select an item or press Ctrl+N to create one"
+                        },
+                    )),
             );
         };
 
@@ -7722,7 +7725,7 @@ impl VaultWorkspace {
                                                         } else {
                                                             format!("https://{url_open}")
                                                         };
-                                                        cx.open_url(&target);
+                                                        let _ = crate::ui_helpers::open_browser_url(&target, cx);
                                                     }),
                                                 )
                                                 .overlay_button(DetailRowButton::new(
@@ -8304,7 +8307,11 @@ impl VaultWorkspace {
             "menu-new-item",
             IconName::Plus,
             "New Item",
-            Some("Ctrl+N"),
+            Some(if cfg!(target_os = "macos") {
+                "⌘N"
+            } else {
+                "Ctrl+N"
+            }),
             self.editor.is_none(),
             |this, window, cx| this.open_new_item_picker(window, cx),
             cx,
@@ -8313,7 +8320,11 @@ impl VaultWorkspace {
             "menu-generator",
             IconName::Sparkles,
             "Password Generator",
-            Some("Ctrl+G"),
+            Some(if cfg!(target_os = "macos") {
+                "⌘G"
+            } else {
+                "Ctrl+G"
+            }),
             |this, _, cx| {
                 this.note_activity();
                 if let Some(form) = &mut this.editor {
@@ -8332,7 +8343,11 @@ impl VaultWorkspace {
             "menu-sync",
             sync_icon,
             sync_label,
-            Some("Ctrl+Shift+S"),
+            Some(if cfg!(target_os = "macos") {
+                "⇧⌘S"
+            } else {
+                "Ctrl+Shift+S"
+            }),
             |this, _, cx| this.trigger_sync(cx),
             cx,
         );
@@ -8340,7 +8355,11 @@ impl VaultWorkspace {
             "menu-settings",
             IconName::Settings,
             "Settings...",
-            Some("Ctrl+,"),
+            Some(if cfg!(target_os = "macos") {
+                "⌘,"
+            } else {
+                "Ctrl+,"
+            }),
             |this, _, cx| {
                 this.note_activity();
                 cx.emit(WorkspaceEvent::OpenSettings(SettingsSection::General));
@@ -8370,7 +8389,11 @@ impl VaultWorkspace {
             "menu-lock",
             IconName::Lock,
             "Lock Vault",
-            Some("Ctrl+L"),
+            Some(if cfg!(target_os = "macos") {
+                "⌘L"
+            } else {
+                "Ctrl+L"
+            }),
             |_, _, cx| cx.emit(WorkspaceEvent::Lock),
             cx,
         );
@@ -8378,7 +8401,11 @@ impl VaultWorkspace {
             "menu-quit",
             IconName::LogOut,
             "Quit KeePassZ",
-            Some("Ctrl+Q"),
+            Some(if cfg!(target_os = "macos") {
+                "⌘Q"
+            } else {
+                "Ctrl+Q"
+            }),
             |_, _, cx| cx.emit(WorkspaceEvent::Quit),
             cx,
         );
@@ -8672,33 +8699,25 @@ impl VaultWorkspace {
                     cx.notify();
                 }
             }))
-            .child(
+            .child(window_chrome::closable_header(
+                cx,
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(fg)
-                            .child("Browser Autofill Matching"),
-                    )
-                    .child(
-                        Button::new("editor-url-help-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::X)
-                            .tooltip("Close")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(f) = &mut this.editor {
-                                    f.show_url_help = false;
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            )
+                    .text_sm()
+                    .font_semibold()
+                    .text_color(fg)
+                    .child("Browser Autofill Matching"),
+                Button::new("editor-url-help-close")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::X)
+                    .tooltip("Close")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(f) = &mut this.editor {
+                            f.show_url_help = false;
+                            cx.notify();
+                        }
+                    })),
+            ))
             .child(bullet(
                 "Subdomains match automatically",
                 "e.g. login.example.com also fills on www.example.com and app.example.com.",
@@ -9423,42 +9442,37 @@ impl VaultWorkspace {
                     .flex()
                     .flex_col()
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px_5()
-                            .pt_4()
-                            .pb_3()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_semibold()
-                                            .text_color(fg)
-                                            .child("New Item"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child("Choose a template to get started"),
-                                    ),
-                            )
-                            .child(
-                                Button::new("new-item-picker-close")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::X)
-                                    .tooltip("Close")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_new_item_picker(window, cx);
-                                    })),
-                            ),
+                        window_chrome::closable_header(
+                            cx,
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(fg)
+                                        .child("New Item"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child("Choose a template to get started"),
+                                ),
+                            Button::new("new-item-picker-close")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::X)
+                                .tooltip("Close")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_new_item_picker(window, cx);
+                                })),
+                        )
+                        .px_5()
+                        .pt_4()
+                        .pb_3(),
                     )
                     .child(
                         div()
@@ -9611,30 +9625,25 @@ impl VaultWorkspace {
                     .flex_col()
                     // Modal header
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px_5()
-                            .pt_4()
-                            .pb_3()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .text_color(fg)
-                                    .child("Choose Entry Icon"),
-                            )
-                            .child(
-                                Button::new("icon-picker-close")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::X)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_icon_picker = false;
-                                        cx.notify();
-                                    })),
-                            ),
+                        window_chrome::closable_header(
+                            cx,
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(fg)
+                                .child("Choose Entry Icon"),
+                            Button::new("icon-picker-close")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::X)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_icon_picker = false;
+                                    cx.notify();
+                                })),
+                        )
+                        .px_5()
+                        .pt_4()
+                        .pb_3(),
                     )
                     // Search bar
                     .child(
@@ -9872,62 +9881,56 @@ impl VaultWorkspace {
                     .flex()
                     .flex_col()
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .px_5()
-                            .py_3p5()
-                            .border_b_1()
-                            .border_color(border)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        Icon::new(file_icon)
-                                            .size_4()
-                                            .flex_shrink_0()
-                                            .text_color(muted),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_semibold()
-                                                    .text_color(fg)
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .text_ellipsis()
-                                                    .child(SharedString::from(name)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(SharedString::from(meta_line)),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                Button::new("att-preview-close")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::X)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.attachment_preview = None;
-                                        cx.notify();
-                                    })),
-                            ),
+                        window_chrome::closable_header(
+                            cx,
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2p5()
+                                .min_w_0()
+                                .child(
+                                    Icon::new(file_icon)
+                                        .size_4()
+                                        .flex_shrink_0()
+                                        .text_color(muted),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_semibold()
+                                                .text_color(fg)
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .child(SharedString::from(name)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child(SharedString::from(meta_line)),
+                                        ),
+                                ),
+                            Button::new("att-preview-close")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::X)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.attachment_preview = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .gap_3()
+                        .px_5()
+                        .py_3p5()
+                        .border_b_1()
+                        .border_color(border),
                     )
                     .child(div().p_5().child(body))
                     .child(

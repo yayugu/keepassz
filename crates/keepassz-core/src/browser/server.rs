@@ -29,7 +29,9 @@ pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
 
 /// Where the desktop app listens and `keepassz-proxy` connects.
 /// `$KEEPASSZ_BROWSER_SOCKET` overrides; otherwise `$XDG_RUNTIME_DIR/app/<id>/<name>` (Linux),
-/// `\\.\pipe\<name>.<user>` (Windows), or `$TMPDIR/keepassz-$USER/<name>` (macOS/other).
+/// `\\.\pipe\<name>.<user>` (Windows), `$TMPDIR/<name>` (macOS, where `$TMPDIR` is already a
+/// `0700` per-user directory and adding a subdirectory risks exceeding macOS's 104-byte
+/// `sun_path` limit), or `<temp_dir>/keepassz-<user>/<name>` as a fallback.
 pub fn socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("KEEPASSZ_BROWSER_SOCKET").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
@@ -50,11 +52,19 @@ pub fn socket_path() -> PathBuf {
         let user = if user.is_empty() { "user" } else { &user };
         return PathBuf::from(format!(r"\\.\pipe\{SOCKET_NAME}.{user}"));
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        if cfg!(not(target_os = "macos"))
-            && let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|p| !p.is_empty())
-        {
+        if let Some(tmpdir) = std::env::var_os("TMPDIR").filter(|p| !p.is_empty()) {
+            return PathBuf::from(tmpdir).join(SOCKET_NAME);
+        }
+        let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
+        std::env::temp_dir()
+            .join(format!("keepassz-{user}"))
+            .join(SOCKET_NAME)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|p| !p.is_empty()) {
             return PathBuf::from(rt)
                 .join("app")
                 .join(APP_DIR)

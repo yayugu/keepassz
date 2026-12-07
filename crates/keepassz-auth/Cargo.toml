@@ -27,8 +27,10 @@ async-io = "2"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFError", "CFNumber", "CFString"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError"] }
-objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "block2", "LAContext", "LAError", "LABiometryType"] }
+objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "block2", "LAContext", "LAError", "LABiometryType", "objc2-security"] }
+objc2-security = { version = "0.3", default-features = false, features = ["std", "CSCommon", "SecAccessControl", "SecBase", "SecCode", "SecItem", "SecKey", "SecStaticCode"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{
@@ -20,6 +21,29 @@ use gpui_kit::{
 use keepassz_core::PasswordStrength;
 
 use crate::entry_icon::build_apple_squircle_gpui_path;
+
+/// Short anti-double-click cooldown after launching the browser for OAuth, before the button
+/// re-enables so the user can reopen the sign-in page if the browser missed the URL or closed it.
+pub const OAUTH_RETRY_COOLDOWN: Duration = Duration::from_millis(1500);
+
+/// Open an external HTTP(S) URL in the user's default browser.
+///
+/// - **macOS**: uses `/usr/bin/open` (LaunchServices) instead of GPUI's deprecated
+///   `NSWorkspace.openURL:` so launch errors are surfaced instead of silently dropped.
+/// - **Linux / Windows**: uses GPUI's `cx.open_url` (passes an `xdg_activation_v1` focus token
+///   on Wayland and `ShellExecuteW` on Windows).
+pub fn open_browser_url(url: &str, cx: &mut App) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        keepassz_core::open_in_browser(url).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        cx.open_url(url);
+        Ok(())
+    }
+}
 
 /// Semantic color for a password strength level, shared across detail rings and strength bars.
 pub fn strength_color(strength: PasswordStrength) -> Hsla {

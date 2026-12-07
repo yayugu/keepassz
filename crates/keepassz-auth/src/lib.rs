@@ -22,6 +22,8 @@ pub mod fingerprint;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::MacAuthContext;
 pub mod persist;
 #[cfg(windows)]
 mod windows;
@@ -141,9 +143,13 @@ pub enum AuthError {
     /// No usable authenticator (not installed / not configured / no agent).
     #[error("{0}")]
     Unavailable(String),
-    /// The Windows Hello key behind a saved master password is gone (Windows Hello or the TPM
-    /// was reset), so the saved password can't be opened any more ([`persist`]).
-    #[error("Windows Hello was reset on this PC.")]
+    /// The hardware key behind a saved master password is gone (Windows Hello / TPM or macOS
+    /// Secure Enclave key was reset), so the saved password can't be opened any more ([`persist`]).
+    #[cfg_attr(windows, error("Windows Hello was reset on this PC."))]
+    #[cfg_attr(
+        not(windows),
+        error("The Quick Unlock key in Keychain is no longer available on this Mac.")
+    )]
     KeyLost,
     #[error("System authentication error: {0}")]
     Failed(String),

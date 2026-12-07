@@ -2,7 +2,10 @@ use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use gpui_kit::component::theme::{Theme, ThemeMode, ThemeTokens};
-use gpui_kit::{App, Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Window, hsla, rgb};
+use gpui_kit::{
+    App, Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Window, WindowAppearance, hsla, rgb,
+};
+use keepassz_core::ThemePreference;
 
 /// Bundled cross-platform UI font family (`Inter`, static Regular 400 / Medium 500 / SemiBold 600).
 pub const UI_FONT_FAMILY: &str = "Inter";
@@ -194,10 +197,50 @@ pub fn ui_font() -> Font {
     }
 }
 
-/// Apply KeePassZ's refined Light or Dark palette:
-/// warm charcoal surfaces in Dark mode, crisp light canvas in Light mode, paired with a
-/// restrained teal accent harmonized with the KeePassZ app icon (`#34B5A2`).
-pub fn apply_keepassz_theme(dark: bool, window: Option<&mut Window>, cx: &mut App) {
+/// Whether a GPUI [`WindowAppearance`] represents a dark OS appearance.
+pub fn appearance_is_dark(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+/// Resolve whether the active UI palette should be dark for `pref` given the OS `appearance`.
+pub fn resolve_theme_dark(pref: ThemePreference, appearance: WindowAppearance) -> bool {
+    match pref {
+        ThemePreference::System => appearance_is_dark(appearance),
+        ThemePreference::Light => false,
+        ThemePreference::Dark => true,
+    }
+}
+
+/// Apply KeePassZ's refined Light or Dark palette for `pref`, syncing native OS window appearance
+/// (e.g. macOS `NSApplication.appearance` so traffic lights, window borders, and native dialogs
+/// match the active theme—or follow the OS automatically when `pref == ThemePreference::System`).
+pub fn apply_keepassz_theme(pref: ThemePreference, window: Option<&mut Window>, cx: &mut App) {
+    // Sync native window appearance first so `cx.window_appearance()` immediately reflects the
+    // OS setting when `pref == ThemePreference::System` clears a prior Light/Dark override.
+    let appearance_override = match pref {
+        ThemePreference::System => None,
+        ThemePreference::Light => Some(WindowAppearance::Light),
+        ThemePreference::Dark => Some(WindowAppearance::Dark),
+    };
+    cx.set_window_appearance(appearance_override);
+
+    let os_appearance = if cfg!(target_os = "macos") {
+        // On macOS `cx.window_appearance()` reads `NSApp.effectiveAppearance`, which reflects
+        // `set_window_appearance(None)` synchronously before the window finishes its next pass.
+        cx.window_appearance()
+    } else {
+        // On Linux/Windows prefer `window.appearance()` when a window exists (more reliable under
+        // XDG desktop portals than the pre-window fallback).
+        window
+            .as_ref()
+            .map(|w| w.appearance())
+            .unwrap_or_else(|| cx.window_appearance())
+    };
+    let dark = resolve_theme_dark(pref, os_appearance);
+
     let mode = if dark {
         ThemeMode::Dark
     } else {

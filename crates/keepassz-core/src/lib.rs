@@ -9,8 +9,8 @@ pub mod template;
 pub mod vault;
 
 pub use config::{
-    AppConfig, DEFAULT_UI_ZOOM_PERCENT, SavedWindowBounds, SidebarCollapsed, TrayIconStyle,
-    TrayIconTheme, UI_ZOOM_STEPS, normalize_ui_zoom_percent, step_ui_zoom_percent,
+    AppConfig, DEFAULT_UI_ZOOM_PERCENT, SavedWindowBounds, SidebarCollapsed, ThemePreference,
+    TrayIconStyle, TrayIconTheme, UI_ZOOM_STEPS, normalize_ui_zoom_percent, step_ui_zoom_percent,
 };
 pub use entry_icon::{
     AUTO_CATEGORY_ICON_IDS, ENTRY_ICON_CUSTOM_DATA_KEY, EntryCategory, EntryIcon, EntryIconChoice,

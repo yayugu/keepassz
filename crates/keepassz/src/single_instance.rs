@@ -54,7 +54,19 @@ pub fn endpoint_path() -> PathBuf {
     {
         PathBuf::from(format!(r"\\.\pipe\keepassz-instance-{hash}"))
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        // On macOS `$TMPDIR` is already a per-user `0700` directory (~49 chars); keep the
+        // socket name compact so the full path stays well under macOS's 104-byte `sun_path` limit.
+        if let Some(tmpdir) = std::env::var_os("TMPDIR").filter(|v| !v.is_empty()) {
+            return PathBuf::from(tmpdir).join(format!("keepassz-{hash}.sock"));
+        }
+        let uid = current_uid();
+        std::env::temp_dir()
+            .join(format!("keepassz-{uid}"))
+            .join(format!("instance-{hash}.sock"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         let base = std::env::var_os("XDG_RUNTIME_DIR")
             .filter(|v| !v.is_empty())
@@ -77,11 +89,10 @@ pub fn endpoint_path() -> PathBuf {
 
 #[cfg(unix)]
 fn current_uid() -> u32 {
-    // Avoid pulling in `libc` just for uid: Linux `/proc/self/status` or `std::os::unix::fs::MetadataExt`.
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata("/proc/self")
-        .map(|m| m.uid())
-        .unwrap_or(0)
+    unsafe extern "C" {
+        fn getuid() -> u32;
+    }
+    unsafe { getuid() }
 }
 
 #[cfg(unix)]

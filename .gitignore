@@ -13,6 +13,8 @@ AGENTS.md
 *.keyx
 .env
 .env.*
+data/macos/Signing.local.env
+data/macos/*.provisionprofile
 
 # Editor & OS files
 .DS_Store

@@ -9,11 +9,16 @@
 //!   handling left-click activation, right-click context menu (`Open KeePassZ` / `Quit KeePassZ`),
 //!   `TaskbarCreated` recovery after Explorer restarts, and live Color/Monochrome + Light/Dark
 //!   taskbar icon updates on `WM_SETTINGCHANGE`.
-//! - **Other platforms (macOS, etc.)**: No-op stub (`available = false`).
+//! - **macOS**: Native AppKit `NSStatusBar` / `NSStatusItem` in the menu bar with a Retina
+//!   padlock icon (template image in Monochrome+System mode so macOS adapts it automatically to
+//!   light/dark menu bars and wallpapers) and an `NSMenu` (`Open KeePassZ` / `Quit KeePassZ`).
+//! - **Other platforms**: No-op stub (`available = false`).
 
 pub mod icon;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -21,7 +26,9 @@ use keepassz_core::{TrayIconStyle, TrayIconTheme};
 
 #[cfg(target_os = "linux")]
 use linux as platform;
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+use macos as platform;
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 use stub as platform;
 #[cfg(windows)]
 use windows as platform;
@@ -89,7 +96,7 @@ impl Drop for SystemTray {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod stub {
     use keepassz_core::{TrayIconStyle, TrayIconTheme};
 

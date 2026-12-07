@@ -7,6 +7,8 @@ mod browser;
 #[cfg(debug_assertions)]
 mod debug_launch;
 mod detail_row;
+#[cfg(target_os = "macos")]
+mod embedded_touch_id;
 mod entry_icon;
 mod generator;
 mod os_auth;
@@ -26,15 +28,19 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 use gpui_kit::Pixels;
 use gpui_kit::component::ActiveTheme as _;
+#[cfg(target_os = "macos")]
+use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AssetSource, Bounds, Context, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, QuitMode,
-    Render, SharedString, Styled as _, Subscription, Task, Window, WindowBounds, WindowId,
-    WindowOptions, div, hsla, px, size,
+    Global, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
+    QuitMode, Render, SharedString, Styled as _, Subscription, Task, Window, WindowBounds,
+    WindowId, WindowOptions, actions, div, hsla, px, size,
 };
+#[cfg(target_os = "macos")]
+use gpui_kit::{Menu, MenuItem, OsAction, SystemMenuType};
 use keepassz_auth::{AuthError, Availability, Purpose};
 use keepassz_core::browser::install;
 use keepassz_core::browser::protocol::{
@@ -45,8 +51,8 @@ use keepassz_core::browser::{
 };
 use keepassz_core::passkey::PasskeyError;
 use keepassz_core::{
-    AppConfig, DEFAULT_UI_ZOOM_PERCENT, SavedWindowBounds, TrayIconStyle, TrayIconTheme,
-    normalize_ui_zoom_percent, step_ui_zoom_percent,
+    AppConfig, DEFAULT_UI_ZOOM_PERCENT, SavedWindowBounds, ThemePreference, TrayIconStyle,
+    TrayIconTheme, normalize_ui_zoom_percent, step_ui_zoom_percent,
 };
 
 use crate::browser::{
@@ -57,7 +63,7 @@ use crate::browser::{
 use crate::quick_unlock_store::StoredQuickUnlock;
 use crate::settings_view::{SettingsEvent, SettingsSection, SettingsView};
 use crate::single_instance::{AcquireOutcome, InstanceCommand, SingleInstance};
-use crate::theme::{apply_keepassz_theme, register_bundled_fonts};
+use crate::theme::{appearance_is_dark, apply_keepassz_theme, register_bundled_fonts};
 use crate::tray::{SystemTray, TrayEvent};
 use crate::unlock::{QuickUnlockTicket, UnlockEvent, UnlockView, UnlockedVault};
 use crate::workspace::{
@@ -163,6 +169,268 @@ fn parse_launch_args<I: IntoIterator<Item = String>>(args: I) -> LaunchArgs {
     }
 }
 
+actions!(
+    keepassz,
+    [
+        CloseWindow,
+        MinimizeWindow,
+        ZoomWindow,
+        ToggleFullscreen,
+        HideApp,
+        HideOtherApps,
+        ShowAllApps,
+        OpenAbout,
+    ]
+);
+
+/// Global handle to the singleton [`KeePassZApp`] entity (used by macOS `on_reopen` and menus).
+struct KeePassZAppGlobal(Entity<KeePassZApp>);
+impl Global for KeePassZAppGlobal {}
+
+/// Decode a `file://` URL delivered by macOS (`application:openURLs:`) into a local path.
+#[cfg(any(target_os = "macos", test))]
+fn decode_file_url(url: &str) -> Option<PathBuf> {
+    let raw = if let Some(rest) = url.strip_prefix("file://localhost") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("file://") {
+        rest
+    } else if url.starts_with('/') {
+        url
+    } else {
+        return None;
+    };
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let path = String::from_utf8(out).ok()?;
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+#[cfg(target_os = "macos")]
+fn install_macos_menus(cx: &mut App) {
+    cx.set_menus(vec![
+        Menu {
+            name: "KeePassZ".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action("About KeePassZ", OpenAbout),
+                MenuItem::separator(),
+                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::separator(),
+                MenuItem::os_submenu("Services", SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action("Hide KeePassZ", HideApp),
+                MenuItem::action("Hide Others", HideOtherApps),
+                MenuItem::action("Show All", ShowAllApps),
+                MenuItem::separator(),
+                MenuItem::action("Quit KeePassZ", QuitApp),
+            ],
+        },
+        Menu {
+            name: "File".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action("New Item", NewItem),
+                MenuItem::separator(),
+                MenuItem::action("Sync Now", SyncNow),
+                MenuItem::action("Lock Vault", LockVault),
+                MenuItem::separator(),
+                MenuItem::action("Close Window", CloseWindow),
+            ],
+        },
+        Menu {
+            name: "Edit".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::os_action("Undo", Undo, OsAction::Undo),
+                MenuItem::os_action("Redo", Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            ],
+        },
+        Menu {
+            name: "View".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action("Find", FocusSearch),
+                MenuItem::action("Password Generator", ToggleGenerator),
+                MenuItem::separator(),
+                MenuItem::action("Zoom In", ZoomIn),
+                MenuItem::action("Zoom Out", ZoomOut),
+                MenuItem::action("Actual Size", ZoomReset),
+                MenuItem::separator(),
+                MenuItem::action("Enter Full Screen", ToggleFullscreen),
+            ],
+        },
+        Menu {
+            name: "Window".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action("Minimize", MinimizeWindow),
+                MenuItem::action("Zoom", ZoomWindow),
+            ],
+        },
+    ]);
+}
+
+fn app_key_bindings() -> Vec<KeyBinding> {
+    let mut bindings = vec![
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-q"
+            } else {
+                "ctrl-q"
+            },
+            QuitApp,
+            None,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-f"
+            } else {
+                "ctrl-f"
+            },
+            FocusSearch,
+            Some("KeePassZWorkspace"),
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-k"
+            } else {
+                "ctrl-k"
+            },
+            FocusSearch,
+            Some("KeePassZWorkspace"),
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-n"
+            } else {
+                "ctrl-n"
+            },
+            NewItem,
+            Some("KeePassZWorkspace"),
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-g"
+            } else {
+                "ctrl-g"
+            },
+            ToggleGenerator,
+            Some("KeePassZWorkspace"),
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-,"
+            } else {
+                "ctrl-,"
+            },
+            OpenSettings,
+            Some("KeePassZWorkspace"),
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-l"
+            } else {
+                "ctrl-l"
+            },
+            LockVault,
+            Some("KeePassZWorkspace"),
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-s"
+            } else {
+                "ctrl-s"
+            },
+            SaveItem,
+            Some("KeePassZWorkspace"),
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-s"
+            } else {
+                "ctrl-shift-s"
+            },
+            SyncNow,
+            Some("KeePassZWorkspace"),
+        ),
+        KeyBinding::new("up", SelectPrev, Some("KeePassZWorkspace")),
+        KeyBinding::new("down", SelectNext, Some("KeePassZWorkspace")),
+        KeyBinding::new("escape", CancelEdit, Some("KeePassZWorkspace")),
+        KeyBinding::new("escape", CloseSettings, Some("KeePassZSettings")),
+        KeyBinding::new("enter", PromptConfirm, Some("KeePassZBrowserPrompt")),
+        KeyBinding::new("escape", PromptCancel, Some("KeePassZBrowserPrompt")),
+        KeyBinding::new("up", PromptSelectPrev, Some("KeePassZBrowserPrompt")),
+        KeyBinding::new("down", PromptSelectNext, Some("KeePassZBrowserPrompt")),
+        // UI zoom (browser-style). `=`/`+` both zoom in so it works with and without Shift.
+        // No `*-shift-*` variants: every platform reports a shifted symbol key as the
+        // character the layout produces (Shift+= → `+`) with Shift removed.
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-="
+            } else {
+                "ctrl-="
+            },
+            ZoomIn,
+            None,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-+"
+            } else {
+                "ctrl-+"
+            },
+            ZoomIn,
+            None,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd--"
+            } else {
+                "ctrl--"
+            },
+            ZoomOut,
+            None,
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-0"
+            } else {
+                "ctrl-0"
+            },
+            ZoomReset,
+            None,
+        ),
+    ];
+    #[cfg(target_os = "macos")]
+    bindings.extend([
+        KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-m", MinimizeWindow, None),
+        KeyBinding::new("cmd-h", HideApp, None),
+        KeyBinding::new("cmd-alt-h", HideOtherApps, None),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
+    ]);
+    bindings
+}
+
 fn main() {
     let launch = parse_launch_args(std::env::args());
     let command = if launch.minimized {
@@ -183,89 +451,103 @@ fn main() {
     let initial_vault_path = launch.vault_path;
     let start_minimized = launch.minimized;
 
-    gpui_kit::application()
-        .with_assets(AppAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            register_bundled_fonts(cx);
-            cx.bind_keys([
-                KeyBinding::new("ctrl-q", QuitApp, None),
-                KeyBinding::new("ctrl-f", FocusSearch, Some("KeePassZWorkspace")),
-                KeyBinding::new("ctrl-k", FocusSearch, Some("KeePassZWorkspace")),
-                KeyBinding::new("ctrl-n", NewItem, Some("KeePassZWorkspace")),
-                KeyBinding::new("ctrl-g", ToggleGenerator, Some("KeePassZWorkspace")),
-                KeyBinding::new("ctrl-,", OpenSettings, Some("KeePassZWorkspace")),
-                KeyBinding::new("ctrl-l", LockVault, Some("KeePassZWorkspace")),
-                KeyBinding::new("ctrl-s", SaveItem, Some("KeePassZWorkspace")),
-                KeyBinding::new("ctrl-shift-s", SyncNow, Some("KeePassZWorkspace")),
-                KeyBinding::new("up", SelectPrev, Some("KeePassZWorkspace")),
-                KeyBinding::new("down", SelectNext, Some("KeePassZWorkspace")),
-                KeyBinding::new("escape", CancelEdit, Some("KeePassZWorkspace")),
-                KeyBinding::new("escape", CloseSettings, Some("KeePassZSettings")),
-                KeyBinding::new("enter", PromptConfirm, Some("KeePassZBrowserPrompt")),
-                KeyBinding::new("escape", PromptCancel, Some("KeePassZBrowserPrompt")),
-                KeyBinding::new("up", PromptSelectPrev, Some("KeePassZBrowserPrompt")),
-                KeyBinding::new("down", PromptSelectNext, Some("KeePassZBrowserPrompt")),
-                // UI zoom (browser-style). `=`/`+` both zoom in so it works with and without Shift.
-                // No `ctrl-shift-*` variants: every platform reports a shifted symbol key as the
-                // character the layout produces (Shift+= → `+`) with Shift removed.
-                KeyBinding::new("ctrl-=", ZoomIn, None),
-                KeyBinding::new("ctrl-+", ZoomIn, None),
-                KeyBinding::new("ctrl--", ZoomOut, None),
-                KeyBinding::new("ctrl-0", ZoomReset, None),
-            ]);
-
-            #[cfg_attr(not(debug_assertions), allow(unused_mut))]
-            let mut config = AppConfig::load();
-            #[cfg(debug_assertions)]
-            let debug_launch = {
-                let opts = debug_launch::DebugLaunchOptions::from_env();
-                opts.apply_to_config(&mut config);
-                opts
-            };
-            apply_keepassz_theme(config.dark_mode, None, cx);
-
-            let app = cx.new(|cx| {
-                KeePassZApp::new(
-                    initial_vault_path.clone(),
-                    start_minimized,
-                    config,
-                    single_instance_guard,
-                    instance_rx,
-                    #[cfg(debug_assertions)]
-                    Some(debug_launch),
-                    cx,
-                )
-            });
-
-            // Zoom shortcuts work on every screen even when nothing has focus, so handle them as
-            // global actions. They are dispatched while the window is mid-update, hence the defer.
-            {
-                let a = app.clone();
-                cx.on_action(move |_: &ZoomIn, cx| defer_ui_zoom_step(&a, Some(true), cx));
-                let a = app.clone();
-                cx.on_action(move |_: &ZoomOut, cx| defer_ui_zoom_step(&a, Some(false), cx));
-                let a = app.clone();
-                cx.on_action(move |_: &ZoomReset, cx| defer_ui_zoom_step(&a, None, cx));
-            }
-
-            let app_on_close = app.clone();
-            cx.on_window_closed(move |cx, window_id| {
-                app_on_close.update(cx, |app, cx| app.on_window_closed(window_id, cx));
-            })
-            .detach();
-
-            let app_on_quit = app.clone();
-            cx.on_app_quit(move |cx| {
-                app_on_quit.update(cx, |app, cx| app.shutdown_for_quit(cx));
-                async {}
-            })
-            .detach();
-
-            if !start_minimized {
-                open_main_window(app, cx);
+    let gpui_app = gpui_kit::application().with_assets(AppAssets);
+    #[cfg(target_os = "macos")]
+    let (open_urls_tx, open_urls_rx) = async_channel::unbounded::<Vec<String>>();
+    #[cfg(target_os = "macos")]
+    {
+        gpui_app.on_reopen(|cx| {
+            if let Some(global) = cx.try_global::<KeePassZAppGlobal>() {
+                let app = global.0.clone();
+                app.update(cx, |app, cx| app.cancel_browser_unlock_auto_hide(cx));
+                show_or_activate_window(&app, cx);
             }
         });
+        let tx = open_urls_tx.clone();
+        gpui_app.on_open_urls(move |urls| {
+            let _ = tx.try_send(urls);
+        });
+    }
+
+    gpui_app.run(move |cx| {
+        gpui_kit::init(cx);
+        register_bundled_fonts(cx);
+        app_icon::sync_app_icon();
+        cx.bind_keys(app_key_bindings());
+
+        #[cfg_attr(not(debug_assertions), allow(unused_mut))]
+        let mut config = AppConfig::load();
+        #[cfg(debug_assertions)]
+        let debug_launch = {
+            let opts = debug_launch::DebugLaunchOptions::from_env();
+            opts.apply_to_config(&mut config);
+            opts
+        };
+        apply_keepassz_theme(config.theme, None, cx);
+
+        let app = cx.new(|cx| {
+            KeePassZApp::new(
+                initial_vault_path.clone(),
+                start_minimized,
+                config,
+                single_instance_guard,
+                instance_rx,
+                #[cfg(target_os = "macos")]
+                open_urls_rx,
+                #[cfg(debug_assertions)]
+                Some(debug_launch),
+                cx,
+            )
+        });
+        cx.set_global(KeePassZAppGlobal(app.clone()));
+
+        // Global app actions (work on every screen and from the macOS menu bar even when
+        // no window is open). Actions dispatched mid-window-update defer window changes.
+        {
+            let a = app.clone();
+            cx.on_action(move |_: &QuitApp, cx| {
+                a.update(cx, |app, cx| app.request_quit(cx));
+            });
+            let a = app.clone();
+            cx.on_action(move |_: &ZoomIn, cx| defer_ui_zoom_step(&a, Some(true), cx));
+            let a = app.clone();
+            cx.on_action(move |_: &ZoomOut, cx| defer_ui_zoom_step(&a, Some(false), cx));
+            let a = app.clone();
+            cx.on_action(move |_: &ZoomReset, cx| defer_ui_zoom_step(&a, None, cx));
+            cx.on_action(|_: &HideApp, cx| cx.hide());
+            cx.on_action(|_: &HideOtherApps, cx| cx.hide_other_apps());
+            cx.on_action(|_: &ShowAllApps, cx| cx.unhide_other_apps());
+            let a = app.clone();
+            cx.on_action(move |_: &OpenAbout, cx| {
+                let app = a.clone();
+                cx.defer(move |cx| open_settings_section(&app, SettingsSection::About, cx));
+            });
+        }
+
+        #[cfg(target_os = "macos")]
+        install_macos_menus(cx);
+
+        let app_on_close = app.clone();
+        cx.on_window_closed(move |cx, window_id| {
+            app_on_close.update(cx, |app, cx| app.on_window_closed(window_id, cx));
+        })
+        .detach();
+
+        let app_on_quit = app.clone();
+        cx.on_app_quit(move |cx| {
+            app_on_quit.update(cx, |app, cx| app.shutdown_for_quit(cx));
+            async {}
+        })
+        .detach();
+
+        if start_minimized {
+            if app.read(cx).should_keep_running_in_tray() {
+                app_icon::set_dock_visible(false);
+            }
+        } else {
+            open_main_window(app, cx);
+        }
+    });
 }
 
 struct ActiveWindow {
@@ -340,6 +622,8 @@ struct KeePassZApp {
     // Single-instance IPC listener
     single_instance: Option<SingleInstance>,
     _instance_task: Option<Task<()>>,
+    #[cfg(target_os = "macos")]
+    _open_urls_task: Option<Task<()>>,
 
     // Platform system tray
     tray: Option<SystemTray>,
@@ -361,6 +645,7 @@ impl KeePassZApp {
         config: AppConfig,
         single_instance: Option<SingleInstance>,
         instance_rx: Option<async_channel::Receiver<InstanceCommand>>,
+        #[cfg(target_os = "macos")] open_urls_rx: async_channel::Receiver<Vec<String>>,
         #[cfg(debug_assertions)] debug_launch: Option<debug_launch::DebugLaunchOptions>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -401,6 +686,8 @@ impl KeePassZApp {
             stored_quick_unlock,
             single_instance,
             _instance_task: None,
+            #[cfg(target_os = "macos")]
+            _open_urls_task: None,
             tray: None,
             tray_available: false,
             _tray_task: None,
@@ -414,6 +701,8 @@ impl KeePassZApp {
         if let Some(rx) = instance_rx {
             this.start_instance_listener(rx, cx);
         }
+        #[cfg(target_os = "macos")]
+        this.start_open_urls_listener(open_urls_rx, cx);
         this.start_tray(cx);
         if browser_enabled {
             this.start_browser(cx);
@@ -449,6 +738,33 @@ impl KeePassZApp {
                         cx.update(|cx| show_or_activate_window(&app, cx));
                     }
                     InstanceCommand::Noop => {}
+                }
+            }
+        }));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_open_urls_listener(
+        &mut self,
+        rx: async_channel::Receiver<Vec<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let app_handle = cx.entity().clone();
+        self._open_urls_task = Some(cx.spawn(async move |this, cx| {
+            while let Ok(urls) = rx.recv().await {
+                let vault_path = urls.iter().find_map(|u| decode_file_url(u));
+                if let Some(path) = vault_path {
+                    let _ = this.update(cx, |this, cx| {
+                        this.cancel_browser_unlock_auto_hide(cx);
+                        if this.workspace.is_none() {
+                            this.last_vault_path = Some(path.clone());
+                            if this.active_window.is_none() {
+                                this.pending_initial_path = Some(path);
+                            }
+                        }
+                    });
+                    let app = app_handle.clone();
+                    cx.update(|cx| show_or_activate_window(&app, cx));
                 }
             }
         }));
@@ -586,6 +902,9 @@ impl KeePassZApp {
         while let Some(pending) = self.browser_queue.pop_front() {
             pending.answer(Err(ErrorCode::ActionCancelledOrDenied));
         }
+        if self.should_keep_running_in_tray() {
+            app_icon::set_dock_visible(false);
+        }
     }
 
     fn request_quit(&mut self, cx: &mut Context<Self>) {
@@ -661,22 +980,58 @@ impl KeePassZApp {
             .map(|t| (t, method))
     }
 
-    /// Keep `path`'s credentials for after a restart, sealed to the Windows Hello key (no
-    /// prompt), in place of the vault kept so far. Nothing until the first Quick Unlock has
-    /// made the key.
-    fn keep_credentials(&mut self, path: &Path, password: &SecretString, keyfile: Option<&Path>) {
+    /// Keep `path`'s credentials for after a restart, sealed to the hardware key (no prompt),
+    /// replacing any previously kept vault.
+    ///
+    /// - When a key already exists in `stored_quick_unlock`, seals and saves synchronously.
+    /// - On signed macOS builds (`supports_silent_create`), creates the Secure Enclave key in the
+    ///   background right away (zero Touch ID prompt) so quitting immediately after unlocking with
+    ///   the master password already enables Touch ID on the next launch.
+    /// - On Windows, creating a Windows Hello key always prompts, so it stays deferred until the
+    ///   first Quick Unlock in the session.
+    fn keep_credentials(
+        &mut self,
+        path: &Path,
+        password: &SecretString,
+        keyfile: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) {
         if !keeps_quick_unlock(&self.config) {
             return;
         }
-        let Some(next) = self
+        if let Some(next) = self
             .stored_quick_unlock
             .as_ref()
             .and_then(|stored| stored.with_vault(path, password, keyfile))
-        else {
+        {
+            quick_unlock_store::save(&next);
+            self.stored_quick_unlock = Some(next);
             return;
-        };
-        quick_unlock_store::save(&next);
-        self.stored_quick_unlock = Some(next);
+        }
+        if !keepassz_auth::persist::supports_silent_create() {
+            return;
+        }
+        let path = path.to_path_buf();
+        let password = password.clone();
+        let keyfile = keyfile.map(Path::to_path_buf);
+        cx.spawn(async move |this, cx| {
+            let Ok(key) = os_auth::create_hello_key_silent().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if !keeps_quick_unlock(&this.config) {
+                    os_auth::forget_hello_key();
+                    return;
+                }
+                let base = StoredQuickUnlock::new(key);
+                if let Some(next) = base.with_vault(&path, &password, keyfile.as_deref()) {
+                    quick_unlock_store::save(&next);
+                    this.stored_quick_unlock = Some(next);
+                    this.push_auth_state_to_window(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Drop what Keep after restart saved: the file, and the Windows Hello key with it.
@@ -1290,6 +1645,7 @@ impl KeePassZApp {
             &unlocked.path,
             &unlocked.master_password,
             unlocked.keyfile.as_deref(),
+            cx,
         );
         self.config.remember_vault(unlocked.path.clone());
         if let Some(initial_profile) = unlocked.initial_sync_profile.take() {
@@ -1312,20 +1668,24 @@ impl KeePassZApp {
                 this.request_quit(cx);
             }
             WorkspaceEvent::ToggleTheme => {
-                let dark = !this.config.dark_mode;
-                this.config.dark_mode = dark;
+                let next = if cx.theme().is_dark() {
+                    ThemePreference::Light
+                } else {
+                    ThemePreference::Dark
+                };
+                this.config.theme = next;
                 let _ = this.config.save();
                 if let Some(win) = &this.active_window {
                     let handle = win.handle;
                     let root = win.root.clone();
                     cx.defer(move |cx| {
                         let _ = handle.update(cx, |_, window, cx| {
-                            apply_keepassz_theme(dark, Some(window), cx);
+                            apply_keepassz_theme(next, Some(window), cx);
                         });
-                        root.update(cx, |r, cx| r.push_dark_mode(dark, cx));
+                        root.update(cx, |r, cx| r.push_theme(next, cx));
                     });
                 } else {
-                    apply_keepassz_theme(dark, None, cx);
+                    apply_keepassz_theme(next, None, cx);
                 }
             }
             WorkspaceEvent::OpenSettings(section) => {
@@ -1385,7 +1745,7 @@ impl KeePassZApp {
                         password.clone(),
                         keyfile.map(Path::to_path_buf),
                     );
-                    this.keep_credentials(&path, &password, keyfile.as_deref());
+                    this.keep_credentials(&path, &password, keyfile.as_deref(), cx);
                 }
                 if let Some(win) = &this.active_window {
                     let handle = win.handle;
@@ -1541,11 +1901,32 @@ fn show_or_activate_window(app: &Entity<KeePassZApp>, cx: &mut App) {
     if app.read(cx).quitting {
         return;
     }
+    app_icon::set_dock_visible(true);
+    #[cfg(target_os = "macos")]
+    cx.activate(true);
     if let Some(handle) = app.read(cx).active_window.as_ref().map(|w| w.handle) {
         let _ = handle.update(cx, |_, window, _| window.activate_window());
         return;
     }
     open_main_window(app.clone(), cx);
+}
+
+fn open_settings_section(app: &Entity<KeePassZApp>, section: SettingsSection, cx: &mut App) {
+    if app.read(cx).quitting || app.read(cx).workspace.is_none() {
+        return;
+    }
+    show_or_activate_window(app, cx);
+    let Some((handle, root)) = app
+        .read(cx)
+        .active_window
+        .as_ref()
+        .map(|w| (w.handle, w.root.clone()))
+    else {
+        return;
+    };
+    let _ = handle.update(cx, |_, window, cx| {
+        root.update(cx, |r, cx| r.open_settings(section, window, cx));
+    });
 }
 
 /// Ensure the window is visible and present the next queued browser prompt (if none is active).
@@ -1656,12 +2037,12 @@ fn capture_window_bounds(
         return None;
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let (x, y) = (
         Some(f32::from(rect.origin.x).round()),
         Some(f32::from(rect.origin.y).round()),
     );
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let (x, y) = (None, None);
 
     let next = SavedWindowBounds {
@@ -1674,7 +2055,7 @@ fn capture_window_bounds(
     (Some(next) != prev).then_some(next)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn rect_is_visible_on_displays(rect: Bounds<Pixels>, displays: &[Bounds<Pixels>]) -> bool {
     const MIN_VISIBLE_W: f32 = 120.0;
     const MIN_VISIBLE_H: f32 = 80.0;
@@ -1718,7 +2099,7 @@ fn resolve_initial_window_bounds(
         ),
     };
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let bounds = {
         let saved_rect =
             saved.and_then(|b| Some(Bounds::new(gpui_kit::point(px(b.x?), px(b.y?)), win_size)));
@@ -1730,7 +2111,7 @@ fn resolve_initial_window_bounds(
         }
     };
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let bounds = Bounds::centered(None, win_size, cx);
 
     if saved.is_some_and(|b| b.maximized) {
@@ -1755,6 +2136,7 @@ fn restored_window_minimum(zoom: f32, display: Option<(f32, f32)>) -> (f32, f32)
 }
 
 fn open_main_window(app: Entity<KeePassZApp>, cx: &mut App) {
+    app_icon::set_dock_visible(true);
     let config = &app.read(cx).config;
     let window_bounds = resolve_initial_window_bounds(config.window_bounds, config.ui_zoom(), cx);
     let app_for_root = app.clone();
@@ -1763,6 +2145,7 @@ fn open_main_window(app: Entity<KeePassZApp>, cx: &mut App) {
             window_bounds: Some(window_bounds),
             titlebar: Some(window_chrome::titlebar_options()),
             window_decorations: window_chrome::window_decorations(),
+            app_owns_titlebar_drag: window_chrome::app_owns_titlebar_drag(),
             app_id: Some("org.keepassz.KeePassZ".into()),
             ..Default::default()
         },
@@ -1810,13 +2193,32 @@ impl KeePassZRoot {
         app_icon::sync_window_icon(window);
         // Apply the persisted UI zoom before the first frame (and before the bounds observer
         // below exists, since changing the zoom notifies bounds observers).
-        let zoom = app.read(cx).config.ui_zoom();
+        let (zoom, initial_theme) = {
+            let cfg = &app.read(cx).config;
+            (cfg.ui_zoom(), cfg.theme)
+        };
         window.set_zoom(zoom, cx);
+        if initial_theme == ThemePreference::System {
+            // Re-sync against `window.appearance()` once the window exists (more reliable than
+            // pre-window appearance on Linux desktop portals).
+            apply_keepassz_theme(ThemePreference::System, Some(window), cx);
+        }
 
         let app_for_bounds = app.clone();
         let mut _window_subs = vec![
-            window.observe_window_appearance(|window, _| {
+            cx.observe_window_appearance(window, |this, window, cx| {
                 app_icon::sync_window_icon(window);
+                if this.app.read(cx).config.theme == ThemePreference::System {
+                    let appearance = if cfg!(target_os = "macos") {
+                        cx.window_appearance()
+                    } else {
+                        window.appearance()
+                    };
+                    if appearance_is_dark(appearance) != cx.theme().is_dark() {
+                        apply_keepassz_theme(ThemePreference::System, Some(window), cx);
+                        cx.notify();
+                    }
+                }
             }),
             cx.observe_window_bounds(window, move |_, window, cx| {
                 app_for_bounds.update(cx, |app, cx| app.note_window_bounds(window, cx));
@@ -2130,9 +2532,9 @@ impl KeePassZRoot {
         }
     }
 
-    fn push_dark_mode(&mut self, dark: bool, cx: &mut Context<Self>) {
+    fn push_theme(&mut self, theme: ThemePreference, cx: &mut Context<Self>) {
         if let Some(settings) = &self.settings {
-            settings.update(cx, |s, cx| s.set_dark_mode_indicator(dark, cx));
+            settings.update(cx, |s, cx| s.set_theme_indicator(theme, cx));
         }
         cx.notify();
     }
@@ -2265,14 +2667,14 @@ impl KeePassZRoot {
         cx.notify();
     }
 
-    fn set_dark_mode(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_theme(&mut self, theme: ThemePreference, window: &mut Window, cx: &mut Context<Self>) {
         self.app.update(cx, |app, _| {
-            app.config.dark_mode = dark;
+            app.config.theme = theme;
             let _ = app.config.save();
         });
-        apply_keepassz_theme(dark, Some(window), cx);
+        apply_keepassz_theme(theme, Some(window), cx);
         if let Some(settings) = &self.settings {
-            settings.update(cx, |s, cx| s.set_dark_mode_indicator(dark, cx));
+            settings.update(cx, |s, cx| s.set_theme_indicator(theme, cx));
         }
         cx.notify();
     }
@@ -2359,8 +2761,8 @@ impl KeePassZRoot {
                 }
                 cx.notify();
             }
-            SettingsEvent::SetDarkMode(dark) => {
-                this.set_dark_mode(*dark, window, cx);
+            SettingsEvent::SetTheme(theme) => {
+                this.set_theme(*theme, window, cx);
             }
             SettingsEvent::SetUiZoom(percent) => {
                 let (app, percent) = (this.app.clone(), *percent);
@@ -2482,21 +2884,33 @@ impl KeePassZRoot {
                 this.app.update(cx, |app, cx| app.refresh_browser_slots(cx));
             }
             SettingsEvent::SetQuickUnlock(enabled) => {
-                this.app.update(cx, |app, _| {
+                let creds = (*enabled).then(|| {
+                    let (p, pw, kf) = ws.read(cx).credentials();
+                    (p.to_path_buf(), pw.clone(), kf.map(Path::to_path_buf))
+                });
+                this.app.update(cx, |app, cx| {
                     app.config.quick_unlock = *enabled;
                     let _ = app.config.save();
                     if !*enabled {
                         app.quick_unlock = None;
                         app.forget_kept_quick_unlock();
+                    } else if let Some((path, password, keyfile)) = creds {
+                        app.keep_credentials(&path, &password, keyfile.as_deref(), cx);
                     }
                 });
             }
             SettingsEvent::SetQuickUnlockKeepAfterRestart(enabled) => {
-                this.app.update(cx, |app, _| {
+                let creds = (*enabled).then(|| {
+                    let (p, pw, kf) = ws.read(cx).credentials();
+                    (p.to_path_buf(), pw.clone(), kf.map(Path::to_path_buf))
+                });
+                this.app.update(cx, |app, cx| {
                     app.config.quick_unlock_keep_after_restart = *enabled;
                     let _ = app.config.save();
                     if !*enabled {
                         app.forget_kept_quick_unlock();
+                    } else if let Some((path, password, keyfile)) = creds {
+                        app.keep_credentials(&path, &password, keyfile.as_deref(), cx);
                     }
                 });
             }
@@ -2552,6 +2966,18 @@ impl Render for KeePassZRoot {
             .on_action(cx.listener(|this, _: &QuitApp, _, cx| {
                 this.request_quit(cx);
             }))
+            .on_action(|_: &CloseWindow, window, _| {
+                window.remove_window();
+            })
+            .on_action(|_: &MinimizeWindow, window, _| {
+                window.minimize_window();
+            })
+            .on_action(|_: &ZoomWindow, window, _| {
+                window.zoom_window();
+            })
+            .on_action(|_: &ToggleFullscreen, window, _| {
+                window.toggle_fullscreen();
+            })
             .child(base);
 
         // KeePassXC-Browser prompt above every screen (workspace or settings)
@@ -2684,5 +3110,23 @@ mod tests {
         );
         assert!(c.minimized);
         assert_eq!(c.vault_path, Some(PathBuf::from("/tmp/vault.kdbx")));
+    }
+
+    #[test]
+    fn decodes_macos_file_urls() {
+        assert_eq!(
+            decode_file_url("file:///Users/alice/My%20Vault/personal.kdbx"),
+            Some(PathBuf::from("/Users/alice/My Vault/personal.kdbx"))
+        );
+        assert_eq!(
+            decode_file_url("file://localhost/tmp/test.kdbx"),
+            Some(PathBuf::from("/tmp/test.kdbx"))
+        );
+        assert_eq!(decode_file_url("https://example.com"), None);
+    }
+
+    #[test]
+    fn app_key_bindings_parse_cleanly() {
+        assert!(!app_key_bindings().is_empty());
     }
 }

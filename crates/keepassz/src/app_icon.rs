@@ -7,10 +7,32 @@
 //! - **Linux**: Window icons are resolved by the compositor (Wayland/X11) from
 //!   `app_id = "org.keepassz.KeePassZ"` via `org.keepassz.KeePassZ.desktop` and the `hicolor`
 //!   icon theme (`data/icons/linux/hicolor/`).
-//! - **macOS**: App bundle icons are managed natively via `.xcassets` / Icon Composer (`.icon`)
-//!   from `data/icons/src/macos-layers/`.
+//! - **macOS**: App bundle icons are packaged with `Assets.car` (Light + Dark appearances) and
+//!   `KeePassZ.icns` from `data/icons/macos/`. At runtime, [`sync_app_icon`] applies the matching
+//!   Apple HIG Light or Dark Dock icon (`NSApplication.applicationIconImage`) following macOS's
+//!   system appearance (`AppleInterfaceStyle`) and updates live when macOS switches Light/Dark.
+//!   [`set_dock_visible`] toggles `NSApplicationActivationPolicy` between `Regular` (Dock + menu
+//!   bar while a window is open) and `Accessory` (menu bar only while closed to tray).
 
 use gpui_kit::Window;
+
+/// Apply the OS-appropriate application icon at startup and subscribe to live OS theme changes.
+#[cfg(target_os = "macos")]
+pub fn sync_app_icon() {
+    mac_impl::sync_app_icon();
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn sync_app_icon() {}
+
+/// Show (`Regular`) or hide (`Accessory`) KeePassZ in the macOS Dock and App Switcher.
+#[cfg(target_os = "macos")]
+pub fn set_dock_visible(visible: bool) {
+    mac_impl::set_dock_visible(visible);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_dock_visible(_visible: bool) {}
 
 /// Apply the OS-appropriate runtime window icon for the current system taskbar/shell theme.
 #[cfg(windows)]
@@ -154,5 +176,122 @@ mod win_impl {
             )
         };
         if status.is_ok() { Some(value) } else { None }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac_impl {
+    use std::cell::OnceCell;
+
+    use objc2::rc::Retained;
+    use objc2::{AnyThread as _, MainThreadOnly as _, define_class, sel};
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSImage};
+    use objc2_foundation::{
+        MainThreadMarker, NSData, NSDistributedNotificationCenter, NSNotification, NSObject,
+        NSObjectProtocol, NSString, NSUserDefaults,
+    };
+
+    const MACOS_ICON_LIGHT_PNG: &[u8] =
+        include_bytes!("../../../data/icons/macos/keepassz-light-1024.png");
+    const MACOS_ICON_DARK_PNG: &[u8] =
+        include_bytes!("../../../data/icons/macos/keepassz-dark-1024.png");
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = objc2::MainThreadOnly]
+        struct KeePassZAppIconObserver;
+
+        unsafe impl NSObjectProtocol for KeePassZAppIconObserver {}
+
+        impl KeePassZAppIconObserver {
+            #[unsafe(method(systemThemeChanged:))]
+            fn system_theme_changed(&self, _notification: Option<&NSNotification>) {
+                apply_icon(self.mtm());
+            }
+        }
+    );
+
+    impl KeePassZAppIconObserver {
+        fn new(mtm: MainThreadMarker) -> Retained<Self> {
+            let this = Self::alloc(mtm).set_ivars(());
+            unsafe { objc2::msg_send![super(this), init] }
+        }
+    }
+
+    thread_local! {
+        static OBSERVER: OnceCell<Retained<KeePassZAppIconObserver>> = const { OnceCell::new() };
+    }
+
+    fn is_macos_dark() -> bool {
+        let defaults = NSUserDefaults::standardUserDefaults();
+        let key = NSString::from_str("AppleInterfaceStyle");
+        defaults
+            .stringForKey(&key)
+            .is_some_and(|style| style.to_string().eq_ignore_ascii_case("dark"))
+    }
+
+    fn apply_icon(mtm: MainThreadMarker) {
+        let bytes = if is_macos_dark() {
+            MACOS_ICON_DARK_PNG
+        } else {
+            MACOS_ICON_LIGHT_PNG
+        };
+        let data = NSData::with_bytes(bytes);
+        let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        unsafe { app.setApplicationIconImage(Some(&image)) };
+    }
+
+    fn ensure_theme_observer(mtm: MainThreadMarker) {
+        OBSERVER.with(|cell| {
+            cell.get_or_init(|| {
+                let observer = KeePassZAppIconObserver::new(mtm);
+                let center = NSDistributedNotificationCenter::defaultCenter();
+                let note = NSString::from_str("AppleInterfaceThemeChangedNotification");
+                unsafe {
+                    center.addObserver_selector_name_object(
+                        &observer,
+                        sel!(systemThemeChanged:),
+                        Some(&note),
+                        None,
+                    );
+                }
+                observer
+            });
+        });
+    }
+
+    /// Sync the Dock / App Switcher icon to macOS's Light or Dark appearance and keep it updated
+    /// live when macOS switches appearance.
+    pub fn sync_app_icon() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        ensure_theme_observer(mtm);
+        apply_icon(mtm);
+    }
+
+    /// Toggle whether KeePassZ appears in the Dock and App Switcher (`Regular`) or runs strictly
+    /// in the menu bar (`Accessory`).
+    pub fn set_dock_visible(visible: bool) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        let target = if visible {
+            NSApplicationActivationPolicy::Regular
+        } else {
+            NSApplicationActivationPolicy::Accessory
+        };
+        if app.activationPolicy() != target {
+            app.setActivationPolicy(target);
+        }
+        if visible {
+            // Re-apply after transitioning Accessory -> Regular so the Dock tile picks up the
+            // matching Light/Dark icon immediately.
+            apply_icon(mtm);
+        }
     }
 }

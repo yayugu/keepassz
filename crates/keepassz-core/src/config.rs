@@ -23,6 +23,19 @@ pub struct SavedWindowBounds {
     pub y: Option<f32>,
 }
 
+/// Application color theme preference (`system`, `light`, or `dark`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreference {
+    /// Automatically follow the OS light or dark appearance (updates live).
+    #[default]
+    System,
+    /// Always use the light theme.
+    Light,
+    /// Always use the dark theme.
+    Dark,
+}
+
 /// Visual style of the system tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -73,11 +86,13 @@ pub struct SidebarCollapsed {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct AppConfig {
     #[serde(default)]
     pub recent_vaults: Vec<PathBuf>,
+    /// Application color theme (`system`, `light`, or `dark`). Defaults to `system`.
     #[serde(default)]
-    pub dark_mode: bool,
+    pub theme: ThemePreference,
     #[serde(default)]
     pub compact_density: bool,
     #[serde(default = "default_clipboard_clear_secs")]
@@ -226,7 +241,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             recent_vaults: Vec::new(),
-            dark_mode: false,
+            theme: ThemePreference::default(),
             compact_density: false,
             clipboard_clear_secs: default_clipboard_clear_secs(),
             auto_lock_minutes: default_auto_lock_minutes(),
@@ -252,6 +267,33 @@ impl Default for AppConfig {
     }
 }
 
+impl Serialize for AppConfig {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for AppConfig {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let mut config = Self::deserialize(&value).map_err(serde::de::Error::custom)?;
+        // Migrate legacy `"dark_mode": true` configs written before `theme` existed.
+        // Legacy `"dark_mode": false` (the old default) upgrades cleanly to `ThemePreference::System`.
+        if value.get("theme").is_none()
+            && value.get("dark_mode").and_then(|v| v.as_bool()) == Some(true)
+        {
+            config.theme = ThemePreference::Dark;
+        }
+        Ok(config)
+    }
+}
+
 impl AppConfig {
     /// UI zoom factor (`1.0` = 100%).
     pub fn ui_zoom(&self) -> f32 {
@@ -274,7 +316,27 @@ impl AppConfig {
             }
             None
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            // Honor explicit XDG_CONFIG_HOME overrides (e.g. sandboxed test runs); otherwise use
+            // the native macOS location `~/Library/Application Support/KeePassZ/config.json`.
+            if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+                && !xdg.is_empty()
+            {
+                return Some(PathBuf::from(xdg).join("keepassz").join("config.json"));
+            }
+            std::env::var("HOME")
+                .ok()
+                .filter(|h| !h.is_empty())
+                .map(|h| {
+                    PathBuf::from(h)
+                        .join("Library")
+                        .join("Application Support")
+                        .join("KeePassZ")
+                        .join("config.json")
+                })
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
                 && !xdg.is_empty()
@@ -293,11 +355,46 @@ impl AppConfig {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn legacy_macos_xdg_path() -> Option<PathBuf> {
+        // Never cross-read the user's real `~/.config/keepassz/config.json` when `XDG_CONFIG_HOME`
+        // explicitly isolates this run.
+        if std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .is_some_and(|v| !v.is_empty())
+        {
+            return None;
+        }
+        std::env::var("HOME")
+            .ok()
+            .filter(|h| !h.is_empty())
+            .map(|h| {
+                PathBuf::from(h)
+                    .join(".config")
+                    .join("keepassz")
+                    .join("config.json")
+            })
+    }
+
     pub fn load() -> Self {
         let Some(path) = Self::default_path() else {
             return Self::default();
         };
-        Self::load_from(&path).unwrap_or_default()
+        if let Ok(cfg) = Self::load_from(&path) {
+            return cfg;
+        }
+        // On macOS, transparently migrate an earlier `~/.config/keepassz/config.json` into
+        // `~/Library/Application Support/KeePassZ/config.json` on first load.
+        #[cfg(target_os = "macos")]
+        if !path.exists()
+            && let Some(legacy) = Self::legacy_macos_xdg_path()
+            && legacy != path
+            && let Ok(cfg) = Self::load_from(&legacy)
+        {
+            let _ = cfg.save_to(&path);
+            return cfg;
+        }
+        Self::default()
     }
 
     pub fn load_from(path: &Path) -> Result<Self> {
@@ -461,7 +558,7 @@ mod tests {
             }
         }"#;
         let cfg: AppConfig = serde_json::from_str(json).expect("config still parses");
-        assert!(cfg.dark_mode);
+        assert_eq!(cfg.theme, ThemePreference::Dark);
         assert_eq!(cfg.sync_profiles.len(), 1);
         let dav = &cfg.sync_profiles["/vaults/dav.kdbx"];
         assert_eq!(dav.backend.kind(), crate::sync::SyncBackendKind::WebDav);
@@ -492,5 +589,54 @@ mod tests {
 
         let json = serde_json::to_string(&modern).expect("serialize config");
         assert!(json.contains(r#""sort":"frequently_used""#));
+    }
+
+    #[test]
+    fn theme_preference_defaults_to_system_and_migrates_legacy_dark_mode() {
+        assert_eq!(AppConfig::default().theme, ThemePreference::System);
+
+        let empty: AppConfig = serde_json::from_str("{}").expect("parse empty config");
+        assert_eq!(empty.theme, ThemePreference::System);
+
+        let legacy_dark: AppConfig =
+            serde_json::from_str(r#"{"dark_mode": true}"#).expect("parse legacy dark");
+        assert_eq!(legacy_dark.theme, ThemePreference::Dark);
+
+        // Legacy default `"dark_mode": false` (no explicit `theme`) upgrades to `System`.
+        let legacy_default: AppConfig =
+            serde_json::from_str(r#"{"dark_mode": false}"#).expect("parse legacy default");
+        assert_eq!(legacy_default.theme, ThemePreference::System);
+
+        // Explicit `theme` always wins over any stale `dark_mode` field.
+        let explicit_light: AppConfig =
+            serde_json::from_str(r#"{"theme": "light", "dark_mode": true}"#)
+                .expect("parse explicit light");
+        assert_eq!(explicit_light.theme, ThemePreference::Light);
+
+        let mut cfg = AppConfig::default();
+        cfg.theme = ThemePreference::Light;
+        let json = serde_json::to_string(&cfg).expect("serialize config");
+        assert!(json.contains(r#""theme":"light""#));
+        assert!(!json.contains("dark_mode"));
+        let roundtrip: AppConfig = serde_json::from_str(&json).expect("round-trip config");
+        assert_eq!(roundtrip.theme, ThemePreference::Light);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_default_path_uses_application_support_unless_xdg_overridden() {
+        let path = AppConfig::default_path().expect("default path on macOS");
+        if std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .is_some_and(|v| !v.is_empty())
+        {
+            assert!(path.ends_with("keepassz/config.json"));
+        } else {
+            assert!(
+                path.ends_with("Library/Application Support/KeePassZ/config.json"),
+                "unexpected macOS config path: {}",
+                path.display()
+            );
+        }
     }
 }

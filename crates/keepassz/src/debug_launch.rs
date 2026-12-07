@@ -7,7 +7,7 @@
 //! - `KEEPASSZ_DEBUG_PASSWORD`: Auto-unlock the target vault (CLI arg or most-recent vault)
 //!   directly into the workspace on the first frame, skipping the unlock screen animation.
 //! - `KEEPASSZ_DEBUG_KEYFILE`: Optional keyfile path paired with `KEEPASSZ_DEBUG_PASSWORD`.
-//! - `KEEPASSZ_DEBUG_THEME`: Override theme mode in memory (`light` | `dark`).
+//! - `KEEPASSZ_DEBUG_THEME`: Override theme mode in memory (`system` | `light` | `dark`).
 //! - `KEEPASSZ_DEBUG_ZOOM`: Override UI zoom percent in memory (`75`–`200`, normalized).
 //! - `KEEPASSZ_DEBUG_SELECT`: Case-insensitive title substring to select after auto-unlock.
 //! - `KEEPASSZ_DEBUG_VIEW`: Initial screen/state after auto-unlock:
@@ -20,7 +20,7 @@
 
 use std::path::{Path, PathBuf};
 
-use keepassz_core::{AppConfig, EntryTemplate, Vault, normalize_ui_zoom_percent};
+use keepassz_core::{AppConfig, EntryTemplate, ThemePreference, Vault, normalize_ui_zoom_percent};
 use secrecy::SecretString;
 
 use crate::settings_view::SettingsSection;
@@ -41,7 +41,7 @@ pub(crate) enum DebugInitialView {
 pub(crate) struct DebugLaunchOptions {
     pub password: Option<SecretString>,
     pub keyfile: Option<PathBuf>,
-    pub dark_mode: Option<bool>,
+    pub theme: Option<ThemePreference>,
     pub ui_zoom_percent: Option<u32>,
     pub select_query: Option<String>,
     pub initial_view: Option<DebugInitialView>,
@@ -56,7 +56,7 @@ impl DebugLaunchOptions {
         let keyfile = std::env::var_os("KEEPASSZ_DEBUG_KEYFILE")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
-        let dark_mode = std::env::var("KEEPASSZ_DEBUG_THEME")
+        let theme = std::env::var("KEEPASSZ_DEBUG_THEME")
             .ok()
             .and_then(|v| parse_theme(&v));
         let ui_zoom_percent = std::env::var("KEEPASSZ_DEBUG_ZOOM")
@@ -73,7 +73,7 @@ impl DebugLaunchOptions {
         Self {
             password,
             keyfile,
-            dark_mode,
+            theme,
             ui_zoom_percent,
             select_query,
             initial_view,
@@ -81,8 +81,8 @@ impl DebugLaunchOptions {
     }
 
     pub(crate) fn apply_to_config(&self, config: &mut AppConfig) {
-        if let Some(dark) = self.dark_mode {
-            config.dark_mode = dark;
+        if let Some(theme) = self.theme {
+            config.theme = theme;
         }
         if let Some(zoom) = self.ui_zoom_percent {
             config.ui_zoom_percent = zoom;
@@ -118,10 +118,11 @@ impl DebugLaunchOptions {
     }
 }
 
-fn parse_theme(raw: &str) -> Option<bool> {
+fn parse_theme(raw: &str) -> Option<ThemePreference> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "dark" => Some(true),
-        "light" => Some(false),
+        "system" => Some(ThemePreference::System),
+        "dark" => Some(ThemePreference::Dark),
+        "light" => Some(ThemePreference::Light),
         other if !other.is_empty() => {
             eprintln!("keepassz[debug]: ignoring unknown KEEPASSZ_DEBUG_THEME={raw:?}");
             None
@@ -210,8 +211,9 @@ mod tests {
 
     #[test]
     fn parses_theme_and_zoom_overrides() {
-        assert_eq!(parse_theme("dark"), Some(true));
-        assert_eq!(parse_theme("LIGHT"), Some(false));
+        assert_eq!(parse_theme("system"), Some(ThemePreference::System));
+        assert_eq!(parse_theme("dark"), Some(ThemePreference::Dark));
+        assert_eq!(parse_theme("LIGHT"), Some(ThemePreference::Light));
         assert_eq!(parse_theme("nope"), None);
 
         assert_eq!(parse_zoom("150"), Some(150));

@@ -86,8 +86,9 @@ pub fn render_argb32_variants(
     out
 }
 
-/// Rasterize a PNG buffer at `side × side` (used on Windows via `CreateIconFromResourceEx`).
-#[cfg(any(windows, test))]
+/// Rasterize a PNG buffer at `side × side` (used on Windows via `CreateIconFromResourceEx`
+/// and on macOS via `NSImage::initWithData`).
+#[cfg(any(windows, target_os = "macos", test))]
 pub fn render_png(
     style: TrayIconStyle,
     theme: TrayIconTheme,

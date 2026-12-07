@@ -207,7 +207,7 @@ pub fn open_in_browser(url: &str) -> SyncResultVal<()> {
 
     #[cfg(target_os = "macos")]
     {
-        Command::new("open")
+        Command::new("/usr/bin/open")
             .arg(url)
             .spawn()
             .map_err(|e| SyncError::Protocol(format!("Failed to open browser: {e}")))?;
@@ -436,7 +436,7 @@ pub fn wait_for_oauth_callback_cancellable(
                 return Ok(auth_code);
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(80));
+                std::thread::sleep(Duration::from_millis(25));
             }
             Err(e) => return Err(SyncError::Network(e.to_string())),
         }
@@ -782,17 +782,41 @@ impl PendingOAuth {
 /// Binds `127.0.0.1:53682`, or an ephemeral port when `allow_fallback` (providers that ignore the
 /// loopback port when matching redirect URIs), and returns the listener with its port.
 fn bind_oauth_listener(allow_fallback: bool) -> SyncResultVal<(TcpListener, u16)> {
-    let listener = TcpListener::bind(("127.0.0.1", DEFAULT_OAUTH_PORT));
-    let listener = if allow_fallback {
-        listener
-            .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
-            .map_err(|e| SyncError::Network(format!("Failed to bind local OAuth callback: {e}")))?
-    } else {
-        listener.map_err(|e| {
-            SyncError::Network(format!(
+    let mut last_err = None;
+    let mut bound = None;
+    // Retry briefly on AddrInUse so cancelling and immediately retrying a fixed-port provider
+    // (Dropbox) waits for the previous background thread to drop its listener.
+    let attempts = if allow_fallback { 1 } else { 8 };
+    for i in 0..attempts {
+        match TcpListener::bind(("127.0.0.1", DEFAULT_OAUTH_PORT)) {
+            Ok(l) => {
+                bound = Some(l);
+                break;
+            }
+            Err(e)
+                if !allow_fallback
+                    && e.kind() == std::io::ErrorKind::AddrInUse
+                    && i + 1 < attempts =>
+            {
+                last_err = Some(e);
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                last_err = Some(e);
+                break;
+            }
+        }
+    }
+    let listener = match bound {
+        Some(l) => l,
+        None if allow_fallback => TcpListener::bind(("127.0.0.1", 0))
+            .map_err(|e| SyncError::Network(format!("Failed to bind local OAuth callback: {e}")))?,
+        None => {
+            let e = last_err.expect("bind failed without error");
+            return Err(SyncError::Network(format!(
                 "Failed to bind local OAuth callback port {DEFAULT_OAUTH_PORT}: {e}"
-            ))
-        })?
+            )));
+        }
     };
     let port = listener
         .local_addr()
