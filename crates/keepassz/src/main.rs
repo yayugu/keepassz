@@ -36,12 +36,12 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AssetSource, Bounds, Context, Entity, Focusable as _,
-    Global, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
-    QuitMode, Render, SharedString, Styled as _, Subscription, Task, Window, WindowBounds,
-    WindowId, WindowOptions, actions, div, hsla, prelude::FluentBuilder as _, px, size,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, QuitMode,
+    Render, SharedString, Styled as _, Subscription, Task, Window, WindowBounds, WindowId,
+    WindowOptions, actions, div, hsla, prelude::FluentBuilder as _, px, size,
 };
 #[cfg(target_os = "macos")]
-use gpui_kit::{Menu, MenuItem, OsAction, SystemMenuType};
+use gpui_kit::{Global, Menu, MenuItem, OsAction, SystemMenuType};
 use keepassz_auth::{AuthError, Availability, Purpose};
 use keepassz_core::browser::install;
 use keepassz_core::browser::protocol::{
@@ -186,7 +186,9 @@ actions!(
 );
 
 /// Global handle to the singleton [`KeePassZApp`] entity (used by macOS `on_reopen` and menus).
+#[cfg(target_os = "macos")]
 struct KeePassZAppGlobal(Entity<KeePassZApp>);
+#[cfg(target_os = "macos")]
 impl Global for KeePassZAppGlobal {}
 
 /// Decode a `file://` URL delivered by macOS (`application:openURLs:`) into a local path.
@@ -292,7 +294,7 @@ fn install_macos_menus(cx: &mut App) {
 }
 
 fn app_key_bindings() -> Vec<KeyBinding> {
-    let mut bindings = vec![
+    let bindings = vec![
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-q"
@@ -423,13 +425,17 @@ fn app_key_bindings() -> Vec<KeyBinding> {
         ),
     ];
     #[cfg(target_os = "macos")]
-    bindings.extend([
-        KeyBinding::new("cmd-w", CloseWindow, None),
-        KeyBinding::new("cmd-m", MinimizeWindow, None),
-        KeyBinding::new("cmd-h", HideApp, None),
-        KeyBinding::new("cmd-alt-h", HideOtherApps, None),
-        KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
-    ]);
+    let bindings = {
+        let mut bindings = bindings;
+        bindings.extend([
+            KeyBinding::new("cmd-w", CloseWindow, None),
+            KeyBinding::new("cmd-m", MinimizeWindow, None),
+            KeyBinding::new("cmd-h", HideApp, None),
+            KeyBinding::new("cmd-alt-h", HideOtherApps, None),
+            KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
+        ]);
+        bindings
+    };
     bindings
 }
 
@@ -501,6 +507,7 @@ fn main() {
                 cx,
             )
         });
+        #[cfg(target_os = "macos")]
         cx.set_global(KeePassZAppGlobal(app.clone()));
 
         // Global app actions (work on every screen and from the macOS menu bar even when
