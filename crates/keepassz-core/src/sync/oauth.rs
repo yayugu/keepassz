@@ -14,9 +14,16 @@ use url::Url;
 use crate::sync::{SyncError, SyncResultVal};
 
 pub const DEFAULT_OAUTH_PORT: u16 = 53682;
+/// Registered loopback callback ports for KeePassZ's built-in Dropbox app.
+///
+/// Dropbox requires exact-match redirect URIs (no RFC 8252 dynamic loopback port matching), so we
+/// pre-register several ports spread across the 1024–32767 range — outside Linux's default
+/// ephemeral range (32768–60999) and Windows/macOS ephemeral + Hyper-V excluded port ranges
+/// (49152–65535) — and keep [`DEFAULT_OAUTH_PORT`] as a final fallback.
+pub const DROPBOX_OAUTH_PORTS: &[u16] = &[17382, 23482, 29182, 31482, DEFAULT_OAUTH_PORT];
 pub const DROPBOX_REDIRECT_URI: &str = "http://127.0.0.1:53682/oauth/dropbox/callback";
-pub const GOOGLE_REDIRECT_URI: &str = "http://127.0.0.1:53682/oauth/google/callback";
-pub const ONEDRIVE_REDIRECT_URI: &str = "http://localhost:53682/oauth/onedrive/callback";
+pub const GOOGLE_REDIRECT_URI: &str = "http://127.0.0.1/oauth/google/callback";
+pub const ONEDRIVE_REDIRECT_URI: &str = "http://localhost/oauth/onedrive/callback";
 
 /// Built-in public PKCE App Key for KeePassZ Dropbox integration (dev status; no client secret).
 pub const BUILTIN_DROPBOX_APP_KEY: &str = "n6b3pv7vzfza41o";
@@ -779,50 +786,59 @@ impl PendingOAuth {
     }
 }
 
-/// Binds `127.0.0.1:53682`, or an ephemeral port when `allow_fallback` (providers that ignore the
-/// loopback port when matching redirect URIs), and returns the listener with its port.
-fn bind_oauth_listener(allow_fallback: bool) -> SyncResultVal<(TcpListener, u16)> {
-    let mut last_err = None;
-    let mut bound = None;
-    // Retry briefly on AddrInUse so cancelling and immediately retrying a fixed-port provider
-    // (Dropbox) waits for the previous background thread to drop its listener.
-    let attempts = if allow_fallback { 1 } else { 8 };
-    for i in 0..attempts {
-        match TcpListener::bind(("127.0.0.1", DEFAULT_OAUTH_PORT)) {
-            Ok(l) => {
-                bound = Some(l);
-                break;
-            }
-            Err(e)
-                if !allow_fallback
-                    && e.kind() == std::io::ErrorKind::AddrInUse
-                    && i + 1 < attempts =>
-            {
-                last_err = Some(e);
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(e) => {
-                last_err = Some(e);
-                break;
-            }
-        }
-    }
-    let listener = match bound {
-        Some(l) => l,
-        None if allow_fallback => TcpListener::bind(("127.0.0.1", 0))
-            .map_err(|e| SyncError::Network(format!("Failed to bind local OAuth callback: {e}")))?,
-        None => {
-            let e = last_err.expect("bind failed without error");
-            return Err(SyncError::Network(format!(
-                "Failed to bind local OAuth callback port {DEFAULT_OAUTH_PORT}: {e}"
-            )));
-        }
-    };
+/// Binds an OS-assigned ephemeral loopback port (`127.0.0.1:0`) for RFC 8252-compliant providers
+/// (Google Drive, OneDrive) that accept any loopback port dynamically.
+fn bind_ephemeral_oauth_listener() -> SyncResultVal<(TcpListener, u16)> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|e| SyncError::Network(format!("Failed to bind local OAuth callback: {e}")))?;
     let port = listener
         .local_addr()
         .map_err(|e| SyncError::Network(e.to_string()))?
         .port();
     Ok((listener, port))
+}
+
+/// Tries to bind each candidate loopback port in order, falling back across both `AddrInUse` and
+/// OS-level restrictions such as Windows Hyper-V excluded port ranges (`PermissionDenied`).
+///
+/// If every candidate fails and at least one failed with `AddrInUse`, retries briefly so cancelling
+/// and immediately restarting a single-port custom Dropbox flow waits for the previous background
+/// thread to drop its listener.
+fn bind_oauth_listener_from_ports(ports: &[u16]) -> SyncResultVal<(TcpListener, u16)> {
+    let mut last_err = None;
+    let max_rounds = 8;
+    for round in 0..max_rounds {
+        let mut saw_addr_in_use = false;
+        for &port in ports {
+            match TcpListener::bind(("127.0.0.1", port)) {
+                Ok(listener) => {
+                    let bound_port = listener
+                        .local_addr()
+                        .map_err(|e| SyncError::Network(e.to_string()))?
+                        .port();
+                    return Ok((listener, bound_port));
+                }
+                Err(e) => {
+                    if e.kind() == std::io::ErrorKind::AddrInUse {
+                        saw_addr_in_use = true;
+                    }
+                    last_err = Some((port, e));
+                }
+            }
+        }
+        if saw_addr_in_use && round + 1 < max_rounds {
+            std::thread::sleep(Duration::from_millis(25));
+        } else {
+            break;
+        }
+    }
+    let detail = match last_err {
+        Some((port, e)) => format!("last tried port {port}: {e}"),
+        None => "no callback ports configured".into(),
+    };
+    Err(SyncError::Network(format!(
+        "Failed to bind local OAuth callback port ({detail})"
+    )))
 }
 
 /// Prepares the Dropbox OAuth2 PKCE flow (binds the loopback callback; non-blocking).
@@ -833,10 +849,16 @@ pub fn begin_dropbox_oauth(app_key: &str) -> SyncResultVal<PendingOAuth> {
             "Enter your Dropbox App Key first (register redirect URI http://127.0.0.1:53682/oauth/dropbox/callback in Dropbox App Console)".into(),
         ));
     }
-    let (listener, _) = bind_oauth_listener(false)?;
+    let ports: &[u16] = if app_key == BUILTIN_DROPBOX_APP_KEY {
+        DROPBOX_OAUTH_PORTS
+    } else {
+        &[DEFAULT_OAUTH_PORT]
+    };
+    let (listener, port) = bind_oauth_listener_from_ports(ports)?;
+    let redirect_uri = format!("http://127.0.0.1:{port}/oauth/dropbox/callback");
     let pkce = generate_pkce();
     let state = generate_state();
-    let auth_url = build_dropbox_auth_url(app_key, &pkce, &state, DROPBOX_REDIRECT_URI)?;
+    let auth_url = build_dropbox_auth_url(app_key, &pkce, &state, &redirect_uri)?;
     Ok(PendingOAuth {
         provider: OAuthProvider::Dropbox {
             app_key: app_key.to_string(),
@@ -844,7 +866,7 @@ pub fn begin_dropbox_oauth(app_key: &str) -> SyncResultVal<PendingOAuth> {
         listener,
         pkce,
         state,
-        redirect_uri: DROPBOX_REDIRECT_URI.to_string(),
+        redirect_uri,
         auth_url,
     })
 }
@@ -863,7 +885,7 @@ pub fn begin_google_oauth(
             "Enter a Google OAuth Desktop Client ID in Advanced settings (or set KEEPASSZ_GOOGLE_CLIENT_ID)".into(),
         ));
     }
-    let (listener, port) = bind_oauth_listener(true)?;
+    let (listener, port) = bind_ephemeral_oauth_listener()?;
     let redirect_uri = format!("http://127.0.0.1:{port}/oauth/google/callback");
     let pkce = generate_pkce();
     let state = generate_state();
@@ -889,7 +911,7 @@ pub fn begin_onedrive_oauth(client_id: &str) -> SyncResultVal<PendingOAuth> {
             "Enter a OneDrive (Microsoft Entra ID) Client ID in Advanced settings (or set KEEPASSZ_ONEDRIVE_CLIENT_ID)".into(),
         ));
     }
-    let (listener, port) = bind_oauth_listener(true)?;
+    let (listener, port) = bind_ephemeral_oauth_listener()?;
     let redirect_uri = format!("http://localhost:{port}/oauth/onedrive/callback");
     let pkce = generate_pkce();
     let state = generate_state();
@@ -955,7 +977,7 @@ pub fn run_onedrive_oauth_cancellable(
 }
 
 #[cfg(test)]
-mod builtin_credential_tests {
+mod tests {
     use super::*;
 
     #[test]
@@ -966,5 +988,74 @@ mod builtin_credential_tests {
         let secret = builtin_google_client_secret();
         assert!(secret.starts_with("GOCSPX-"));
         assert!(secret.is_ascii() && !secret.contains(char::is_whitespace));
+    }
+
+    #[test]
+    fn bind_oauth_listener_falls_back_to_next_port_when_busy() {
+        let occupied = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let busy_port = occupied.local_addr().unwrap().port();
+        let free_port = {
+            let probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            probe.local_addr().unwrap().port()
+        };
+
+        let (_listener, bound_port) =
+            bind_oauth_listener_from_ports(&[busy_port, free_port]).unwrap();
+        assert_eq!(bound_port, free_port);
+        drop(occupied);
+    }
+
+    #[test]
+    fn bind_oauth_listener_errors_when_all_ports_busy() {
+        let a = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let b = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let pa = a.local_addr().unwrap().port();
+        let pb = b.local_addr().unwrap().port();
+
+        let err = bind_oauth_listener_from_ports(&[pa, pb]).unwrap_err();
+        assert!(matches!(err, SyncError::Network(_)));
+        drop((a, b));
+    }
+
+    #[test]
+    fn dropbox_builtin_falls_back_across_registered_ports() {
+        let first = begin_dropbox_oauth(BUILTIN_DROPBOX_APP_KEY).unwrap();
+        let second = begin_dropbox_oauth(BUILTIN_DROPBOX_APP_KEY).unwrap();
+
+        let first_port = first.listener.local_addr().unwrap().port();
+        let second_port = second.listener.local_addr().unwrap().port();
+        assert!(DROPBOX_OAUTH_PORTS.contains(&first_port));
+        assert!(DROPBOX_OAUTH_PORTS.contains(&second_port));
+        assert_ne!(first_port, second_port);
+
+        for (pending, port) in [(&first, first_port), (&second, second_port)] {
+            let expected = format!("http://127.0.0.1:{port}/oauth/dropbox/callback");
+            assert_eq!(pending.redirect_uri, expected);
+            let parsed = Url::parse(pending.auth_url()).unwrap();
+            let redirect_param = parsed
+                .query_pairs()
+                .find(|(k, _)| k == "redirect_uri")
+                .map(|(_, v)| v.into_owned());
+            assert_eq!(redirect_param.as_deref(), Some(expected.as_str()));
+        }
+    }
+
+    #[test]
+    fn google_and_onedrive_use_independent_ephemeral_ports() {
+        let g1 = begin_google_oauth("test-client", "", false).unwrap();
+        let g2 = begin_google_oauth("test-client", "", false).unwrap();
+        let o1 = begin_onedrive_oauth("test-client").unwrap();
+        let o2 = begin_onedrive_oauth("test-client").unwrap();
+
+        let ports = [
+            g1.listener.local_addr().unwrap().port(),
+            g2.listener.local_addr().unwrap().port(),
+            o1.listener.local_addr().unwrap().port(),
+            o2.listener.local_addr().unwrap().port(),
+        ];
+        let unique: std::collections::HashSet<u16> = ports.into_iter().collect();
+        assert_eq!(unique.len(), 4);
+        assert!(g1.redirect_uri.starts_with("http://127.0.0.1:"));
+        assert!(o1.redirect_uri.starts_with("http://localhost:"));
     }
 }
