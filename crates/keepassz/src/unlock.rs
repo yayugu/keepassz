@@ -1,7 +1,7 @@
+use std::cell::Cell;
 #[cfg(target_os = "macos")]
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "macos")]
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
+#[cfg(target_os = "macos")]
+use gpui_kit::canvas;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -24,8 +26,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, hsla,
     prelude::FluentBuilder as _, px, relative,
 };
-#[cfg(target_os = "macos")]
-use gpui_kit::{Bounds, Pixels, canvas};
+use gpui_kit::{Bounds, Pixels, Point};
 use keepassz_auth::fingerprint::{self, RetryHint};
 use keepassz_auth::persist::HelloKey;
 use keepassz_auth::{AuthError, DialogMethods, Method, Purpose, SealedSecret};
@@ -40,11 +41,12 @@ use keepassz_core::{
 use secrecy::SecretString;
 
 use crate::brand_icon::{
-    HeroPadlockState, PADLOCK_OPEN_BASE_SECS, PadlockPose, eval_open_pose, render_hero_padlock,
+    HeroPadlockState, PADLOCK_POP_SECS, PadlockPose, eval_open_pose, render_hero_padlock,
 };
 #[cfg(target_os = "macos")]
 use crate::embedded_touch_id::{self, EMBEDDED_VIEW_PT, EmbeddedTouchId};
 use crate::os_auth;
+use crate::paint_scale::{ScaleOrigin, paint_scale};
 use crate::quick_unlock_store::StoredQuickUnlock;
 use crate::ui_helpers::{OAUTH_RETRY_COOLDOWN, open_browser_url, strength_badge};
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
@@ -163,7 +165,7 @@ pub struct UnlockedVault {
     pub keyfile: Option<PathBuf>,
     /// Optional sync profile automatically attached (e.g., when opened via cloud setup).
     pub initial_sync_profile: Option<SyncProfile>,
-    /// Reveal sweep duration in milliseconds if unlocked from QuickUnlock (`None` for wizard).
+    /// Post-unlock zoom duration in milliseconds if unlocked from QuickUnlock (`None` for wizard).
     pub reveal_sweep_ms: Option<u64>,
 }
 
@@ -284,6 +286,11 @@ pub struct UnlockView {
     padlock_opening: Option<(Instant, f32)>,
     /// When authentication fails, snaps the padlock smoothly back from the exact pose reached.
     padlock_revert: Option<(PadlockPose, Instant)>,
+    /// Laid-out bounds of the lock screen's hero (padlock), the focal point of the unlock zoom.
+    hero_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// While the root plays the post-unlock zoom: the hero's own extra paint scale. The screen
+    /// then leaves its background to the root, which fades it without scaling it.
+    reveal_hero_scale: Option<f32>,
     unlock_status: String,
     error_shake_gen: u64,
 
@@ -541,6 +548,8 @@ impl UnlockView {
             unlocking: false,
             padlock_opening: None,
             padlock_revert: None,
+            hero_bounds: Rc::new(Cell::new(None)),
+            reveal_hero_scale: None,
             unlock_status: String::new(),
             error_shake_gen: 0,
             cloud_kind: SyncBackendKind::GoogleDrive,
@@ -2135,8 +2144,6 @@ impl UnlockView {
         self.begin_unlock(path, password, keyfile, false, window, cx);
     }
 
-    /// Decrypt the vault in the background. `via_quick`: the credentials came from Quick
-    /// Unlock, so a failure means they are stale rather than mistyped.
     fn trigger_padlock_revert(&mut self) {
         if let Some((t0, time_scale)) = self.padlock_opening.take() {
             let pose = eval_open_pose(t0.elapsed().as_secs_f32(), time_scale);
@@ -2144,6 +2151,8 @@ impl UnlockView {
         }
     }
 
+    /// Decrypt the vault in the background. `via_quick`: the credentials came from Quick
+    /// Unlock, so a failure means they are stale rather than mistyped.
     fn begin_unlock(
         &mut self,
         path: PathBuf,
@@ -2154,23 +2163,23 @@ impl UnlockView {
         cx: &mut Context<Self>,
     ) {
         let on_quick_lock = matches!(self.screen, UnlockScreen::QuickUnlock);
-        // Cold-launch full decrypt gets a more unhurried mechanical showcase; same-session
-        // re-unlocks (and OS Quick Unlock) run at a crisper tempo.
-        let time_scale = if self.cold_launch && !via_quick {
-            1.0
-        } else {
-            0.65
+        // Cold-launch full decrypt gets a more unhurried tempo; same-session re-unlocks (and OS
+        // Quick Unlock) run crisper.
+        let cold = self.cold_launch && !via_quick;
+        let time_scale = if cold { 1.0 } else { 0.65 };
+        // Post-unlock zoom-through (see `unlock_reveal_frame` in main.rs).
+        let sweep_ms = match (on_quick_lock, cold) {
+            (false, _) => None,
+            (true, true) => Some(430),
+            (true, false) => Some(330),
         };
-        let sweep_ms = if !on_quick_lock {
-            None
-        } else if self.cold_launch && !via_quick {
-            Some(280)
-        } else {
-            Some(215)
-        };
+        // A shown padlock opens. The inline biometric views (Linux fingerprint / macOS Touch
+        // ID) stand in its place with their own spinner, and go straight to the zoom.
+        let biometric_view =
+            self.quick_mode(cx) && (self.in_app_fingerprint(cx) || self.embedded_touch_id(cx));
 
         self.unlocking = true;
-        if on_quick_lock {
+        if on_quick_lock && !biometric_view {
             self.padlock_opening = Some((Instant::now(), time_scale));
         }
         self.padlock_revert = None;
@@ -2199,11 +2208,10 @@ impl UnlockView {
 
             match res {
                 Ok(unlocked) => {
-                    // Wait only for the remaining portion of the mechanical open sequence
-                    // (0ms if KDF already took longer) so the 180° swing & stopper bounce settle
-                    // cleanly before the screen sweep begins.
+                    // Wait until the shackle has popped free (0ms if the KDF took longer), so the
+                    // padlock visibly opens; its swing then plays on under the zoom.
                     if on_quick_lock && let Some((t0, scale)) = opened {
-                        let target_dur = PADLOCK_OPEN_BASE_SECS * scale;
+                        let target_dur = PADLOCK_POP_SECS * scale;
                         let remaining = target_dur - t0.elapsed().as_secs_f32();
                         if remaining > 0.008 {
                             cx.background_executor()
@@ -2212,9 +2220,9 @@ impl UnlockView {
                         }
                     }
                     let _ = this.update_in(cx, |this, _, cx| {
-                        this.unlocking = false;
+                        // The screen zooms away as it is (opening padlock, spinner,
+                        // "Unlocking…") rather than flashing back to its idle prompt first.
                         this.unlocked = true;
-                        this.unlock_status.clear();
                         this.error_message = None;
                         this.pending_unlocked = Some(unlocked);
                         cx.emit(UnlockEvent::Unlocked);
@@ -2673,8 +2681,9 @@ impl UnlockView {
                             .primary()
                             .large()
                             .w_full()
-                            .disabled(busy)
-                            .when(busy, |b| b.icon(Icon::new(IconName::LoaderCircle).size_4()))
+                            // Spins (and stays inert) while decrypting: on re-unlocks it is
+                            // the only progress shown, with no padlock.
+                            .loading(busy)
                             .label(if busy {
                                 self.unlock_status.clone()
                             } else {
@@ -2793,6 +2802,16 @@ impl UnlockView {
                 })),
             )
             .into_any_element()
+    }
+
+    /// Center of the lock screen's hero (padlock) as last laid out, in window coordinates.
+    pub fn hero_center(&self) -> Option<Point<Pixels>> {
+        self.hero_bounds.get().map(|bounds| bounds.center())
+    }
+
+    /// Hands the lock screen to the root's post-unlock zoom (`Some(hero_scale)`), or back.
+    pub fn set_reveal_hero_scale(&mut self, hero_scale: Option<f32>) {
+        self.reveal_hero_scale = hero_scale;
     }
 
     fn render_quick_unlock(
@@ -2920,6 +2939,12 @@ impl UnlockView {
             Animation::new(Duration::from_millis(160)).with_easing(ease_out_cubic),
             |el, delta| el.opacity(delta),
         );
+        let hero = paint_scale(
+            hero,
+            self.reveal_hero_scale.unwrap_or(1.0),
+            ScaleOrigin::Center,
+        )
+        .report_bounds(self.hero_bounds.clone());
         let biometric_line = biometric_view.then(|| self.render_biometric_line(cx));
 
         let radii = gpui_kit::component::window_corner_radii(window, cx);
@@ -2933,7 +2958,7 @@ impl UnlockView {
             .flex()
             .flex_col()
             .size_full()
-            .bg(bg)
+            .when(self.reveal_hero_scale.is_none(), |el| el.bg(bg))
             .rounded_tl(radii.top_left)
             .rounded_tr(radii.top_right)
             .rounded_bl(radii.bottom_left)

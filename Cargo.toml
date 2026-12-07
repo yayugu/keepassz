@@ -46,7 +46,8 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 # - Match Han unification locale by language subtag (pop-os/cosmic-text@8306435)
 # Patch gpui-pre 0.3.14 so LineLayout ascent/descent stay anchored to the primary FontRun
 # rather than shifting the entire line's baseline whenever a fallback CJK glyph appears,
-# and to add `Window::set_zoom` (app-level UI zoom folded into the window scale factor).
+# to add `Window::set_zoom` (app-level UI zoom folded into the window scale factor), and
+# `Window::with_paint_scale` (paint-only scaling for the post-unlock zoom transition).
 [patch.crates-io]
 cosmic-text = { git = "https://github.com/yayugu/cosmic-text.git", branch = "keepassz-fallback-fix" }
 gpui-pre = { git = "https://github.com/yayugu/gpui-pre.git", branch = "keepassz-baseline-fix" }

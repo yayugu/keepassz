@@ -12,6 +12,7 @@ mod embedded_touch_id;
 mod entry_icon;
 mod generator;
 mod os_auth;
+mod paint_scale;
 mod quick_unlock_store;
 mod secret_clipboard;
 mod settings_view;
@@ -37,7 +38,7 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AssetSource, Bounds, Context, Entity, Focusable as _,
     Global, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
     QuitMode, Render, SharedString, Styled as _, Subscription, Task, Window, WindowBounds,
-    WindowId, WindowOptions, actions, div, hsla, px, size,
+    WindowId, WindowOptions, actions, div, hsla, prelude::FluentBuilder as _, px, size,
 };
 #[cfg(target_os = "macos")]
 use gpui_kit::{Menu, MenuItem, OsAction, SystemMenuType};
@@ -60,6 +61,7 @@ use crate::browser::{
     PendingPrompt, PromptCancel, PromptConfirm, PromptDecision, PromptKind, PromptSelectNext,
     PromptSelectPrev, passkey_error,
 };
+use crate::paint_scale::{ScaleOrigin, paint_scale};
 use crate::quick_unlock_store::StoredQuickUnlock;
 use crate::settings_view::{SettingsEvent, SettingsSection, SettingsView};
 use crate::single_instance::{AcquireOutcome, InstanceCommand, SingleInstance};
@@ -2180,8 +2182,8 @@ struct KeePassZRoot {
     _unlock_sub: Option<Subscription>,
     settings: Option<Entity<SettingsView>>,
     _settings_sub: Option<Subscription>,
-    /// Active unlock reveal animation: `(lock_view, started_at, sweep_duration_secs)`.
-    unlock_reveal: Option<(Entity<UnlockView>, Instant, f32)>,
+    /// Active post-unlock zoom-through.
+    unlock_reveal: Option<UnlockReveal>,
     /// Active KeePassXC-Browser modal prompt shown above every screen.
     browser_prompt: Option<ActivePrompt>,
     /// Window appearance / activation / bounds subscriptions.
@@ -2435,23 +2437,16 @@ impl KeePassZRoot {
         self._unlock_sub = None;
         self.settings = None;
         self._settings_sub = None;
-        self.unlock_reveal = prev_lock.map(|(v, ms)| (v, Instant::now(), ms as f32 / 1000.0));
-
-        let reveal_ms = reveal_sweep_ms.map(|ms| ms + 15).unwrap_or(0);
-        cx.spawn_in(window, async move |this, cx| {
-            if reveal_ms > 0 {
-                cx.background_executor()
-                    .timer(Duration::from_millis(reveal_ms))
-                    .await;
-            }
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.unlock_reveal = None;
-                let fh = ws.read(cx).focus_handle(cx);
-                window.focus(&fh, cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        self.unlock_reveal = prev_lock.map(|(lock_view, ms)| UnlockReveal {
+            lock_view,
+            clock: RevealClock::FirstFrame,
+            duration_secs: ms as f32 / 1000.0,
+        });
+        // With a reveal, `render` hands focus to the workspace once it has played out.
+        if self.unlock_reveal.is_none() {
+            let fh = ws.read(cx).focus_handle(cx);
+            window.focus(&fh, cx);
+        }
         cx.notify();
     }
 
@@ -2931,15 +2926,60 @@ impl KeePassZRoot {
     }
 }
 
-/// Crisp asymmetric sweep curve: brief weighted launch followed by rapid acceleration out.
-fn sweep_out_curve(t: f32) -> f32 {
+struct UnlockReveal {
+    lock_view: Entity<UnlockView>,
+    clock: RevealClock,
+    duration_secs: f32,
+}
+
+/// The reveal's clock starts on its second frame: the first one builds the workspace for the
+/// first time and can take long enough to otherwise skip a good part of the motion.
+#[derive(Clone, Copy)]
+enum RevealClock {
+    FirstFrame,
+    SecondFrame,
+    Running(Instant),
+}
+
+/// One frame of the post-unlock zoom-through: the lock screen accelerates toward the viewer
+/// past its padlock while fading out, and the workspace settles in from slightly behind,
+/// overlapping it. All scales are around the padlock's center.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct UnlockRevealFrame {
+    lock_scale: f32,
+    /// Extra scale of the padlock itself, on top of `lock_scale` (it leads the zoom).
+    hero_scale: f32,
+    lock_opacity: f32,
+    workspace_scale: f32,
+    workspace_opacity: f32,
+}
+
+/// Lock screen leaves over the first 130ms of the 330ms quick-unlock timeline...
+const REVEAL_LOCK_END: f32 = 130.0 / 330.0;
+/// ...and the workspace arrives from 100ms to the end: a short overlap ("fade through"), as
+/// the lock screen's large controls read as a double exposure over the item list.
+const REVEAL_WORKSPACE_START: f32 = 100.0 / 330.0;
+const REVEAL_LOCK_ZOOM: f32 = 0.12;
+const REVEAL_HERO_ZOOM: f32 = 0.20;
+const REVEAL_WORKSPACE_FROM: f32 = 0.94;
+
+/// The zoom-through at normalized time `t` (0..=1 of the reveal duration).
+fn unlock_reveal_frame(t: f32) -> UnlockRevealFrame {
     let t = t.clamp(0.0, 1.0);
-    if t < 0.24 {
-        let u = t / 0.24;
-        0.07 * u * u
-    } else {
-        let u = (t - 0.24) / 0.76;
-        0.07 + 0.93 * (1.0 - (1.0 - u).powf(3.2))
+    // Outgoing: ease-in (quadratic), so it starts gently and is moving fastest as it vanishes.
+    let out = (t / REVEAL_LOCK_END).min(1.0);
+    let out_in = out * out;
+    // Incoming: ease-out, so it decelerates into place (quintic scale, gentler cubic fade).
+    let inc = ((t - REVEAL_WORKSPACE_START) / (1.0 - REVEAL_WORKSPACE_START)).clamp(0.0, 1.0);
+    let scale_in = 1.0 - (1.0 - inc).powi(5);
+    let fade_in = 1.0 - (1.0 - inc).powi(3);
+    UnlockRevealFrame {
+        lock_scale: 1.0 + REVEAL_LOCK_ZOOM * out_in,
+        hero_scale: 1.0 + REVEAL_HERO_ZOOM * out_in,
+        // Fades linearly, so it is mostly gone before the workspace is: no double exposure.
+        lock_opacity: 1.0 - out,
+        workspace_scale: REVEAL_WORKSPACE_FROM + (1.0 - REVEAL_WORKSPACE_FROM) * scale_in,
+        workspace_opacity: fade_in,
     }
 }
 
@@ -2953,6 +2993,59 @@ impl Render for KeePassZRoot {
             (None, None, None) => div().size_full().into_any_element(),
         };
 
+        // Post-unlock zoom-through over the live workspace, focused on the opened padlock.
+        let mut reveal = None;
+        if self.settings.is_none()
+            && let Some(state) = &mut self.unlock_reveal
+        {
+            let t = match state.clock {
+                RevealClock::FirstFrame => {
+                    state.clock = RevealClock::SecondFrame;
+                    0.0
+                }
+                RevealClock::SecondFrame => {
+                    state.clock = RevealClock::Running(Instant::now());
+                    0.0
+                }
+                RevealClock::Running(started_at) => {
+                    started_at.elapsed().as_secs_f32() / state.duration_secs
+                }
+            };
+            if t < 1.0 {
+                let viewport = window.viewport_size();
+                let origin = state
+                    .lock_view
+                    .read(cx)
+                    .hero_center()
+                    .unwrap_or(gpui_kit::point(viewport.width / 2.0, viewport.height / 2.0));
+                reveal = Some((state.lock_view.clone(), unlock_reveal_frame(t), origin));
+            } else {
+                self.unlock_reveal = None;
+                if let Some(ws) = &workspace {
+                    let fh = ws.read(cx).focus_handle(cx);
+                    window.focus(&fh, cx);
+                }
+            }
+        }
+        let base = match &reveal {
+            Some((lock_view, frame, origin)) => {
+                window.request_animation_frame();
+                lock_view.update(cx, |view, _| {
+                    view.set_reveal_hero_scale(Some(frame.hero_scale));
+                });
+                div()
+                    .size_full()
+                    .opacity(frame.workspace_opacity)
+                    .child(paint_scale(
+                        base,
+                        frame.workspace_scale,
+                        ScaleOrigin::Window(*origin),
+                    ))
+                    .into_any_element()
+            }
+            None => base,
+        };
+
         let radii = gpui_kit::component::window_corner_radii(window, cx);
         let mut root = div()
             .font(theme::ui_font())
@@ -2963,6 +3056,9 @@ impl Render for KeePassZRoot {
             .rounded_tr(radii.top_right)
             .rounded_bl(radii.bottom_left)
             .rounded_br(radii.bottom_right)
+            // The lock screen's background stays put (unscaled) under the zoom while the
+            // workspace fades in over it.
+            .when(reveal.is_some(), |root| root.bg(cx.theme().background))
             .on_action(cx.listener(|this, _: &QuitApp, _, cx| {
                 this.request_quit(cx);
             }))
@@ -2997,49 +3093,20 @@ impl Render for KeePassZRoot {
                     .child(active.view.clone()),
             );
         }
-        // Crisp post-open sweep: keeps the real `UnlockView` (with its opened padlock, vault name,
-        // and controls intact — zero pop-out flicker) and lifts it cleanly upward over the live
-        // workspace once the mechanical shackle rotation has settled.
-        if self.settings.is_none()
-            && let Some((lock_view, started_at, total_secs)) = self.unlock_reveal.clone()
-        {
-            let t = (started_at.elapsed().as_secs_f32() / total_secs).clamp(0.0, 1.0);
-            if t < 1.0 {
-                window.request_animation_frame();
-
-                let p = sweep_out_curve(t);
-                let vp_h = f32::from(window.viewport_size().height);
-                let sheet_y = -p * (vp_h + 20.0);
-
-                let theme = cx.theme();
-                let is_dark = theme.is_dark();
-                let border = theme.border;
-
-                // Depth scrim over the live workspace that clears briskly as the sheet exits
-                let scrim_alpha = (1.0 - p) * if is_dark { 0.34 } else { 0.16 };
-                if scrim_alpha > 0.005 {
-                    root = root.child(div().absolute().inset_0().bg(hsla(
-                        0.0,
-                        0.0,
-                        0.0,
-                        scrim_alpha,
-                    )));
-                }
-
-                root = root.child(
-                    div()
-                        .absolute()
-                        .top(px(sheet_y))
-                        .left_0()
-                        .right_0()
-                        .h(px(vp_h))
-                        .overflow_hidden()
-                        .border_b_1()
-                        .border_color(border)
-                        .shadow_2xl()
-                        .child(lock_view),
-                );
-            }
+        // The lock screen's content (its real `UnlockView`, opened padlock and all) zooms out
+        // past the viewer around the padlock, fading as it goes.
+        if let Some((lock_view, frame, origin)) = reveal {
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(frame.lock_opacity)
+                    .child(paint_scale(
+                        lock_view,
+                        frame.lock_scale,
+                        ScaleOrigin::Window(origin),
+                    )),
+            );
         }
 
         let controls = window_chrome::render_window_controls(window, cx);
@@ -3055,6 +3122,27 @@ impl Render for KeePassZRoot {
 mod tests {
     use super::*;
     use gpui_kit::point;
+
+    #[test]
+    fn unlock_reveal_starts_on_the_lock_screen_and_ends_on_the_workspace() {
+        let start = unlock_reveal_frame(0.0);
+        assert_eq!((start.lock_scale, start.hero_scale), (1.0, 1.0));
+        assert_eq!((start.lock_opacity, start.workspace_opacity), (1.0, 0.0));
+        assert_eq!(start.workspace_scale, REVEAL_WORKSPACE_FROM);
+
+        let end = unlock_reveal_frame(1.0);
+        assert_eq!((end.lock_opacity, end.workspace_opacity), (0.0, 1.0));
+        assert_eq!(end.workspace_scale, 1.0);
+
+        // The lock screen is gone shortly after the workspace starts arriving.
+        let gone = unlock_reveal_frame(REVEAL_LOCK_END);
+        assert_eq!(gone.lock_opacity, 0.0);
+        assert!(gone.workspace_opacity < 0.5);
+        assert_eq!(
+            unlock_reveal_frame(REVEAL_WORKSPACE_START).workspace_opacity,
+            0.0
+        );
+    }
 
     #[test]
     fn restored_minimum_scales_with_zoom_and_fits_display() {

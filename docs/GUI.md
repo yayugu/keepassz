@@ -19,6 +19,7 @@ UI conventions and `gpui-pre` / `gpui-kit` pitfalls to follow when adding or mod
 - **Leave room for `focus_ring` inside `.overflow_hidden()`**: `gpui-kit` paints a 3px focus ring *outside* control borders. Add at least `.p(px(4.0))` on clipping wrappers around `Input`/`Button` or omit `.overflow_hidden()`.
 - **Avoid dark fringing in fade gradients**: Fading from `transparent_black()` into a light surface creates a muddy gray band. Use `with_alpha(surface, 0.0)` (`left_fade_gradient` in `crates/keepassz/src/detail_row.rs`).
 - **A `div` paints its own border after its children**: `Style::paint` draws background → children → border, so a parent `border_1()` covers overlapping child edges. Reserve space with `.p(px(1.0))` and paint overlapping outlines as sibling layers (`render_charset_row` in `crates/keepassz/src/generator.rs`).
+- **Zoom transitions use paint-only scaling**: `div`s have no transform; wrap the subtree in `paint_scale` (`crates/keepassz/src/paint_scale.rs`, on the patched `Window::with_paint_scale`). It moves only the painted output (layout and hit testing stay put, glyphs are resampled), so keep it to short transitions such as the post-unlock zoom (`unlock_reveal_frame` in `crates/keepassz/src/main.rs`).
 - **Sprite atlas has no mipmaps**: Passing oversized PNGs or raw SVGs to `gpui::img()` causes bilinear downscaling aliasing. Rasterize icons and thumbnails at 1:1 device pixels (`size_px * window.scale_factor()`).
 
 ### Interactivity & Overlays

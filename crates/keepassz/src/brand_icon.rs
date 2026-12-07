@@ -36,6 +36,10 @@ const KEYHOLE_LIGHT: u32 = 0x1c3030;
 /// used on cold app launch (full decrypt). Re-unlocks in the same session scale faster (`0.65x`).
 pub const PADLOCK_OPEN_BASE_SECS: f32 = 0.66;
 
+/// When the shackle has popped free of the body (seconds, `time_scale = 1.0`): the moment the
+/// padlock reads as open. The post-unlock zoom may start from here, over the rest of the swing.
+pub const PADLOCK_POP_SECS: f32 = 0.185;
+
 /// Snapshot of the padlock's mechanical pose at an instant in time (in canonical 128×128 units).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PadlockPose {
@@ -68,9 +72,9 @@ pub fn eval_open_pose(elapsed: f32, time_scale: f32) -> PadlockPose {
         let lift = 1.6 * u * u;
         let recoil = 2.6 * (u * std::f32::consts::FRAC_PI_2).sin();
         (lift, recoil)
-    } else if t < 0.185 {
+    } else if t < PADLOCK_POP_SECS {
         // Phase 2: Breakaway pop — high initial acceleration from latch release
-        let u = (t - 0.075) / 0.110;
+        let u = (t - 0.075) / (PADLOCK_POP_SECS - 0.075);
         let pop = 1.0 - (1.0 - u).powi(3);
         let lift = 1.6 + (LIFT_REST - 1.6) * pop;
         // Reaction impulse drives the lock body slightly down as the shackle fires up
@@ -79,7 +83,7 @@ pub fn eval_open_pose(elapsed: f32, time_scale: f32) -> PadlockPose {
         (lift, recoil)
     } else {
         // Phase 3: Visible metallic upper-stopper damped bounce (~9.5 Hz)
-        let dt = (t - 0.185).min(0.26);
+        let dt = (t - PADLOCK_POP_SECS).min(0.26);
         let decay = (-10.5 * dt).exp();
         let osc = (dt * std::f32::consts::TAU * 9.5).sin();
         let lift = LIFT_REST + osc * decay * 4.4;
