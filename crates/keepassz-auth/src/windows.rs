@@ -9,7 +9,10 @@
 //! Because Passkey verification can also be triggered from a browser extension while the
 //! KeePassZ desktop window is minimized, hidden in the tray, or on another monitor, each
 //! prompt creates a transient, invisible, topmost anchor `HWND` positioned around the current
-//! mouse cursor and passes it to `IUserConsentVerifierInterop::RequestVerificationForWindowAsync`.
+//! mouse cursor and passes it to `IUserConsentVerifierInterop::RequestVerificationForWindowAsync`
+//! (and, for the saved master password, to `KeyCredentialManager.RequestCreateForWindowAsync` /
+//! `KeyCredential.RequestSignForWindowAsync`; without an owner that dialog opens in the middle of
+//! the screen).
 //! While pumping Win32 messages on the auth thread, we also detect the spawned
 //! `Credential Dialog Xaml Host` window and bring it to the foreground with the cursor on the
 //! left button of its footer: OK once Windows Hello has recognized a face ("select OK to
@@ -22,25 +25,29 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Security::Credentials::UI::{
     UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
 };
 use windows::Security::Credentials::{
-    KeyCredentialCreationOption, KeyCredentialManager, KeyCredentialStatus,
+    KeyCredential, KeyCredentialCreationOption, KeyCredentialManager, KeyCredentialOperationResult,
+    KeyCredentialRetrievalResult, KeyCredentialStatus,
 };
 use windows::Security::Cryptography::CryptographicBuffer;
+use windows::Storage::Streams::IBuffer;
 use windows::Win32::Foundation::{
-    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, RPC_E_CHANGED_MODE, WPARAM,
+    COLORREF, E_POINTER, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, RPC_E_CHANGED_MODE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
     MonitorFromPoint,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::System::TpmBaseServices::{
     TBS_SUCCESS, TPM_DEVICE_INFO, TPM_VERSION_20, Tbsi_GetDeviceInfo,
@@ -63,7 +70,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_APP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     WS_POPUP,
 };
-use windows::core::{Array, BOOL, HSTRING, PCWSTR, RuntimeType, w};
+use windows::core::{
+    Array, BOOL, GUID, HRESULT, HSTRING, IInspectable, IInspectable_Vtbl, IUnknown, Interface,
+    PCWSTR, RuntimeType, s, w,
+};
 use windows_future::{AsyncOperationCompletedHandler, IAsyncOperation};
 
 use crate::{AuthError, Availability, Method, Purpose, WINDOWS_REQUIREMENT};
@@ -260,12 +270,19 @@ pub fn hello_sign(challenge: &[u8], create: bool) -> Result<Vec<u8>, AuthError> 
     let anchor = AnchorWindow::create(placement);
     let name = HSTRING::from(CREDENTIAL_NAME);
 
+    // With an owner window the dialog opens over the anchor; without one Windows puts it in
+    // the middle of the screen.
+    let owner = anchor.as_ref().map(|a| a.hwnd);
+
     let retrieval = if create {
-        let op = KeyCredentialManager::RequestCreateAsync(
-            &name,
-            KeyCredentialCreationOption::ReplaceExisting,
-        )
-        .map_err(failed)?;
+        let op = match owner.and_then(|w| request_create_for_window(w, &name).ok()) {
+            Some(op) => op,
+            None => KeyCredentialManager::RequestCreateAsync(
+                &name,
+                KeyCredentialCreationOption::ReplaceExisting,
+            )
+            .map_err(failed)?,
+        };
         wait_for(anchor.as_ref(), placement, op)?
     } else {
         let op = KeyCredentialManager::OpenAsync(&name).map_err(failed)?;
@@ -278,7 +295,10 @@ pub fn hello_sign(challenge: &[u8], create: bool) -> Result<Vec<u8>, AuthError> 
     let credential = retrieval.Credential().map_err(failed)?;
 
     let data = CryptographicBuffer::CreateFromByteArray(challenge).map_err(failed)?;
-    let op = credential.RequestSignAsync(&data).map_err(failed)?;
+    let op = match owner.and_then(|w| request_sign_for_window(&credential, w, &data).ok()) {
+        Some(op) => op,
+        None => credential.RequestSignAsync(&data).map_err(failed)?,
+    };
     let result = wait_for(anchor.as_ref(), placement, op)?;
     let status = result.Status().map_err(failed)?;
     if status != KeyCredentialStatus::Success {
@@ -310,6 +330,138 @@ fn wait_for<T: RuntimeType + 'static>(
 
 fn failed(e: windows::core::Error) -> AuthError {
     AuthError::Failed(e.to_string())
+}
+
+// ------------------------------------------------------------------------ owner window for keys
+
+// `KeyCredentialManager.RequestCreateForWindowAsync` and `KeyCredential.RequestSignForWindowAsync`
+// (Windows 11 24H2, UniversalApiContract 19) are the same requests with an owner window, as
+// `IUserConsentVerifierInterop` gives `UserConsentVerifier`. The `windows` crate's metadata
+// predates them, so they are called through their vtables. Older Windows answers
+// `E_NOINTERFACE` and the plain requests are used.
+
+const IID_KEY_CREDENTIAL_WITH_WINDOW: GUID =
+    GUID::from_u128(0x050deb3b_b19c_4635_9df6_5650d66c62b1);
+const IID_KEY_CREDENTIAL_MANAGER_CREATE_WITH_WINDOW_STATICS: GUID =
+    GUID::from_u128(0x30b1b9c9_61ef_43e8_88ac_cc433b38d1a6);
+
+/// `Windows.UI.WindowId`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct WindowId {
+    value: u64,
+}
+
+#[repr(C)]
+struct KeyCredentialWithWindowVtbl {
+    base: IInspectable_Vtbl,
+    request_sign_for_window_async: unsafe extern "system" fn(
+        this: *mut c_void,
+        window: WindowId,
+        data: *mut c_void,
+        operation: *mut *mut c_void,
+    ) -> HRESULT,
+}
+
+#[repr(C)]
+struct KeyCredentialManagerCreateWithWindowStaticsVtbl {
+    base: IInspectable_Vtbl,
+    request_create_for_window_async: unsafe extern "system" fn(
+        this: *mut c_void,
+        window: WindowId,
+        name: *mut c_void,
+        option: KeyCredentialCreationOption,
+        operation: *mut *mut c_void,
+    ) -> HRESULT,
+}
+
+/// `credential.RequestSignForWindowAsync(owner, data)`.
+fn request_sign_for_window(
+    credential: &KeyCredential,
+    owner: HWND,
+    data: &IBuffer,
+) -> windows::core::Result<IAsyncOperation<KeyCredentialOperationResult>> {
+    unsafe {
+        let with_window = query(credential, &IID_KEY_CREDENTIAL_WITH_WINDOW)?;
+        let this = with_window.as_raw();
+        let vtbl = &**(this as *const *const KeyCredentialWithWindowVtbl);
+        let mut op = std::ptr::null_mut();
+        (vtbl.request_sign_for_window_async)(this, window_id(owner), data.as_raw(), &mut op)
+            .ok()?;
+        operation(op)
+    }
+}
+
+/// `KeyCredentialManager.RequestCreateForWindowAsync(owner, name, ReplaceExisting)`.
+fn request_create_for_window(
+    owner: HWND,
+    name: &HSTRING,
+) -> windows::core::Result<IAsyncOperation<KeyCredentialRetrievalResult>> {
+    unsafe {
+        let factory = windows::core::factory::<KeyCredentialManager, IInspectable>()?;
+        let statics = query(
+            &factory,
+            &IID_KEY_CREDENTIAL_MANAGER_CREATE_WITH_WINDOW_STATICS,
+        )?;
+        let this = statics.as_raw();
+        let vtbl = &**(this as *const *const KeyCredentialManagerCreateWithWindowStaticsVtbl);
+        let mut op = std::ptr::null_mut();
+        (vtbl.request_create_for_window_async)(
+            this,
+            window_id(owner),
+            std::mem::transmute_copy::<HSTRING, *mut c_void>(name),
+            KeyCredentialCreationOption::ReplaceExisting,
+            &mut op,
+        )
+        .ok()?;
+        operation(op)
+    }
+}
+
+unsafe fn query(object: &impl Interface, iid: &GUID) -> windows::core::Result<IUnknown> {
+    let mut raw = std::ptr::null_mut();
+    unsafe {
+        object.query(iid, &mut raw).ok()?;
+        Ok(IUnknown::from_raw(raw))
+    }
+}
+
+unsafe fn operation<T: RuntimeType + 'static>(
+    raw: *mut c_void,
+) -> windows::core::Result<IAsyncOperation<T>> {
+    if raw.is_null() {
+        return Err(E_POINTER.into());
+    }
+    Ok(unsafe { IAsyncOperation::from_raw(raw) })
+}
+
+/// The `Windows.UI.WindowId` of `hwnd`: `GetWindowIdFromWindow` where Windows has it, else the
+/// handle's value (which is what it returns for a top-level window).
+fn window_id(hwnd: HWND) -> WindowId {
+    type GetWindowIdFromWindowFn = unsafe extern "system" fn(HWND, *mut WindowId) -> HRESULT;
+    static GET_WINDOW_ID: OnceLock<Option<GetWindowIdFromWindowFn>> = OnceLock::new();
+    let get = GET_WINDOW_ID.get_or_init(|| unsafe {
+        let module = LoadLibraryExW(
+            w!("ext-ms-win-windowing-external-l1-1-0.dll"),
+            None,
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+        .ok()?;
+        let proc = GetProcAddress(module, s!("GetWindowIdFromWindow"))?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            GetWindowIdFromWindowFn,
+        >(proc))
+    });
+    if let Some(get) = get {
+        let mut id = WindowId { value: 0 };
+        if unsafe { get(hwnd, &mut id) }.is_ok() && id.value != 0 {
+            return id;
+        }
+    }
+    WindowId {
+        value: hwnd.0 as usize as u64,
+    }
 }
 
 fn map_credential_status(status: KeyCredentialStatus) -> AuthError {
