@@ -1,13 +1,17 @@
-//! Generate a realistic large KDBX4 fixture vault (default 500 entries) for
-//! performance, scrolling, search, and UI polish verification.
+//! Generate a realistic KDBX4 fixture vault for screenshots, UI polish, and scrolling tests.
 //!
 //! Usage:
-//!   cargo run -p keepassz-core --example gen_fixture -- /tmp/fixture_500.kdbx 500 demo1234
+//!   cargo run -p keepassz-core --example gen_fixture -- /tmp/Personal.kdbx [count] [password]
+//!
+//! When `count` is omitted, generates the curated showcase set (23 active + 1 archived).
+//! Pass a larger `count` (e.g. `500`) to pad the vault for scrolling and search benchmarks.
 
 use std::path::PathBuf;
 
+use keepassz_core::passkey::{PasskeyTarget, StoredPasskey};
 use keepassz_core::{
-    CustomField, DraftAttachment, EntryDraft, PasswordOptions, Vault, generate_password,
+    CustomField, DraftAttachment, EntryDraft, EntryTemplate, PasswordOptions, Vault,
+    generate_password,
 };
 use secrecy::SecretString;
 
@@ -16,55 +20,349 @@ fn main() {
     let out_path = args
         .get(1)
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("keepassz_fixture_500.kdbx"));
-    let count: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(500);
-    let master_pw = args
-        .get(3)
-        .map(String::as_str)
-        .unwrap_or("fixture-pass-2026");
+        .unwrap_or_else(|| std::env::temp_dir().join("Personal.kdbx"));
+    let target_count: Option<usize> = args.get(2).and_then(|s| s.parse().ok());
+    let master_pw = args.get(3).map(String::as_str).unwrap_or("demo1234");
 
-    let mut vault = Vault::new("Benchmark Vault");
-    let group_names = [
-        "Login",
-        "Finance",
-        "Work",
-        "Shopping",
-        "Developer",
-        "Travel",
+    let mut vault = Vault::new("Personal");
+
+    let g_dev = vault.add_group("Developer");
+    let g_work = vault.add_group("Work");
+    let g_finance = vault.add_group("Finance");
+    let g_personal = vault.add_group("Personal");
+    let g_travel = vault.add_group("Travel");
+
+    let pw = PasswordOptions {
+        length: 22,
+        ..Default::default()
+    };
+
+    // Featured entry: GitHub with Passkey, live TOTP, notes, and recovery attachment
+    let github_id = vault
+        .add_entry(EntryDraft {
+            title: "GitHub".into(),
+            username: "alex@rivera.dev".into(),
+            password: generate_password(&pw),
+            url: "https://github.com/login".into(),
+            totp_uri: "otpauth://totp/GitHub:alex-rivera?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"
+                .into(),
+            notes: "Personal & open-source repositories. Hardware key registered as backup.".into(),
+            custom_fields: vec![],
+            attachments: Some(vec![DraftAttachment::New {
+                name: "github-recovery-codes.txt".into(),
+                data: b"4c9a1-7e2f0\n8b3d5-10a6e\n2f7e9-44c1b\n9d1a3-68e5c\n".to_vec(),
+                protected: true,
+            }]),
+            tags: vec!["dev".into(), "2fa".into()],
+            favorite: true,
+            group_id: Some(g_dev),
+            template: Some(EntryTemplate::Login),
+            ..Default::default()
+        })
+        .expect("add GitHub");
+
+    vault
+        .store_passkey(
+            &PasskeyTarget::Existing(github_id),
+            &StoredPasskey {
+                rp_id: "github.com".into(),
+                username: "alex-rivera".into(),
+                credential_id: "c2hvd2Nhc2UtZ2l0aHViLXBhc3NrZXktY3JlZGVudGlhbA".into(),
+                user_handle: "YWxleC1yaXZlcmE".into(),
+                private_key_pem: "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIHNob3djYXNlLWR1bW15LWtleS0xMjM0NTY3ODkwMTIz\n-----END PRIVATE KEY-----\n".into(),
+                backup_eligible: true,
+                backup_state: true,
+            },
+            "GitHub",
+            "https://github.com",
+            Some(g_dev),
+        )
+        .expect("store GitHub passkey");
+
+    // Curated daily logins with crisp brand icons
+    let logins: Vec<(
+        &str,
+        &str,
+        &str,
+        Option<&str>,
+        &[&str],
+        bool,
+        uuid::Uuid,
+        &str,
+        bool,
+    )> = vec![
+        (
+            "Cloudflare",
+            "alex@rivera.dev",
+            "https://dash.cloudflare.com",
+            Some(
+                "otpauth://totp/Cloudflare:alex@rivera.dev?secret=KRSXG5CTMVRXEZLU&issuer=Cloudflare",
+            ),
+            &["infra", "2fa"],
+            true,
+            g_dev,
+            "DNS & Workers for rivera.dev and personal projects.",
+            false,
+        ),
+        (
+            "Linear",
+            "alex@northstar.studio",
+            "https://linear.app",
+            None,
+            &["work"],
+            true,
+            g_work,
+            "Product roadmap & sprint tracking.",
+            true,
+        ),
+        (
+            "AWS Console",
+            "alex-admin",
+            "https://console.aws.amazon.com",
+            Some("otpauth://totp/AWS:alex-admin?secret=MFRGGZDFMZTWQ2LK&issuer=AWS"),
+            &["cloud", "2fa"],
+            false,
+            g_dev,
+            "Production eu-central-1 and us-east-1 IAM admin.",
+            false,
+        ),
+        (
+            "Figma",
+            "alex@northstar.studio",
+            "https://www.figma.com/login",
+            None,
+            &["design", "work"],
+            false,
+            g_work,
+            "Design system & component libraries.",
+            false,
+        ),
+        (
+            "Stripe Dashboard",
+            "billing@northstar.studio",
+            "https://dashboard.stripe.com",
+            Some(
+                "otpauth://totp/Stripe:billing@northstar.studio?secret=NB2HI4DTHIXS653X&issuer=Stripe",
+            ),
+            &["finance", "2fa"],
+            true,
+            g_finance,
+            "Live payout account — require 2FA for bank changes.",
+            false,
+        ),
+        (
+            "Google Workspace",
+            "alex@rivera.dev",
+            "https://accounts.google.com",
+            Some("otpauth://totp/Google:alex@rivera.dev?secret=ONSWG4TFOQ======&issuer=Google"),
+            &["personal", "2fa"],
+            true,
+            g_personal,
+            "",
+            true,
+        ),
+        (
+            "Tailscale",
+            "alex@rivera.dev",
+            "https://login.tailscale.com",
+            None,
+            &["infra"],
+            false,
+            g_dev,
+            "Home lab & workstation mesh tailnet.",
+            false,
+        ),
+        (
+            "Notion",
+            "alex@northstar.studio",
+            "https://www.notion.so/login",
+            None,
+            &["work"],
+            false,
+            g_work,
+            "",
+            false,
+        ),
+        (
+            "Vercel",
+            "alex@rivera.dev",
+            "https://vercel.com/login",
+            None,
+            &["dev", "cloud"],
+            false,
+            g_dev,
+            "",
+            false,
+        ),
+        (
+            "Anthropic Console",
+            "alex@rivera.dev",
+            "https://console.anthropic.com",
+            None,
+            &["dev"],
+            false,
+            g_dev,
+            "",
+            false,
+        ),
+        (
+            "Proton Mail",
+            "alex.rivera@proton.me",
+            "https://account.proton.me",
+            Some("otpauth://totp/Proton:alex.rivera@proton.me?secret=ORSXG5A=&issuer=Proton"),
+            &["personal", "2fa"],
+            false,
+            g_personal,
+            "Private correspondence & banking recovery email.",
+            false,
+        ),
+        (
+            "Apple Account",
+            "alex@rivera.dev",
+            "https://account.apple.com",
+            None,
+            &["personal"],
+            false,
+            g_personal,
+            "",
+            false,
+        ),
+        (
+            "Discord",
+            "alex.rivera",
+            "https://discord.com/login",
+            Some("otpauth://totp/Discord:alex.rivera?secret=JBSWY3DPEHPK3PXP&issuer=Discord"),
+            &["personal", "2fa"],
+            false,
+            g_personal,
+            "",
+            false,
+        ),
+        (
+            "Spotify",
+            "alex@rivera.dev",
+            "https://accounts.spotify.com",
+            None,
+            &["personal"],
+            false,
+            g_personal,
+            "",
+            false,
+        ),
+        (
+            "Docker Hub",
+            "alexrivera",
+            "https://hub.docker.com",
+            None,
+            &["dev"],
+            false,
+            g_dev,
+            "",
+            false,
+        ),
+        (
+            "Airbnb",
+            "alex@rivera.dev",
+            "https://www.airbnb.com/login",
+            None,
+            &["travel"],
+            false,
+            g_travel,
+            "",
+            false,
+        ),
+        (
+            "Wise",
+            "alex@rivera.dev",
+            "https://wise.com/login",
+            None,
+            &["finance", "travel"],
+            false,
+            g_finance,
+            "Multi-currency travel & freelance payouts.",
+            false,
+        ),
+        (
+            "Amazon",
+            "alex@rivera.dev",
+            "https://www.amazon.com",
+            None,
+            &["personal"],
+            false,
+            g_personal,
+            "",
+            false,
+        ),
     ];
-    let group_ids: Vec<_> = group_names.iter().map(|n| vault.add_group(*n)).collect();
-    let cards_gid = vault.add_group("クレジットカード");
 
-    // Realistic credit card items (empty username/password, rich custom fields)
-    for (name, holder, brand, number, exp, cvv) in [
+    for (title, username, url, totp, tags, fav, gid, notes, has_passkey) in logins {
+        let id = vault
+            .add_entry(EntryDraft {
+                title: title.into(),
+                username: username.into(),
+                password: generate_password(&pw),
+                url: url.into(),
+                totp_uri: totp.unwrap_or("").into(),
+                notes: notes.into(),
+                tags: tags.iter().map(|t| (*t).to_string()).collect(),
+                favorite: fav,
+                group_id: Some(gid),
+                template: Some(EntryTemplate::Login),
+                ..Default::default()
+            })
+            .expect("add login");
+
+        if has_passkey {
+            let rp_id = url
+                .trim_start_matches("https://")
+                .split('/')
+                .next()
+                .unwrap_or("example.com")
+                .trim_start_matches("accounts.");
+            vault
+                .store_passkey(
+                    &PasskeyTarget::Existing(id),
+                    &StoredPasskey {
+                        rp_id: rp_id.into(),
+                        username: username.into(),
+                        credential_id: format!("c2hvd2Nhc2UtcGFzc2tleS0{title}"),
+                        user_handle: "YWxleC1yaXZlcmE".into(),
+                        private_key_pem: "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIHNob3djYXNlLWR1bW15LWtleS0xMjM0NTY3ODkwMTIz\n-----END PRIVATE KEY-----\n".into(),
+                        backup_eligible: true,
+                        backup_state: true,
+                    },
+                    title,
+                    url,
+                    Some(gid),
+                )
+                .expect("store passkey");
+        }
+    }
+
+    // Credit cards
+    for (title, holder, brand, number, exp, cvv, fav) in [
         (
-            "JCB",
-            "YAYUGU TARO",
-            "JCB Gold",
-            "3528-0000-1234-5678",
-            "08/29",
-            "412",
-        ),
-        (
-            "三井住友カード (NL Gold)",
-            "YAYUGU TARO",
-            "Mastercard",
-            "5123-4567-8901-2345",
-            "11/28",
-            "839",
-        ),
-        (
-            "楽天カード VISA",
-            "YAYUGU TARO",
+            "Sapphire Reserve",
+            "ALEX RIVERA",
             "VISA",
-            "4532-1111-2222-3333",
+            "4532 8910 4421 7704",
+            "09/29",
+            "482",
+            true,
+        ),
+        (
+            "Amex Platinum",
+            "ALEX RIVERA",
+            "American Express",
+            "3782 822463 00005",
             "04/30",
-            "195",
+            "9104",
+            false,
         ),
     ] {
         vault
             .add_entry(EntryDraft {
-                title: name.into(),
+                title: title.into(),
                 custom_fields: vec![
                     CustomField {
                         name: "Cardholder".into(),
@@ -92,130 +390,116 @@ fn main() {
                         protected: true,
                     },
                 ],
-                favorite: name == "JCB",
-                group_id: Some(cards_gid),
+                tags: vec!["card".into()],
+                favorite: fav,
+                group_id: Some(g_finance),
+                template: Some(EntryTemplate::CreditCard),
                 ..Default::default()
             })
-            .expect("add card fixture");
+            .expect("add card");
     }
 
-    let services = [
-        ("GitHub", "github.com", "dev"),
-        ("AWS Console", "console.aws.amazon.com", "cloud"),
-        ("Google Workspace", "accounts.google.com", "work"),
-        ("Cloudflare", "dash.cloudflare.com", "infra"),
-        ("Amazon JP", "www.amazon.co.jp", "shopping"),
-        ("楽天カード (Rakuten)", "www.rakuten-card.co.jp", "finance"),
-        ("三菱UFJ銀行", "entry11.bk.mufg.jp", "finance"),
-        ("Airbnb", "www.airbnb.com/login", "travel"),
-        ("ANA マイレージクラブ", "www.ana.co.jp", "travel"),
-        ("Notion", "www.notion.so", "work"),
-        ("Linear", "linear.app", "dev"),
-        ("Stripe Dashboard", "dashboard.stripe.com", "finance"),
-        ("Dropbox", "www.dropbox.com", "cloud"),
-        ("1Password Test", "my.1password.com", "security"),
-        ("ヨドバシ・ドット・コム", "www.yodobashi.com", "shopping"),
-        ("Docker Hub", "hub.docker.com", "dev"),
-        ("Figma", "www.figma.com", "work"),
-        ("Vercel", "vercel.com", "cloud"),
-        ("Fastmail", "www.fastmail.com", "personal"),
-        ("Discord", "discord.com/login", "social"),
-    ];
-
-    let pw_opts = PasswordOptions {
-        length: 20,
-        ..Default::default()
-    };
-
-    for i in 0..count {
-        let (base_title, domain, tag) = services[i % services.len()];
-        let suffix = if i < services.len() {
-            String::new()
-        } else {
-            format!(" #{:03}", i + 1)
-        };
-        let title = format!("{base_title}{suffix}");
-        let username = match i % 4 {
-            0 => format!("yayugu+{}@example.com", i + 1),
-            1 => format!("admin_{:03}", i + 1),
-            2 => "yayugu@gmail.com".to_string(),
-            _ => format!("dev.user.{}@company.co.jp", i + 1),
-        };
-        let totp_uri = if i % 5 == 0 {
-            "JBSWY3DPEHPK3PXP".to_string()
-        } else {
-            String::new()
-        };
-        let url = if i % 11 == 0 {
-            format!(
-                "https://{domain}/auth/oauth2/authorize?client_id=very_long_url_parameter_test_{i}&redirect_uri=https://callback.example.com/v2/session"
-            )
-        } else {
-            format!("https://{domain}")
-        };
-        let notes = if i % 3 == 0 {
-            format!(
-                "Fixture entry #{i} for testing 500+ entry scrolling, search, and detail layout."
-            )
-        } else {
-            String::new()
-        };
-        let mut tags = vec![tag.to_string()];
-        if !totp_uri.is_empty() {
-            tags.push("2fa".to_string());
-        }
-        let gid = group_ids[i % group_ids.len()];
-
-        let attachments = if i == 0 {
-            // Valid 16x16 teal-and-white QR-like PNG for in-memory image preview verification.
-            let sample_png: Vec<u8> = vec![
-                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
-                0x44, 0x52, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x10, 0x08, 0x02, 0x00, 0x00,
-                0x00, 0x90, 0x91, 0x68, 0x36, 0x00, 0x00, 0x00, 0x45, 0x49, 0x44, 0x41, 0x54, 0x78,
-                0xda, 0x63, 0x90, 0xe8, 0xaf, 0x43, 0x46, 0xff, 0x31, 0x00, 0x9a, 0x02, 0x06, 0x64,
-                0x45, 0xb8, 0x34, 0x20, 0xb3, 0xa1, 0x1a, 0x90, 0x49, 0xac, 0x1a, 0xe0, 0x24, 0x59,
-                0x36, 0x90, 0xe6, 0x07, 0xfc, 0x0e, 0xc0, 0xd4, 0xcf, 0x40, 0xd0, 0xd1, 0x04, 0x34,
-                0x0c, 0x49, 0x1b, 0x08, 0x06, 0x2b, 0x16, 0x0d, 0xf8, 0x23, 0x0e, 0xbb, 0x06, 0x3c,
-                0x8e, 0xa6, 0x86, 0x0d, 0x24, 0xf9, 0x01, 0x00, 0xb4, 0xa5, 0x7d, 0xe7, 0x43, 0xc5,
-                0x0d, 0xf9, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-            ];
-            Some(vec![
-                DraftAttachment::New {
-                    name: "github-recovery-codes.txt".into(),
-                    data: b"3f9a1-8c2d0\n7b4e2-91a0f\n5d8c6-12b3e\n9a0f4-67c8d\n".to_vec(),
-                    protected: true,
-                },
-                DraftAttachment::New {
-                    name: "totp-qr-backup.png".into(),
-                    data: sample_png,
-                    protected: true,
-                },
-                DraftAttachment::New {
-                    name: "hardware-key-backup.bin".into(),
-                    data: vec![0xde, 0xad, 0xbe, 0xef, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05],
-                    protected: true,
-                },
-            ])
-        } else {
-            None
-        };
-
-        vault
-            .add_entry(EntryDraft {
-                title,
-                username,
-                password: generate_password(&pw_opts),
-                url,
-                totp_uri,
-                notes,
-                custom_fields: Vec::new(),
-                attachments,
-                tags,
-                favorite: i % 17 == 0,
-                group_id: Some(gid),
+    // Wi-Fi
+    vault
+        .add_entry(EntryDraft {
+            title: "Studio Fiber 6G".into(),
+            password: generate_password(&PasswordOptions {
+                length: 18,
                 ..Default::default()
-            })
-            .expect("add fixture entry");
+            }),
+            custom_fields: vec![
+                CustomField {
+                    name: "Network Name (SSID)".into(),
+                    value: "Northstar-Studio-6G".into(),
+                    protected: false,
+                },
+                CustomField {
+                    name: "Security".into(),
+                    value: "WPA3-Personal".into(),
+                    protected: false,
+                },
+            ],
+            group_id: Some(g_work),
+            template: Some(EntryTemplate::Wifi),
+            ..Default::default()
+        })
+        .expect("add wifi");
+
+    // Secure Note
+    vault
+        .add_entry(EntryDraft {
+            title: "Passport & Emergency Info".into(),
+            notes: "Passport No: X94812034\nExpires: 2033-05-14\nTravel insurance policy: NS-2026-88412"
+                .into(),
+            group_id: Some(g_travel),
+            template: Some(EntryTemplate::Note),
+            ..Default::default()
+        })
+        .expect("add note");
+
+    // Archived legacy item
+    let legacy_id = vault
+        .add_entry(EntryDraft {
+            title: "Heroku (Legacy)".into(),
+            username: "alex@rivera.dev".into(),
+            password: generate_password(&pw),
+            url: "https://id.heroku.com".into(),
+            notes: "Migrated to Cloudflare Workers in 2025.".into(),
+            group_id: Some(g_dev),
+            template: Some(EntryTemplate::Login),
+            ..Default::default()
+        })
+        .expect("add archived");
+    vault.archive_entry(legacy_id).expect("archive legacy");
+
+    // Optional padding when caller asks for a larger benchmark/scrolling vault
+    if let Some(desired) = target_count
+        && desired > vault.active_count()
+    {
+        let extra_services = [
+            ("GitLab", "gitlab.com", "dev", g_dev),
+            ("Slack", "slack.com", "work", g_work),
+            ("Dropbox", "www.dropbox.com", "cloud", g_personal),
+            ("Nextcloud", "cloud.rivera.dev", "infra", g_dev),
+            ("OpenAI", "platform.openai.com", "dev", g_dev),
+            ("JetBrains", "account.jetbrains.com", "dev", g_dev),
+            ("Datadog", "app.datadoghq.com", "infra", g_dev),
+            ("Zoom", "zoom.us", "work", g_work),
+            ("Booking.com", "www.booking.com", "travel", g_travel),
+            ("PayPal", "www.paypal.com", "finance", g_finance),
+            ("Reddit", "www.reddit.com", "personal", g_personal),
+            ("Steam", "store.steampowered.com", "personal", g_personal),
+        ];
+        let remaining = desired - vault.active_count();
+        for i in 0..remaining {
+            let (base_title, domain, tag, gid) = extra_services[i % extra_services.len()];
+            let title = if i < extra_services.len() {
+                base_title.to_string()
+            } else {
+                format!("{base_title} #{:03}", i + 1)
+            };
+            vault
+                .add_entry(EntryDraft {
+                    title,
+                    username: if i % 2 == 0 {
+                        "alex@rivera.dev".into()
+                    } else {
+                        "alex@northstar.studio".into()
+                    },
+                    password: generate_password(&pw),
+                    url: format!("https://{domain}"),
+                    totp_uri: if i % 5 == 0 {
+                        "JBSWY3DPEHPK3PXP".into()
+                    } else {
+                        String::new()
+                    },
+                    tags: vec![tag.into()],
+                    group_id: Some(gid),
+                    template: Some(EntryTemplate::Login),
+                    ..Default::default()
+                })
+                .expect("add extra fixture entry");
+        }
     }
 
     let secret = SecretString::from(master_pw.to_string());
@@ -224,7 +508,7 @@ fn main() {
         .expect("save fixture vault");
 
     println!(
-        "Generated {} ({} entries, master password: {})",
+        "Generated {} ({} active entries, master password: {})",
         out_path.display(),
         vault.active_count(),
         master_pw

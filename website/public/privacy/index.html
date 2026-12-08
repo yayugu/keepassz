@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy — KeePassZ</title>
+  <meta name="description" content="KeePassZ Privacy Policy: local-first design, zero telemetry, and optional cloud synchronization." />
+  <link rel="canonical" href="https://keepassz.yayugu.net/privacy" />
+  <link rel="icon" type="image/svg+xml" href="/assets/icon-light.svg" />
+  <style>
+    :root {
+      --bg: #ffffff;
+      --surface: #f7f8fa;
+      --text: #111827;
+      --muted: #5b6474;
+      --border: #e5e7eb;
+      --accent: #188f7e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #16181c;
+        --surface: #1e2026;
+        --text: #f0f2f5;
+        --muted: #9aa1b0;
+        --border: #2c2f38;
+        --accent: #34b5a2;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+    }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding: 18px 24px;
+    }
+    .nav {
+      max-width: 760px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 600;
+      font-size: 16px;
+    }
+    .brand img { width: 24px; height: 24px; }
+    .nav-links { display: flex; gap: 20px; font-size: 14px; }
+    .nav-links a { color: var(--muted); text-decoration: none; }
+    .nav-links a:hover, .nav-links a[aria-current="page"] { color: var(--accent); }
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 56px 24px 88px;
+    }
+    h1 { font-size: 32px; line-height: 1.2; letter-spacing: -0.025em; margin: 0 0 24px; }
+    h2 { font-size: 20px; letter-spacing: -0.015em; margin: 40px 0 12px; padding-top: 24px; border-top: 1px solid var(--border); }
+    h3 { font-size: 16px; margin: 24px 0 8px; }
+    p { margin: 0 0 14px; }
+    ul { margin: 0 0 16px; padding-left: 22px; }
+    li { margin-bottom: 8px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.88em;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+    a { color: var(--accent); text-underline-offset: 3px; }
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 24px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .foot {
+      max-width: 760px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .foot a { color: var(--muted); text-decoration: none; }
+    .foot a:hover { color: var(--text); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav">
+      <a class="brand" href="/">
+        <img src="/assets/icon-light.svg" alt="" />
+        <span>KeePassZ</span>
+      </a>
+      <nav class="nav-links">
+        <a href="/privacy" aria-current="page">Privacy Policy</a>
+        <a href="/terms">Terms</a>
+        <a href="https://github.com/yayugu/keepassz">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <h1>KeePassZ Privacy Policy</h1>
+
+    <p>KeePassZ is an open-source, offline-first desktop password manager. Your privacy and security are fundamental to how KeePassZ is designed: <strong>KeePassZ collects no telemetry, analytics, crash reports, or personal data, and operates no backend servers.</strong></p>
+    <p>This Privacy Policy explains what data KeePassZ accesses on your device and when you optionally connect a third-party cloud storage provider for vault synchronization.</p>
+
+    <h2>1. Local-First Design &amp; Zero Telemetry</h2>
+    <ul>
+      <li><strong>No developer servers</strong>: KeePassZ runs entirely on your computer. It does not send your passwords, vault files, usage statistics, IP address, or device identifiers to the developer or any third party.</li>
+      <li><strong>Local encryption</strong>: Your vault is stored in the open-standard <strong>KDBX</strong> (<code>.kdbx</code>) format and is encrypted locally with your master password (and optional keyfile) before it is written to disk or uploaded to any sync destination. Your master password, keyfile, and decrypted vault entries are never transmitted over the network.</li>
+      <li><strong>No network activity by default</strong>: If you do not configure built-in cloud or WebDAV sync, KeePassZ makes no external network requests.</li>
+    </ul>
+
+    <h2>2. Optional Cloud Synchronization</h2>
+    <p>KeePassZ offers optional built-in synchronization with Google Drive, Dropbox, OneDrive, and WebDAV. When you explicitly connect a cloud provider in KeePassZ, the application communicates <strong>directly from your device</strong> to that provider's API — never through an intermediary server operated by KeePassZ.</p>
+
+    <h3>Google Drive</h3>
+    <ul>
+      <li><strong>Scope requested</strong>: <code>https://www.googleapis.com/auth/drive.file</code> (non-sensitive, single-file access).</li>
+      <li><strong>Data accessed</strong>:
+        <ul>
+          <li>Only the specific encrypted <code>.kdbx</code> vault file that you explicitly create through KeePassZ or select using Google Picker. KeePassZ cannot list, read, or modify any other files in your Google Drive.</li>
+          <li>Your Google account email address (via the Google Drive <code>about</code> endpoint), used solely to display which account is connected in <strong>Settings &rarr; Sync</strong>.</li>
+        </ul>
+      </li>
+      <li><strong>Google API Services User Data Policy</strong>: KeePassZ's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</li>
+    </ul>
+
+    <h3>Dropbox</h3>
+    <ul>
+      <li><strong>Access level</strong>: Full Dropbox access (<code>account_info.read</code>, <code>files.metadata.read</code>, <code>files.content.read</code>, <code>files.content.write</code>), required so you can share and synchronize a single <code>.kdbx</code> file with other KeePass-compatible apps across devices.</li>
+      <li><strong>Data accessed</strong>:
+        <ul>
+          <li>Your Dropbox account display information (name or email), used solely to display the connected account in <strong>Settings &rarr; Sync</strong>.</li>
+          <li>Folder and <code>.kdbx</code> file listings when you browse your Dropbox to select a vault.</li>
+          <li>Read and write access to the encrypted <code>.kdbx</code> vault file you choose to synchronize.</li>
+        </ul>
+      </li>
+    </ul>
+
+    <h3>OneDrive (Personal Microsoft Accounts)</h3>
+    <ul>
+      <li><strong>Scopes requested</strong>: <code>Files.ReadWrite</code>, <code>User.Read</code>, and <code>offline_access</code> (Microsoft Graph).</li>
+      <li><strong>Data accessed</strong>:
+        <ul>
+          <li>Your basic Microsoft account profile information (<code>userPrincipalName</code>, <code>mail</code>, <code>displayName</code>), used solely to display the connected account in <strong>Settings &rarr; Sync</strong>.</li>
+          <li>Folder and <code>.kdbx</code> file listings when you browse your OneDrive to select a vault.</li>
+          <li>Read and write access to the encrypted <code>.kdbx</code> vault file you choose to synchronize.</li>
+        </ul>
+      </li>
+    </ul>
+
+    <h3>WebDAV</h3>
+    <ul>
+      <li>Connects directly to the server URL you specify using the credentials you provide, solely to read and write your encrypted <code>.kdbx</code> vault file.</li>
+    </ul>
+
+    <h2>3. How Data Is Used, Stored, and Shared</h2>
+    <ul>
+      <li><strong>Purpose limitation</strong>: Data obtained from cloud storage APIs is used solely to synchronize your encrypted <code>.kdbx</code> vault and display connection status inside KeePassZ.</li>
+      <li><strong>Local storage</strong>: OAuth access tokens, refresh tokens, sync profile metadata (such as the connected account label and remote file path/ID), and WebDAV settings are stored locally on your device in KeePassZ's configuration file (<code>config.json</code> in your operating system's standard application configuration directory).</li>
+      <li><strong>No third-party sharing, advertising, or AI training</strong>: KeePassZ does not sell, rent, share, or disclose your data to any third party, does not use your data for advertising or profiling, and does not use data obtained from Google, Dropbox, Microsoft, or your local vault to train generalized AI or machine learning models.</li>
+    </ul>
+
+    <h2>4. Local Features (Browser Integration &amp; Quick Unlock)</h2>
+    <ul>
+      <li><strong>Browser integration</strong>: When enabled, KeePassZ communicates with the KeePassXC-Browser extension strictly locally on your machine via a local IPC socket / named pipe. No browser data is transmitted over the internet.</li>
+      <li><strong>Quick Unlock</strong>: Fingerprint, Touch ID, and Windows Hello features rely on your operating system's native authentication and keystore mechanisms. Biometric data never leaves your device and is never accessible to KeePassZ.</li>
+    </ul>
+
+    <h2>5. Data Retention, Deletion, and Revoking Access</h2>
+    <p>Because KeePassZ does not store any user data on external servers, you remain in full control of retention and deletion:</p>
+    <ul>
+      <li><strong>Disconnect sync</strong>: Removing a sync connection in <strong>Settings &rarr; Sync</strong> deletes the associated tokens and sync configuration from your local <code>config.json</code>.</li>
+      <li><strong>Revoke cloud permissions</strong>: You may revoke KeePassZ's OAuth access at any time through your cloud provider's account settings:
+        <ul>
+          <li>Google: <a href="https://myaccount.google.com/connections">Google Account Third-Party Connections</a></li>
+          <li>Dropbox: <a href="https://www.dropbox.com/account/connected_apps">Dropbox Connected Apps</a></li>
+          <li>Microsoft: <a href="https://account.live.com/consent/Manage">Microsoft Account App Permissions</a></li>
+        </ul>
+      </li>
+      <li><strong>Delete local data</strong>: You can delete your local <code>.kdbx</code> vault files, <code>.keepassz-backups/</code> directory, and KeePassZ configuration directory directly from your device at any time.</li>
+    </ul>
+
+    <h2>6. Changes to This Policy</h2>
+    <p>Updates to this Privacy Policy will be published transparently in the KeePassZ repository.</p>
+
+    <h2>7. Contact</h2>
+    <p>If you have questions or privacy concerns regarding KeePassZ, please open an issue on GitHub: <a href="https://github.com/yayugu/keepassz/issues">github.com/yayugu/keepassz/issues</a></p>
+  </main>
+
+  <footer>
+    <div class="foot">
+      <span>KeePassZ · MIT License · yayugu</span>
+      <div style="display:flex;gap:18px;">
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms of Service</a>
+        <a href="https://github.com/yayugu/keepassz/releases">Releases</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

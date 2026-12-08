@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Terms of Service — KeePassZ</title>
+  <meta name="description" content="KeePassZ Terms of Service." />
+  <link rel="canonical" href="https://keepassz.yayugu.net/terms" />
+  <link rel="icon" type="image/svg+xml" href="/assets/icon-light.svg" />
+  <style>
+    :root {
+      --bg: #ffffff;
+      --surface: #f7f8fa;
+      --text: #111827;
+      --muted: #5b6474;
+      --border: #e5e7eb;
+      --accent: #188f7e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #16181c;
+        --surface: #1e2026;
+        --text: #f0f2f5;
+        --muted: #9aa1b0;
+        --border: #2c2f38;
+        --accent: #34b5a2;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+    }
+    header { border-bottom: 1px solid var(--border); padding: 18px 24px; }
+    .nav {
+      max-width: 760px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 600;
+      font-size: 16px;
+    }
+    .brand img { width: 24px; height: 24px; }
+    .nav-links { display: flex; gap: 20px; font-size: 14px; }
+    .nav-links a { color: var(--muted); text-decoration: none; }
+    .nav-links a:hover, .nav-links a[aria-current="page"] { color: var(--accent); }
+    main { max-width: 760px; margin: 0 auto; padding: 56px 24px 88px; }
+    h1 { font-size: 32px; line-height: 1.2; letter-spacing: -0.025em; margin: 0 0 24px; }
+    h2 { font-size: 20px; letter-spacing: -0.015em; margin: 40px 0 12px; padding-top: 24px; border-top: 1px solid var(--border); }
+    p { margin: 0 0 14px; }
+    ul { margin: 0 0 16px; padding-left: 22px; }
+    li { margin-bottom: 8px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.88em;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+    a { color: var(--accent); text-underline-offset: 3px; }
+    footer { border-top: 1px solid var(--border); padding: 28px 24px; font-size: 13px; color: var(--muted); }
+    .foot {
+      max-width: 760px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .foot a { color: var(--muted); text-decoration: none; }
+    .foot a:hover { color: var(--text); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav">
+      <a class="brand" href="/">
+        <img src="/assets/icon-light.svg" alt="" />
+        <span>KeePassZ</span>
+      </a>
+      <nav class="nav-links">
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms" aria-current="page">Terms</a>
+        <a href="https://github.com/yayugu/keepassz">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <h1>KeePassZ Terms of Service</h1>
+
+    <p>These Terms of Service ("Terms") govern your use of <strong>KeePassZ</strong>, an open-source desktop password manager, along with its documentation and official website. By downloading or using KeePassZ, you agree to these Terms.</p>
+
+    <h2>1. Open-Source License</h2>
+    <p>KeePassZ is free and open-source software distributed under the <strong>MIT License</strong>. Your rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the software are governed by the full license text in <a href="https://github.com/yayugu/keepassz/blob/main/LICENSE">LICENSE</a>. If there is any conflict between these Terms and the MIT License regarding the software itself, the MIT License controls.</p>
+
+    <h2>2. Your Responsibilities</h2>
+    <ul>
+      <li><strong>Master password and keyfiles</strong>: KeePassZ is a local-first password manager with no user accounts or password recovery service. You are solely responsible for remembering your master password and safeguarding any keyfiles. If you lose them, your encrypted <code>.kdbx</code> vault cannot be recovered by the developer.</li>
+      <li><strong>Backups</strong>: Although KeePassZ includes conflict-safe merging and rotating local backups, you are responsible for maintaining independent backups of your <code>.kdbx</code> vault files and keyfiles.</li>
+      <li><strong>Lawful use</strong>: You agree to use KeePassZ only in compliance with applicable laws and regulations.</li>
+    </ul>
+
+    <h2>3. Third-Party Services &amp; Cloud Sync</h2>
+    <p>KeePassZ provides optional integration with third-party cloud storage services (including Google Drive, Dropbox, OneDrive, and WebDAV servers) and third-party browser extensions (such as KeePassXC-Browser).</p>
+    <ul>
+      <li>Your use of any third-party service is subject to that provider's own terms of service and privacy policy.</li>
+      <li>KeePassZ is not responsible for the availability, security, data retention, or policies of third-party cloud storage providers.</li>
+      <li>KeePassZ is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Google, Dropbox, Microsoft, or the KeePass / KeePassXC projects.</li>
+    </ul>
+
+    <h2>4. Privacy</h2>
+    <p>Please review the <a href="/privacy">KeePassZ Privacy Policy</a> to understand how KeePassZ handles local data and optional cloud synchronization.</p>
+
+    <h2>5. Disclaimer of Warranties</h2>
+    <p><strong>THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.</strong></p>
+    <p>You use KeePassZ at your own risk.</p>
+
+    <h2>6. Limitation of Liability</h2>
+    <p><strong>IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE</strong>, including without limitation any loss of data, passwords, or access to encrypted vaults.</p>
+
+    <h2>7. Changes to These Terms</h2>
+    <p>These Terms may be updated from time to time. Changes will be published in the KeePassZ repository. Continued use of KeePassZ after changes are published constitutes acceptance of the updated Terms.</p>
+
+    <h2>8. Contact</h2>
+    <p>Questions regarding these Terms can be directed to the project repository: <a href="https://github.com/yayugu/keepassz/issues">github.com/yayugu/keepassz/issues</a></p>
+  </main>
+
+  <footer>
+    <div class="foot">
+      <span>KeePassZ · MIT License · yayugu</span>
+      <div style="display:flex;gap:18px;">
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms of Service</a>
+        <a href="https://github.com/yayugu/keepassz/releases">Releases</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

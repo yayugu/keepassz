@@ -16,6 +16,9 @@ AGENTS.md
 data/macos/Signing.local.env
 data/macos/*.provisionprofile
 
+# Cloudflare CLI build output
+.cloudflare/
+
 # Editor & OS files
 .DS_Store
 Thumbs.db
