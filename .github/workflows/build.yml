@@ -279,6 +279,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+          skip-decompress: true
 
       - name: Generate checksums
         working-directory: dist
