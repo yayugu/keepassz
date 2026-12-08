@@ -552,6 +552,8 @@ pub struct VaultWorkspace {
     save_pending: bool,
     /// Pending usage_count / last_access updates deferred until next save, lock, or exit.
     usage_dirty: bool,
+    /// Rate limit for usage counted from browser requests (`get-logins` fires on every page load).
+    browser_usage: browser_ops::BrowserUsageThrottle,
 
     /// Toast of the newest save deferred while a save or sync was in flight.
     pending_save_toast: Option<String>,
@@ -809,6 +811,7 @@ impl VaultWorkspace {
             saving: false,
             save_pending: false,
             usage_dirty: false,
+            browser_usage: Default::default(),
             pending_save_toast: None,
             sync_profile,
             syncing: false,
@@ -1957,7 +1960,20 @@ impl VaultWorkspace {
     /// Record an entry usage event (`Copy`, `Open URL`, `Passkey`) in KDBX4 `<UsageCount>` and
     /// `<LastAccessTime>` without immediately saving or triggering cloud sync.
     pub fn record_entry_usage(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        if self.unlocked.vault.record_entry_usage(id) {
+        self.record_entries_usage([id], cx);
+    }
+
+    /// [`Self::record_entry_usage`] for several entries, refreshing the list at most once.
+    pub fn record_entries_usage(
+        &mut self,
+        ids: impl IntoIterator<Item = Uuid>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut any = false;
+        for id in ids {
+            any |= self.unlocked.vault.record_entry_usage(id);
+        }
+        if any {
             self.usage_dirty = true;
             if matches!(
                 self.sort,

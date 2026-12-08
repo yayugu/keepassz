@@ -20,6 +20,39 @@ use crate::browser::{
 };
 use keepassz_core::passkey::PasskeyError;
 use secrecy::{ExposeSecret as _, SecretString};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// Minimum gap between two browser-originated usage counts for the same entry.
+const BROWSER_USAGE_INTERVAL: Duration = Duration::from_secs(30 * 60);
+
+/// Rate limit for usage counted from browser requests.
+///
+/// The KeePassXC-Browser protocol has no "filled" message: the extension sends `get-logins` on
+/// every page load with login fields and fills from its per-tab cache. Counting each request
+/// would measure page loads, so an entry counts at most once per [`BROWSER_USAGE_INTERVAL`]
+/// (one login visit, including a following `get-totp`).
+#[derive(Default)]
+pub(super) struct BrowserUsageThrottle {
+    last_counted: HashMap<Uuid, Instant>,
+}
+
+impl BrowserUsageThrottle {
+    /// The entries among `ids` that should be counted now (and marks them as counted).
+    fn take(&mut self, ids: impl IntoIterator<Item = Uuid>, now: Instant) -> Vec<Uuid> {
+        self.last_counted
+            .retain(|_, t| now.saturating_duration_since(*t) < BROWSER_USAGE_INTERVAL);
+        ids.into_iter()
+            .filter(|id| {
+                let fresh = !self.last_counted.contains_key(id);
+                if fresh {
+                    self.last_counted.insert(*id, now);
+                }
+                fresh
+            })
+            .collect()
+    }
+}
 
 impl VaultWorkspace {
     pub fn vault_name(&self) -> String {
@@ -80,13 +113,13 @@ impl VaultWorkspace {
                     Err(ErrorCode::NoLoginsFound)
                 } else {
                     let ids: Vec<Uuid> = found.logins.iter().map(|c| c.id).collect();
-                    Ok(HostReply::Logins(
-                        vault
-                            .browser_sort_logins(&ids, &url, &submit_url)
-                            .into_iter()
-                            .filter_map(|id| vault.browser_login_json(id))
-                            .collect(),
-                    ))
+                    let logins = vault
+                        .browser_sort_logins(&ids, &url, &submit_url)
+                        .into_iter()
+                        .filter_map(|id| vault.browser_login_json(id))
+                        .collect();
+                    self.record_browser_usage(ids, cx);
+                    Ok(HostReply::Logins(logins))
                 }
             }
             HostRequest::SetLogin {
@@ -103,7 +136,12 @@ impl VaultWorkspace {
                 &PasswordOptions::default(),
             ))),
             HostRequest::GetTotp { uuid } => {
-                Ok(HostReply::Totp(self.unlocked.vault.browser_totp(uuid)))
+                // Sent only when the user actually fills a TOTP field.
+                let totp = self.unlocked.vault.browser_totp(uuid);
+                if !totp.is_empty() {
+                    self.record_browser_usage([uuid], cx);
+                }
+                Ok(HostReply::Totp(totp))
             }
             HostRequest::LockDatabase => {
                 cx.emit(WorkspaceEvent::Lock);
@@ -275,6 +313,16 @@ impl VaultWorkspace {
         Ok(HostReply::Passkey(outcome.response()))
     }
 
+    /// Count usage for entries served to the browser, rate-limited per entry.
+    fn record_browser_usage(
+        &mut self,
+        ids: impl IntoIterator<Item = Uuid>,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = self.browser_usage.take(ids, Instant::now());
+        self.record_entries_usage(ids, cx);
+    }
+
     /// Check a re-entered master password (passkey user verification without OS auth).
     pub fn verify_master_password(&self, candidate: &SecretString) -> bool {
         let expected = self.unlocked.master_password.expose_secret().as_bytes();
@@ -370,5 +418,33 @@ impl VaultWorkspace {
                 passkey_error(PasskeyError::RequestCanceled)
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_usage_counts_each_entry_once_per_interval() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let t0 = Instant::now();
+        let mut throttle = BrowserUsageThrottle::default();
+        assert_eq!(throttle.take([a, b], t0), vec![a, b]);
+        // Page reloads / a following get-totp within the window do not count again.
+        assert!(throttle.take([a], t0 + Duration::from_secs(5)).is_empty());
+        assert!(
+            throttle
+                .take([a, b], t0 + BROWSER_USAGE_INTERVAL / 2)
+                .is_empty()
+        );
+        // The window is measured from the last count, not the last request.
+        let later = t0 + BROWSER_USAGE_INTERVAL;
+        assert_eq!(throttle.take([b, a], later), vec![b, a]);
+        assert!(
+            throttle
+                .take([a], later + Duration::from_secs(1))
+                .is_empty()
+        );
     }
 }
