@@ -2,31 +2,26 @@
 //! together with TPM 2.0, and the Windows Hello credential (`KeyCredentialManager`) that keeps a
 //! saved master password ([`crate::persist`]).
 //!
-//! Desktop apps calling plain `UserConsentVerifier::RequestVerificationAsync` have no
-//! `CoreWindow`, which causes `CredentialUIBroker.exe` to spawn the Windows Hello dialog at
-//! `(0, 0)` and frequently behind the active window.
+//! `CredentialUIBroker.exe` opens the Windows Hello dialog centered on the window it is given as
+//! owner. Desktop apps that give none (they have no `CoreWindow`) get it in the middle of the
+//! screen or at `(0, 0)`, often behind the active window. A prompt can also come from a browser
+//! extension while KeePassZ is minimized, in the tray or on another monitor, so each prompt
+//! creates a transient, invisible, topmost anchor `HWND` near the mouse cursor and passes it as
+//! the owner: `IUserConsentVerifierInterop::RequestVerificationForWindowAsync` for Quick Unlock and
+//! passkeys, `KeyCredentialManager.RequestCreateForWindowAsync` /
+//! `KeyCredential.RequestSignForWindowAsync` (Windows 11 24H2) for the saved master password.
 //!
-//! Because Passkey verification can also be triggered from a browser extension while the
-//! KeePassZ desktop window is minimized, hidden in the tray, or on another monitor, each
-//! prompt creates a transient, invisible, topmost anchor `HWND` positioned around the current
-//! mouse cursor and passes it to `IUserConsentVerifierInterop::RequestVerificationForWindowAsync`
-//! (and, for the saved master password, to `KeyCredentialManager.RequestCreateForWindowAsync` /
-//! `KeyCredential.RequestSignForWindowAsync`; without an owner that dialog opens in the middle of
-//! the screen).
-//! While pumping Win32 messages on the auth thread, we also detect the spawned
-//! `Credential Dialog Xaml Host` window and bring it to the foreground with the cursor on the
-//! left button of its footer: OK once Windows Hello has recognized a face ("select OK to
-//! continue"), empty footer space while Cancel stands alone on the right — never Cancel. The
-//! same rule holds for every prompt (Quick Unlock, Keep after restart, passkeys from the
-//! browser). The dialog changes height as it goes (face recognized, sign-in options opened)
-//! while its footer stays at the bottom, so we keep following it for as long as it is up,
-//! holding the footer at the cursor, until the user drags it elsewhere.
+//! Every prompt is placed by one rule: the cursor on the left button of the dialog's footer. That
+//! is OK once Windows Hello has recognized a face ("select OK to continue"), and empty footer
+//! space while Cancel stands alone on the right — never Cancel. The dialog opens centered on the
+//! anchor and grows downward when a face is recognized; the anchor's size and place are worked
+//! out so that OK then lands under the cursor. The dialog itself is left where Windows puts it:
+//! moves from another process don't take.
 
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once, OnceLock};
-use std::time::{Duration, Instant};
 
 use windows::Security::Credentials::UI::{
     UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
@@ -40,7 +35,6 @@ use windows::Storage::Streams::IBuffer;
 use windows::Win32::Foundation::{
     COLORREF, E_POINTER, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, RPC_E_CHANGED_MODE, WPARAM,
 };
-use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
     MonitorFromPoint,
@@ -59,20 +53,17 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
     SetThreadDpiAwarenessContext,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, EnumWindows, GW_OWNER, GetClassNameW, GetCursorPos,
-    GetForegroundWindow, GetMessageW, GetWindow, GetWindowRect, GetWindowThreadProcessId,
-    HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, KillTimer, LWA_ALPHA, MSG, PostMessageW,
-    RegisterClassW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowPos, TranslateMessage,
-    WM_APP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    DestroyWindow, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
+    GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, MSG,
+    PostMessageW, RegisterClassW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowPos, TranslateMessage, WM_APP, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{
-    Array, BOOL, GUID, HRESULT, HSTRING, IInspectable, IInspectable_Vtbl, IUnknown, Interface,
-    PCWSTR, RuntimeType, s, w,
+    Array, GUID, HRESULT, HSTRING, IInspectable, IInspectable_Vtbl, IUnknown, Interface, PCWSTR,
+    RuntimeType, s, w,
 };
 use windows_future::{AsyncOperationCompletedHandler, IAsyncOperation};
 
@@ -82,18 +73,11 @@ const ANCHOR_CLASS_NAME: PCWSTR = w!("KeePassZWindowsHelloAnchor");
 /// Name of the Windows Hello credential that wraps the saved master password's key.
 const CREDENTIAL_NAME: &str = "KeePassZ Quick Unlock";
 const WM_AUTH_COMPLETE: u32 = WM_APP + 1;
-const TIMER_POSITION_DIALOG: usize = 1;
-const POSITION_TIMER_MS: u32 = 15;
-/// For this long after the dialog shows up it is pulled to the foreground if it isn't there.
-const FOREGROUND_SETTLE_WINDOW: Duration = Duration::from_millis(300);
-/// Give up when no dialog has shown up by then (a request that shows none). Once one has, it
-/// is looked for again for as long as the prompt runs: it hides and comes back between steps.
-const POSITION_SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
-/// Moves smaller than this (rounding) are left alone.
-const POSITION_TOLERANCE_PX: i32 = 2;
 
-/// Approximate Windows 11 Hello dialog dimensions in 96-DPI logical pixels, used to size
-/// the invisible owner anchor before the real XAML host reports its actual bounds.
+/// The anchor's size in 96-DPI logical pixels: the dialog's width, and the height the dialog
+/// would have if it were centered on the anchor with OK under the cursor. The dialog opens
+/// shorter and grows downward when a face is recognized (unlock prompt: 378 px, then 402 px with
+/// OK), which this height absorbs: OK lands within a couple of pixels of the cursor.
 const ESTIMATED_DIALOG_WIDTH_LOGICAL: i32 = 456;
 const ESTIMATED_DIALOG_HEIGHT_LOGICAL: i32 = 430;
 const WORK_AREA_MARGIN_LOGICAL: i32 = 8;
@@ -104,11 +88,6 @@ const WORK_AREA_MARGIN_LOGICAL: i32 = 8;
 const FOOTER_PADDING_LOGICAL: i32 = 24;
 const FOOTER_BUTTON_GAP_LOGICAL: i32 = 8;
 const FOOTER_BUTTON_HEIGHT_LOGICAL: i32 = 32;
-
-const MIN_DIALOG_DIM_PX: i32 = 100;
-
-/// Window class of the modern Windows Security / Windows Hello XAML dialog.
-const CRED_DIALOG_CLASS: PCWSTR = w!("Credential Dialog Xaml Host");
 
 /// Windows Hello and TPM 2.0, checked as a set: Quick Unlock keeps the master password with a
 /// TPM-backed Windows Hello credential, so neither is any use without the other.
@@ -144,7 +123,7 @@ pub fn authenticate(_purpose: Purpose, reason: &str) -> Result<(), AuthError> {
     let placement = capture_placement_context();
 
     let result = match AnchorWindow::create(placement) {
-        Some(anchor) => authenticate_with_anchor(&anchor, placement, reason),
+        Some(anchor) => authenticate_with_anchor(&anchor, reason),
         None => UserConsentVerifier::RequestVerificationAsync(&HSTRING::from(reason))
             .and_then(|op| op.join())
             .map_err(|e| AuthError::Failed(e.to_string())),
@@ -172,7 +151,6 @@ fn map_verification_result(result: UserConsentVerificationResult) -> Result<(), 
 
 fn authenticate_with_anchor(
     anchor: &AnchorWindow,
-    placement: PlacementContext,
     reason: &str,
 ) -> Result<UserConsentVerificationResult, AuthError> {
     let msg = HSTRING::from(reason);
@@ -186,14 +164,13 @@ fn authenticate_with_anchor(
         Err(_) => UserConsentVerifier::RequestVerificationAsync(&msg)
             .map_err(|e| AuthError::Failed(e.to_string()))?,
     };
-    await_with_anchor(anchor, placement, op)
+    await_with_anchor(anchor, op)
 }
 
-/// Wait for `op` while pumping messages on this thread, bringing the Windows Hello dialog it
-/// may open to the cursor and to the front (see the module docs).
+/// Wait for `op` while pumping messages on this thread, with the anchor (the owner of the
+/// Windows Hello dialog `op` may open) in the foreground.
 fn await_with_anchor<T: RuntimeType + 'static>(
     anchor: &AnchorWindow,
-    placement: PlacementContext,
     op: IAsyncOperation<T>,
 ) -> Result<T, AuthError> {
     unsafe {
@@ -218,17 +195,6 @@ fn await_with_anchor<T: RuntimeType + 'static>(
     }))
     .map_err(|e| AuthError::Failed(e.to_string()))?;
 
-    let started = Instant::now();
-    let mut tracker = DialogPositionTracker::new(anchor.hwnd, placement, anchor.dpi, started);
-    unsafe {
-        let _ = SetTimer(
-            Some(anchor.hwnd),
-            TIMER_POSITION_DIALOG,
-            POSITION_TIMER_MS,
-            None,
-        );
-    }
-
     // Pump messages while the modal Windows Hello dialog runs so synchronous cross-process
     // SendMessages from CredentialUIBroker/DWM to `anchor.hwnd` never stall or deadlock.
     let mut msg = MSG::default();
@@ -240,20 +206,12 @@ fn await_with_anchor<T: RuntimeType + 'static>(
         if msg.hwnd == anchor.hwnd && msg.message == WM_AUTH_COMPLETE {
             break;
         }
-        if msg.hwnd == anchor.hwnd
-            && msg.message == WM_TIMER
-            && msg.wParam == WPARAM(TIMER_POSITION_DIALOG)
-        {
-            tracker.tick();
-            continue;
-        }
         unsafe {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
 
-    tracker.stop();
     op.GetResults()
         .map_err(|e| AuthError::Failed(e.to_string()))
 }
@@ -266,8 +224,7 @@ fn await_with_anchor<T: RuntimeType + 'static>(
 pub fn hello_sign(challenge: &[u8], create: bool) -> Result<Vec<u8>, AuthError> {
     let _ro = RoInitGuard::init_sta();
     let _dpi = PhysicalPixelsGuard::enter();
-    let placement = capture_placement_context();
-    let anchor = AnchorWindow::create(placement);
+    let anchor = AnchorWindow::create(capture_placement_context());
     let name = HSTRING::from(CREDENTIAL_NAME);
 
     // With an owner window the dialog opens over the anchor; without one Windows puts it in
@@ -283,10 +240,10 @@ pub fn hello_sign(challenge: &[u8], create: bool) -> Result<Vec<u8>, AuthError> 
             )
             .map_err(failed)?,
         };
-        wait_for(anchor.as_ref(), placement, op)?
+        wait_for(anchor.as_ref(), op)?
     } else {
         let op = KeyCredentialManager::OpenAsync(&name).map_err(failed)?;
-        wait_for(anchor.as_ref(), placement, op)?
+        wait_for(anchor.as_ref(), op)?
     };
     let status = retrieval.Status().map_err(failed)?;
     if status != KeyCredentialStatus::Success {
@@ -299,7 +256,7 @@ pub fn hello_sign(challenge: &[u8], create: bool) -> Result<Vec<u8>, AuthError> 
         Some(op) => op,
         None => credential.RequestSignAsync(&data).map_err(failed)?,
     };
-    let result = wait_for(anchor.as_ref(), placement, op)?;
+    let result = wait_for(anchor.as_ref(), op)?;
     let status = result.Status().map_err(failed)?;
     if status != KeyCredentialStatus::Success {
         return Err(map_credential_status(status));
@@ -319,11 +276,10 @@ pub fn delete_hello_key() {
 
 fn wait_for<T: RuntimeType + 'static>(
     anchor: Option<&AnchorWindow>,
-    placement: PlacementContext,
     op: IAsyncOperation<T>,
 ) -> Result<T, AuthError> {
     match anchor {
-        Some(anchor) => await_with_anchor(anchor, placement, op),
+        Some(anchor) => await_with_anchor(anchor, op),
         None => op.join().map_err(failed),
     }
 }
@@ -479,8 +435,7 @@ fn map_credential_status(status: KeyCredentialStatus) -> AuthError {
 
 // ------------------------------------------------------------------------ placement & math
 
-/// Where the prompt was asked for: the cursor at that moment (the dialog keeps its footer
-/// there even if the mouse moves on) and the work area of its monitor.
+/// Where the prompt was asked for: the cursor at that moment and the work area of its monitor.
 #[derive(Debug, Clone, Copy)]
 struct PlacementContext {
     cursor: Option<POINT>,
@@ -618,8 +573,8 @@ impl Drop for RoInitGuard {
 }
 
 /// Makes this thread per-monitor DPI aware while a prompt runs, so the cursor, the work area
-/// and the dialog's rect all come in physical pixels, whatever the host process declares
-/// (the app's manifest already does; a bare binary such as `auth_probe` doesn't).
+/// and the anchor all come in physical pixels, whatever the host process declares (the app's
+/// manifest already does; a bare binary such as `auth_probe` doesn't).
 struct PhysicalPixelsGuard {
     previous: DPI_AWARENESS_CONTEXT,
 }
@@ -644,7 +599,6 @@ impl Drop for PhysicalPixelsGuard {
 
 struct AnchorWindow {
     hwnd: HWND,
-    dpi: u32,
     prev_foreground: HWND,
 }
 
@@ -698,7 +652,6 @@ impl AnchorWindow {
 
             Some(Self {
                 hwnd,
-                dpi,
                 prev_foreground,
             })
         }
@@ -708,7 +661,6 @@ impl AnchorWindow {
 impl Drop for AnchorWindow {
     fn drop(&mut self) {
         unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_POSITION_DIALOG);
             // If our invisible anchor holds foreground right after Windows Hello closes,
             // return focus cleanly to whichever window was active beforehand (e.g. browser
             // for Passkey, or KeePassZ for Quick Unlock).
@@ -754,277 +706,6 @@ unsafe extern "system" fn anchor_wnd_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-// ------------------------------------------------------------------------ dialog positioning
-
-/// Keeps the Windows Hello dialog's footer at the cursor for as long as the dialog is up:
-/// Windows resizes it as the prompt goes on (a recognized face adds "select OK to continue"
-/// and the OK button), and each time it is put back so that OK lands under the cursor. Stops
-/// once the user drags the dialog elsewhere.
-struct DialogPositionTracker {
-    anchor: HWND,
-    placement: PlacementContext,
-    dpi: u32,
-    started: Instant,
-    dialog: Option<TrackedDialog>,
-    /// A dialog has shown up during this prompt.
-    seen_any: bool,
-    stopped: bool,
-}
-
-struct TrackedDialog {
-    hwnd: HWND,
-    first_seen: Instant,
-    /// Where its outer window was last put (top-left).
-    placed: Option<POINT>,
-    /// A mouse button went down since it was last seen where it was put: a move from here on
-    /// is the user's drag, not Windows resizing it.
-    pressed: bool,
-}
-
-impl DialogPositionTracker {
-    fn new(anchor: HWND, placement: PlacementContext, dpi: u32, started: Instant) -> Self {
-        Self {
-            anchor,
-            placement,
-            dpi,
-            started,
-            dialog: None,
-            seen_any: false,
-            stopped: false,
-        }
-    }
-
-    fn stop(&mut self) {
-        if !self.stopped {
-            self.stopped = true;
-            unsafe {
-                let _ = KillTimer(Some(self.anchor), TIMER_POSITION_DIALOG);
-            }
-        }
-    }
-
-    fn tick(&mut self) {
-        if self.stopped {
-            return;
-        }
-
-        // Keep to the dialog found earlier while it is up; look again otherwise (it hides
-        // between steps and comes back, placed afresh).
-        let live = self.dialog.as_ref().is_some_and(|d| unsafe {
-            IsWindow(Some(d.hwnd)).as_bool() && IsWindowVisible(d.hwnd).as_bool()
-        });
-        if !live {
-            match unsafe { find_hello_dialog(self.anchor, self.placement.work_area) } {
-                Some(hwnd) => {
-                    self.seen_any = true;
-                    self.dialog = Some(TrackedDialog {
-                        hwnd,
-                        first_seen: Instant::now(),
-                        placed: None,
-                        pressed: false,
-                    });
-                }
-                None => {
-                    self.dialog = None;
-                    if !self.seen_any && self.started.elapsed() >= POSITION_SEARCH_TIMEOUT {
-                        self.stop();
-                    }
-                    return;
-                }
-            }
-        }
-        let Some(dialog) = self.dialog.as_mut() else {
-            return;
-        };
-        let hwnd = dialog.hwnd;
-
-        unsafe {
-            // Never move the dialog under a click or a drag in progress.
-            if dialog.placed.is_some() && mouse_button_down() {
-                dialog.pressed = true;
-                return;
-            }
-            let dialog_dpi = match GetDpiForWindow(hwnd) {
-                0 => self.dpi,
-                d => d,
-            };
-            let Some((window_rect, frame_rect)) = visible_window_rect(hwnd, dialog_dpi) else {
-                return;
-            };
-            if let Some(placed) = dialog.placed {
-                let moved = (window_rect.left - placed.x).abs() > POSITION_TOLERANCE_PX
-                    || (window_rect.top - placed.y).abs() > POSITION_TOLERANCE_PX;
-                if moved && dialog.pressed {
-                    // The user dragged it: leave it where they put it.
-                    self.stop();
-                    return;
-                }
-                dialog.pressed = false;
-            }
-
-            let visible_w = frame_rect.right - frame_rect.left;
-            let visible_h = frame_rect.bottom - frame_rect.top;
-            let (vis_x, vis_y) = compute_dialog_origin(
-                self.placement.cursor_xy(),
-                self.placement.work_area,
-                (visible_w, visible_h),
-                ok_button_center(visible_w, visible_h, dialog_dpi),
-                scale_px(WORK_AREA_MARGIN_LOGICAL, dialog_dpi),
-            );
-            // Convert desired visible frame origin back to outer Win32 window coordinates.
-            let target_x = vis_x + (window_rect.left - frame_rect.left);
-            let target_y = vis_y + (window_rect.top - frame_rect.top);
-            let needs_move = (window_rect.left - target_x).abs() > POSITION_TOLERANCE_PX
-                || (window_rect.top - target_y).abs() > POSITION_TOLERANCE_PX;
-
-            let first = dialog.placed.is_none();
-            if first {
-                let _ = SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOPMOST),
-                    target_x,
-                    target_y,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_SHOWWINDOW,
-                );
-            } else if needs_move {
-                // Windows resized it (or put it back somewhere): only the position changes.
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    target_x,
-                    target_y,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
-            dialog.placed = Some(if first || needs_move {
-                POINT {
-                    x: target_x,
-                    y: target_y,
-                }
-            } else {
-                POINT {
-                    x: window_rect.left,
-                    y: window_rect.top,
-                }
-            });
-
-            if dialog.first_seen.elapsed() < FOREGROUND_SETTLE_WINDOW
-                && GetForegroundWindow() != hwnd
-            {
-                bring_window_to_foreground(hwnd);
-            }
-        }
-    }
-}
-
-unsafe fn mouse_button_down() -> bool {
-    unsafe {
-        (GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16 & 0x8000) != 0
-            || (GetAsyncKeyState(i32::from(VK_RBUTTON.0)) as u16 & 0x8000) != 0
-    }
-}
-
-unsafe fn visible_window_rect(hwnd: HWND, dpi: u32) -> Option<(RECT, RECT)> {
-    let mut window_rect = RECT::default();
-    unsafe { GetWindowRect(hwnd, &mut window_rect).ok()? };
-    let mut frame_rect = window_rect;
-    let _ = unsafe {
-        DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_EXTENDED_FRAME_BOUNDS,
-            (&raw mut frame_rect).cast::<c_void>(),
-            size_of::<RECT>() as u32,
-        )
-    };
-    // DWM always returns physical coordinates while GetWindowRect uses the caller's DPI
-    // awareness space. Only apply the DWM frame inset when both rects are in the same space.
-    let max_inset = scale_px(32, dpi);
-    let plausible = frame_rect.right > frame_rect.left
-        && frame_rect.bottom > frame_rect.top
-        && (frame_rect.left - window_rect.left).abs() <= max_inset
-        && (frame_rect.top - window_rect.top).abs() <= max_inset
-        && (frame_rect.right - window_rect.right).abs() <= max_inset
-        && (frame_rect.bottom - window_rect.bottom).abs() <= max_inset;
-    if !plausible {
-        frame_rect = window_rect;
-    }
-    Some((window_rect, frame_rect))
-}
-
-struct FindDialogState {
-    anchor: HWND,
-    work_area: RECT,
-    owned: Option<HWND>,
-    class_fallback: Option<HWND>,
-}
-
-unsafe fn find_hello_dialog(anchor: HWND, work_area: RECT) -> Option<HWND> {
-    let mut state = FindDialogState {
-        anchor,
-        work_area,
-        owned: None,
-        class_fallback: None,
-    };
-    let _ = unsafe {
-        EnumWindows(
-            Some(enum_hello_dialog_proc),
-            LPARAM((&raw mut state) as isize),
-        )
-    };
-    state.owned.or(state.class_fallback)
-}
-
-unsafe extern "system" fn enum_hello_dialog_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let state = unsafe { &mut *(lparam.0 as *mut FindDialogState) };
-    if hwnd == state.anchor {
-        return BOOL(1);
-    }
-    if !unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool() {
-        return BOOL(1);
-    }
-
-    let mut rect = RECT::default();
-    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
-        return BOOL(1);
-    }
-    if rect.right - rect.left < MIN_DIALOG_DIM_PX || rect.bottom - rect.top < MIN_DIALOG_DIM_PX {
-        return BOOL(1);
-    }
-    // The dialog's host window briefly covers the whole work area before it takes the
-    // dialog's size: not the dialog yet.
-    if covers(rect, state.work_area) {
-        return BOOL(1);
-    }
-
-    if let Ok(owner) = unsafe { GetWindow(hwnd, GW_OWNER) }
-        && owner == state.anchor
-    {
-        state.owned = Some(hwnd);
-        return BOOL(0);
-    }
-
-    if state.class_fallback.is_none() {
-        let mut class_buf = [0u16; 64];
-        let len = unsafe { GetClassNameW(hwnd, &mut class_buf) } as usize;
-        if &class_buf[..len] == unsafe { CRED_DIALOG_CLASS.as_wide() } {
-            state.class_fallback = Some(hwnd);
-        }
-    }
-
-    BOOL(1)
-}
-
-fn covers(outer: RECT, inner: RECT) -> bool {
-    outer.left <= inner.left
-        && outer.top <= inner.top
-        && outer.right >= inner.right
-        && outer.bottom >= inner.bottom
-}
-
 unsafe fn bring_window_to_foreground(hwnd: HWND) {
     unsafe {
         let _ = SetWindowPos(
@@ -1065,6 +746,7 @@ unsafe fn bring_window_to_foreground(hwnd: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT {
@@ -1104,14 +786,22 @@ mod tests {
     }
 
     #[test]
-    fn ok_button_stays_under_cursor_as_dialog_grows() {
-        // A recognized face makes the dialog taller and adds OK on the left of the footer.
-        let work = rect(0, 0, 1920, 1040);
-        for height in [340, 402, 460] {
-            let (x, y) = origin(Some((960, 600)), work, (456, height), 96);
-            let (hx, hy) = ok_button_center(456, height, 96);
-            assert_eq!((x + hx, y + hy), (960, 600), "height {height}");
-        }
+    fn ok_lands_under_cursor_once_the_centered_dialog_grows() {
+        // Recorded at 175 % on Windows 11: the unlock prompt opened 661 px tall, centered on
+        // the anchor, and grew downward to 703 px with OK when a face was recognized.
+        let work = rect(84, 0, 3840, 2160);
+        let cursor = (1291, 829);
+        let w = scale_px(ESTIMATED_DIALOG_WIDTH_LOGICAL, 168);
+        let h = scale_px(ESTIMATED_DIALOG_HEIGHT_LOGICAL, 168);
+        let (ax, ay) = origin(Some(cursor), work, (w, h), 168);
+        assert_eq!((ax, ay, w, h), (1074, 146, 798, 753));
+        let top = ay + (h - 661) / 2;
+        let (ok_x, ok_y) = ok_button_center(798, 703, 168);
+        let ok = (ax + ok_x, top + ok_y);
+        assert!(
+            (ok.0 - cursor.0).abs() <= 2 && (ok.1 - cursor.1).abs() <= 8,
+            "OK at {ok:?}, cursor at {cursor:?}"
+        );
     }
 
     #[test]
@@ -1157,13 +847,6 @@ mod tests {
     }
 
     #[test]
-    fn full_work_area_host_is_not_the_dialog() {
-        let work = rect(84, 0, 3840, 2160);
-        assert!(covers(rect(84, 0, 3840, 2160), work));
-        assert!(!covers(rect(1420, 401, 2218, 1172), work));
-    }
-
-    #[test]
     fn scale_px_rounds_accurately() {
         assert_eq!(scale_px(456, 96), 456);
         assert_eq!(scale_px(456, 168), 798); // 175%
@@ -1183,14 +866,13 @@ mod tests {
             assert!(IsWindowVisible(hwnd).as_bool());
             let mut actual = RECT::default();
             GetWindowRect(hwnd, &mut actual).expect("GetWindowRect should succeed");
-            let est_w = scale_px(ESTIMATED_DIALOG_WIDTH_LOGICAL, anchor.dpi);
-            let est_h = scale_px(ESTIMATED_DIALOG_HEIGHT_LOGICAL, anchor.dpi);
-            let (exp_x, exp_y) = origin(
-                Some((960, 600)),
-                placement.work_area,
-                (est_w, est_h),
-                anchor.dpi,
-            );
+            let dpi = match GetDpiForWindow(hwnd) {
+                0 => 96,
+                d => d,
+            };
+            let est_w = scale_px(ESTIMATED_DIALOG_WIDTH_LOGICAL, dpi);
+            let est_h = scale_px(ESTIMATED_DIALOG_HEIGHT_LOGICAL, dpi);
+            let (exp_x, exp_y) = origin(Some((960, 600)), placement.work_area, (est_w, est_h), dpi);
             assert_eq!(actual.left, exp_x);
             assert_eq!(actual.top, exp_y);
             assert_eq!(actual.right - actual.left, est_w);
