@@ -3772,7 +3772,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.57.0",
 ]
 
 [[package]]
@@ -4250,7 +4250,7 @@ dependencies = [
 [[package]]
 name = "keepass"
 version = "0.18.5"
-source = "git+https://github.com/yayugu/keepass-rs.git?branch=keepassz-merge-fixes#9ce54d17c29c14d01de829d1be94c4d2ff8364d9"
+source = "git+https://github.com/yayugu/keepass-rs.git?branch=keepassz-merge-fixes#c9b7c6da11c5bd6b968a3039162158f287bc9325"
 dependencies = [
  "aes 0.9.4",
  "base32",
@@ -7673,7 +7673,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

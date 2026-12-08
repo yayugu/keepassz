@@ -3504,6 +3504,38 @@ mod tests {
     }
 
     #[test]
+    fn otpauth_uri_without_digits_yields_six_digit_code() {
+        // Providers usually omit `digits`; the Key Uri Format default is 6 (was 8 in keepass-rs).
+        let mut vault = Vault::new("Personal");
+        let digits_of = |vault: &mut Vault, uri: &str| {
+            let id = vault
+                .add_entry(EntryDraft {
+                    title: "Site".into(),
+                    totp_uri: uri.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let totp = vault
+                .get_entry(id)
+                .unwrap()
+                .totp
+                .expect("TOTP should parse");
+            assert!(totp.code.chars().all(|c| c.is_ascii_digit()));
+            totp.code.len()
+        };
+        let base = "otpauth://totp/GitHub:alex?secret=JBSWY3DPEHPK3PXP&issuer=GitHub";
+        assert_eq!(digits_of(&mut vault, base), 6);
+        assert_eq!(
+            digits_of(
+                &mut vault,
+                "otpauth://totp/X:a?secret=jbswy3dpehpk3pxp&algorithm=sha1"
+            ),
+            6
+        );
+        assert_eq!(digits_of(&mut vault, &format!("{base}&digits=8")), 8);
+    }
+
+    #[test]
     fn create_update_totp_trash_and_reopen_kdbx4() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.kdbx");
