@@ -641,6 +641,10 @@ struct KeePassZApp {
 
     /// Currently visible main window, or `None` while minimized to the system tray.
     active_window: Option<ActiveWindow>,
+    /// True while an async `open_window` task is in flight so concurrent activations don't open two.
+    opening_window: bool,
+    /// Settings section requested while the main window was opening asynchronously.
+    pending_settings_section: Option<SettingsSection>,
     /// Whether `config.window_bounds` has unsaved edits pending debounce flush.
     bounds_dirty: bool,
     _bounds_save_task: Option<Task<()>>,
@@ -701,6 +705,8 @@ impl KeePassZApp {
             tray_available: false,
             _tray_task: None,
             active_window: None,
+            opening_window: false,
+            pending_settings_section: None,
             bounds_dirty: false,
             _bounds_save_task: None,
             quitting: false,
@@ -1917,6 +1923,9 @@ fn show_or_activate_window(app: &Entity<KeePassZApp>, cx: &mut App) {
         let _ = handle.update(cx, |_, window, _| window.activate_window());
         return;
     }
+    if app.read(cx).opening_window {
+        return;
+    }
     open_main_window(app.clone(), cx);
 }
 
@@ -1924,18 +1933,22 @@ fn open_settings_section(app: &Entity<KeePassZApp>, section: SettingsSection, cx
     if app.read(cx).quitting || app.read(cx).workspace.is_none() {
         return;
     }
-    show_or_activate_window(app, cx);
-    let Some((handle, root)) = app
+    if let Some((handle, root)) = app
         .read(cx)
         .active_window
         .as_ref()
         .map(|w| (w.handle, w.root.clone()))
-    else {
+    {
+        show_or_activate_window(app, cx);
+        let _ = handle.update(cx, |_, window, cx| {
+            root.update(cx, |r, cx| r.open_settings(section, window, cx));
+        });
         return;
-    };
-    let _ = handle.update(cx, |_, window, cx| {
-        root.update(cx, |r, cx| r.open_settings(section, window, cx));
+    }
+    app.update(cx, |app, _| {
+        app.pending_settings_section = Some(section);
     });
+    show_or_activate_window(app, cx);
 }
 
 /// Ensure the window is visible and present the next queued browser prompt (if none is active).
@@ -2145,11 +2158,15 @@ fn restored_window_minimum(zoom: f32, display: Option<(f32, f32)>) -> (f32, f32)
 }
 
 fn open_main_window(app: Entity<KeePassZApp>, cx: &mut App) {
+    if app.read(cx).opening_window {
+        return;
+    }
+    app.update(cx, |app, _| app.opening_window = true);
     app_icon::set_dock_visible(true);
     let config = &app.read(cx).config;
     let window_bounds = resolve_initial_window_bounds(config.window_bounds, config.ui_zoom(), cx);
     let app_for_root = app.clone();
-    let result = gpui_kit::open_window(
+    let open_task = gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(window_bounds),
             titlebar: Some(window_chrome::titlebar_options()),
@@ -2161,25 +2178,38 @@ fn open_main_window(app: Entity<KeePassZApp>, cx: &mut App) {
         cx,
         move |window, cx| cx.new(|cx| KeePassZRoot::new(app_for_root, window, cx)),
     );
-    match result {
-        Ok((handle, root)) => {
-            app.update(cx, |app, cx| {
-                app.pending_minimized_start = false;
-                app.active_window = Some(ActiveWindow {
-                    handle,
-                    root: root.clone(),
+    cx.spawn(async move |cx| {
+        let result = open_task.await;
+        cx.update(|cx| match result {
+            Ok((handle, root)) => {
+                let pending_section = app.update(cx, |app, cx| {
+                    app.opening_window = false;
+                    app.pending_minimized_start = false;
+                    app.active_window = Some(ActiveWindow {
+                        handle,
+                        root: root.clone(),
+                    });
+                    app.sync_quit_mode(cx);
+                    app.pending_settings_section.take()
                 });
-                app.sync_quit_mode(cx);
-            });
-            let _ = handle.update(cx, |_, window, cx| {
-                window.activate_window();
-                root.update(cx, |r, cx| r.maybe_show_next_prompt(window, cx));
-            });
-        }
-        Err(err) => {
-            eprintln!("keepassz: failed to open window: {err}");
-        }
-    }
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.activate_window();
+                    if let Some(section) = pending_section {
+                        root.update(cx, |r, cx| r.open_settings(section, window, cx));
+                    }
+                    root.update(cx, |r, cx| r.maybe_show_next_prompt(window, cx));
+                });
+            }
+            Err(err) => {
+                app.update(cx, |app, _| {
+                    app.opening_window = false;
+                    app.pending_settings_section = None;
+                });
+                eprintln!("keepassz: failed to open window: {err}");
+            }
+        });
+    })
+    .detach();
 }
 
 /// Per-window root view attached to the active GPUI [`Window`].

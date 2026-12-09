@@ -18,7 +18,7 @@ repository = "https://github.com/yayugu/keepassz"
 keepass = { version = "0.18", features = ["save_kdbx4", "totp", "_merge"] }
 # Same crate keepass-rs uses internally; needed for `argon2::Version` in `KdfConfig`.
 rust-argon2 = "3.0"
-gpui-kit = "0.11"
+gpui-kit = "0.13"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 secrecy = "0.10"
@@ -41,30 +41,31 @@ ed25519-dalek = { version = "2", features = ["pkcs8", "pem", "rand_core"] }
 rsa = { version = "0.9", features = ["sha2"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 
-# Patch cosmic-text 0.19.0 for Linux font fallback:
+# Patch cosmic-text 0.19.0 for Linux font fallback (main has a breaking ShapeLine::new change):
+# - Backport Han unification locale matching by language subtag (pop-os/cosmic-text@8306435)
 # - Prefer requested/script/common fallback families over exact weight matching (pop-os/cosmic-text#241, #551)
-# - Match Han unification locale by language subtag (pop-os/cosmic-text@8306435)
-# Patch gpui-pre 0.3.14 so LineLayout ascent/descent stay anchored to the primary FontRun
+# - Respect Unix fontconfig CJK preference, cover CJK punctuation, and match CSS weight tie-break
+# Patch gpui-pre 0.3.16 so LineLayout ascent/descent stay anchored to the primary FontRun
 # rather than shifting the entire line's baseline whenever a fallback CJK glyph appears,
 # to add `Window::set_zoom` (app-level UI zoom folded into the window scale factor), and
 # `Window::with_paint_scale` (paint-only scaling for the post-unlock zoom transition).
 [patch.crates-io]
-cosmic-text = { git = "https://github.com/yayugu/cosmic-text.git", branch = "keepassz-fallback-fix" }
-gpui-pre = { git = "https://github.com/yayugu/gpui-pre.git", branch = "keepassz-baseline-fix" }
-# keepass 0.18.5 + merge fixes (group deletion keeps what is still in the group; the replaced
-# version of an entry is filed in its history once).
-keepass = { git = "https://github.com/yayugu/keepass-rs.git", branch = "keepassz-merge-fixes" }
-# gpui-kit 0.11.0 + CSD resize hit-testing / submenu placement in window-local coordinates
-# (`viewport_size` instead of the screen-space `window_bounds`), needed under `Window::set_zoom`.
-gpui-kit = { git = "https://github.com/yayugu/gpui-kit.git", branch = "keepassz-zoom" }
-gpui-component = { git = "https://github.com/yayugu/gpui-kit.git", branch = "keepassz-zoom" }
-gpui-base = { git = "https://github.com/yayugu/gpui-kit.git", branch = "keepassz-zoom" }
-gpui-component-macros = { git = "https://github.com/yayugu/gpui-kit.git", branch = "keepassz-zoom" }
-gpui-kit-assets = { git = "https://github.com/yayugu/gpui-kit.git", branch = "keepassz-zoom" }
-# gpui-pre-linux 0.3.14 + Wayland clipboard writes not gated on window focus, and a cancelled
+cosmic-text = { git = "https://github.com/yayugu/cosmic-text.git", branch = "keepassz-fixes" }
+gpui-pre = { git = "https://github.com/yayugu/gpui-pre.git", branch = "keepassz-fixes" }
+# keepass 0.18.7 + merge fixes (group deletion keeps what is still in the group; the replaced
+# version of an entry is kept in its history once) and lenient 6-digit default TOTP parsing.
+keepass = { git = "https://github.com/yayugu/keepass-rs.git", branch = "keepassz-fixes" }
+# gpui-kit 0.13.0 (upstream main) + CSD resize hit-testing / submenu placement in window-local
+# coordinates (`viewport_size` instead of screen-space `window_bounds`), needed under `Window::set_zoom`.
+gpui-kit = { git = "https://github.com/yayugu/gpui-kit.git", branch = "keepassz-fixes" }
+gpui-component = { git = "https://github.com/yayugu/gpui-kit.git", branch = "keepassz-fixes" }
+gpui-base = { git = "https://github.com/yayugu/gpui-kit.git", branch = "keepassz-fixes" }
+gpui-component-macros = { git = "https://github.com/yayugu/gpui-kit.git", branch = "keepassz-fixes" }
+gpui-kit-assets = { git = "https://github.com/yayugu/gpui-kit.git", branch = "keepassz-fixes" }
+# gpui-pre-linux 0.3.16 + Wayland clipboard writes not gated on window focus, and a cancelled
 # clipboard source no longer reported as the clipboard (so an unfocused app can clear what it
 # copied without clobbering another client's selection).
-gpui-pre-linux = { git = "https://github.com/yayugu/gpui-pre-linux.git", branch = "keepassz-clipboard-clear" }
+gpui-pre-linux = { git = "https://github.com/yayugu/gpui-pre-linux.git", branch = "keepassz-fixes" }
 
 # Omit debuginfo in `dev` builds so incremental `cargo run` skips generating a ~600 MB PDB.
 [profile.dev]
