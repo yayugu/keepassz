@@ -50,6 +50,7 @@ use crate::entry_icon::{
     render_entry_icon, render_template_icon_tile,
 };
 use crate::generator::{GeneratorDrawer, GeneratorEvent};
+use crate::i18n::{self, tr, ts};
 use crate::settings_view::SettingsSection;
 use crate::theme::{
     MONO_FONT_WEIGHT, detail_label_color, disambiguated_font_features, tabular_font_features,
@@ -646,8 +647,13 @@ impl VaultWorkspace {
         let outer_resizable = cx.new(|_| ResizableState::default());
         let inner_resizable = cx.new(|_| ResizableState::default());
 
-        let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search in All Items..."));
+        let initial_search_placeholder = rust_i18n::t!(
+            "workspace.search.placeholder_in",
+            scope = ts("workspace.sidebar.all_items")
+        )
+        .into_owned();
+        let search_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(initial_search_placeholder.clone()));
         let sub_search =
             cx.subscribe_in(&search_input, window, |this, state, ev, _, cx| match ev {
                 InputEvent::Change => {
@@ -662,15 +668,18 @@ impl VaultWorkspace {
                 _ => {}
             });
 
-        let new_group_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("New group name"));
+        let new_group_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("workspace.editor.new_group_placeholder"))
+        });
         let sub_group = cx.subscribe_in(&new_group_input, window, |this, _, ev, window, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
                 this.confirm_add_group(window, cx);
             }
         });
 
-        let rename_sidebar_input = cx.new(|cx| InputState::new(window, cx).placeholder("New name"));
+        let rename_sidebar_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("workspace.editor.new_name_placeholder"))
+        });
         let sub_rename_sidebar =
             cx.subscribe_in(&rename_sidebar_input, window, |this, _, ev, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -678,8 +687,9 @@ impl VaultWorkspace {
                 }
             });
 
-        let icon_picker_search = cx
-            .new(|cx| InputState::new(window, cx).placeholder("Search services or categories..."));
+        let icon_picker_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("workspace.modal.icon_picker_search"))
+        });
         let sub_icon_search =
             cx.subscribe_in(&icon_picker_search, window, |this, state, ev, _, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -698,7 +708,8 @@ impl VaultWorkspace {
                 cx.notify();
             }
             GeneratorEvent::Copy(pw) => {
-                this.copy_secret("Generated password", pw.clone(), true, cx);
+                let label = ts("workspace.detail.label_generated_password");
+                this.copy_secret(&label, pw.clone(), true, cx);
             }
             GeneratorEvent::UsePassword(pw) => {
                 if let Some(form) = &mut this.editor {
@@ -707,7 +718,7 @@ impl VaultWorkspace {
                         .update(cx, |s, cx| s.set_value(pw.clone(), window, cx));
                     form.show_inline_generator = false;
                     this.show_generator = false;
-                    this.show_toast("Applied generated password", cx);
+                    this.show_toast(ts("workspace.toast.applied_password"), cx);
                     cx.notify();
                 }
             }
@@ -780,7 +791,7 @@ impl VaultWorkspace {
             cached_sidebar,
             cached_items,
             custom_icon_cache: RefCell::new(HashMap::new()),
-            search_placeholder: "Search in All Items...".to_string(),
+            search_placeholder: initial_search_placeholder,
             show_menu: false,
             show_sort_menu: false,
             sort_btn_bounds: Rc::new(Cell::new(None)),
@@ -893,8 +904,9 @@ impl VaultWorkspace {
                 },
             );
 
-        self.new_group_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("New group name"));
+        self.new_group_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("workspace.editor.new_group_placeholder"))
+        });
         let sub_group =
             cx.subscribe_in(&self.new_group_input, window, |this, _, ev, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -902,8 +914,9 @@ impl VaultWorkspace {
                 }
             });
 
-        self.rename_sidebar_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("New name"));
+        self.rename_sidebar_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("workspace.editor.new_name_placeholder"))
+        });
         let sub_rename_sidebar = cx.subscribe_in(
             &self.rename_sidebar_input,
             window,
@@ -917,7 +930,7 @@ impl VaultWorkspace {
         let icon_picker_query = self.icon_picker_query.clone();
         self.icon_picker_search = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Search services or categories...")
+                .placeholder(tr("workspace.modal.icon_picker_search"))
                 .default_value(icon_picker_query)
         });
         let sub_icon_search = cx.subscribe_in(
@@ -943,7 +956,8 @@ impl VaultWorkspace {
                     cx.notify();
                 }
                 GeneratorEvent::Copy(pw) => {
-                    this.copy_secret("Generated password", pw.clone(), true, cx);
+                    let label = ts("workspace.detail.label_generated_password");
+                    this.copy_secret(&label, pw.clone(), true, cx);
                 }
                 GeneratorEvent::UsePassword(pw) => {
                     if let Some(form) = &mut this.editor {
@@ -951,7 +965,7 @@ impl VaultWorkspace {
                             .update(cx, |s, cx| s.set_value(pw.clone(), window, cx));
                         form.show_inline_generator = false;
                         this.show_generator = false;
-                        this.show_toast("Applied generated password", cx);
+                        this.show_toast(ts("workspace.toast.applied_password"), cx);
                         cx.notify();
                     }
                 }
@@ -1003,7 +1017,7 @@ impl VaultWorkspace {
             let tpl = old.template;
             let title = cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder(tpl.title_placeholder())
+                    .placeholder(i18n::template_title_placeholder(tpl))
                     .default_value(title_val)
             });
             let username = cx.new(|cx| {
@@ -1014,12 +1028,12 @@ impl VaultWorkspace {
             let password = cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder(tpl.password_placeholder())
+                    .placeholder(i18n::template_password_placeholder(tpl))
                     .default_value(password_val)
             });
             let totp = cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Base32 secret or otpauth://totp/...")
+                    .placeholder(tr("workspace.editor.totp_placeholder"))
                     .default_value(totp_val)
             });
             let urls: Vec<EditorUrlRow> = url_vals
@@ -1036,7 +1050,7 @@ impl VaultWorkspace {
                 .collect();
             let tag_input = cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Add tag…")
+                    .placeholder(tr("workspace.editor.add_tag_placeholder"))
                     .default_value(tag_input_val)
             });
             let notes = cx.new(|cx| {
@@ -1047,13 +1061,18 @@ impl VaultWorkspace {
                 };
                 TextareaState::new(window, cx)
                     .auto_grow(min_rows, max_rows)
-                    .placeholder("Add notes…")
+                    .placeholder(tr("workspace.editor.add_notes_placeholder"))
                     .default_value(notes_val)
             });
             let custom_fields = cf_vals
                 .into_iter()
                 .map(|(row_id, name_val, value_val, protected)| {
-                    let placeholder = tpl.placeholder_for_field(&name_val).unwrap_or("Value");
+                    let fallback = ts("workspace.editor.custom_field_value_placeholder");
+                    let placeholder = i18n::custom_field_placeholder(
+                        tpl,
+                        &name_val,
+                        tpl.placeholder_for_field(&name_val).unwrap_or(&fallback),
+                    );
                     Self::create_custom_field_row(
                         row_id,
                         name_val,
@@ -1145,6 +1164,69 @@ impl VaultWorkspace {
         cx.notify();
     }
 
+    /// Update live input placeholders after a runtime UI language switch.
+    pub fn refresh_locale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = self.search_placeholder_for_current_scope();
+        self.search_placeholder = placeholder.clone();
+        self.search_input
+            .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
+        self.new_group_input.update(cx, |s, cx| {
+            s.set_placeholder(tr("workspace.editor.new_group_placeholder"), window, cx)
+        });
+        self.rename_sidebar_input.update(cx, |s, cx| {
+            s.set_placeholder(tr("workspace.editor.new_name_placeholder"), window, cx)
+        });
+        self.icon_picker_search.update(cx, |s, cx| {
+            s.set_placeholder(tr("workspace.modal.icon_picker_search"), window, cx)
+        });
+        if let Some(form) = &self.editor {
+            let tpl = form.template;
+            let title = form.title.clone();
+            let password = form.password.clone();
+            let totp = form.totp.clone();
+            let tag_input = form.tag_input.clone();
+            let field_opt_name = form.field_options.as_ref().map(|o| o.name_input.clone());
+            let fallback = ts("workspace.editor.custom_field_value_placeholder");
+            let cf_updates: Vec<(Entity<InputState>, SharedString)> = form
+                .custom_fields
+                .iter()
+                .map(|r| {
+                    let ph = i18n::custom_field_placeholder(
+                        tpl,
+                        &r.name,
+                        tpl.placeholder_for_field(&r.name).unwrap_or(&fallback),
+                    );
+                    (r.value.clone(), ph)
+                })
+                .collect();
+            title.update(cx, |s, cx| {
+                s.set_placeholder(i18n::template_title_placeholder(tpl), window, cx)
+            });
+            password.update(cx, |s, cx| {
+                s.set_placeholder(i18n::template_password_placeholder(tpl), window, cx)
+            });
+            totp.update(cx, |s, cx| {
+                s.set_placeholder(tr("workspace.editor.totp_placeholder"), window, cx)
+            });
+            tag_input.update(cx, |s, cx| {
+                s.set_placeholder(tr("workspace.editor.add_tag_placeholder"), window, cx)
+            });
+            if let Some(name_input) = field_opt_name {
+                name_input.update(cx, |s, cx| {
+                    s.set_placeholder(
+                        tr("workspace.editor.custom_field_name_placeholder"),
+                        window,
+                        cx,
+                    )
+                });
+            }
+            for (ent, ph) in cf_updates {
+                ent.update(cx, |s, cx| s.set_placeholder(ph, window, cx));
+            }
+        }
+        cx.notify();
+    }
+
     pub fn note_activity(&mut self) {
         self.last_activity = Instant::now();
     }
@@ -1203,7 +1285,7 @@ impl VaultWorkspace {
         if sync_now {
             self.trigger_sync(cx);
         } else {
-            self.show_toast("Saved sync settings", cx);
+            self.show_toast(ts("workspace.toast.saved_sync_settings"), cx);
         }
         cx.notify();
     }
@@ -1214,7 +1296,7 @@ impl VaultWorkspace {
         self.sync_error = None;
         cx.emit(WorkspaceEvent::SyncProfileChanged);
         cx.emit(WorkspaceEvent::SyncStatusChanged);
-        self.show_toast("Sync disconnected", cx);
+        self.show_toast(ts("workspace.toast.sync_disconnected"), cx);
         cx.notify();
     }
 
@@ -1230,10 +1312,13 @@ impl VaultWorkspace {
         self.note_activity();
         let trimmed = new_name.trim().to_string();
         if trimmed.is_empty() {
-            return Err("Vault name cannot be empty.".into());
+            return Err(ts("workspace.toast.vault_name_empty"));
         }
         if self.unlocked.vault.set_name(&trimmed) {
-            self.persist_vault(Some(format!("Renamed vault to “{trimmed}”")), cx);
+            self.persist_vault(
+                Some(rust_i18n::t!("workspace.toast.renamed_vault", name = trimmed).into_owned()),
+                cx,
+            );
         }
         Ok(self.unlocked.vault.name().to_string())
     }
@@ -1246,27 +1331,27 @@ impl VaultWorkspace {
     ) {
         self.note_activity();
         if self.saving || self.syncing {
-            cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(
-                "A save or sync is currently in progress. Please try again in a moment.".into(),
-            )));
+            cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(ts(
+                "workspace.toast.master_pw_busy",
+            ))));
             return;
         }
         if !self.verify_master_password(&current) {
-            cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(
-                "Current master password is incorrect.".into(),
-            )));
+            cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(ts(
+                "workspace.toast.master_pw_incorrect",
+            ))));
             return;
         }
         if new_password.expose_secret().is_empty() {
-            cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(
-                "New master password cannot be empty.".into(),
-            )));
+            cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(ts(
+                "workspace.toast.master_pw_empty",
+            ))));
             return;
         }
         if self.verify_master_password(&new_password) {
-            cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(
-                "New master password must be different from the current password.".into(),
-            )));
+            cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(ts(
+                "workspace.toast.master_pw_same",
+            ))));
             return;
         }
 
@@ -1311,11 +1396,11 @@ impl VaultWorkspace {
                             let toast = this
                                 .pending_save_toast
                                 .take()
-                                .or_else(|| Some("Master password updated (backup saved)".into()));
+                                .or_else(|| Some(ts("workspace.toast.master_pw_updated_backup")));
                             this.persist_vault(toast, cx);
                             return;
                         }
-                        this.show_toast("Master password updated (backup saved)", cx);
+                        this.show_toast(ts("workspace.toast.master_pw_updated_backup"), cx);
                         let after_save = this
                             .background_sync_enabled()
                             .then_some(SyncTrigger::AfterSave);
@@ -1324,9 +1409,12 @@ impl VaultWorkspace {
                         }
                     }
                     Err(err) => {
-                        cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(format!(
-                            "Failed to save vault: {err}"
-                        ))));
+                        let err_msg = i18n::vault_error_message(&err);
+                        cx.emit(WorkspaceEvent::MasterPasswordChanged(Err(rust_i18n::t!(
+                            "workspace.toast.failed_save_vault",
+                            error = err_msg
+                        )
+                        .into_owned())));
                         if this.save_pending {
                             this.save_pending = false;
                             let toast = this.pending_save_toast.take();
@@ -1346,23 +1434,31 @@ impl VaultWorkspace {
 
     fn scope_label(&self) -> String {
         match &self.filter {
-            SidebarFilter::All => "All Items".to_string(),
-            SidebarFilter::Favorites => "Favorites".to_string(),
-            SidebarFilter::Category(cat) => cat.label().to_string(),
-            SidebarFilter::Passkeys => "Passkeys".to_string(),
-            SidebarFilter::Totp => "One-time Codes".to_string(),
-            SidebarFilter::Attachments => "Attachments".to_string(),
-            SidebarFilter::Archive => "Archive".to_string(),
-            SidebarFilter::Trash => "Trash".to_string(),
+            SidebarFilter::All => ts("workspace.sidebar.all_items"),
+            SidebarFilter::Favorites => ts("workspace.sidebar.favorites"),
+            SidebarFilter::Category(cat) => i18n::category_sidebar_label(*cat).to_string(),
+            SidebarFilter::Passkeys => ts("workspace.sidebar.passkeys"),
+            SidebarFilter::Totp => ts("workspace.sidebar.one_time_codes"),
+            SidebarFilter::Attachments => ts("workspace.sidebar.attachments"),
+            SidebarFilter::Archive => ts("workspace.sidebar.archive"),
+            SidebarFilter::Trash => ts("workspace.sidebar.trash"),
             SidebarFilter::Group(gid) => self
                 .cached_sidebar
                 .groups
                 .iter()
                 .find(|g| g.id == *gid)
                 .map(|g| g.name.clone())
-                .unwrap_or_else(|| "Group".to_string()),
+                .unwrap_or_else(|| ts("workspace.sidebar.group_fallback")),
             SidebarFilter::Tag(tag) => format!("#{tag}"),
         }
+    }
+
+    fn search_placeholder_for_current_scope(&self) -> String {
+        rust_i18n::t!(
+            "workspace.search.placeholder_in",
+            scope = self.scope_label()
+        )
+        .into_owned()
     }
 
     fn set_filter(&mut self, filter: SidebarFilter, window: &mut Window, cx: &mut Context<Self>) {
@@ -1375,7 +1471,7 @@ impl VaultWorkspace {
         self.sidebar_menu = None;
         self.attachment_preview = None;
         self.refresh_items_cache();
-        let placeholder = format!("Search in {}...", self.scope_label());
+        let placeholder = self.search_placeholder_for_current_scope();
         self.search_placeholder = placeholder.clone();
         self.search_input
             .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
@@ -1657,18 +1753,19 @@ impl VaultWorkspace {
                 self.failed_disk_sha256 = None;
                 self.refresh_all_caches();
                 let msg = match &self.detected_sync_folder {
-                    Some(f) => format!("Updated from {} folder", f.provider.label()),
-                    None => "Reloaded vault after external change".to_string(),
+                    Some(f) => rust_i18n::t!(
+                        "workspace.toast.updated_from_folder",
+                        provider = f.provider.label()
+                    )
+                    .into_owned(),
+                    None => ts("workspace.toast.reloaded_external"),
                 };
                 self.show_toast(msg, cx);
             }
             ExternalDiskCheck::DecryptFailed { sha256, meta } => {
                 self.failed_disk_sha256 = Some(sha256);
                 self.disk_meta = meta;
-                self.show_toast(
-                    "Vault changed on disk and could not be unlocked — master password may have changed.",
-                    cx,
-                );
+                self.show_toast(ts("workspace.toast.external_unlock_failed"), cx);
             }
         }
     }
@@ -1729,7 +1826,7 @@ impl VaultWorkspace {
         self.last_sync_attempt = Some(std::time::SystemTime::now());
         match result {
             Ok(res) => {
-                let summary = res.outcome.summary();
+                let summary = i18n::sync_outcome_summary(&res.outcome);
                 let token_refreshed = res.refreshed_access_token.is_some()
                     || res.refreshed_refresh_token.is_some()
                     || res.resolved_remote_id.is_some();
@@ -1739,7 +1836,11 @@ impl VaultWorkspace {
                         // those edits by merging them on top of the freshly pulled vault; the
                         // deferred save below then writes and pushes the merged result.
                         if let Err(err) = updated_vault.merge_from(&self.unlocked.vault) {
-                            self.show_toast(format!("Sync merge failed: {err}"), cx);
+                            self.show_toast(
+                                rust_i18n::t!("workspace.toast.sync_merge_failed", error = err)
+                                    .into_owned(),
+                                cx,
+                            );
                         }
                     }
                     self.unlocked.vault = updated_vault;
@@ -1800,7 +1901,11 @@ impl VaultWorkspace {
                 }
                 cx.emit(WorkspaceEvent::SyncStatusChanged);
                 if trigger != SyncTrigger::Background {
-                    self.show_toast(format!("Sync: {summary}"), cx);
+                    self.show_toast(
+                        rust_i18n::t!("workspace.toast.sync_summary", summary = summary)
+                            .into_owned(),
+                        cx,
+                    );
                 }
             }
             Err(err) => {
@@ -1814,7 +1919,10 @@ impl VaultWorkspace {
                     }
                 } else {
                     self.sync_error = Some(msg.clone());
-                    self.show_toast(format!("Sync error: {msg}"), cx);
+                    self.show_toast(
+                        rust_i18n::t!("workspace.toast.sync_error", error = msg).into_owned(),
+                        cx,
+                    );
                 }
                 cx.emit(WorkspaceEvent::SyncStatusChanged);
             }
@@ -1906,18 +2014,25 @@ impl VaultWorkspace {
                         let merged_external = this.adopt_saved(saved_vault, &report);
                         let done_toast = if merged_external {
                             Some(match done_toast {
-                                Some(msg) => format!("{msg} (merged changes from another app)"),
-                                None => "Merged changes from another app".to_string(),
+                                Some(msg) => {
+                                    rust_i18n::t!("workspace.toast.with_merged_external", msg = msg)
+                                        .into_owned()
+                                }
+                                None => ts("workspace.toast.merged_external"),
                             })
                         } else {
                             done_toast
                         };
                         let toast = if let Some(from) = report.upgraded_from {
                             Some(match done_toast {
-                                Some(msg) => {
-                                    format!("{msg} (upgraded {from} → KDBX 4.1, backup saved)")
-                                }
-                                None => format!("Upgraded {from} → KDBX 4.1 (backup saved)"),
+                                Some(msg) => rust_i18n::t!(
+                                    "workspace.toast.with_upgraded_kdbx",
+                                    msg = msg,
+                                    from = from
+                                )
+                                .into_owned(),
+                                None => rust_i18n::t!("workspace.toast.upgraded_kdbx", from = from)
+                                    .into_owned(),
                             })
                         } else {
                             done_toast
@@ -1945,7 +2060,12 @@ impl VaultWorkspace {
                             this.persist_vault(toast, cx);
                             return;
                         }
-                        this.show_toast(format!("Save failed: {err}"), cx);
+                        let err_msg = i18n::vault_error_message(&err);
+                        this.show_toast(
+                            rust_i18n::t!("workspace.toast.save_failed", error = err_msg)
+                                .into_owned(),
+                            cx,
+                        );
                         if let Some(trigger) = this.sync_pending.take() {
                             this.start_sync(trigger, cx);
                         }
@@ -2117,7 +2237,10 @@ impl VaultWorkspace {
         self.note_activity();
         if sensitive {
             if !crate::secret_clipboard::write(&value, cx) {
-                self.show_toast(format!("Couldn't copy {label}"), cx);
+                self.show_toast(
+                    rust_i18n::t!("workspace.toast.could_not_copy", label = label).into_owned(),
+                    cx,
+                );
                 return;
             }
         } else {
@@ -2143,7 +2266,10 @@ impl VaultWorkspace {
         } else {
             self.copied_secret = None;
         }
-        self.show_toast(format!("Copied {label}"), cx);
+        self.show_toast(
+            rust_i18n::t!("workspace.toast.copied", label = label).into_owned(),
+            cx,
+        );
     }
 
     /// Empties the clipboard now if it still holds the secret whose clearing is pending. Called
@@ -2234,7 +2360,7 @@ impl VaultWorkspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose Entry Icon Image (PNG, JPEG, WebP, SVG)".into()),
+            prompt: Some(tr("workspace.modal.choose_icon_prompt")),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else {
@@ -2246,8 +2372,9 @@ impl VaultWorkspace {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let bytes =
-                        std::fs::read(&path).map_err(|e| format!("Could not read file: {e}"))?;
+                    let bytes = std::fs::read(&path).map_err(|e| {
+                        rust_i18n::t!("workspace.toast.could_not_read_file", error = e).into_owned()
+                    })?;
                     normalize_local_image_to_png(&bytes)
                 })
                 .await;
@@ -2469,11 +2596,12 @@ impl VaultWorkspace {
         row_id: u64,
         name: String,
         value: String,
-        placeholder: &'static str,
+        placeholder: impl Into<SharedString>,
         protected: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> CustomFieldRow {
+        let placeholder = placeholder.into();
         let value_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(protected)
@@ -2566,7 +2694,7 @@ impl VaultWorkspace {
 
         let title = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(template.title_placeholder())
+                .placeholder(i18n::template_title_placeholder(template))
                 .default_value(draft.title)
         });
         let username = cx.new(|cx| {
@@ -2577,12 +2705,12 @@ impl VaultWorkspace {
         let password = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder(template.password_placeholder())
+                .placeholder(i18n::template_password_placeholder(template))
                 .default_value(draft.password)
         });
         let totp = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Base32 secret or otpauth://totp/...")
+                .placeholder(tr("workspace.editor.totp_placeholder"))
                 .default_value(draft.totp_uri)
         });
 
@@ -2624,7 +2752,9 @@ impl VaultWorkspace {
             ));
         }
 
-        let tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add tag…"));
+        let tag_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("workspace.editor.add_tag_placeholder"))
+        });
         let notes = cx.new(|cx| {
             let (min_rows, max_rows) = if template.prominent_notes() {
                 (6, 14)
@@ -2633,21 +2763,31 @@ impl VaultWorkspace {
             };
             TextareaState::new(window, cx)
                 .auto_grow(min_rows, max_rows)
-                .placeholder("Add notes…")
+                .placeholder(tr("workspace.editor.add_notes_placeholder"))
                 .default_value(draft.notes)
         });
 
         let merged_customs = template.merge_editor_custom_fields(draft.custom_fields);
         let mut custom_fields = Vec::with_capacity(merged_customs.len());
         let mut next_custom_row_id = 1u64;
+        let fallback_ph = ts("workspace.editor.custom_field_value_placeholder");
         for row in merged_customs {
             let row_id = next_custom_row_id;
             next_custom_row_id += 1;
+            let ph = i18n::custom_field_placeholder(
+                template,
+                &row.field.name,
+                if row.placeholder == "Value" {
+                    &fallback_ph
+                } else {
+                    row.placeholder
+                },
+            );
             custom_fields.push(Self::create_custom_field_row(
                 row_id,
                 row.field.name,
                 row.field.value,
-                row.placeholder,
+                ph,
                 row.field.protected,
                 window,
                 cx,
@@ -2798,14 +2938,24 @@ impl VaultWorkspace {
         let first_url_entity = form.urls.first().map(|u| u.input.clone());
         let mut next_id = form.next_custom_row_id;
         let mut new_rows = Vec::with_capacity(merged.len());
+        let fallback_ph = ts("workspace.editor.custom_field_value_placeholder");
         for item in merged {
             let row_id = next_id;
             next_id += 1;
+            let ph = i18n::custom_field_placeholder(
+                new_template,
+                &item.field.name,
+                if item.placeholder == "Value" {
+                    &fallback_ph
+                } else {
+                    item.placeholder
+                },
+            );
             new_rows.push(Self::create_custom_field_row(
                 row_id,
                 item.field.name,
                 item.field.value,
-                item.placeholder,
+                ph,
                 item.field.protected,
                 window,
                 cx,
@@ -2813,10 +2963,14 @@ impl VaultWorkspace {
         }
 
         title_entity.update(cx, |s, cx| {
-            s.set_placeholder(new_template.title_placeholder(), window, cx)
+            s.set_placeholder(i18n::template_title_placeholder(new_template), window, cx)
         });
         password_entity.update(cx, |s, cx| {
-            s.set_placeholder(new_template.password_placeholder(), window, cx)
+            s.set_placeholder(
+                i18n::template_password_placeholder(new_template),
+                window,
+                cx,
+            )
         });
         if let Some(url_entity) = first_url_entity {
             url_entity.update(cx, |s, cx| {
@@ -2856,7 +3010,7 @@ impl VaultWorkspace {
             row_id,
             String::new(),
             String::new(),
-            "Value",
+            tr("workspace.editor.custom_field_value_placeholder"),
             false,
             window,
             cx,
@@ -2901,7 +3055,7 @@ impl VaultWorkspace {
 
         let name_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("e.g. PIN, Recovery Code")
+                .placeholder(tr("workspace.editor.custom_field_name_placeholder"))
                 .default_value(current_name.clone())
         });
         let sub = cx.subscribe_in(
@@ -2912,15 +3066,19 @@ impl VaultWorkspace {
                     let val = state.read(cx).value().to_string();
                     let update_placeholder = if let Some(f) = &mut this.editor {
                         let tpl = f.template;
+                        let fallback = ts("workspace.editor.custom_field_value_placeholder");
                         f.custom_fields
                             .iter_mut()
                             .find(|r| r.row_id == row_id)
                             .map(|r| {
                                 r.name = val.clone();
-                                (
-                                    r.value.clone(),
-                                    tpl.placeholder_for_field(val.trim()).unwrap_or("Value"),
-                                )
+                                let trimmed = val.trim();
+                                let ph = i18n::custom_field_placeholder(
+                                    tpl,
+                                    trimmed,
+                                    tpl.placeholder_for_field(trimmed).unwrap_or(&fallback),
+                                );
+                                (r.value.clone(), ph)
                             })
                     } else {
                         None
@@ -2986,7 +3144,12 @@ impl VaultWorkspace {
                     } else {
                         committed_name
                     };
-                    let ph = tpl.placeholder_for_field(&row.name).unwrap_or("Value");
+                    let fallback = ts("workspace.editor.custom_field_value_placeholder");
+                    let ph = i18n::custom_field_placeholder(
+                        tpl,
+                        &row.name,
+                        tpl.placeholder_for_field(&row.name).unwrap_or(&fallback),
+                    );
                     let value_entity = row.value.clone();
                     (
                         false,
@@ -3119,7 +3282,7 @@ impl VaultWorkspace {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Attach Files".into()),
+            prompt: Some(tr("workspace.modal.attach_files_prompt")),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else {
@@ -3141,21 +3304,39 @@ impl VaultWorkspace {
                             .to_string();
                         match std::fs::metadata(&path) {
                             Ok(meta) if meta.len() as usize > MAX_ATTACHMENT_BYTES => {
-                                errors.push(format!(
-                                    "{name} exceeds the {} limit",
-                                    format_file_size(MAX_ATTACHMENT_BYTES)
-                                ));
+                                errors.push(
+                                    rust_i18n::t!(
+                                        "workspace.toast.attachment_exceeds_limit",
+                                        name = name,
+                                        limit = format_file_size(MAX_ATTACHMENT_BYTES)
+                                    )
+                                    .into_owned(),
+                                );
                                 continue;
                             }
                             Err(e) => {
-                                errors.push(format!("Could not read {name}: {e}"));
+                                errors.push(
+                                    rust_i18n::t!(
+                                        "workspace.toast.could_not_read_named",
+                                        name = name,
+                                        error = e
+                                    )
+                                    .into_owned(),
+                                );
                                 continue;
                             }
                             Ok(_) => {}
                         }
                         match std::fs::read(&path) {
                             Ok(bytes) => loaded.push((name, bytes)),
-                            Err(e) => errors.push(format!("Could not read {name}: {e}")),
+                            Err(e) => errors.push(
+                                rust_i18n::t!(
+                                    "workspace.toast.could_not_read_named",
+                                    name = name,
+                                    error = e
+                                )
+                                .into_owned(),
+                            ),
                         }
                     }
                     (loaded, errors)
@@ -3185,11 +3366,11 @@ impl VaultWorkspace {
                     if let Some(first_err) = errors.first() {
                         this.show_toast(first_err.clone(), cx);
                     } else if added > 0 {
-                        let msg = if added == 1 {
-                            "Attached 1 file (save item to store)".to_string()
-                        } else {
-                            format!("Attached {added} files (save item to store)")
-                        };
+                        let msg = i18n::t_count(
+                            "workspace.toast.attached_files_one",
+                            "workspace.toast.attached_files_other",
+                            added,
+                        );
                         this.show_toast(msg, cx);
                     }
                 }
@@ -3230,7 +3411,7 @@ impl VaultWorkspace {
             });
             let Ok(Ok(bytes)) = data else {
                 let _ = this.update(cx, |this, cx| {
-                    this.show_toast("Attachment is no longer available", cx);
+                    this.show_toast(ts("workspace.toast.attachment_unavailable"), cx);
                 });
                 return;
             };
@@ -3241,10 +3422,17 @@ impl VaultWorkspace {
             let _ = this.update(cx, |this, cx| match write_res {
                 Ok(()) => {
                     this.record_entry_usage(entry_id, cx);
-                    this.show_toast(format!("Saved {name}"), cx);
+                    this.show_toast(
+                        rust_i18n::t!("workspace.toast.saved_file", name = name).into_owned(),
+                        cx,
+                    );
                 }
                 Err(err) => {
-                    this.show_toast(format!("Failed to save attachment: {err}"), cx);
+                    this.show_toast(
+                        rust_i18n::t!("workspace.toast.failed_save_attachment", error = err)
+                            .into_owned(),
+                        cx,
+                    );
                 }
             });
         })
@@ -3254,7 +3442,7 @@ impl VaultWorkspace {
     fn open_attachment_preview(&mut self, entry_id: Uuid, name: String, cx: &mut Context<Self>) {
         self.note_activity();
         let Ok(bytes) = self.unlocked.vault.get_attachment_data(entry_id, &name) else {
-            self.show_toast("Could not load attachment", cx);
+            self.show_toast(ts("workspace.toast.could_not_load_attachment"), cx);
             return;
         };
         let size = bytes.len();
@@ -3346,7 +3534,7 @@ impl VaultWorkspace {
         let Some(form) = &self.editor else { return };
         let title = form.title.read(cx).value().trim().to_string();
         if title.is_empty() {
-            self.show_toast("Title is required", cx);
+            self.show_toast(ts("workspace.toast.title_required"), cx);
             return;
         }
         let mut tags: Vec<String> = form.tags.clone();
@@ -3471,15 +3659,19 @@ impl VaultWorkspace {
                     self.set_filter(SidebarFilter::All, window, cx);
                 }
                 let toast = if editing_id.is_some() {
-                    "Saved changes to vault".to_string()
+                    ts("workspace.toast.saved_changes")
                 } else {
-                    "Created item & saved vault".to_string()
+                    ts("workspace.toast.created_item")
                 };
                 self.persist_vault(Some(toast), cx);
                 window.focus(&self.focus_handle, cx);
             }
             Err(err) => {
-                self.show_toast(format!("Failed to save item: {err}"), cx);
+                let err_msg = i18n::vault_error_message(&err);
+                self.show_toast(
+                    rust_i18n::t!("workspace.toast.failed_save_item", error = err_msg).into_owned(),
+                    cx,
+                );
             }
         }
         cx.notify();
@@ -3496,7 +3688,7 @@ impl VaultWorkspace {
                 form.group_id = Some(gid);
                 form.show_group_menu = false;
             }
-            self.persist_vault(Some("Group created".into()), cx);
+            self.persist_vault(Some(ts("workspace.toast.group_created")), cx);
         }
         if self.editor.is_none() {
             window.focus(&self.focus_handle, cx);
@@ -3573,9 +3765,15 @@ impl VaultWorkspace {
             SidebarRenameTarget::Group(gid) => {
                 match self.unlocked.vault.rename_group(gid, new_name.clone()) {
                     Ok(()) => {
-                        self.persist_vault(Some(format!("Renamed group to \"{new_name}\"")), cx);
+                        self.persist_vault(
+                            Some(
+                                rust_i18n::t!("workspace.toast.renamed_group", name = new_name)
+                                    .into_owned(),
+                            ),
+                            cx,
+                        );
                         if self.filter == SidebarFilter::Group(gid) {
-                            let placeholder = format!("Search in {}...", self.scope_label());
+                            let placeholder = self.search_placeholder_for_current_scope();
                             self.search_placeholder = placeholder.clone();
                             self.search_input.update(cx, |s, cx| {
                                 s.set_placeholder(placeholder, window, cx);
@@ -3583,7 +3781,11 @@ impl VaultWorkspace {
                         }
                     }
                     Err(err) => {
-                        self.show_toast(format!("Could not rename group: {err}"), cx);
+                        self.show_toast(
+                            rust_i18n::t!("workspace.toast.could_not_rename_group", error = err)
+                                .into_owned(),
+                            cx,
+                        );
                     }
                 }
             }
@@ -3597,18 +3799,28 @@ impl VaultWorkspace {
                         if matches!(&self.filter, SidebarFilter::Tag(t) if t.eq_ignore_ascii_case(&old_tag))
                         {
                             self.filter = SidebarFilter::Tag(new_name.clone());
-                            let placeholder = format!("Search in #{new_name}...");
+                            let placeholder = self.search_placeholder_for_current_scope();
                             self.search_placeholder = placeholder.clone();
                             self.search_input.update(cx, |s, cx| {
                                 s.set_placeholder(placeholder, window, cx);
                             });
                         }
                         if updated > 0 {
-                            self.persist_vault(Some(format!("Renamed tag to #{new_name}")), cx);
+                            self.persist_vault(
+                                Some(
+                                    rust_i18n::t!("workspace.toast.renamed_tag", name = new_name)
+                                        .into_owned(),
+                                ),
+                                cx,
+                            );
                         }
                     }
                     Err(err) => {
-                        self.show_toast(format!("Could not rename tag: {err}"), cx);
+                        self.show_toast(
+                            rust_i18n::t!("workspace.toast.could_not_rename_tag", error = err)
+                                .into_owned(),
+                            cx,
+                        );
                     }
                 }
             }
@@ -3631,7 +3843,10 @@ impl VaultWorkspace {
                 if self.filter == SidebarFilter::Group(id) {
                     self.set_filter(SidebarFilter::All, window, cx);
                 }
-                self.persist_vault(Some(format!("Deleted group \"{name}\"")), cx);
+                self.persist_vault(
+                    Some(rust_i18n::t!("workspace.toast.deleted_group", name = name).into_owned()),
+                    cx,
+                );
             }
         } else {
             self.pending_group_delete = Some(PendingGroupDelete { id, name, count });
@@ -3655,24 +3870,44 @@ impl VaultWorkspace {
                     self.set_filter(SidebarFilter::All, window, cx);
                 }
                 let toast = if moved == 0 {
-                    format!("Deleted group \"{}\"", pending.name)
+                    rust_i18n::t!("workspace.toast.deleted_group", name = pending.name).into_owned()
                 } else if move_to_root {
-                    format!(
-                        "Deleted \"{}\" ({moved} item{} kept in All Items)",
-                        pending.name,
-                        if moved == 1 { "" } else { "s" }
+                    if moved == 1 {
+                        rust_i18n::t!(
+                            "workspace.toast.deleted_group_kept_one",
+                            name = pending.name
+                        )
+                        .into_owned()
+                    } else {
+                        rust_i18n::t!(
+                            "workspace.toast.deleted_group_kept_other",
+                            name = pending.name,
+                            count = moved
+                        )
+                        .into_owned()
+                    }
+                } else if moved == 1 {
+                    rust_i18n::t!(
+                        "workspace.toast.deleted_group_trashed_one",
+                        name = pending.name
                     )
+                    .into_owned()
                 } else {
-                    format!(
-                        "Deleted \"{}\" ({moved} item{} moved to Trash)",
-                        pending.name,
-                        if moved == 1 { "" } else { "s" }
+                    rust_i18n::t!(
+                        "workspace.toast.deleted_group_trashed_other",
+                        name = pending.name,
+                        count = moved
                     )
+                    .into_owned()
                 };
                 self.persist_vault(Some(toast), cx);
             }
             Err(err) => {
-                self.show_toast(format!("Could not delete group: {err}"), cx);
+                self.show_toast(
+                    rust_i18n::t!("workspace.toast.could_not_delete_group", error = err)
+                        .into_owned(),
+                    cx,
+                );
             }
         }
         cx.notify();
@@ -3693,12 +3928,12 @@ impl VaultWorkspace {
             SidebarDropTarget::All => {
                 if detail.in_archive {
                     if self.unlocked.vault.unarchive_entry(entry_id).is_ok() {
-                        self.persist_vault(Some("Restored from Archive".into()), cx);
+                        self.persist_vault(Some(ts("workspace.toast.restored_from_archive")), cx);
                     }
                 } else if detail.in_trash
                     && self.unlocked.vault.restore_from_trash(entry_id).is_ok()
                 {
-                    self.persist_vault(Some("Restored from Trash".into()), cx);
+                    self.persist_vault(Some(ts("workspace.toast.restored_from_trash")), cx);
                 }
             }
             SidebarDropTarget::Favorites => {
@@ -3708,7 +3943,7 @@ impl VaultWorkspace {
                     {
                         form.favorite = true;
                     }
-                    self.persist_vault(Some("Added to Favorites".into()), cx);
+                    self.persist_vault(Some(ts("workspace.toast.added_to_favorites")), cx);
                 }
             }
             SidebarDropTarget::Group { id: gid, name } => {
@@ -3718,7 +3953,13 @@ impl VaultWorkspace {
                     {
                         form.group_id = Some(gid);
                     }
-                    self.persist_vault(Some(format!("Moved to \"{name}\"")), cx);
+                    self.persist_vault(
+                        Some(
+                            rust_i18n::t!("workspace.toast.moved_to_group", name = name)
+                                .into_owned(),
+                        ),
+                        cx,
+                    );
                 }
             }
             SidebarDropTarget::Tag(tag) => {
@@ -3729,17 +3970,20 @@ impl VaultWorkspace {
                     {
                         form.tags.push(tag.clone());
                     }
-                    self.persist_vault(Some(format!("Added tag #{tag}")), cx);
+                    self.persist_vault(
+                        Some(rust_i18n::t!("workspace.toast.added_tag", tag = tag).into_owned()),
+                        cx,
+                    );
                 }
             }
             SidebarDropTarget::Archive => {
                 if !detail.in_archive && self.unlocked.vault.archive_entry(entry_id).is_ok() {
-                    self.persist_vault(Some("Moved to Archive".into()), cx);
+                    self.persist_vault(Some(ts("workspace.toast.moved_to_archive")), cx);
                 }
             }
             SidebarDropTarget::Trash => {
                 if !detail.in_trash && self.unlocked.vault.move_to_trash(entry_id).is_ok() {
-                    self.persist_vault(Some("Moved to Trash".into()), cx);
+                    self.persist_vault(Some(ts("workspace.toast.moved_to_trash")), cx);
                 }
             }
         }
@@ -3755,17 +3999,24 @@ impl VaultWorkspace {
                     self.set_filter(SidebarFilter::All, window, cx);
                 }
                 if updated > 0 {
-                    self.persist_vault(
-                        Some(format!(
-                            "Removed #{tag} from {updated} item{}",
-                            if updated == 1 { "" } else { "s" }
-                        )),
-                        cx,
-                    );
+                    let msg = if updated == 1 {
+                        rust_i18n::t!("workspace.toast.removed_tag_one", tag = tag).into_owned()
+                    } else {
+                        rust_i18n::t!(
+                            "workspace.toast.removed_tag_other",
+                            tag = tag,
+                            count = updated
+                        )
+                        .into_owned()
+                    };
+                    self.persist_vault(Some(msg), cx);
                 }
             }
             Err(err) => {
-                self.show_toast(format!("Could not delete tag: {err}"), cx);
+                self.show_toast(
+                    rust_i18n::t!("workspace.toast.could_not_delete_tag", error = err).into_owned(),
+                    cx,
+                );
             }
         }
         cx.notify();
@@ -3798,28 +4049,57 @@ impl VaultWorkspace {
             if let Some(folder) = &self.detected_sync_folder {
                 let provider = folder.provider.label();
                 let label = if self.saving {
-                    format!("{provider} folder • Saving...")
+                    rust_i18n::t!("workspace.sidebar.folder_saving", provider = provider)
+                        .into_owned()
                 } else {
-                    format!("{provider} folder")
+                    rust_i18n::t!("workspace.sidebar.folder", provider = provider).into_owned()
                 };
                 return (label, false);
             }
             let label = if self.saving {
-                "Local vault • Saving..."
+                ts("workspace.sidebar.local_vault_saving")
             } else {
-                "Local vault"
+                ts("workspace.sidebar.local_vault")
             };
-            return (label.to_string(), false);
+            return (label, false);
         };
-        let backend = prof.backend.kind().label();
+        let backend = i18n::sync_backend_label(prof.backend.kind());
         if self.saving {
-            (format!("{backend} • Saving..."), false)
+            (
+                rust_i18n::t!(
+                    "workspace.sidebar.backend_saving",
+                    backend = backend.as_ref()
+                )
+                .into_owned(),
+                false,
+            )
         } else if self.syncing {
-            (format!("{backend} • Syncing..."), false)
+            (
+                rust_i18n::t!(
+                    "workspace.sidebar.backend_syncing",
+                    backend = backend.as_ref()
+                )
+                .into_owned(),
+                false,
+            )
         } else if self.sync_error.is_some() {
-            (format!("{backend} • Sync error"), true)
+            (
+                rust_i18n::t!(
+                    "workspace.sidebar.backend_sync_error",
+                    backend = backend.as_ref()
+                )
+                .into_owned(),
+                true,
+            )
         } else {
-            (format!("{backend} • Synced"), false)
+            (
+                rust_i18n::t!(
+                    "workspace.sidebar.backend_synced",
+                    backend = backend.as_ref()
+                )
+                .into_owned(),
+                false,
+            )
         }
     }
 
@@ -3839,7 +4119,7 @@ impl VaultWorkspace {
         let all_row = self.sidebar_row(
             "nav-all",
             IconName::Inbox,
-            "All Items",
+            &ts("workspace.sidebar.all_items"),
             snap.active_count,
             self.filter == SidebarFilter::All,
             SidebarFilter::All,
@@ -3849,7 +4129,7 @@ impl VaultWorkspace {
         let fav_row = self.sidebar_row(
             "nav-fav",
             IconName::Star,
-            "Favorites",
+            &ts("workspace.sidebar.favorites"),
             snap.favorites_count,
             self.filter == SidebarFilter::Favorites,
             SidebarFilter::Favorites,
@@ -3863,10 +4143,11 @@ impl VaultWorkspace {
             .map(|c| {
                 let target = SidebarFilter::Category(c.category);
                 let active = self.filter == target;
+                let label = i18n::category_sidebar_label(c.category);
                 self.sidebar_row(
                     &format!("cat-{:?}", c.category),
                     category_icon(c.category),
-                    c.category.label(),
+                    label.as_ref(),
                     c.count,
                     active,
                     target,
@@ -3958,7 +4239,7 @@ impl VaultWorkspace {
             self.sidebar_row(
                 "nav-passkeys",
                 IconName::FingerprintPattern,
-                "Passkeys",
+                &ts("workspace.sidebar.passkeys"),
                 snap.passkeys_count,
                 self.filter == SidebarFilter::Passkeys,
                 SidebarFilter::Passkeys,
@@ -3970,7 +4251,7 @@ impl VaultWorkspace {
             self.sidebar_row(
                 "nav-totp",
                 IconName::Clock,
-                "One-time Codes",
+                &ts("workspace.sidebar.one_time_codes"),
                 snap.totp_count,
                 self.filter == SidebarFilter::Totp,
                 SidebarFilter::Totp,
@@ -3982,7 +4263,7 @@ impl VaultWorkspace {
             self.sidebar_row(
                 "nav-attachments",
                 IconName::Paperclip,
-                "Attachments",
+                &ts("workspace.sidebar.attachments"),
                 snap.attachments_count,
                 self.filter == SidebarFilter::Attachments,
                 SidebarFilter::Attachments,
@@ -3994,7 +4275,7 @@ impl VaultWorkspace {
             self.sidebar_row(
                 "nav-archive",
                 IconName::Archive,
-                "Archive",
+                &ts("workspace.sidebar.archive"),
                 snap.archive_count,
                 self.filter == SidebarFilter::Archive,
                 SidebarFilter::Archive,
@@ -4006,7 +4287,7 @@ impl VaultWorkspace {
             self.sidebar_row(
                 "nav-trash",
                 IconName::Trash,
-                "Trash",
+                &ts("workspace.sidebar.trash"),
                 snap.trash_count,
                 self.filter == SidebarFilter::Trash,
                 SidebarFilter::Trash,
@@ -4163,7 +4444,7 @@ impl VaultWorkspace {
                                 .gap_0p5()
                                 .child(self.sidebar_section_header(
                                     "sec-categories",
-                                    "Categories",
+                                    &ts("workspace.sidebar.categories"),
                                     collapsed.categories,
                                     |this, cx| {
                                         this.toggle_sidebar_collapsed(
@@ -4185,7 +4466,7 @@ impl VaultWorkspace {
                                 .gap_0p5()
                                 .child(self.sidebar_section_header(
                                     "sec-groups",
-                                    "Groups",
+                                    &ts("workspace.sidebar.groups"),
                                     collapsed.groups,
                                     |this, cx| {
                                         this.toggle_sidebar_collapsed(|s| s.groups = !s.groups, cx);
@@ -4204,7 +4485,7 @@ impl VaultWorkspace {
                                 .gap_0p5()
                                 .child(self.sidebar_section_header(
                                     "sec-tags",
-                                    "Tags",
+                                    &ts("workspace.sidebar.tags"),
                                     collapsed.tags,
                                     |this, cx| {
                                         this.toggle_sidebar_collapsed(|s| s.tags = !s.tags, cx);
@@ -4223,7 +4504,7 @@ impl VaultWorkspace {
                                 .gap_0p5()
                                 .child(self.sidebar_section_header(
                                     "sec-others",
-                                    "Others",
+                                    &ts("workspace.sidebar.others"),
                                     collapsed.others,
                                     |this, cx| {
                                         this.toggle_sidebar_collapsed(|s| s.others = !s.others, cx);
@@ -4553,7 +4834,11 @@ impl VaultWorkspace {
             .read(cx)
             .focus_handle(cx)
             .is_focused(window);
-        let sort_tooltip = format!("Sort: {}", self.sort.label());
+        let sort_tooltip = rust_i18n::t!(
+            "workspace.search.sort_tooltip",
+            label = i18n::sort_field_label(self.sort).as_ref()
+        )
+        .into_owned();
         let sort_active_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.24 } else { 0.16 });
         let sort_fg = if self.show_sort_menu {
             if is_dark {
@@ -4707,10 +4992,11 @@ impl VaultWorkspace {
                                 .small()
                                 .icon(IconName::Plus)
                                 .map(|b| {
+                                    let label = tr("workspace.list.new_item");
                                     if icon_only_new {
-                                        b.tooltip("New Item")
+                                        b.tooltip(label)
                                     } else {
-                                        b.label("New Item")
+                                        b.label(label)
                                     }
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -4770,11 +5056,11 @@ impl VaultWorkspace {
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
                                 .child(if is_searching {
-                                    "No matching items in this view"
+                                    tr("workspace.list.empty_search")
                                 } else if is_trash {
-                                    "Trash is empty"
+                                    tr("workspace.list.empty_trash_state")
                                 } else {
-                                    "No items yet"
+                                    tr("workspace.list.empty_default")
                                 }),
                         )
                         .when(!is_trash && !is_searching, |empty| {
@@ -4783,7 +5069,7 @@ impl VaultWorkspace {
                                     .outline()
                                     .small()
                                     .icon(IconName::Plus)
-                                    .label("New Item")
+                                    .label(tr("workspace.list.new_item"))
                                     .disabled(editing)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_new_item_picker(window, cx);
@@ -4821,11 +5107,11 @@ impl VaultWorkspace {
                                     range
                                         .filter_map(|ix| {
                                             if ix == total {
-                                                let count_label = if total == 1 {
-                                                    "1 Item".to_string()
-                                                } else {
-                                                    format!("{total} Items")
-                                                };
+                                                let count_label = i18n::t_count(
+                                                    "workspace.list.footer_one",
+                                                    "workspace.list.footer_other",
+                                                    total,
+                                                );
                                                 return Some(
                                                     div()
                                                         .w_full()
@@ -5060,9 +5346,16 @@ impl VaultWorkspace {
             // - Non-empty Trash: floating Empty Trash pill at top-left
             .when(is_searching, |el| {
                 let summary = match item_count {
-                    0 => format!("No results for “{query_trimmed}”"),
-                    1 => format!("1 result for “{query_trimmed}”"),
-                    n => format!("{n} results for “{query_trimmed}”"),
+                    0 => rust_i18n::t!("workspace.search.no_results", query = query_trimmed)
+                        .into_owned(),
+                    1 => rust_i18n::t!("workspace.search.one_result", query = query_trimmed)
+                        .into_owned(),
+                    n => rust_i18n::t!(
+                        "workspace.search.many_results",
+                        count = n,
+                        query = query_trimmed
+                    )
+                    .into_owned(),
                 };
                 el.child(
                     div()
@@ -5101,7 +5394,7 @@ impl VaultWorkspace {
                                             .xsmall()
                                             .w(px(24.0))
                                             .h(px(24.0))
-                                            .tooltip("Clear search")
+                                            .tooltip(tr("workspace.search.clear_tooltip"))
                                             .icon(Icon::new(IconName::X).size(px(13.0)))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.clear_search(window, cx);
@@ -5126,10 +5419,13 @@ impl VaultWorkspace {
                             Button::new("empty-trash-btn")
                                 .ghost()
                                 .xsmall()
-                                .label("Empty Trash")
+                                .label(tr("workspace.list.empty_trash_btn"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.unlocked.vault.empty_trash();
-                                    this.persist_vault(Some("Trash emptied".into()), cx);
+                                    this.persist_vault(
+                                        Some(ts("workspace.toast.trash_emptied")),
+                                        cx,
+                                    );
                                 })),
                         ),
                 )
@@ -5334,7 +5630,7 @@ impl VaultWorkspace {
                                         .whitespace_nowrap()
                                         .text_ellipsis()
                                         .when(active, |el| el.font_medium())
-                                        .child(tpl.label()),
+                                        .child(i18n::template_label(tpl)),
                                 ),
                         )
                         .when(active, |el| {
@@ -5439,7 +5735,11 @@ impl VaultWorkspace {
                                     .size(px(13.0))
                                     .text_color(muted),
                             )
-                            .child(div().font_medium().child(current_template.label()))
+                            .child(
+                                div()
+                                    .font_medium()
+                                    .child(i18n::template_label(current_template)),
+                            )
                             .child(
                                 Icon::new(IconName::ChevronDown)
                                     .size(px(12.0))
@@ -5493,7 +5793,7 @@ impl VaultWorkspace {
                                         cx.notify();
                                     }))
                                     .child(Icon::new(IconName::Plus).size(px(13.0)))
-                                    .child("New Group…"),
+                                    .child(tr("workspace.editor.new_group_ellipsis")),
                             )
                         })
                         .when(self.adding_group, |menu| {
@@ -5514,7 +5814,7 @@ impl VaultWorkspace {
                                         Button::new("ed-grp-new-ok")
                                             .primary()
                                             .xsmall()
-                                            .label("Add")
+                                            .label(tr("common.add"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.confirm_add_group(window, cx);
                                             })),
@@ -5608,13 +5908,18 @@ impl VaultWorkspace {
                                 .items_center()
                                 .justify_between()
                                 .gap_2()
-                                .child(div().text_xs().text_color(label_color).child("Username"))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(label_color)
+                                        .child(tr("field.username")),
+                                )
                                 .child(
                                     Button::new("editor-remove-username")
                                         .ghost()
                                         .xsmall()
                                         .icon(IconName::X)
-                                        .tooltip("Remove Username")
+                                        .tooltip(tr("workspace.editor.remove_username"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.note_activity();
                                             if let Some(f) = &mut this.editor {
@@ -5654,7 +5959,12 @@ impl VaultWorkspace {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(div().text_xs().text_color(label_color).child("Password"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(label_color)
+                                    .child(tr("field.password")),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -5668,7 +5978,7 @@ impl VaultWorkspace {
                                             .ghost()
                                             .xsmall()
                                             .icon(IconName::X)
-                                            .tooltip("Remove Password")
+                                            .tooltip(tr("workspace.editor.remove_password"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.note_activity();
                                                 if let Some(f) = &mut this.editor {
@@ -5718,7 +6028,7 @@ impl VaultWorkspace {
                                             .when(!show_gen, |b| b.ghost())
                                             .xsmall()
                                             .icon(IconName::Sparkles)
-                                            .tooltip("Generate password")
+                                            .tooltip(tr("workspace.editor.generate_password"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.note_activity();
                                                 this.show_generator = false;
@@ -5767,14 +6077,14 @@ impl VaultWorkspace {
                                 div()
                                     .text_xs()
                                     .text_color(label_color)
-                                    .child("One-Time Password"),
+                                    .child(tr("field.otp")),
                             )
                             .child(
                                 Button::new("editor-remove-totp")
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::X)
-                                    .tooltip("Remove One-Time Password")
+                                    .tooltip(tr("workspace.editor.remove_totp"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.note_activity();
                                         if let Some(f) = &mut this.editor {
@@ -5819,7 +6129,11 @@ impl VaultWorkspace {
                             div()
                                 .text_xs()
                                 .text_color(label_color)
-                                .child(if url_count > 1 { "Websites" } else { "Website" }),
+                                .child(if url_count > 1 {
+                                    tr("field.websites")
+                                } else {
+                                    tr("field.website")
+                                }),
                         )
                         .child(
                             div()
@@ -5842,7 +6156,7 @@ impl VaultWorkspace {
                                         .xsmall()
                                         .w(px(20.0))
                                         .h(px(20.0))
-                                        .tooltip("Browser autofill URL rules")
+                                        .tooltip(tr("workspace.editor.url_rules_tooltip"))
                                         .icon(
                                             Icon::new(IconName::CircleQuestionMark)
                                                 .size(px(13.0))
@@ -5870,7 +6184,7 @@ impl VaultWorkspace {
                             .ghost()
                             .xsmall()
                             .icon(IconName::X)
-                            .tooltip("Remove Website")
+                            .tooltip(tr("workspace.editor.remove_website"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.remove_editor_url_row(single_id, window, cx);
                             })),
@@ -5910,7 +6224,7 @@ impl VaultWorkspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::X)
-                                    .tooltip("Remove website")
+                                    .tooltip(tr("workspace.editor.remove_website"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.remove_editor_url_row(row_id, window, cx);
                                     })),
@@ -5935,7 +6249,7 @@ impl VaultWorkspace {
                     this.add_editor_url_row(window, cx);
                 }))
                 .child(Icon::new(IconName::Plus).size(px(12.0)))
-                .child("Add website");
+                .child(tr("workspace.editor.add_website"));
 
             let url_help_popover = self.edit_popover_progress.url_help.map(|progress| {
                 let above = popover_opens_above(
@@ -6096,7 +6410,12 @@ impl VaultWorkspace {
                     .gap_1p5()
                     .px_4()
                     .py_2p5()
-                    .child(div().text_xs().text_color(label_color).child("Tags"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(label_color)
+                            .child(tr("field.tags")),
+                    )
                     .child(
                         div()
                             .flex()
@@ -6159,9 +6478,9 @@ impl VaultWorkspace {
             let is_opt_open = active_opt_row_id == Some(row_id);
             let row_group: SharedString = format!("cf-row-grp-{row_id}").into();
             let display_name = if row.name.trim().is_empty() {
-                "Untitled field".to_string()
+                ts("workspace.editor.untitled_field")
             } else {
-                row.name.clone()
+                i18n::custom_field_display_label(&row.name).to_string()
             };
             let is_unnamed = row.name.trim().is_empty();
             let drag_payload = DraggedCustomField {
@@ -6265,7 +6584,10 @@ impl VaultWorkspace {
                             .cursor_grab()
                             .hover(move |s| s.bg(hover_bg))
                             .active(|s| s.cursor_grabbing())
-                            .tooltip(|window, cx| Tooltip::new("Drag to reorder").build(window, cx))
+                            .tooltip(|window, cx| {
+                                Tooltip::new(tr("workspace.editor.drag_to_reorder"))
+                                    .build(window, cx)
+                            })
                             .on_drag(drag_payload, |drag, _, _, cx| cx.new(|_| drag.clone()))
                             .child(bar(grip_idle, grip_hover, row_group_bars.clone()))
                             .child(bar(grip_idle, grip_hover, row_group_bars.clone()))
@@ -6319,7 +6641,7 @@ impl VaultWorkspace {
                                 .when(is_opt_open, |b| b.secondary())
                                 .when(!is_opt_open, |b| b.ghost())
                                 .xsmall()
-                                .tooltip("Field options")
+                                .tooltip(tr("workspace.editor.field_options"))
                                 .icon(IconName::Ellipsis)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_field_options(row_id, false, window, cx);
@@ -6395,7 +6717,11 @@ impl VaultWorkspace {
                                     )
                                     .child(div().text_xs().text_color(muted).child(
                                         SharedString::from(if is_new {
-                                            format!("{size_text} · Pending save")
+                                            rust_i18n::t!(
+                                                "workspace.editor.pending_save",
+                                                size = size_text
+                                            )
+                                            .into_owned()
                                         } else {
                                             size_text
                                         }),
@@ -6406,7 +6732,7 @@ impl VaultWorkspace {
                         Button::new(SharedString::from(format!("ed-att-del-{row_id}")))
                             .ghost()
                             .xsmall()
-                            .tooltip("Remove attachment")
+                            .tooltip(tr("workspace.editor.remove_attachment"))
                             .icon(IconName::X)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(f) = &mut this.editor {
@@ -6440,28 +6766,49 @@ impl VaultWorkspace {
             Website,
             Totp,
         }
-        let mut missing_std: Vec<(MissingStdField, IconName, &'static str)> = Vec::new();
+        let mut missing_std: Vec<(MissingStdField, &'static str, IconName, SharedString)> =
+            Vec::new();
         if !form.show_username {
-            missing_std.push((MissingStdField::Username, IconName::User, "Username"));
+            missing_std.push((
+                MissingStdField::Username,
+                "username",
+                IconName::User,
+                tr("field.username"),
+            ));
         }
         if !form.show_password {
-            missing_std.push((MissingStdField::Password, IconName::KeyRound, "Password"));
+            missing_std.push((
+                MissingStdField::Password,
+                "password",
+                IconName::KeyRound,
+                tr("field.password"),
+            ));
         }
         if !form.show_url {
-            missing_std.push((MissingStdField::Website, IconName::Globe, "Website"));
+            missing_std.push((
+                MissingStdField::Website,
+                "website",
+                IconName::Globe,
+                tr("field.website"),
+            ));
         }
         if !form.show_totp {
-            missing_std.push((MissingStdField::Totp, IconName::Clock, "One-Time Password"));
+            missing_std.push((
+                MissingStdField::Totp,
+                "totp",
+                IconName::Clock,
+                tr("field.otp"),
+            ));
         }
         let single_missing = if missing_std.len() == 1 {
-            Some(missing_std[0])
+            Some(missing_std[0].clone())
         } else {
             None
         };
         let multi_missing = missing_std.len() > 1;
         let show_add_menu = multi_missing && form.show_add_field_menu;
 
-        let action_btn = |id: &'static str, icon: IconName, label: &'static str| {
+        let action_btn = |id: &'static str, icon: IconName, label: SharedString| {
             div()
                 .id(id)
                 .flex()
@@ -6512,9 +6859,11 @@ impl VaultWorkspace {
         let add_menu_rows: Vec<_> = if show_add_menu {
             missing_std
                 .iter()
-                .map(|&(kind, icon, label)| {
+                .map(|(kind, id_key, icon, label)| {
+                    let kind = *kind;
+                    let icon = *icon;
                     div()
-                        .id(SharedString::from(format!("editor-add-std-{label}")))
+                        .id(SharedString::from(format!("editor-add-std-{id_key}")))
                         .flex()
                         .items_center()
                         .gap_2()
@@ -6529,7 +6878,7 @@ impl VaultWorkspace {
                             activate_std(kind, this, window, cx);
                         }))
                         .child(Icon::new(icon).size(px(13.0)).text_color(muted))
-                        .child(label)
+                        .child(label.clone())
                 })
                 .collect()
         } else {
@@ -6546,7 +6895,7 @@ impl VaultWorkspace {
                     .flex_wrap()
                     .items_center()
                     .gap_1p5()
-                    .when_some(single_missing, |row, (kind, icon, label)| {
+                    .when_some(single_missing, |row, (kind, _, icon, label)| {
                         row.child(action_btn("editor-add-single-std", icon, label).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 activate_std(kind, this, window, cx);
@@ -6554,13 +6903,17 @@ impl VaultWorkspace {
                         ))
                     })
                     .child(
-                        action_btn("editor-add-custom-field", IconName::Plus, "Custom Field")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(f) = &mut this.editor {
-                                    f.show_add_field_menu = false;
-                                }
-                                this.add_editor_custom_field(window, cx);
-                            })),
+                        action_btn(
+                            "editor-add-custom-field",
+                            IconName::Plus,
+                            tr("workspace.editor.custom_field"),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(f) = &mut this.editor {
+                                f.show_add_field_menu = false;
+                            }
+                            this.add_editor_custom_field(window, cx);
+                        })),
                     )
                     .when(multi_missing, |row| {
                         row.child(
@@ -6585,18 +6938,22 @@ impl VaultWorkspace {
                                     }
                                 }))
                                 .child(Icon::new(IconName::Plus).size(px(13.0)))
-                                .child("More Fields")
+                                .child(tr("workspace.editor.more_fields"))
                                 .child(Icon::new(IconName::ChevronDown).size(px(11.5))),
                         )
                     })
                     .child(
-                        action_btn("editor-attach-file", IconName::Paperclip, "Attach File…")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(f) = &mut this.editor {
-                                    f.show_add_field_menu = false;
-                                }
-                                this.pick_editor_attachments(cx);
-                            })),
+                        action_btn(
+                            "editor-attach-file",
+                            IconName::Paperclip,
+                            tr("workspace.editor.attach_file"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(f) = &mut this.editor {
+                                f.show_add_field_menu = false;
+                            }
+                            this.pick_editor_attachments(cx);
+                        })),
                     ),
             )
             .when(show_add_menu, |el| {
@@ -6726,9 +7083,15 @@ impl VaultWorkspace {
 
         let is_editing = form.editing_id.is_some();
         let banner_title: SharedString = if is_editing {
-            "Editing".into()
+            tr("workspace.editor.editing")
         } else {
-            format!("New {}", form.template.label()).into()
+            SharedString::from(
+                rust_i18n::t!(
+                    "workspace.editor.new_template",
+                    template = i18n::template_label(form.template).as_ref()
+                )
+                .into_owned(),
+            )
         };
         let edit_banner_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.14 } else { 0.09 });
 
@@ -6739,7 +7102,7 @@ impl VaultWorkspace {
             .flex_shrink_0()
             .child(
                 Button::new("editor-cancel")
-                    .label("Cancel")
+                    .label(tr("common.cancel"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.cancel_editor(window, cx);
                     })),
@@ -6748,7 +7111,7 @@ impl VaultWorkspace {
                 Button::new("editor-save")
                     .primary()
                     .icon(IconName::Check)
-                    .label("Save")
+                    .label(tr("common.save"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.save_editor(window, cx);
                     })),
@@ -6758,7 +7121,12 @@ impl VaultWorkspace {
             .px_4()
             .py_3()
             .gap_1()
-            .child(div().text_xs().text_color(label_color).child("Notes"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(label_color)
+                    .child(tr("field.notes")),
+            )
             .child(Textarea::new(&form.notes).appearance(false).px_0().py_0());
 
         // 1Password-style fixed top Editing bar (matching Search results banner) so Cancel / Save
@@ -6950,9 +7318,9 @@ impl VaultWorkspace {
                     )
                     .child(div().text_sm().text_color(theme.muted_foreground).child(
                         if cfg!(target_os = "macos") {
-                            "Select an item or press ⌘N to create one"
+                            tr("workspace.detail.empty_hint_macos")
                         } else {
-                            "Select an item or press Ctrl+N to create one"
+                            tr("workspace.detail.empty_hint_other")
                         },
                     )),
             );
@@ -7021,7 +7389,8 @@ impl VaultWorkspace {
                 };
                 let font_tier = classify_custom_field_tier(&cf_name, &cf_val, cf_prot, revealed);
                 let reveal_key = cf_name.clone();
-                let copy_label = cf_name.clone();
+                let display_name = i18n::custom_field_display_label(&cf_name);
+                let copy_label = display_name.to_string();
                 let copy_val = cf_val.clone();
                 let has_val = !cf_val.is_empty();
 
@@ -7059,19 +7428,14 @@ impl VaultWorkspace {
                     .gap_0p5()
                     .w_full()
                     .min_w_0()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(label_color)
-                            .child(SharedString::from(cf_name)),
-                    )
+                    .child(div().text_xs().text_color(label_color).child(display_name))
                     .child(value_el);
 
                 let mut row = DetailActionRow::new(format!("cf-{idx}"), row_colors, body);
 
                 if has_val {
                     row = row.primary_action(
-                        "Copy",
+                        tr("common.copy"),
                         cx.listener(move |this, _, _, cx| {
                             this.record_entry_usage(entry_id, cx);
                             this.copy_secret(&copy_label, copy_val.clone(), cf_prot, cx);
@@ -7082,7 +7446,7 @@ impl VaultWorkspace {
                             format!("cf-rev-{idx}"),
                             IconName::EyeOff,
                             18.0,
-                            "Hide",
+                            tr("workspace.detail.hide"),
                             cx.listener(move |this, _, _, cx| {
                                 this.note_activity();
                                 this.revealed_custom_fields.remove(&reveal_key);
@@ -7094,7 +7458,7 @@ impl VaultWorkspace {
                             format!("cf-rev-{idx}"),
                             IconName::Eye,
                             18.0,
-                            "Show",
+                            tr("workspace.detail.show"),
                             cx.listener(move |this, _, _, cx| {
                                 this.note_activity();
                                 this.revealed_custom_fields.insert(reveal_key.clone());
@@ -7117,7 +7481,8 @@ impl VaultWorkspace {
                 let revealed = !cf_prot || self.revealed_custom_fields.contains(&cf_name);
                 let hide_in_header = cf_prot && revealed;
                 let reveal_key = cf_name.clone();
-                let copy_label = cf_name.clone();
+                let display_name = i18n::custom_field_display_label(&cf_name);
+                let copy_label = display_name.to_string();
                 let copy_val = cf_val.clone();
 
                 let sel_id = {
@@ -7152,7 +7517,7 @@ impl VaultWorkspace {
                     format!("cf-ml-copy-{idx}"),
                     IconName::Copy,
                     if hide_in_header { 15.0 } else { 16.0 },
-                    "Copy",
+                    tr("common.copy"),
                     cx.listener(move |this, _, _, cx| {
                         this.record_entry_usage(entry_id, cx);
                         this.copy_secret(&copy_label, copy_val.clone(), cf_prot, cx);
@@ -7161,7 +7526,7 @@ impl VaultWorkspace {
 
                 let card = DetailNoteCard::new(
                     format!("cf-ml-{idx}"),
-                    cf_name,
+                    display_name,
                     row_colors,
                     body,
                     copy_btn,
@@ -7171,7 +7536,7 @@ impl VaultWorkspace {
                         format!("cf-ml-rev-{idx}"),
                         IconName::EyeOff,
                         15.0,
-                        "Hide",
+                        tr("workspace.detail.hide"),
                         cx.listener(move |this, _, _, cx| {
                             this.note_activity();
                             this.revealed_custom_fields.remove(&reveal_key);
@@ -7183,7 +7548,7 @@ impl VaultWorkspace {
                         format!("cf-ml-rev-{idx}"),
                         IconName::Eye,
                         16.0,
-                        "Show",
+                        tr("workspace.detail.show"),
                         cx.listener(move |this, _, _, cx| {
                             this.note_activity();
                             this.revealed_custom_fields.insert(reveal_key.clone());
@@ -7208,7 +7573,7 @@ impl VaultWorkspace {
                         .ghost()
                         .w(px(HERO_ACTION_BOX))
                         .h(px(HERO_ACTION_BOX))
-                        .tooltip("Edit")
+                        .tooltip(tr("common.edit"))
                         .icon(Icon::new(IconName::Pencil).size(px(HERO_ACTION_GLYPH)))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.show_item_menu = false;
@@ -7221,9 +7586,9 @@ impl VaultWorkspace {
                         .w(px(HERO_ACTION_BOX))
                         .h(px(HERO_ACTION_BOX))
                         .tooltip(if entry.favorite {
-                            "Remove from Favorites"
+                            tr("workspace.detail.remove_from_favorites")
                         } else {
-                            "Add to Favorites"
+                            tr("workspace.detail.add_to_favorites")
                         })
                         .icon(
                             Icon::new(if entry.favorite {
@@ -7239,11 +7604,11 @@ impl VaultWorkspace {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Ok(fav) = this.unlocked.vault.toggle_favorite(entry_id) {
                                 let msg = if fav {
-                                    "Added to Favorites"
+                                    ts("workspace.toast.added_to_favorites")
                                 } else {
-                                    "Removed from Favorites"
+                                    ts("workspace.toast.removed_from_favorites")
                                 };
-                                this.persist_vault(Some(msg.into()), cx);
+                                this.persist_vault(Some(msg), cx);
                             }
                         })),
                 )
@@ -7253,7 +7618,7 @@ impl VaultWorkspace {
                         .when(!self.show_item_menu, |b| b.ghost())
                         .w(px(HERO_ACTION_BOX))
                         .h(px(HERO_ACTION_BOX))
-                        .tooltip("More actions")
+                        .tooltip(tr("workspace.detail.more_actions"))
                         .icon(Icon::new(IconName::Ellipsis).size(px(HERO_ACTION_GLYPH)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.note_activity();
@@ -7269,11 +7634,14 @@ impl VaultWorkspace {
                         .ghost()
                         .w(px(HERO_ACTION_BOX))
                         .h(px(HERO_ACTION_BOX))
-                        .tooltip("Unarchive")
+                        .tooltip(tr("workspace.detail.unarchive"))
                         .icon(Icon::new(IconName::RotateCcw).size(px(HERO_ACTION_GLYPH)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.unlocked.vault.unarchive_entry(entry_id).is_ok() {
-                                this.persist_vault(Some("Restored from Archive".into()), cx);
+                                this.persist_vault(
+                                    Some(ts("workspace.toast.restored_from_archive")),
+                                    cx,
+                                );
                             }
                         })),
                 )
@@ -7283,7 +7651,7 @@ impl VaultWorkspace {
                         .when(!self.show_item_menu, |b| b.ghost())
                         .w(px(HERO_ACTION_BOX))
                         .h(px(HERO_ACTION_BOX))
-                        .tooltip("More actions")
+                        .tooltip(tr("workspace.detail.more_actions"))
                         .icon(Icon::new(IconName::Ellipsis).size(px(HERO_ACTION_GLYPH)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.note_activity();
@@ -7299,11 +7667,11 @@ impl VaultWorkspace {
                         .ghost()
                         .w(px(HERO_ACTION_BOX))
                         .h(px(HERO_ACTION_BOX))
-                        .tooltip("Restore")
+                        .tooltip(tr("common.restore"))
                         .icon(Icon::new(IconName::RotateCcw).size(px(HERO_ACTION_GLYPH)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.unlocked.vault.restore_from_trash(entry_id).is_ok() {
-                                this.persist_vault(Some("Restored item".into()), cx);
+                                this.persist_vault(Some(ts("workspace.toast.restored_item")), cx);
                             }
                         })),
                 )
@@ -7312,11 +7680,14 @@ impl VaultWorkspace {
                         .ghost()
                         .w(px(HERO_ACTION_BOX))
                         .h(px(HERO_ACTION_BOX))
-                        .tooltip("Delete permanently")
+                        .tooltip(tr("workspace.detail.delete_permanently"))
                         .icon(Icon::new(IconName::Trash).size(px(HERO_ACTION_GLYPH)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.unlocked.vault.delete_permanently(entry_id).is_ok() {
-                                this.persist_vault(Some("Permanently deleted".into()), cx);
+                                this.persist_vault(
+                                    Some(ts("workspace.toast.permanently_deleted")),
+                                    cx,
+                                );
                             }
                         })),
                 )
@@ -7441,7 +7812,7 @@ impl VaultWorkspace {
                                                 div()
                                                     .text_xs()
                                                     .text_color(label_color)
-                                                    .child("Username"),
+                                                    .child(tr("field.username")),
                                             )
                                             .child(
                                                 div()
@@ -7459,11 +7830,13 @@ impl VaultWorkspace {
                                         card = card.row(
                                             DetailActionRow::new("username", row_colors, body)
                                                 .primary_action(
-                                                    "Copy",
+                                                    tr("common.copy"),
                                                     cx.listener(move |this, _, _, cx| {
                                                         this.record_entry_usage(entry_id, cx);
+                                                        let label =
+                                                            ts("workspace.detail.label_username");
                                                         this.copy_secret(
-                                                            "username",
+                                                            &label,
                                                             user.clone(),
                                                             false,
                                                             cx,
@@ -7510,17 +7883,19 @@ impl VaultWorkspace {
                                                 div()
                                                     .text_xs()
                                                     .text_color(label_color)
-                                                    .child("Password"),
+                                                    .child(tr("field.password")),
                                             )
                                             .child(pw_value_el);
                                         let row =
                                             DetailActionRow::new("password", row_colors, body)
                                                 .primary_action(
-                                                    "Copy",
+                                                    tr("common.copy"),
                                                     cx.listener(move |this, _, _, cx| {
                                                         this.record_entry_usage(entry_id, cx);
+                                                        let label =
+                                                            ts("workspace.detail.label_password");
                                                         this.copy_secret(
-                                                            "password",
+                                                            &label,
                                                             pw.clone(),
                                                             true,
                                                             cx,
@@ -7532,7 +7907,7 @@ impl VaultWorkspace {
                                                 "toggle-pw-reveal",
                                                 IconName::EyeOff,
                                                 18.0,
-                                                "Hide",
+                                                tr("workspace.detail.hide"),
                                                 cx.listener(|this, _, _, cx| {
                                                     this.note_activity();
                                                     this.reveal_password = false;
@@ -7548,7 +7923,7 @@ impl VaultWorkspace {
                                                 "toggle-pw-reveal",
                                                 IconName::Eye,
                                                 18.0,
-                                                "Show",
+                                                tr("workspace.detail.show"),
                                                 cx.listener(|this, _, _, cx| {
                                                     this.note_activity();
                                                     this.reveal_password = true;
@@ -7582,7 +7957,7 @@ impl VaultWorkspace {
                                                 div()
                                                     .text_xs()
                                                     .text_color(label_color)
-                                                    .child("One-Time Password"),
+                                                    .child(tr("field.otp")),
                                             )
                                             .child(
                                                 div()
@@ -7630,11 +8005,13 @@ impl VaultWorkspace {
                                             DetailActionRow::new("totp", row_colors, body)
                                                 .fade_width(16.0)
                                                 .primary_action(
-                                                    "Copy",
+                                                    tr("common.copy"),
                                                     cx.listener(move |this, _, _, cx| {
                                                         this.record_entry_usage(entry_id, cx);
+                                                        let label =
+                                                            ts("workspace.detail.label_totp");
                                                         this.copy_secret(
-                                                            "TOTP code",
+                                                            &label,
                                                             code.clone(),
                                                             true,
                                                             cx,
@@ -7670,9 +8047,15 @@ impl VaultWorkspace {
                                                 format!("website-{url_idx}")
                                             };
                                             let label: SharedString = if url_idx == 0 {
-                                                "Website".into()
+                                                tr("field.website")
                                             } else {
-                                                format!("Website {}", url_idx + 1).into()
+                                                SharedString::from(
+                                                    rust_i18n::t!(
+                                                        "workspace.detail.website_numbered",
+                                                        index = url_idx + 1
+                                                    )
+                                                    .into_owned(),
+                                                )
                                             };
                                             let body = div()
                                                 .flex()
@@ -7729,7 +8112,7 @@ impl VaultWorkspace {
                                                 .standalone_rounded()
                                                 .compact_vertical(true)
                                                 .primary_action(
-                                                    "Open",
+                                                    tr("common.open"),
                                                     cx.listener(move |this, _, _, cx| {
                                                         this.note_activity();
                                                         this.record_entry_usage(entry_id, cx);
@@ -7748,11 +8131,14 @@ impl VaultWorkspace {
                                                     format!("copy-url-{url_idx}"),
                                                     IconName::Copy,
                                                     17.0,
-                                                    "Copy URL",
+                                                    tr("workspace.detail.copy_url"),
                                                     cx.listener(move |this, _, _, cx| {
                                                         this.record_entry_usage(entry_id, cx);
+                                                        let label = ts(
+                                                            "workspace.detail.label_website_url",
+                                                        );
                                                         this.copy_secret(
-                                                            "website URL",
+                                                            &label,
                                                             url_copy.clone(),
                                                             false,
                                                             cx,
@@ -7767,7 +8153,7 @@ impl VaultWorkspace {
                                 // Passkey (clean open flat section)
                                 .when_some(entry.passkey.clone(), |el, pk| {
                                     let username = if pk.username.is_empty() {
-                                        "Passkey".to_string()
+                                        ts("field.passkey")
                                     } else {
                                         pk.username.clone()
                                     };
@@ -7805,7 +8191,7 @@ impl VaultWorkspace {
                                                         div()
                                                             .text_xs()
                                                             .text_color(label_color)
-                                                            .child("Passkey"),
+                                                            .child(tr("field.passkey")),
                                                     )
                                                     .child(
                                                         div()
@@ -7842,18 +8228,19 @@ impl VaultWorkspace {
                                         ));
                                     el.child(DetailNoteCard::new(
                                         "notes",
-                                        "Notes",
+                                        tr("field.notes"),
                                         row_colors,
                                         body,
                                         DetailRowButton::new(
                                             "copy-notes",
                                             IconName::Copy,
                                             16.0,
-                                            "Copy notes",
+                                            tr("workspace.detail.copy_notes"),
                                             cx.listener(move |this, _, _, cx| {
                                                 this.record_entry_usage(entry_id, cx);
+                                                let label = ts("workspace.detail.label_notes");
                                                 this.copy_secret(
-                                                    "notes",
+                                                    &label,
                                                     notes_copy.clone(),
                                                     false,
                                                     cx,
@@ -7947,7 +8334,7 @@ impl VaultWorkspace {
 
                                             if previewable {
                                                 row.primary_action(
-                                                    "Preview",
+                                                    tr("workspace.detail.preview"),
                                                     cx.listener(move |this, _, _, cx| {
                                                         this.open_attachment_preview(
                                                             entry_id,
@@ -7960,7 +8347,7 @@ impl VaultWorkspace {
                                                     format!("att-save-{idx}"),
                                                     IconName::Download,
                                                     17.0,
-                                                    "Save As…",
+                                                    tr("workspace.detail.save_as"),
                                                     cx.listener(move |this, _, _, cx| {
                                                         this.save_attachment_as(
                                                             entry_id,
@@ -7972,7 +8359,7 @@ impl VaultWorkspace {
                                             } else {
                                                 row.primary_icon(IconName::Download)
                                                     .primary_action(
-                                                        "Save",
+                                                        tr("common.save"),
                                                         cx.listener(move |this, _, _, cx| {
                                                             this.save_attachment_as(
                                                                 entry_id,
@@ -7996,7 +8383,7 @@ impl VaultWorkspace {
                                                     .px_4()
                                                     .text_xs()
                                                     .text_color(label_color)
-                                                    .child("Attachments"),
+                                                    .child(tr("field.attachments")),
                                             )
                                             .child(
                                                 DetailRowCard::new(theme.border, theme.background)
@@ -8017,7 +8404,7 @@ impl VaultWorkspace {
                                                 div()
                                                     .text_xs()
                                                     .text_color(label_color)
-                                                    .child("Tags"),
+                                                    .child(tr("field.tags")),
                                             )
                                             .child(
                                                 div()
@@ -8075,11 +8462,19 @@ impl VaultWorkspace {
                                         let (summary_text, show_created_child) =
                                             match (entry.last_modified, entry.created) {
                                                 (Some(lm), created) => (
-                                                    format!("Last edited {}", format_local_ts(lm)),
+                                                    rust_i18n::t!(
+                                                        "workspace.detail.last_edited",
+                                                        time = format_local_ts(lm)
+                                                    )
+                                                    .into_owned(),
                                                     created,
                                                 ),
                                                 (None, Some(cr)) => (
-                                                    format!("Created {}", format_local_ts(cr)),
+                                                    rust_i18n::t!(
+                                                        "workspace.detail.created",
+                                                        time = format_local_ts(cr)
+                                                    )
+                                                    .into_owned(),
                                                     None,
                                                 ),
                                                 (None, None) => unreachable!(),
@@ -8166,12 +8561,11 @@ impl VaultWorkspace {
                                                                             .child(connector(14.0))
                                                                             .child(
                                                                                 SharedString::from(
-                                                                                    format!(
-                                                                                        "Edited {}",
-                                                                                        format_local_ts(
-                                                                                            ts
-                                                                                        )
-                                                                                    ),
+                                                                                    rust_i18n::t!(
+                                                                                        "workspace.detail.edited",
+                                                                                        time = format_local_ts(ts)
+                                                                                    )
+                                                                                    .into_owned(),
                                                                                 ),
                                                                             )
                                                                     },
@@ -8180,16 +8574,11 @@ impl VaultWorkspace {
                                                             .when(
                                                                 hidden_history_count > 0,
                                                                 |col| {
-                                                                    let label = if hidden_history_count
-                                                                        == 1
-                                                                    {
-                                                                        "+ 1 earlier edit"
-                                                                            .to_string()
-                                                                    } else {
-                                                                        format!(
-                                                                            "+ {hidden_history_count} earlier edits"
-                                                                        )
-                                                                    };
+                                                                    let label = i18n::t_count(
+                                                                        "workspace.detail.earlier_edits_one",
+                                                                        "workspace.detail.earlier_edits_other",
+                                                                        hidden_history_count,
+                                                                    );
                                                                     col.child(connector(10.0))
                                                                         .child(SharedString::from(
                                                                             label,
@@ -8201,10 +8590,11 @@ impl VaultWorkspace {
                                                                 |col, ts| {
                                                                     col.child(connector(18.0))
                                                                         .child(SharedString::from(
-                                                                            format!(
-                                                                                "Created {}",
-                                                                                format_local_ts(ts)
-                                                                            ),
+                                                                            rust_i18n::t!(
+                                                                                "workspace.detail.created",
+                                                                                time = format_local_ts(ts)
+                                                                            )
+                                                                            .into_owned(),
                                                                         ))
                                                                 },
                                                             ),
@@ -8301,13 +8691,13 @@ impl VaultWorkspace {
         let border = theme.border;
         let popover = theme.popover;
         let sync_label = if self.syncing {
-            "Syncing..."
+            ts("settings.sync.syncing")
         } else if self.sync_profile.is_some() {
-            "Sync Now"
+            ts("menu.sync_now")
         } else if self.detected_sync_folder.is_some() {
-            "Sync Settings..."
+            ts("workspace.app_menu.sync_settings")
         } else {
-            "Set Up Sync..."
+            ts("workspace.app_menu.setup_sync")
         };
         let sync_icon = if self.syncing {
             IconName::LoaderCircle
@@ -8322,7 +8712,7 @@ impl VaultWorkspace {
         let m_new = self.menu_item_enabled(
             "menu-new-item",
             IconName::Plus,
-            "New Item",
+            &ts("menu.new_item"),
             Some(if cfg!(target_os = "macos") {
                 "⌘N"
             } else {
@@ -8335,7 +8725,7 @@ impl VaultWorkspace {
         let m_gen = self.menu_item(
             "menu-generator",
             IconName::Sparkles,
-            "Password Generator",
+            &ts("menu.password_generator"),
             Some(if cfg!(target_os = "macos") {
                 "⌘G"
             } else {
@@ -8358,7 +8748,7 @@ impl VaultWorkspace {
         let m_sync = self.menu_item(
             "menu-sync",
             sync_icon,
-            sync_label,
+            &sync_label,
             Some(if cfg!(target_os = "macos") {
                 "⇧⌘S"
             } else {
@@ -8370,7 +8760,7 @@ impl VaultWorkspace {
         let m_settings = self.menu_item(
             "menu-settings",
             IconName::Settings,
-            "Settings...",
+            &ts("menu.settings"),
             Some(if cfg!(target_os = "macos") {
                 "⌘,"
             } else {
@@ -8389,10 +8779,10 @@ impl VaultWorkspace {
             } else {
                 IconName::Moon
             },
-            if is_dark {
-                "Switch to Light Mode"
+            &if is_dark {
+                ts("workspace.app_menu.switch_to_light")
             } else {
-                "Switch to Dark Mode"
+                ts("workspace.app_menu.switch_to_dark")
             },
             None,
             |this, _, cx| {
@@ -8404,7 +8794,7 @@ impl VaultWorkspace {
         let m_lock = self.menu_item(
             "menu-lock",
             IconName::Lock,
-            "Lock Vault",
+            &ts("menu.lock_vault"),
             Some(if cfg!(target_os = "macos") {
                 "⌘L"
             } else {
@@ -8416,7 +8806,7 @@ impl VaultWorkspace {
         let m_quit = self.menu_item(
             "menu-quit",
             IconName::LogOut,
-            "Quit KeePassZ",
+            &ts("menu.quit_app"),
             Some(if cfg!(target_os = "macos") {
                 "⌘Q"
             } else {
@@ -8516,7 +8906,7 @@ impl VaultWorkspace {
             .filter(|r| r.row_id != row_id)
             .map(|r| r.name.clone())
             .collect();
-        let suggestions: Vec<(&'static str, bool)> = CUSTOM_FIELD_SUGGESTIONS
+        let suggestions: Vec<(&'static str, bool, SharedString)> = CUSTOM_FIELD_SUGGESTIONS
             .iter()
             .copied()
             .filter(|(label, _)| {
@@ -8524,10 +8914,14 @@ impl VaultWorkspace {
                     .iter()
                     .any(|used| same_semantic_field(used, label))
             })
-            .filter(|(label, _)| {
-                query.is_empty()
-                    || (label.to_lowercase().contains(&query)
-                        && !label.eq_ignore_ascii_case(&query))
+            .filter_map(|(label, default_protected)| {
+                let display = i18n::custom_field_display_label(label);
+                let display_lower = display.to_lowercase();
+                let matches = query.is_empty()
+                    || ((label.to_lowercase().contains(&query) || display_lower.contains(&query))
+                        && !label.eq_ignore_ascii_case(&query)
+                        && display_lower != query);
+                matches.then_some((label, default_protected, display))
             })
             .take(8)
             .collect();
@@ -8543,7 +8937,7 @@ impl VaultWorkspace {
         let suggestion_chips: Vec<_> = suggestions
             .into_iter()
             .enumerate()
-            .map(|(idx, (label, default_protected))| {
+            .map(|(idx, (label, default_protected, display))| {
                 div()
                     .id(SharedString::from(format!("cf-opt-sug-{idx}")))
                     .flex()
@@ -8566,16 +8960,22 @@ impl VaultWorkspace {
                                 let name_ent =
                                     f.field_options.as_ref().map(|o| o.name_input.clone());
                                 let tpl = f.template;
-                                let row_upd =
-                                    f.custom_fields.iter_mut().find(|r| r.row_id == row_id).map(
-                                        |r| {
-                                            r.name = label.to_string();
-                                            r.protected = default_protected;
-                                            let ph =
-                                                tpl.placeholder_for_field(label).unwrap_or("Value");
-                                            (r.value.clone(), ph, !r.focused && default_protected)
-                                        },
-                                    );
+                                let fallback =
+                                    ts("workspace.editor.custom_field_value_placeholder");
+                                let row_upd = f
+                                    .custom_fields
+                                    .iter_mut()
+                                    .find(|r| r.row_id == row_id)
+                                    .map(|r| {
+                                        r.name = label.to_string();
+                                        r.protected = default_protected;
+                                        let ph = i18n::custom_field_placeholder(
+                                            tpl,
+                                            label,
+                                            tpl.placeholder_for_field(label).unwrap_or(&fallback),
+                                        );
+                                        (r.value.clone(), ph, !r.focused && default_protected)
+                                    });
                                 Some((name_ent, row_upd))
                             } else {
                                 None
@@ -8595,13 +8995,13 @@ impl VaultWorkspace {
                             this.close_field_options(true, window, cx);
                         }),
                     )
-                    .child(label)
+                    .child(display)
             })
             .collect();
 
         let sensitive_row = popover_switch_row(
             "cf-opt-sensitive",
-            "Sensitive",
+            tr("workspace.editor.sensitive"),
             protected,
             muted,
             cx.listener(move |this, next: &bool, window, cx| {
@@ -8643,7 +9043,10 @@ impl VaultWorkspace {
                         .flex_col()
                         .child(
                             popover_row()
-                                .child(popover_label("Name", muted).w(px(POPOVER_LABEL_WIDTH)))
+                                .child(
+                                    popover_label(tr("workspace.editor.field_name"), muted)
+                                        .w(px(POPOVER_LABEL_WIDTH)),
+                                )
                                 .child(div().flex_1().min_w_0().child(Input::new(&name_input))),
                         )
                         .when(!suggestion_chips.is_empty(), |col| {
@@ -8665,7 +9068,11 @@ impl VaultWorkspace {
                         div().flex().items_center().pt_1().child(
                             Button::new("cf-opt-delete")
                                 .outline()
-                                .child(div().text_color(danger).child("Delete Field"))
+                                .child(
+                                    div()
+                                        .text_color(danger)
+                                        .child(tr("workspace.editor.delete_field")),
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.delete_editor_custom_field(row_id, cx);
                                 })),
@@ -8686,7 +9093,7 @@ impl VaultWorkspace {
         let muted = theme.muted_foreground;
         let trigger_bounds = self.edit_url_help_bounds.clone();
 
-        let bullet = |title: &'static str, detail: &'static str| {
+        let bullet = |title: SharedString, detail: SharedString| {
             div()
                 .flex()
                 .flex_col()
@@ -8705,7 +9112,10 @@ impl VaultWorkspace {
             })
             .on_mouse_down_out(cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 // The `?` button toggles the popover on its own click.
-                if trigger_bounds.get().is_some_and(|b| b.contains(&ev.position)) {
+                if trigger_bounds
+                    .get()
+                    .is_some_and(|b| b.contains(&ev.position))
+                {
                     return;
                 }
                 if let Some(f) = &mut this.editor
@@ -8721,12 +9131,12 @@ impl VaultWorkspace {
                     .text_sm()
                     .font_semibold()
                     .text_color(fg)
-                    .child("Browser Autofill Matching"),
+                    .child(tr("workspace.editor.url_help.title")),
                 Button::new("editor-url-help-close")
                     .ghost()
                     .xsmall()
                     .icon(IconName::X)
-                    .tooltip("Close")
+                    .tooltip(tr("common.close"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(f) = &mut this.editor {
                             f.show_url_help = false;
@@ -8735,20 +9145,20 @@ impl VaultWorkspace {
                     })),
             ))
             .child(bullet(
-                "Subdomains match automatically",
-                "e.g. login.example.com also fills on www.example.com and app.example.com.",
+                tr("workspace.editor.url_help.subdomains_title"),
+                tr("workspace.editor.url_help.subdomains_desc"),
             ))
             .child(bullet(
-                "Add extra URLs for different domains",
-                "Use + Add website for regional or SSO domains (stored in KDBX4 KP2A_URL fields).",
+                tr("workspace.editor.url_help.extra_title"),
+                tr("workspace.editor.url_help.extra_desc"),
             ))
             .child(bullet(
-                "Scheme & port",
-                "Omitting the scheme defaults to https://. http:// upgrades to https:// (never downgrades); explicit ports must match.",
+                tr("workspace.editor.url_help.scheme_title"),
+                tr("workspace.editor.url_help.scheme_desc"),
             ))
             .child(bullet(
-                "Wildcards & exact URLs (extra URLs)",
-                "Additional URLs support * wildcards (https://*.corp.internal) and \"quoted\" exact matches.",
+                tr("workspace.editor.url_help.wildcards_title"),
+                tr("workspace.editor.url_help.wildcards_desc"),
             ))
     }
 
@@ -8805,7 +9215,7 @@ impl VaultWorkspace {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_sort_field(field, cx);
                     }))
-                    .child(SharedString::from(field.label()))
+                    .child(i18n::sort_field_label(field))
                     .when(active, |el| {
                         el.child(Icon::new(IconName::Check).size_4().text_color(check_color))
                     })
@@ -8879,7 +9289,7 @@ impl VaultWorkspace {
             self.menu_item(
                 "imenu-edit",
                 IconName::Pencil,
-                "Edit Item",
+                &ts("workspace.detail.edit_item"),
                 None,
                 |this, window, cx| {
                     this.show_item_menu = false;
@@ -8892,12 +9302,12 @@ impl VaultWorkspace {
             self.menu_item(
                 "imenu-archive",
                 IconName::Archive,
-                "Archive",
+                &ts("workspace.sidebar.archive"),
                 None,
                 move |this, _, cx| {
                     this.show_item_menu = false;
                     if this.unlocked.vault.archive_entry(entry_id).is_ok() {
-                        this.persist_vault(Some("Moved to Archive".into()), cx);
+                        this.persist_vault(Some(ts("workspace.toast.moved_to_archive")), cx);
                     }
                 },
                 cx,
@@ -8909,12 +9319,12 @@ impl VaultWorkspace {
             self.menu_item(
                 "imenu-remove-passkey",
                 IconName::FingerprintPattern,
-                "Remove Passkey",
+                &ts("workspace.detail.remove_passkey"),
                 None,
                 move |this, _, cx| {
                     this.show_item_menu = false;
                     if let Ok(true) = this.unlocked.vault.remove_passkey(entry_id) {
-                        this.persist_vault(Some("Removed passkey".into()), cx);
+                        this.persist_vault(Some(ts("workspace.toast.removed_passkey")), cx);
                     }
                 },
                 cx,
@@ -8926,12 +9336,13 @@ impl VaultWorkspace {
             self.menu_item(
                 "imenu-copy-user",
                 IconName::Copy,
-                "Copy Username",
+                &ts("workspace.detail.copy_username"),
                 None,
                 move |this, _, cx| {
                     this.show_item_menu = false;
                     this.record_entry_usage(entry_id, cx);
-                    this.copy_secret("username", u.clone(), false, cx);
+                    let label = ts("workspace.detail.label_username");
+                    this.copy_secret(&label, u.clone(), false, cx);
                 },
                 cx,
             )
@@ -8941,12 +9352,13 @@ impl VaultWorkspace {
             self.menu_item(
                 "imenu-copy-pw",
                 IconName::KeyRound,
-                "Copy Password",
+                &ts("workspace.detail.copy_password"),
                 None,
                 move |this, _, cx| {
                     this.show_item_menu = false;
                     this.record_entry_usage(entry_id, cx);
-                    this.copy_secret("password", p.clone(), true, cx);
+                    let label = ts("workspace.detail.label_password");
+                    this.copy_secret(&label, p.clone(), true, cx);
                 },
                 cx,
             )
@@ -9009,11 +9421,14 @@ impl VaultWorkspace {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.show_item_menu = false;
                                 if this.unlocked.vault.move_to_trash(entry_id).is_ok() {
-                                    this.persist_vault(Some("Moved to Trash".into()), cx);
+                                    this.persist_vault(
+                                        Some(ts("workspace.toast.moved_to_trash")),
+                                        cx,
+                                    );
                                 }
                             }))
                             .child(Icon::new(IconName::Trash).size_4().text_color(danger_fg))
-                            .child("Move to Trash"),
+                            .child(tr("workspace.detail.move_to_trash")),
                     ),
             )
             .into_any_element()
@@ -9053,7 +9468,7 @@ impl VaultWorkspace {
                     .menu_item(
                         "sbmenu-rename-group",
                         IconName::Pencil,
-                        "Rename Group",
+                        &ts("workspace.sidebar.rename_group"),
                         None,
                         move |this, window, cx| {
                             this.start_sidebar_rename(
@@ -9082,7 +9497,7 @@ impl VaultWorkspace {
                         this.request_delete_group(id_del, name_del.clone(), count_del, window, cx);
                     }))
                     .child(Icon::new(IconName::Trash).size_4().text_color(danger_fg))
-                    .child("Delete Group")
+                    .child(tr("workspace.sidebar.delete_group"))
                     .into_any_element();
                 (ren, del)
             }
@@ -9093,7 +9508,7 @@ impl VaultWorkspace {
                     .menu_item(
                         "sbmenu-rename-tag",
                         IconName::Pencil,
-                        "Rename Tag",
+                        &ts("workspace.sidebar.rename_tag"),
                         None,
                         move |this, window, cx| {
                             this.start_sidebar_rename(
@@ -9122,7 +9537,7 @@ impl VaultWorkspace {
                         this.delete_tag_confirmed(name_del.clone(), window, cx);
                     }))
                     .child(Icon::new(IconName::Trash).size_4().text_color(danger_fg))
-                    .child("Delete Tag")
+                    .child(tr("workspace.sidebar.delete_tag"))
                     .into_any_element();
                 (ren, del)
             }
@@ -9184,7 +9599,11 @@ impl VaultWorkspace {
         let fg = theme.foreground;
         let muted = theme.muted_foreground;
         let danger_fg = hsla(0.0, 0.78, 0.56, 1.0);
-        let item_word = if pending.count == 1 { "item" } else { "items" };
+        let body_text = i18n::t_count(
+            "workspace.modal.delete_group_body_one",
+            "workspace.modal.delete_group_body_other",
+            pending.count,
+        );
 
         div()
             .id("delete-group-backdrop")
@@ -9226,23 +9645,21 @@ impl VaultWorkspace {
                             .flex_col()
                             .gap_1p5()
                             .child(
-                                div()
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(fg)
-                                    .child(SharedString::from(format!(
-                                        "Delete \"{}\"?",
-                                        pending.name
-                                    ))),
+                                div().text_base().font_semibold().text_color(fg).child(
+                                    SharedString::from(
+                                        rust_i18n::t!(
+                                            "workspace.modal.delete_group_title",
+                                            name = pending.name
+                                        )
+                                        .into_owned(),
+                                    ),
+                                ),
                             )
                             .child(
                                 div()
                                     .text_sm()
                                     .text_color(muted)
-                                    .child(SharedString::from(format!(
-                                        "This group contains {} {item_word}. Choose what should happen to them:",
-                                        pending.count
-                                    ))),
+                                    .child(SharedString::from(body_text)),
                             ),
                     )
                     .child(
@@ -9254,7 +9671,7 @@ impl VaultWorkspace {
                                 Button::new("del-grp-keep-root")
                                     .primary()
                                     .w_full()
-                                    .label("Keep items in All Items & Delete Group")
+                                    .label(tr("workspace.modal.delete_group_keep"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_delete_group(true, window, cx);
                                     })),
@@ -9267,7 +9684,7 @@ impl VaultWorkspace {
                                         div()
                                             .text_sm()
                                             .text_color(danger_fg)
-                                            .child("Move items to Trash & Delete Group"),
+                                            .child(tr("workspace.modal.delete_group_trash")),
                                     )
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_delete_group(false, window, cx);
@@ -9277,7 +9694,7 @@ impl VaultWorkspace {
                                 Button::new("del-grp-cancel")
                                     .ghost()
                                     .w_full()
-                                    .label("Cancel")
+                                    .label(tr("common.cancel"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.pending_group_delete = None;
                                         cx.notify();
@@ -9353,7 +9770,7 @@ impl VaultWorkspace {
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .text_ellipsis()
-                                            .child(tpl.label()),
+                                            .child(i18n::template_label(tpl)),
                                     )
                                     .child(
                                         div()
@@ -9362,7 +9779,7 @@ impl VaultWorkspace {
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .text_ellipsis()
-                                            .child(tpl.description()),
+                                            .child(i18n::template_description(tpl)),
                                     ),
                             )
                     })
@@ -9469,19 +9886,19 @@ impl VaultWorkspace {
                                         .text_base()
                                         .font_semibold()
                                         .text_color(fg)
-                                        .child("New Item"),
+                                        .child(tr("workspace.list.new_item")),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(muted)
-                                        .child("Choose a template to get started"),
+                                        .child(tr("workspace.modal.new_item_subtitle")),
                                 ),
                             Button::new("new-item-picker-close")
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::X)
-                                .tooltip("Close")
+                                .tooltip(tr("common.close"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_new_item_picker(window, cx);
                                 })),
@@ -9505,7 +9922,7 @@ impl VaultWorkspace {
                             .pb_3p5()
                             .text_size(px(11.0))
                             .text_color(with_alpha(muted, 0.8))
-                            .child("Arrows to move · Enter to create · Esc to cancel"),
+                            .child(tr("workspace.modal.new_item_hint")),
                     ),
             )
     }
@@ -9528,7 +9945,7 @@ impl VaultWorkspace {
         let selected_builtin = self.editor_selected_builtin_id().map(str::to_string);
         let has_manual = self.editor_has_manual_icon();
 
-        let render_section = |heading: &'static str, kind: EntryIconKind| {
+        let render_section = |heading: SharedString, kind: EntryIconKind| {
             let matching: Vec<_> = ENTRY_ICON_CATALOG
                 .iter()
                 .filter(|s| s.kind == kind && s.matches_query(&query_lower))
@@ -9578,7 +9995,11 @@ impl VaultWorkspace {
                                 .text_size(px(10.5))
                                 .text_color(if is_active { fg } else { muted })
                                 .truncate()
-                                .child(SharedString::from(spec.label)),
+                                .child(if kind == EntryIconKind::Category {
+                                    i18n::icon_category_label(spec.id, spec.label)
+                                } else {
+                                    SharedString::from(spec.label)
+                                }),
                         )
                 })
                 .collect();
@@ -9599,8 +10020,14 @@ impl VaultWorkspace {
             )
         };
 
-        let services_section = render_section("Services", EntryIconKind::Service);
-        let categories_section = render_section("Categories", EntryIconKind::Category);
+        let services_section = render_section(
+            tr("workspace.modal.icon_picker_services"),
+            EntryIconKind::Service,
+        );
+        let categories_section = render_section(
+            tr("workspace.modal.icon_picker_categories"),
+            EntryIconKind::Category,
+        );
         let empty = services_section.is_none() && categories_section.is_none();
 
         div()
@@ -9647,7 +10074,7 @@ impl VaultWorkspace {
                                 .text_sm()
                                 .font_semibold()
                                 .text_color(fg)
-                                .child("Choose Entry Icon"),
+                                .child(tr("workspace.modal.icon_picker_title")),
                             Button::new("icon-picker-close")
                                 .ghost()
                                 .xsmall()
@@ -9692,7 +10119,7 @@ impl VaultWorkspace {
                                         .h(px(160.0))
                                         .text_sm()
                                         .text_color(muted)
-                                        .child("No matching icons"),
+                                        .child(tr("workspace.modal.icon_picker_empty")),
                                 )
                             }),
                     )
@@ -9712,7 +10139,7 @@ impl VaultWorkspace {
                                     .outline()
                                     .small()
                                     .icon(IconName::Image)
-                                    .label("Upload Image…")
+                                    .label(tr("workspace.modal.icon_picker_upload"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.pick_local_entry_icon(cx);
                                     })),
@@ -9728,7 +10155,7 @@ impl VaultWorkspace {
                                                 .ghost()
                                                 .small()
                                                 .icon(IconName::RotateCcw)
-                                                .label("Reset to Auto")
+                                                .label(tr("workspace.modal.icon_picker_reset"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.reset_entry_icon_to_auto(cx);
                                                 })),
@@ -9738,7 +10165,7 @@ impl VaultWorkspace {
                                         Button::new("icon-picker-done")
                                             .secondary()
                                             .small()
-                                            .label("Close")
+                                            .label(tr("common.close"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.show_icon_picker = false;
                                                 cx.notify();
@@ -9969,7 +10396,7 @@ impl VaultWorkspace {
                                             .outline()
                                             .small()
                                             .icon(IconName::Download)
-                                            .label("Save As…")
+                                            .label(tr("workspace.detail.save_as"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.save_attachment_as(
                                                     entry_id,
@@ -9984,14 +10411,12 @@ impl VaultWorkspace {
                                                 .outline()
                                                 .small()
                                                 .icon(IconName::Copy)
-                                                .label("Copy Text")
+                                                .label(tr("workspace.detail.copy_text"))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.copy_secret(
-                                                        "attachment text",
-                                                        txt.clone(),
-                                                        true,
-                                                        cx,
+                                                    let label = ts(
+                                                        "workspace.detail.label_attachment_text",
                                                     );
+                                                    this.copy_secret(&label, txt.clone(), true, cx);
                                                 })),
                                         )
                                     }),
@@ -10000,7 +10425,7 @@ impl VaultWorkspace {
                                 Button::new("att-preview-done")
                                     .secondary()
                                     .small()
-                                    .label("Close")
+                                    .label(tr("common.close"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.attachment_preview = None;
                                         cx.notify();
@@ -10017,9 +10442,10 @@ fn decode_attachment_preview(kind: AttachmentKind, bytes: Vec<u8>) -> Attachment
             let img = match image::load_from_memory(&bytes) {
                 Ok(img) => img,
                 Err(e) => {
-                    return AttachmentPreviewContent::Error(format!(
-                        "Could not decode image preview: {e}"
-                    ));
+                    return AttachmentPreviewContent::Error(
+                        rust_i18n::t!("workspace.modal.preview_decode_error", error = e)
+                            .into_owned(),
+                    );
                 }
             };
             let orig_w = img.width();
@@ -10042,9 +10468,7 @@ fn decode_attachment_preview(kind: AttachmentKind, bytes: Vec<u8>) -> Attachment
         }
         AttachmentKind::Text => {
             if bytes.contains(&0) {
-                return AttachmentPreviewContent::Error(
-                    "This file contains binary data and cannot be previewed as text.".into(),
-                );
+                return AttachmentPreviewContent::Error(ts("workspace.modal.preview_binary_text"));
             }
             match String::from_utf8(bytes) {
                 Ok(text) => AttachmentPreviewContent::Text(text),
@@ -10053,9 +10477,9 @@ fn decode_attachment_preview(kind: AttachmentKind, bytes: Vec<u8>) -> Attachment
                 ),
             }
         }
-        AttachmentKind::Binary => AttachmentPreviewContent::Error(
-            "Preview is not available for this file type. Use Save As… to export it.".into(),
-        ),
+        AttachmentKind::Binary => {
+            AttachmentPreviewContent::Error(ts("workspace.modal.preview_unavailable"))
+        }
     }
 }
 
@@ -10105,7 +10529,7 @@ fn format_local_ts(ts: NaiveDateTime) -> String {
 
 impl Render for VaultWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let desired_placeholder = format!("Search in {}...", self.scope_label());
+        let desired_placeholder = self.search_placeholder_for_current_scope();
         if self.search_placeholder != desired_placeholder {
             self.search_placeholder = desired_placeholder.clone();
             self.search_input.update(cx, |s, cx| {

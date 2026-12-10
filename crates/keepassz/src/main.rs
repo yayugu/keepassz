@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+rust_i18n::i18n!("locales", fallback = "en");
+
 mod app_icon;
 mod autostart;
 mod brand_icon;
@@ -11,6 +13,7 @@ mod detail_row;
 mod embedded_touch_id;
 mod entry_icon;
 mod generator;
+mod i18n;
 mod os_auth;
 mod paint_scale;
 mod quick_unlock_store;
@@ -230,64 +233,64 @@ fn install_macos_menus(cx: &mut App) {
             name: "KeePassZ".into(),
             disabled: false,
             items: vec![
-                MenuItem::action("About KeePassZ", OpenAbout),
+                MenuItem::action(i18n::tr("menu.about"), OpenAbout),
                 MenuItem::separator(),
-                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::action(i18n::tr("menu.settings"), OpenSettings),
                 MenuItem::separator(),
-                MenuItem::os_submenu("Services", SystemMenuType::Services),
+                MenuItem::os_submenu(i18n::tr("menu.services"), SystemMenuType::Services),
                 MenuItem::separator(),
-                MenuItem::action("Hide KeePassZ", HideApp),
-                MenuItem::action("Hide Others", HideOtherApps),
-                MenuItem::action("Show All", ShowAllApps),
+                MenuItem::action(i18n::tr("menu.hide_app"), HideApp),
+                MenuItem::action(i18n::tr("menu.hide_others"), HideOtherApps),
+                MenuItem::action(i18n::tr("menu.show_all"), ShowAllApps),
                 MenuItem::separator(),
-                MenuItem::action("Quit KeePassZ", QuitApp),
+                MenuItem::action(i18n::tr("menu.quit_app"), QuitApp),
             ],
         },
         Menu {
-            name: "File".into(),
+            name: i18n::tr("menu.file"),
             disabled: false,
             items: vec![
-                MenuItem::action("New Item", NewItem),
+                MenuItem::action(i18n::tr("menu.new_item"), NewItem),
                 MenuItem::separator(),
-                MenuItem::action("Sync Now", SyncNow),
-                MenuItem::action("Lock Vault", LockVault),
+                MenuItem::action(i18n::tr("menu.sync_now"), SyncNow),
+                MenuItem::action(i18n::tr("menu.lock_vault"), LockVault),
                 MenuItem::separator(),
-                MenuItem::action("Close Window", CloseWindow),
+                MenuItem::action(i18n::tr("menu.close_window"), CloseWindow),
             ],
         },
         Menu {
-            name: "Edit".into(),
+            name: i18n::tr("menu.edit"),
             disabled: false,
             items: vec![
-                MenuItem::os_action("Undo", Undo, OsAction::Undo),
-                MenuItem::os_action("Redo", Redo, OsAction::Redo),
+                MenuItem::os_action(i18n::tr("menu.undo"), Undo, OsAction::Undo),
+                MenuItem::os_action(i18n::tr("menu.redo"), Redo, OsAction::Redo),
                 MenuItem::separator(),
-                MenuItem::os_action("Cut", Cut, OsAction::Cut),
-                MenuItem::os_action("Copy", Copy, OsAction::Copy),
-                MenuItem::os_action("Paste", Paste, OsAction::Paste),
-                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+                MenuItem::os_action(i18n::tr("menu.cut"), Cut, OsAction::Cut),
+                MenuItem::os_action(i18n::tr("menu.copy"), Copy, OsAction::Copy),
+                MenuItem::os_action(i18n::tr("menu.paste"), Paste, OsAction::Paste),
+                MenuItem::os_action(i18n::tr("menu.select_all"), SelectAll, OsAction::SelectAll),
             ],
         },
         Menu {
-            name: "View".into(),
+            name: i18n::tr("menu.view"),
             disabled: false,
             items: vec![
-                MenuItem::action("Find", FocusSearch),
-                MenuItem::action("Password Generator", ToggleGenerator),
+                MenuItem::action(i18n::tr("menu.find"), FocusSearch),
+                MenuItem::action(i18n::tr("menu.password_generator"), ToggleGenerator),
                 MenuItem::separator(),
-                MenuItem::action("Zoom In", ZoomIn),
-                MenuItem::action("Zoom Out", ZoomOut),
-                MenuItem::action("Actual Size", ZoomReset),
+                MenuItem::action(i18n::tr("menu.zoom_in"), ZoomIn),
+                MenuItem::action(i18n::tr("menu.zoom_out"), ZoomOut),
+                MenuItem::action(i18n::tr("menu.actual_size"), ZoomReset),
                 MenuItem::separator(),
-                MenuItem::action("Enter Full Screen", ToggleFullscreen),
+                MenuItem::action(i18n::tr("menu.enter_full_screen"), ToggleFullscreen),
             ],
         },
         Menu {
-            name: "Window".into(),
+            name: i18n::tr("menu.window"),
             disabled: false,
             items: vec![
-                MenuItem::action("Minimize", MinimizeWindow),
-                MenuItem::action("Zoom", ZoomWindow),
+                MenuItem::action(i18n::tr("menu.minimize"), MinimizeWindow),
+                MenuItem::action(i18n::tr("menu.zoom"), ZoomWindow),
             ],
         },
     ]);
@@ -491,6 +494,7 @@ fn main() {
             opts.apply_to_config(&mut config);
             opts
         };
+        i18n::apply_locale(config.language.as_deref());
         apply_keepassz_theme(config.theme, None, cx);
 
         let app = cx.new(|cx| {
@@ -1106,7 +1110,12 @@ impl KeePassZApp {
                 .unwrap_or_else(|| id.to_string())
         };
         if let Some((slot_id, err)) = failed_slot {
-            let msg = format!("Could not set up {}: {err}", label_for(slot_id));
+            let msg = rust_i18n::t!(
+                "app_browser.setup_error",
+                label = label_for(slot_id),
+                error = err
+            )
+            .into_owned();
             eprintln!("keepassz: {msg}");
             self.browser_error = Some(msg);
         }
@@ -1127,10 +1136,9 @@ impl KeePassZApp {
         }
         if !restored_slot_ids.is_empty() {
             let names: Vec<String> = restored_slot_ids.into_iter().map(label_for).collect();
-            self.browser_notice = Some(format!(
-                "Restored {} to KeePassZ after KeePassXC Desktop app overwrote browser settings. Click Reload in the extension if it was already open.",
-                names.join(", ")
-            ));
+            self.browser_notice = Some(
+                rust_i18n::t!("app_browser.restored_notice", names = names.join(", ")).into_owned(),
+            );
         }
         self.browser_slots = fresh;
     }
@@ -1138,16 +1146,16 @@ impl KeePassZApp {
     fn start_browser_watcher(&mut self, cx: &mut Context<Self>) {
         self._browser_watch_task = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(4))
-                    .await;
-                let Ok((enabled_slots, disabled_slots, auto_restore)) = this.read_with(cx, |app, _| {
-                    (
-                        app.config.browser_enabled_slots.clone(),
-                        app.config.browser_disabled_slots.clone(),
-                        app.config.browser_auto_restore,
-                    )
-                }) else {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let Ok((enabled_slots, disabled_slots, auto_restore)) =
+                    this.read_with(cx, |app, _| {
+                        (
+                            app.config.browser_enabled_slots.clone(),
+                            app.config.browser_disabled_slots.clone(),
+                            app.config.browser_auto_restore,
+                        )
+                    })
+                else {
                     break;
                 };
                 let (fresh, installed_ids, restored_labels, err_msg) = cx
@@ -1187,8 +1195,14 @@ impl KeePassZApp {
                         };
                         let restored: Vec<String> =
                             restored_ids.into_iter().map(label_for).collect();
-                        let err_msg = failed
-                            .map(|(id, err)| format!("Could not restore {}: {err}", label_for(id)));
+                        let err_msg = failed.map(|(id, err)| {
+                            rust_i18n::t!(
+                                "app_browser.restore_error",
+                                label = label_for(id),
+                                error = err
+                            )
+                            .into_owned()
+                        });
                         (fresh, installed_ids, restored, err_msg)
                     })
                     .await;
@@ -1212,9 +1226,10 @@ impl KeePassZApp {
                     }
                     if !restored_labels.is_empty() {
                         let names = restored_labels.join(", ");
-                        app.browser_notice = Some(format!(
-                            "Restored {names} to KeePassZ after KeePassXC Desktop app overwrote browser settings. Click Reload in the extension if it was already open."
-                        ));
+                        app.browser_notice = Some(
+                            rust_i18n::t!("app_browser.restored_notice", names = names)
+                                .into_owned(),
+                        );
                     }
                     app.push_browser_state_to_window(cx);
                 });
@@ -1271,8 +1286,14 @@ impl KeePassZApp {
             if state.is_keepassz()
                 && let Err(err) = install::uninstall(state.slot.primary)
             {
-                self.browser_error =
-                    Some(format!("Could not remove {}: {err}", state.display_label()));
+                self.browser_error = Some(
+                    rust_i18n::t!(
+                        "app_browser.remove_error",
+                        label = state.display_label(),
+                        error = err
+                    )
+                    .into_owned(),
+                );
             }
         }
         self.browser_slots = install::browser_slot_states();
@@ -1313,8 +1334,7 @@ impl KeePassZApp {
             .unwrap_or_else(|| slot.primary.label().to_string());
         if enabled {
             let Some(proxy) = install::default_proxy_path() else {
-                self.browser_error =
-                    Some("keepassz-proxy was not found next to the KeePassZ executable.".into());
+                self.browser_error = Some(i18n::ts("app_browser.proxy_not_found"));
                 self.push_browser_state_to_window(cx);
                 return;
             };
@@ -1324,15 +1344,19 @@ impl KeePassZApp {
                     self.config.enable_browser_slot(slot_id);
                     let _ = self.config.save();
                     self.browser_notice = if was_other {
-                        Some(format!(
-                            "Switched {label} to KeePassZ. If the KeePassXC-Browser extension was already open, click Reload in its popup."
-                        ))
+                        Some(
+                            rust_i18n::t!("app_browser.switched_notice", names = label)
+                                .into_owned(),
+                        )
                     } else {
                         None
                     };
                 }
                 Err(err) => {
-                    self.browser_error = Some(format!("Could not set up {label}: {err}"));
+                    self.browser_error = Some(
+                        rust_i18n::t!("app_browser.setup_error", label = label, error = err)
+                            .into_owned(),
+                    );
                 }
             }
         } else {
@@ -1348,7 +1372,10 @@ impl KeePassZApp {
                     };
                 }
                 Err(err) => {
-                    self.browser_error = Some(format!("Could not disable {label}: {err}"));
+                    self.browser_error = Some(
+                        rust_i18n::t!("app_browser.disable_error", label = label, error = err)
+                            .into_owned(),
+                    );
                 }
             }
         }
@@ -1373,18 +1400,24 @@ impl KeePassZApp {
                         switched.push(state.display_label());
                     }
                     Err(err) => {
-                        self.browser_error =
-                            Some(format!("Could not switch {}: {err}", state.display_label()));
+                        self.browser_error = Some(
+                            rust_i18n::t!(
+                                "app_browser.switch_error",
+                                label = state.display_label(),
+                                error = err
+                            )
+                            .into_owned(),
+                        );
                     }
                 }
             }
         }
         if !switched.is_empty() {
             let _ = self.config.save();
-            self.browser_notice = Some(format!(
-                "Switched {} to KeePassZ. If the KeePassXC-Browser extension was already open, click Reload in its popup.",
-                switched.join(", ")
-            ));
+            self.browser_notice = Some(
+                rust_i18n::t!("app_browser.switched_notice", names = switched.join(", "))
+                    .into_owned(),
+            );
         }
         self.browser_slots = install::browser_slot_states();
         self.push_browser_state_to_window(cx);
@@ -1501,9 +1534,9 @@ impl KeePassZApp {
             }
             let browser = call.ctx.client.browser.trim();
             let hint = if browser.is_empty() {
-                "Unlock to continue in browser".to_string()
+                i18n::ts("app_browser.unlock_hint_generic")
             } else {
-                format!("Unlock to continue in {browser}")
+                rust_i18n::t!("app_browser.unlock_hint_browser", browser = browser).into_owned()
             };
             self.pending_unlock_calls.push(PendingUnlockCall {
                 call,
@@ -1604,7 +1637,14 @@ impl KeePassZApp {
         };
         let ws_id = ws.entity_id();
         ws.update(cx, |w, cx| {
-            w.show_toast(format!("Verify with {} to continue", method.label()), cx);
+            w.show_toast(
+                rust_i18n::t!(
+                    "app_browser.verify_toast",
+                    method = i18n::auth_method_label(method).as_ref()
+                )
+                .into_owned(),
+                cx,
+            );
         });
         let reason = pending.reason();
         self.os_auth_verifying += 1;
@@ -1632,7 +1672,9 @@ impl KeePassZApp {
                         this.handle_step(step, replies, cx);
                     }
                     Err(AuthError::Cancelled | AuthError::Denied) => {
-                        ws.update(cx, |w, cx| w.show_toast("Passkey request cancelled", cx));
+                        ws.update(cx, |w, cx| {
+                            w.show_toast(i18n::ts("app_browser.passkey_cancelled"), cx);
+                        });
                         for reply in &replies {
                             let _ = reply.send(passkey_error(PasskeyError::RequestCanceled));
                         }
@@ -2796,6 +2838,24 @@ impl KeePassZRoot {
             SettingsEvent::SetTheme(theme) => {
                 this.set_theme(*theme, window, cx);
             }
+            SettingsEvent::SetLanguage(language) => {
+                let lang = language.clone();
+                this.app.update(cx, |app, _cx| {
+                    app.config.language = lang.clone();
+                    let _ = app.config.save();
+                    i18n::apply_locale(lang.as_deref());
+                    if let Some(tray) = &app.tray {
+                        tray.refresh_labels();
+                    }
+                    #[cfg(target_os = "macos")]
+                    install_macos_menus(_cx);
+                });
+                sv.update(cx, |s, cx| s.refresh_locale(window, cx));
+                if let Some(ws) = this.app.read(cx).workspace.clone() {
+                    ws.update(cx, |w, cx| w.refresh_locale(window, cx));
+                }
+                cx.refresh_windows();
+            }
             SettingsEvent::SetUiZoom(percent) => {
                 let (app, percent) = (this.app.clone(), *percent);
                 cx.defer(move |cx| set_ui_zoom_in_active_window(&app, percent, cx));
@@ -2821,7 +2881,10 @@ impl KeePassZRoot {
                     sv.update(cx, |s, cx| {
                         s.set_launch_at_login(
                             autostart::is_enabled(),
-                            Some(format!("Could not update login startup: {err}")),
+                            Some(
+                                rust_i18n::t!("settings.general.start_at_login_error", error = err)
+                                    .into_owned(),
+                            ),
                             cx,
                         );
                     });

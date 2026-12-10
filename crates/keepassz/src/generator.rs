@@ -16,6 +16,7 @@ use keepassz_core::{
     PassphraseOptions, PasswordOptions, estimate_strength, generate_passphrase, generate_password,
 };
 
+use crate::i18n::tr;
 use crate::theme::{MONO_FONT_WEIGHT, detail_label_color, tabular_font_features};
 use crate::ui_helpers::{
     POPOVER_LABEL_WIDTH, accent_slider, grouped_card, grouped_divider, password_highlights,
@@ -36,10 +37,10 @@ enum Charset {
 }
 
 const CHARSETS: [(Charset, &str, &str); 4] = [
-    (Charset::Upper, "A-Z", "Uppercase letters"),
-    (Charset::Lower, "a-z", "Lowercase letters"),
-    (Charset::Digits, "0-9", "Numbers"),
-    (Charset::Symbols, "!@#", "Symbols"),
+    (Charset::Upper, "A-Z", "generator.charset_upper"),
+    (Charset::Lower, "a-z", "generator.charset_lower"),
+    (Charset::Digits, "0-9", "generator.charset_digits"),
+    (Charset::Symbols, "!@#", "generator.charset_symbols"),
 ];
 
 const CHARSET_SEGMENT_WIDTH: f32 = 54.0;
@@ -59,17 +60,18 @@ fn charset_segment_edges(i: usize) -> (f32, f32) {
 }
 
 const SEPARATOR_CHOICES: [(&str, &str); 4] = [
-    ("-", "Hyphen (-)"),
-    (".", "Period (.)"),
-    ("_", "Underscore (_)"),
-    (" ", "Space"),
+    ("-", "generator.sep_hyphen"),
+    (".", "generator.sep_period"),
+    ("_", "generator.sep_underscore"),
+    (" ", "generator.sep_space"),
 ];
 
-fn separator_label(sep: &str) -> &'static str {
-    SEPARATOR_CHOICES
+fn separator_label(sep: &str) -> SharedString {
+    let key = SEPARATOR_CHOICES
         .iter()
-        .find_map(|(val, label)| (*val == sep).then_some(*label))
-        .unwrap_or("Hyphen (-)")
+        .find_map(|(val, key)| (*val == sep).then_some(*key))
+        .unwrap_or("generator.sep_hyphen");
+    tr(key)
 }
 
 pub enum GeneratorEvent {
@@ -241,7 +243,7 @@ impl GeneratorDrawer {
         let segments = CHARSETS
             .into_iter()
             .enumerate()
-            .map(|(i, (set, sample, name))| {
+            .map(|(i, (set, sample, name_key))| {
                 let on = enabled[i];
                 let locked = on && enabled_count == 1;
                 let (bg, hover_bg, fg) = if on {
@@ -249,10 +251,11 @@ impl GeneratorDrawer {
                 } else {
                     (clear, list_hover, muted_fg)
                 };
+                let name = tr(name_key);
                 let tooltip = if locked {
-                    "At least one character set is required"
+                    tr("generator.charset_required")
                 } else {
-                    name
+                    name.clone()
                 };
                 let view = view.clone();
                 Toggle::new(("gen-charset", i))
@@ -263,7 +266,7 @@ impl GeneratorDrawer {
                     .on_change(move |pressed, _, _, cx| {
                         view.update(cx, |this, cx| this.set_charset(set, pressed, cx));
                     })
-                    .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                     .w(px(CHARSET_SEGMENT_WIDTH))
                     .h_full()
                     .bg(bg)
@@ -308,12 +311,13 @@ impl GeneratorDrawer {
             .flatten()
             .map(|i| edge_layer(i).focus_ring_style(window, cx));
 
+        let characters_label = tr("generator.characters");
         popover_row()
             .justify_between()
-            .child(popover_label("Characters", muted_fg))
+            .child(popover_label(characters_label.clone(), muted_fg))
             .child(
                 ToggleGroup::new("gen-charsets")
-                    .aria_label("Characters")
+                    .aria_label(characters_label)
                     .relative()
                     .flex()
                     .flex_shrink_0()
@@ -350,11 +354,13 @@ impl GeneratorDrawer {
 
         let menu_items: Vec<_> = SEPARATOR_CHOICES
             .into_iter()
-            .map(|(val, label)| {
+            .enumerate()
+            .map(|(idx, (val, label_key))| {
                 let active = current_sep == val;
                 let val_s = val.to_string();
+                let label = tr(label_key);
                 div()
-                    .id(SharedString::from(format!("gen-sep-opt-{label}")))
+                    .id(SharedString::from(format!("gen-sep-opt-{idx}")))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -390,7 +396,7 @@ impl GeneratorDrawer {
         popover_row()
             .relative()
             .justify_between()
-            .child(popover_label("Separator", muted_fg))
+            .child(popover_label(tr("generator.separator"), muted_fg))
             .child(
                 div()
                     .relative()
@@ -455,7 +461,11 @@ impl GeneratorDrawer {
         let primary = theme.primary;
         let pronounceable = self.pronounceable;
 
-        let slider_label = if pronounceable { "Words" } else { "Length" };
+        let slider_label = if pronounceable {
+            tr("generator.words")
+        } else {
+            tr("generator.length")
+        };
         let slider_value = if pronounceable {
             self.phrase_opts.word_count
         } else {
@@ -475,7 +485,7 @@ impl GeneratorDrawer {
             .w_full()
             .child(popover_switch_row(
                 "gen-pronounceable",
-                "Pronounceable",
+                tr("generator.pronounceable"),
                 pronounceable,
                 muted_fg,
                 cx.listener(|this, v: &bool, _, cx| {
@@ -518,7 +528,7 @@ impl GeneratorDrawer {
                 .child(grouped_divider(border))
                 .child(popover_switch_row(
                     "phrase-cap",
-                    "Capitalize",
+                    tr("generator.capitalize"),
                     self.phrase_opts.capitalize,
                     muted_fg,
                     cx.listener(|this, v: &bool, _, cx| {
@@ -529,7 +539,7 @@ impl GeneratorDrawer {
                 .child(grouped_divider(border))
                 .child(popover_switch_row(
                     "phrase-num",
-                    "Include a number",
+                    tr("generator.include_number"),
                     self.phrase_opts.include_number,
                     muted_fg,
                     cx.listener(|this, v: &bool, _, cx| {
@@ -590,12 +600,12 @@ impl Render for GeneratorDrawer {
                         .text_base()
                         .font_semibold()
                         .text_color(fg)
-                        .child("Password Generator"),
+                        .child(tr("generator.title")),
                     Button::new("gen-close")
                         .ghost()
                         .xsmall()
                         .icon(IconName::X)
-                        .tooltip("Close (Esc)")
+                        .tooltip(tr("generator.close_tooltip"))
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(GeneratorEvent::Close);
                         })),
@@ -639,7 +649,7 @@ impl Render for GeneratorDrawer {
                                             .xsmall()
                                             .flex_shrink_0()
                                             .icon(IconName::RefreshCw)
-                                            .tooltip("Regenerate")
+                                            .tooltip(tr("generator.regenerate_tooltip"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.regenerate(cx);
                                             })),
@@ -664,7 +674,7 @@ impl Render for GeneratorDrawer {
                     .child(
                         Button::new("gen-cancel")
                             .outline()
-                            .label("Cancel")
+                            .label(tr("common.cancel"))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(GeneratorEvent::Close);
                             })),
@@ -673,7 +683,7 @@ impl Render for GeneratorDrawer {
                         Button::new("gen-apply")
                             .primary()
                             .icon(IconName::Check)
-                            .label("Use")
+                            .label(tr("generator.use_short"))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(GeneratorEvent::UsePassword(pw_use.clone()));
                             })),
@@ -691,7 +701,7 @@ impl Render for GeneratorDrawer {
                         Button::new("gen-copy")
                             .outline()
                             .icon(IconName::Copy)
-                            .label("Copy")
+                            .label(tr("common.copy"))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(GeneratorEvent::Copy(pw_copy.clone()));
                             })),
@@ -702,7 +712,7 @@ impl Render for GeneratorDrawer {
                                 .primary()
                                 .w_full()
                                 .icon(IconName::Check)
-                                .label("Use Password")
+                                .label(tr("generator.use_password"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(GeneratorEvent::UsePassword(pw_use.clone()));
                                 })),
@@ -720,7 +730,7 @@ impl Render for GeneratorDrawer {
                             .primary()
                             .w_full()
                             .icon(IconName::Copy)
-                            .label("Copy Password")
+                            .label(tr("generator.copy_password"))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(GeneratorEvent::Copy(pw_copy.clone()));
                             })),

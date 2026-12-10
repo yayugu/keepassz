@@ -45,6 +45,7 @@ use crate::brand_icon::{
 };
 #[cfg(target_os = "macos")]
 use crate::embedded_touch_id::{self, EMBEDDED_VIEW_PT, EmbeddedTouchId};
+use crate::i18n::{self, tr, ts};
 use crate::os_auth;
 use crate::paint_scale::{ScaleOrigin, paint_scale};
 use crate::quick_unlock_store::StoredQuickUnlock;
@@ -119,14 +120,14 @@ enum FingerprintStatus {
     Paused,
 }
 
-fn retry_hint_text(hint: RetryHint) -> &'static str {
-    match hint {
-        RetryHint::Rescan => "Try again",
-        RetryHint::TooShort => "Swipe was too short. Try again",
-        RetryHint::NotCentered => "Center your finger and try again",
-        RetryHint::RemoveFinger => "Lift your finger and try again",
-        RetryHint::TooFast => "Too fast. Try again",
-    }
+fn retry_hint_text(hint: RetryHint) -> SharedString {
+    tr(match hint {
+        RetryHint::Rescan => "unlock.retry_rescan",
+        RetryHint::TooShort => "unlock.retry_too_short",
+        RetryHint::NotCentered => "unlock.retry_not_centered",
+        RetryHint::RemoveFinger => "unlock.retry_remove_finger",
+        RetryHint::TooFast => "unlock.retry_too_fast",
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -363,7 +364,10 @@ impl UnlockView {
                 .get_sync_profile(p)
                 .map(|prof| prof.backend.kind().label().to_string())
                 .or_else(|| {
-                    detect_synced_folder(p).map(|f| format!("{} folder", f.provider.label()))
+                    detect_synced_folder(p).map(|f| {
+                        rust_i18n::t!("unlock.sync_folder_hint", provider = f.provider.label())
+                            .into_owned()
+                    })
                 })
         });
         let default_open = active_path
@@ -400,10 +404,11 @@ impl UnlockView {
         let open_password_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Master password")
+                .placeholder(tr("unlock.master_password_placeholder"))
         });
-        let open_keyfile_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Keyfile path"));
+        let open_keyfile_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("unlock.keyfile_path_placeholder"))
+        });
 
         let create_name_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -418,41 +423,44 @@ impl UnlockView {
         let create_password_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Choose a strong master password")
+                .placeholder(tr("unlock.create_password_placeholder"))
         });
         let create_confirm_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Re-enter master password")
+                .placeholder(tr("unlock.confirm_password_placeholder"))
         });
 
         let cloud_app_key = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Google OAuth Desktop Client ID")
+                .placeholder(tr("settings.sync.gd_client_id"))
                 .default_value(gd_cid)
         });
         let cloud_client_secret = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Optional Google Client Secret")
+                .placeholder(tr("unlock.google_secret_optional_placeholder"))
                 .default_value(gd_csec)
         });
         let cloud_remote_path =
             cx.new(|cx| InputState::new(window, cx).placeholder("Personal.kdbx"));
-        let cloud_file_id =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Optional Google Drive File ID"));
+        let cloud_file_id = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("unlock.google_file_id_optional_placeholder"))
+        });
         let cloud_webdav_url = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://cloud.example.com/dav/Vault.kdbx")
         });
-        let cloud_webdav_user = cx.new(|cx| InputState::new(window, cx).placeholder("Username"));
+        let cloud_webdav_user =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("field.username")));
         let cloud_webdav_pass = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Password")
+                .placeholder(tr("field.password"))
         });
         let cloud_local_cache = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Local .kdbx path")
+                .placeholder(tr("unlock.local_kdbx_placeholder"))
                 .default_value(
                     default_vault_save_path(DEFAULT_VAULT_FILENAME)
                         .display()
@@ -462,7 +470,7 @@ impl UnlockView {
         let cloud_password = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Master password")
+                .placeholder(tr("unlock.master_password_placeholder"))
         });
 
         let sub_open = cx.subscribe_in(&open_password_input, window, |this, _, ev, window, cx| {
@@ -771,7 +779,7 @@ impl UnlockView {
     fn advance_to_create_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path_str = self.create_path_input.read(cx).value().trim().to_string();
         if path_str.is_empty() {
-            self.error_message = Some("Choose a location to save your new vault.".into());
+            self.error_message = Some(ts("unlock.error_choose_save_location"));
             cx.notify();
             return;
         }
@@ -780,10 +788,13 @@ impl UnlockView {
             path.set_extension("kdbx");
         }
         if path.exists() {
-            self.error_message = Some(format!(
-                "A file already exists at {}. Choose a different name or location.",
-                compact_display_path(&path)
-            ));
+            self.error_message = Some(
+                rust_i18n::t!(
+                    "unlock.error_file_exists_choose_other",
+                    path = compact_display_path(&path)
+                )
+                .into_owned(),
+            );
             cx.notify();
             return;
         }
@@ -793,13 +804,13 @@ impl UnlockView {
     fn advance_to_local_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path_str = self.open_path_input.read(cx).value().trim().to_string();
         if path_str.is_empty() {
-            self.error_message = Some("Choose a .kdbx vault file first.".into());
+            self.error_message = Some(ts("unlock.error_choose_kdbx_first"));
             cx.notify();
             return;
         }
         let path = PathBuf::from(&path_str);
         if !path.is_file() {
-            self.error_message = Some("That .kdbx file could not be found.".into());
+            self.error_message = Some(ts("unlock.error_kdbx_not_found"));
             cx.notify();
             return;
         }
@@ -811,13 +822,13 @@ impl UnlockView {
         match self.cloud_kind {
             SyncBackendKind::Dropbox => {
                 if self.cloud_access_token.is_empty() && self.cloud_refresh_token.is_empty() {
-                    self.error_message = Some("Sign in with Dropbox first.".into());
+                    self.error_message = Some(ts("settings.sync.dbx_signin_first"));
                     cx.notify();
                     return;
                 }
                 let remote = self.cloud_remote_path.read(cx).value().trim().to_string();
                 if remote.is_empty() {
-                    self.error_message = Some("Select or enter a .kdbx path in Dropbox.".into());
+                    self.error_message = Some(ts("unlock.error_select_dbx_path"));
                     cx.notify();
                     return;
                 }
@@ -832,14 +843,14 @@ impl UnlockView {
             }
             SyncBackendKind::GoogleDrive => {
                 if self.cloud_access_token.is_empty() && self.cloud_refresh_token.is_empty() {
-                    self.error_message = Some("Sign in with Google first.".into());
+                    self.error_message = Some(ts("settings.sync.gd_signin_first"));
                     cx.notify();
                     return;
                 }
                 let name = self.cloud_remote_path.read(cx).value().trim().to_string();
                 let fid = self.cloud_file_id.read(cx).value().trim().to_string();
                 if name.is_empty() && fid.is_empty() {
-                    self.error_message = Some("Select or enter a Google Drive .kdbx file.".into());
+                    self.error_message = Some(ts("unlock.error_select_gd_file"));
                     cx.notify();
                     return;
                 }
@@ -854,14 +865,14 @@ impl UnlockView {
             }
             SyncBackendKind::OneDrive => {
                 if self.cloud_access_token.is_empty() && self.cloud_refresh_token.is_empty() {
-                    self.error_message = Some("Sign in with Microsoft first.".into());
+                    self.error_message = Some(ts("settings.sync.od_signin_first"));
                     cx.notify();
                     return;
                 }
                 let remote = self.cloud_remote_path.read(cx).value().trim().to_string();
                 let item_id = self.cloud_file_id.read(cx).value().trim().to_string();
                 if remote.is_empty() && item_id.is_empty() {
-                    self.error_message = Some("Select or enter a .kdbx path in OneDrive.".into());
+                    self.error_message = Some(ts("unlock.error_select_od_path"));
                     cx.notify();
                     return;
                 }
@@ -877,8 +888,7 @@ impl UnlockView {
             SyncBackendKind::WebDav => {
                 let url = self.cloud_webdav_url.read(cx).value().trim().to_string();
                 if !url.starts_with("http://") && !url.starts_with("https://") {
-                    self.error_message =
-                        Some("Enter a valid https:// or http:// WebDAV URL.".into());
+                    self.error_message = Some(ts("unlock.error_valid_webdav_url"));
                     cx.notify();
                     return;
                 }
@@ -913,9 +923,13 @@ impl UnlockView {
         self.padlock_opening = None;
         self.padlock_revert = None;
         self.unlock_status = match method {
-            _ if in_app_fingerprint => "Waiting for authentication…".into(),
-            Method::Fingerprint => "Touch the fingerprint sensor…".into(),
-            m => format!("Waiting for {}…", m.label()),
+            _ if in_app_fingerprint => ts("unlock.status_waiting_auth"),
+            Method::Fingerprint => ts("unlock.status_touch_sensor"),
+            m => rust_i18n::t!(
+                "unlock.status_waiting_method",
+                method = i18n::auth_method_label(m).as_ref()
+            )
+            .into_owned(),
         };
         self.error_message = None;
         #[cfg(target_os = "macos")]
@@ -929,12 +943,11 @@ impl UnlockView {
                 released.await;
             }
             let result = match ticket.secret {
-                TicketSecret::Memory(_) => os_auth::authenticate(
-                    Purpose::Unlock,
-                    "KeePassZ is trying to unlock.".to_string(),
-                )
-                .await
-                .map(|()| QuickAuthorized::Confirmed),
+                TicketSecret::Memory(_) => {
+                    os_auth::authenticate(Purpose::Unlock, ts("unlock.os_auth_reason"))
+                        .await
+                        .map(|()| QuickAuthorized::Confirmed)
+                }
                 TicketSecret::MemoryKeep(_) => os_auth::create_hello_key()
                     .await
                     .map(QuickAuthorized::KeyCreated),
@@ -969,10 +982,14 @@ impl UnlockView {
             AuthError::Denied => {
                 self.error_shake_gen += 1;
                 Some(match method {
-                    _ if in_app_fingerprint => "Couldn’t verify you. Try again.".to_string(),
+                    _ if in_app_fingerprint => ts("unlock.error_verify_retry"),
                     // "Use master password" sits right above.
-                    Method::SystemPassword => "Login password didn’t match. Try again.".to_string(),
-                    m => format!("{} didn’t match. Try again.", m.label()),
+                    Method::SystemPassword => ts("unlock.error_login_pw_mismatch"),
+                    m => rust_i18n::t!(
+                        "unlock.error_method_mismatch",
+                        method = i18n::auth_method_label(m).as_ref()
+                    )
+                    .into_owned(),
                 })
             }
             // The saved password can't be opened any more: the app drops it, which leaves the
@@ -980,7 +997,7 @@ impl UnlockView {
             AuthError::KeyLost => {
                 self.error_shake_gen += 1;
                 cx.emit(UnlockEvent::QuickUnlockKeyLost);
-                Some("Your master password is needed again. Enter it to unlock.".to_string())
+                Some(ts("unlock.error_master_pw_needed_again"))
             }
             other => Some(other.to_string()),
         };
@@ -1036,7 +1053,7 @@ impl UnlockView {
             cx.notify();
             return;
         };
-        self.unlock_status = "Unlocking…".into();
+        self.unlock_status = ts("unlock.status_unlocking");
         self.begin_unlock(ticket.path, password, ticket.keyfile, true, window, cx);
     }
 
@@ -1170,7 +1187,7 @@ impl UnlockView {
                 self.unlocking = true;
                 self.padlock_opening = None;
                 self.padlock_revert = None;
-                self.unlock_status = "Unlocking…".into();
+                self.unlock_status = ts("unlock.status_unlocking");
                 self.error_message = None;
                 cx.notify();
 
@@ -1236,11 +1253,12 @@ impl UnlockView {
                 self.error_shake_gen += 1;
                 if self.mac_touch_id.no_matches >= MAX_FINGERPRINT_MISMATCHES {
                     self.mac_touch_id.fallback_to_button = true;
-                    self.error_message = Some(
-                        "Touch ID didn’t match. Try again or use your master password.".into(),
-                    );
+                    self.error_message = Some(ts("unlock.error_touch_id_mismatch_fallback"));
                 } else {
-                    self.error_message = Some("Touch ID didn’t match. Try again.".into());
+                    self.error_message = Some(
+                        rust_i18n::t!("unlock.error_method_mismatch", method = "Touch ID")
+                            .into_owned(),
+                    );
                     self.sync_mac_touch_id(window, cx);
                 }
                 cx.notify();
@@ -1396,7 +1414,7 @@ impl UnlockView {
                             self.error_message =
                                 Some("Too many attempts. Enter your master password.".into());
                         } else {
-                            self.error_message = Some("Not recognized. Try again.".into());
+                            self.error_message = Some(ts("unlock.error_not_recognized"));
                         }
                     }
                     Outcome::PasswordRequired => {
@@ -1449,7 +1467,10 @@ impl UnlockView {
             .get_sync_profile(path)
             .map(|prof| prof.backend.kind().label().to_string())
             .or_else(|| {
-                detect_synced_folder(path).map(|f| format!("{} folder", f.provider.label()))
+                detect_synced_folder(path).map(|f| {
+                    rust_i18n::t!("unlock.sync_folder_hint", provider = f.provider.label())
+                        .into_owned()
+                })
             });
         self.open_path_input
             .update(cx, |s, cx| s.set_value(full, window, cx));
@@ -1498,7 +1519,7 @@ impl UnlockView {
                     default_dropbox_app_key()
                 };
                 self.cloud_app_key.update(cx, |s, cx| {
-                    s.set_placeholder("Dropbox App Key", window, cx);
+                    s.set_placeholder(tr("settings.sync.dbx_app_key"), window, cx);
                     s.set_value(key, window, cx);
                 });
                 self.cloud_remote_path.update(cx, |s, cx| {
@@ -1519,7 +1540,7 @@ impl UnlockView {
                 };
                 self.show_cloud_advanced = cid.is_empty();
                 self.cloud_app_key.update(cx, |s, cx| {
-                    s.set_placeholder("Google OAuth Desktop Client ID", window, cx);
+                    s.set_placeholder(tr("settings.sync.gd_client_id"), window, cx);
                     s.set_value(cid, window, cx);
                 });
                 self.cloud_client_secret.update(cx, |s, cx| {
@@ -1538,7 +1559,7 @@ impl UnlockView {
                 };
                 self.show_cloud_advanced = cid.is_empty();
                 self.cloud_app_key.update(cx, |s, cx| {
-                    s.set_placeholder("Microsoft Entra ID Client ID", window, cx);
+                    s.set_placeholder(tr("settings.sync.od_client_id"), window, cx);
                     s.set_value(cid, window, cx);
                 });
                 self.cloud_remote_path.update(cx, |s, cx| {
@@ -1817,12 +1838,12 @@ impl UnlockView {
         let local_str = self.cloud_local_cache.read(cx).value().trim().to_string();
         let password_str = self.cloud_password.read(cx).value().to_string();
         if local_str.is_empty() {
-            self.error_message = Some("Choose a local save location for the synced copy.".into());
+            self.error_message = Some(ts("unlock.error_choose_local_cache"));
             cx.notify();
             return;
         }
         if password_str.is_empty() {
-            self.error_message = Some("Enter your vault master password.".into());
+            self.error_message = Some(ts("unlock.error_enter_vault_master_pw"));
             cx.notify();
             return;
         }
@@ -1831,12 +1852,12 @@ impl UnlockView {
             SyncBackendKind::Dropbox => {
                 let remote_path = self.cloud_remote_path.read(cx).value().trim().to_string();
                 if self.cloud_access_token.is_empty() && self.cloud_refresh_token.is_empty() {
-                    self.error_message = Some("Sign in with Dropbox first.".into());
+                    self.error_message = Some(ts("settings.sync.dbx_signin_first"));
                     cx.notify();
                     return;
                 }
                 if remote_path.is_empty() {
-                    self.error_message = Some("Select or enter a Dropbox .kdbx path.".into());
+                    self.error_message = Some(ts("unlock.error_select_dbx_path"));
                     cx.notify();
                     return;
                 }
@@ -1860,12 +1881,12 @@ impl UnlockView {
                 let file_name = self.cloud_remote_path.read(cx).value().trim().to_string();
                 let file_id = self.cloud_file_id.read(cx).value().trim().to_string();
                 if self.cloud_access_token.is_empty() && self.cloud_refresh_token.is_empty() {
-                    self.error_message = Some("Sign in with Google first.".into());
+                    self.error_message = Some(ts("settings.sync.gd_signin_first"));
                     cx.notify();
                     return;
                 }
                 if file_name.is_empty() && file_id.is_empty() {
-                    self.error_message = Some("Select or enter a Google Drive .kdbx file.".into());
+                    self.error_message = Some(ts("unlock.error_select_gd_file"));
                     cx.notify();
                     return;
                 }
@@ -1883,12 +1904,12 @@ impl UnlockView {
                 let remote_path = self.cloud_remote_path.read(cx).value().trim().to_string();
                 let item_id = self.cloud_file_id.read(cx).value().trim().to_string();
                 if self.cloud_access_token.is_empty() && self.cloud_refresh_token.is_empty() {
-                    self.error_message = Some("Sign in with Microsoft first.".into());
+                    self.error_message = Some(ts("settings.sync.od_signin_first"));
                     cx.notify();
                     return;
                 }
                 if remote_path.is_empty() && item_id.is_empty() {
-                    self.error_message = Some("Select or enter a OneDrive .kdbx file.".into());
+                    self.error_message = Some(ts("unlock.error_select_od_path"));
                     cx.notify();
                     return;
                 }
@@ -1904,7 +1925,7 @@ impl UnlockView {
             SyncBackendKind::WebDav => {
                 let url = self.cloud_webdav_url.read(cx).value().trim().to_string();
                 if !url.starts_with("http://") && !url.starts_with("https://") {
-                    self.error_message = Some("Enter a valid WebDAV URL.".into());
+                    self.error_message = Some(ts("unlock.error_valid_webdav_url"));
                     cx.notify();
                     return;
                 }
@@ -1974,7 +1995,10 @@ impl UnlockView {
                         cx.emit(UnlockEvent::Unlocked);
                     }
                     Err(err) => {
-                        this.error_message = Some(format!("Cloud open failed: {err}"));
+                        this.error_message = Some(
+                            rust_i18n::t!("unlock.error_cloud_open_failed", error = err)
+                                .into_owned(),
+                        );
                         cx.notify();
                     }
                 }
@@ -2117,7 +2141,7 @@ impl UnlockView {
         }
         let path_str = self.open_path_input.read(cx).value().trim().to_string();
         if path_str.is_empty() {
-            self.error_message = Some("Please select or enter a .kdbx vault path.".into());
+            self.error_message = Some(ts("unlock.error_select_kdbx_path"));
             self.error_shake_gen += 1;
             cx.notify();
             return;
@@ -2135,7 +2159,7 @@ impl UnlockView {
                 self.start_quick_unlock(window, cx);
                 return;
             }
-            self.error_message = Some("Enter your master password.".into());
+            self.error_message = Some(ts("unlock.error_enter_master_pw"));
             self.error_shake_gen += 1;
             cx.notify();
             return;
@@ -2183,7 +2207,7 @@ impl UnlockView {
             self.padlock_opening = Some((Instant::now(), time_scale));
         }
         self.padlock_revert = None;
-        self.unlock_status = "Unlocking…".into();
+        self.unlock_status = ts("unlock.status_unlocking");
         self.error_message = None;
         cx.notify();
 
@@ -2236,17 +2260,18 @@ impl UnlockView {
                         this.error_shake_gen += 1;
                         let msg = err.to_string();
                         if via_quick {
-                            this.error_message = Some(
-                                "Your master password is needed again. Enter it to unlock.".into(),
-                            );
+                            this.error_message = Some(ts("unlock.error_master_pw_needed_again"));
                             cx.emit(UnlockEvent::QuickUnlockInvalid);
                         } else if msg.to_lowercase().contains("invalid")
                             || msg.to_lowercase().contains("hmac")
                             || msg.to_lowercase().contains("incorrect")
                         {
-                            this.error_message = Some("Incorrect master password.".into());
+                            this.error_message = Some(ts("unlock.error_incorrect_master_pw"));
                         } else {
-                            this.error_message = Some(format!("Unable to unlock vault: {err}"));
+                            this.error_message = Some(
+                                rust_i18n::t!("unlock.error_unable_to_unlock", error = err)
+                                    .into_owned(),
+                            );
                         }
                         this.open_password_input.update(cx, |s, cx| {
                             s.set_value("", window, cx);
@@ -2270,17 +2295,17 @@ impl UnlockView {
         let confirm = self.create_confirm_input.read(cx).value().to_string();
 
         if path_str.is_empty() {
-            self.error_message = Some("Please specify where to save the new .kdbx vault.".into());
+            self.error_message = Some(ts("unlock.error_specify_create_location"));
             cx.notify();
             return;
         }
         if pw.is_empty() {
-            self.error_message = Some("Master password cannot be empty.".into());
+            self.error_message = Some(ts("unlock.error_master_pw_empty"));
             cx.notify();
             return;
         }
         if pw != confirm {
-            self.error_message = Some("Master passwords do not match.".into());
+            self.error_message = Some(ts("unlock.error_master_pw_mismatch"));
             cx.notify();
             return;
         }
@@ -2290,10 +2315,13 @@ impl UnlockView {
             path.set_extension("kdbx");
         }
         if path.exists() {
-            self.error_message = Some(format!(
-                "A file already exists at {}. Choose another location.",
-                compact_display_path(&path)
-            ));
+            self.error_message = Some(
+                rust_i18n::t!(
+                    "unlock.error_file_exists_other_location",
+                    path = compact_display_path(&path)
+                )
+                .into_owned(),
+            );
             cx.notify();
             return;
         }
@@ -2306,7 +2334,7 @@ impl UnlockView {
         let master = SecretString::from(pw);
 
         self.unlocking = true;
-        self.unlock_status = "Creating encrypted vault…".into();
+        self.unlock_status = ts("unlock.status_creating");
         self.error_message = None;
         cx.notify();
 
@@ -2338,7 +2366,9 @@ impl UnlockView {
                         cx.emit(UnlockEvent::Unlocked);
                     }
                     Err(err) => {
-                        this.error_message = Some(format!("Failed to create vault: {err}"));
+                        this.error_message = Some(
+                            rust_i18n::t!("unlock.error_create_failed", error = err).into_owned(),
+                        );
                         cx.notify();
                     }
                 }
@@ -2351,30 +2381,33 @@ impl UnlockView {
     // Lock Screen (once a vault is configured)
     // -------------------------------------------------------------------------
 
-    /// What to call the in-app fingerprint ("Touch ID" on a Mac's sensor).
-    fn fingerprint_name(&self) -> &'static str {
-        let touch_id = self
-            .fingerprint
+    /// Whether the in-app fingerprint reader is a Mac's Touch ID sensor.
+    fn fingerprint_is_touch_id(&self) -> bool {
+        self.fingerprint
             .probe
             .as_ref()
             .and_then(|(reader, _)| reader.as_ref())
-            .is_some_and(|r| r.is_touch_id());
-        if touch_id {
-            "Touch ID"
+            .is_some_and(|r| r.is_touch_id())
+    }
+
+    /// What to call the in-app fingerprint ("Touch ID" on a Mac's sensor).
+    fn fingerprint_name(&self) -> SharedString {
+        if self.fingerprint_is_touch_id() {
+            tr("auth.method.touch_id")
         } else {
-            Method::Fingerprint.label()
+            i18n::auth_method_label(Method::Fingerprint)
         }
     }
 
     /// The fingerprint view's instruction (empty until the reader is known).
-    fn fingerprint_instruction(&self) -> &'static str {
+    fn fingerprint_instruction(&self) -> SharedString {
         let Some((reader, _)) = &self.fingerprint.probe else {
-            return "";
+            return SharedString::default();
         };
         // One line in the 320px column, like macOS's "Touch ID or enter your password".
         match reader {
-            Some(r) if r.is_touch_id() => "Touch ID or enter your master password",
-            _ => "Use your fingerprint or master password",
+            Some(r) if r.is_touch_id() => tr("unlock.biometric_touch_id_or_pw"),
+            _ => tr("unlock.biometric_fingerprint_or_pw"),
         }
     }
 
@@ -2387,8 +2420,8 @@ impl UnlockView {
         let Some((_, dialog)) = &self.fingerprint.probe else {
             return Vec::new();
         };
-        let open_dialog = |id: &'static str, icon: IconName, label: &str| {
-            link(id, Some(icon), label.to_string())
+        let open_dialog = |id: &'static str, icon: IconName, label: String| {
+            link(id, Some(icon), label)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.start_quick_unlock(window, cx);
                 }))
@@ -2399,14 +2432,14 @@ impl UnlockView {
             links.push(open_dialog(
                 "unlock-with-face",
                 IconName::ScanFace,
-                "Unlock with face…",
+                ts("unlock.unlock_with_face"),
             ));
         }
         if dialog.security_key {
             links.push(open_dialog(
                 "unlock-with-security-key",
                 IconName::KeyRound,
-                "Unlock with security key…",
+                ts("unlock.unlock_with_security_key"),
             ));
         }
         links
@@ -2532,13 +2565,19 @@ impl UnlockView {
             err.clone().into()
         } else if self.embedded_touch_id(cx) {
             match self.quick_offer(cx).map(|(_, m)| m) {
-                Some(Method::TouchId) | None => "Touch ID or enter your master password".into(),
-                Some(method) => format!("{} or enter your master password", method.label()).into(),
+                Some(Method::TouchId) | None => tr("unlock.biometric_touch_id_or_pw"),
+                Some(method) => SharedString::from(
+                    rust_i18n::t!(
+                        "unlock.biometric_method_or_pw",
+                        method = i18n::auth_method_label(method).as_ref()
+                    )
+                    .into_owned(),
+                ),
             }
         } else if let FingerprintStatus::Hint(hint) = self.fingerprint.status {
-            retry_hint_text(hint).into()
+            retry_hint_text(hint)
         } else {
-            self.fingerprint_instruction().into()
+            self.fingerprint_instruction()
         };
         div()
             .text_sm()
@@ -2589,13 +2628,16 @@ impl UnlockView {
                 })
         };
         let use_master_password = |cx: &mut Context<Self>| {
-            link("use-master-password", None, "Use master password".into()).on_click(cx.listener(
-                |this, _, window, cx| {
-                    if !this.unlocking {
-                        this.use_master_password(None, window, cx);
-                    }
-                },
-            ))
+            link(
+                "use-master-password",
+                None,
+                ts("unlock.use_master_password"),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                if !this.unlocking {
+                    this.use_master_password(None, window, cx);
+                }
+            }))
         };
         let dialog_links = if in_app_fingerprint {
             self.fingerprint_dialog_links(&link, cx)
@@ -2621,7 +2663,11 @@ impl UnlockView {
                         .label(if busy {
                             self.unlock_status.clone()
                         } else {
-                            format!("Unlock with {}", method.label())
+                            rust_i18n::t!(
+                                "unlock.unlock_with_method",
+                                method = i18n::auth_method_label(method).as_ref()
+                            )
+                            .into_owned()
                         })
                         // Keeps its colors while the OS prompt is open (spinner, no clicks).
                         .loading(busy)
@@ -2669,7 +2715,7 @@ impl UnlockView {
                                     Button::new("quick-browse-kf")
                                         .outline()
                                         .small()
-                                        .label("Browse")
+                                        .label(tr("unlock.browse_short"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.browse_keyfile(window, cx);
                                         })),
@@ -2687,7 +2733,7 @@ impl UnlockView {
                             .label(if busy {
                                 self.unlock_status.clone()
                             } else {
-                                "Unlock".to_string()
+                                ts("unlock.unlock_button")
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.submit_open(window, cx);
@@ -2697,16 +2743,22 @@ impl UnlockView {
                         let (icon, label) = if in_app_fingerprint {
                             (IconName::FingerprintPattern, self.fingerprint_name())
                         } else {
-                            (method_icon(method), method.label())
+                            (method_icon(method), i18n::auth_method_label(method))
                         };
                         // An OS dialog opens right away; inline biometric views just wait.
                         let prompt = !in_app_fingerprint && !embedded_touch_id;
                         col.child(
-                            link("use-quick-unlock", Some(icon), format!("Use {label}")).on_click(
-                                cx.listener(move |this, _, window, cx| {
+                            link(
+                                "use-quick-unlock",
+                                Some(icon),
+                                rust_i18n::t!("unlock.use_method", method = label.as_ref())
+                                    .into_owned(),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
                                     this.use_quick_unlock(prompt, window, cx);
-                                }),
-                            ),
+                                },
+                            )),
                         )
                     })
                     .when(
@@ -2774,7 +2826,7 @@ impl UnlockView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted_fg = cx.theme().muted_foreground;
-        let touch_id = self.fingerprint_name() == "Touch ID";
+        let touch_id = self.fingerprint_is_touch_id();
         div()
             .flex()
             .flex_col()
@@ -2786,16 +2838,16 @@ impl UnlockView {
                     .text_color(muted_fg)
                     .text_center()
                     .child(if touch_id {
-                        "Your login password is required to enable Touch ID."
+                        tr("unlock.login_password_required_touch_id")
                     } else {
-                        "Your login password is required to use your fingerprint."
+                        tr("unlock.login_password_required_fingerprint")
                     }),
             )
             .child(
                 link(
                     "enter-login-password",
                     None,
-                    "Enter login password…".to_string(),
+                    ts("unlock.enter_login_password"),
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.start_quick_unlock(window, cx);
@@ -2853,8 +2905,8 @@ impl UnlockView {
             .file_stem()
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("KeePassZ Vault")
-            .to_string();
+            .map(String::from)
+            .unwrap_or_else(|| ts("common.default_vault_name"));
         let file_name = current_path
             .file_name()
             .and_then(|s| s.to_str())
@@ -3060,9 +3112,9 @@ impl UnlockView {
                                 .xsmall()
                                 .text_color(muted_fg)
                                 .label(if self.show_keyfile {
-                                    "Hide keyfile"
+                                    tr("unlock.hide_keyfile")
                                 } else {
-                                    "Use keyfile"
+                                    tr("unlock.use_keyfile")
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_keyfile = !this.show_keyfile;
@@ -3079,7 +3131,7 @@ impl UnlockView {
                             .xsmall()
                             .text_color(muted_fg)
                             .label(if file_name.is_empty() {
-                                "Open or create vault…".to_string()
+                                ts("unlock.open_or_create")
                             } else {
                                 file_name.clone()
                             })
@@ -3188,8 +3240,8 @@ impl UnlockView {
                                                 let name = path
                                                     .file_stem()
                                                     .and_then(|n| n.to_str())
-                                                    .unwrap_or("Vault")
-                                                    .to_string();
+                                                    .map(String::from)
+                                                    .unwrap_or_else(|| ts("common.vault"));
                                                 let short_path = compact_display_path(&path);
                                                 div()
                                                     .id(SharedString::from(format!(
@@ -3277,7 +3329,7 @@ impl UnlockView {
                                                         .size_3p5()
                                                         .text_color(muted_fg),
                                                 )
-                                                .child("Open or create another vault…"),
+                                                .child(tr("unlock.open_or_create_another")),
                                         ),
                                 ),
                         ),
@@ -3359,7 +3411,7 @@ impl UnlockView {
                                                 .ghost()
                                                 .small()
                                                 .icon(IconName::ArrowLeft)
-                                                .label("Back to Unlock")
+                                                .label(tr("unlock.back_to_unlock"))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.return_to_quick_unlock(window, cx);
                                                 })),
@@ -3414,16 +3466,16 @@ impl UnlockView {
         let is_dark = theme.is_dark();
 
         let title = if self.has_configured_vault {
-            "Add a Vault"
+            tr("unlock.add_vault_title")
         } else {
-            "Welcome to KeePassZ"
+            tr("unlock.welcome_title")
         };
 
         let choice_card =
             |id: &'static str,
              icon: IconName,
-             heading: &'static str,
-             desc: &'static str,
+             heading: SharedString,
+             desc: SharedString,
              on_click: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
                 div()
                     .id(id)
@@ -3514,8 +3566,8 @@ impl UnlockView {
                     .child(choice_card(
                         "wizard-choice-create",
                         IconName::Plus,
-                        "Create a new vault",
-                        "Start fresh with a new encrypted vault on this device",
+                        tr("unlock.choice_create_title"),
+                        tr("unlock.choice_create_desc"),
                         Box::new(|this, window, cx| {
                             this.goto_wizard(WizardStep::CreateDetails, window, cx);
                         }),
@@ -3523,8 +3575,8 @@ impl UnlockView {
                     .child(choice_card(
                         "wizard-choice-existing",
                         IconName::FolderOpen,
-                        "I already have a vault",
-                        "Open a .kdbx file from this computer or cloud storage",
+                        tr("unlock.choice_existing_title"),
+                        tr("unlock.choice_existing_desc"),
                         Box::new(|this, window, cx| {
                             this.goto_wizard(WizardStep::ExistingSource, window, cx);
                         }),
@@ -3573,7 +3625,7 @@ impl UnlockView {
                             .xsmall()
                             .text_color(muted_fg)
                             .icon(Icon::new(IconName::ArrowLeft).size_3p5())
-                            .label("Back")
+                            .label(tr("common.back"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.goto_wizard(back_step, window, cx);
                             })),
@@ -3653,7 +3705,7 @@ impl UnlockView {
                             .text_xs()
                             .font_medium()
                             .text_color(muted_fg)
-                            .child("Vault name"),
+                            .child(tr("unlock.vault_name")),
                     )
                     .child(Input::new(&self.create_name_input).large()),
             )
@@ -3667,7 +3719,7 @@ impl UnlockView {
                             .text_xs()
                             .font_medium()
                             .text_color(muted_fg)
-                            .child("Save location"),
+                            .child(tr("unlock.save_location")),
                     )
                     .child(
                         div()
@@ -3696,7 +3748,7 @@ impl UnlockView {
                                 Button::new("wizard-create-change-path")
                                     .ghost()
                                     .xsmall()
-                                    .label("Change…")
+                                    .label(tr("settings.vault.change_ellipsis"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.browse_create_path(window, cx);
                                     })),
@@ -3708,7 +3760,7 @@ impl UnlockView {
                     .primary()
                     .large()
                     .w_full()
-                    .label("Continue")
+                    .label(tr("common.continue"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.advance_to_create_password(window, cx);
                     })),
@@ -3718,8 +3770,8 @@ impl UnlockView {
             WizardStep::Welcome,
             0,
             2,
-            "Name your vault",
-            Some("Your vault is saved as a standard encrypted .kdbx file.".into()),
+            tr("unlock.create_details_title"),
+            Some(tr("unlock.create_details_subtitle")),
             content,
             cx,
         )
@@ -3754,7 +3806,7 @@ impl UnlockView {
                                     .text_xs()
                                     .font_medium()
                                     .text_color(muted_fg)
-                                    .child("Master password"),
+                                    .child(tr("unlock.master_password")),
                             )
                             .when(!pw_val.is_empty(), |row| {
                                 row.child(strength_badge(strength))
@@ -3792,7 +3844,7 @@ impl UnlockView {
                             .text_xs()
                             .font_medium()
                             .text_color(muted_fg)
-                            .child("Confirm master password"),
+                            .child(tr("unlock.confirm_master_password")),
                     )
                     .child(Input::new(&self.create_confirm_input).large().mask_toggle()),
             )
@@ -3806,7 +3858,7 @@ impl UnlockView {
                     .label(if self.unlocking {
                         self.unlock_status.clone()
                     } else {
-                        "Create Vault".into()
+                        ts("unlock.create_vault_button")
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.submit_create(window, cx);
@@ -3817,8 +3869,8 @@ impl UnlockView {
             WizardStep::CreateDetails,
             1,
             2,
-            "Set a master password",
-            Some("Keep it somewhere safe — it cannot be recovered if forgotten.".into()),
+            tr("unlock.create_password_title"),
+            Some(tr("unlock.create_password_subtitle")),
             content,
             cx,
         )
@@ -3838,8 +3890,8 @@ impl UnlockView {
         let source_row =
             |id: &'static str,
              icon: IconName,
-             title: &'static str,
-             desc: &'static str,
+             title: SharedString,
+             desc: SharedString,
              has_divider: bool,
              on_click: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>| {
                 div()
@@ -3895,8 +3947,8 @@ impl UnlockView {
             .child(source_row(
                 "src-local",
                 IconName::HardDrive,
-                "This computer",
-                "Open a local or synced-folder .kdbx file (Dropbox, OneDrive, iCloud, Syncthing)",
+                tr("unlock.source_local_title"),
+                tr("unlock.source_local_desc"),
                 true,
                 Box::new(|this, window, cx| {
                     this.show_manual_local_path = false;
@@ -3906,8 +3958,8 @@ impl UnlockView {
             .child(source_row(
                 "src-gdrive",
                 IconName::Cloud,
-                "Google Drive",
-                "Single-file access via Google Picker",
+                SharedString::from("Google Drive"),
+                tr("unlock.source_gd_desc"),
                 true,
                 Box::new(|this, window, cx| {
                     this.switch_cloud_provider(SyncBackendKind::GoogleDrive, window, cx);
@@ -3917,8 +3969,8 @@ impl UnlockView {
             .child(source_row(
                 "src-dropbox",
                 IconName::Cloud,
-                "Dropbox",
-                "Sign in and sync directly via Dropbox API",
+                SharedString::from("Dropbox"),
+                tr("unlock.source_dbx_desc"),
                 true,
                 Box::new(|this, window, cx| {
                     this.switch_cloud_provider(SyncBackendKind::Dropbox, window, cx);
@@ -3928,8 +3980,8 @@ impl UnlockView {
             .child(source_row(
                 "src-onedrive",
                 IconName::Cloud,
-                "OneDrive",
-                "Sign in with a personal Microsoft account",
+                SharedString::from("OneDrive"),
+                tr("unlock.source_od_desc"),
                 true,
                 Box::new(|this, window, cx| {
                     this.switch_cloud_provider(SyncBackendKind::OneDrive, window, cx);
@@ -3939,8 +3991,8 @@ impl UnlockView {
             .child(source_row(
                 "src-webdav",
                 IconName::Globe,
-                "WebDAV",
-                "Nextcloud, ownCloud, or another WebDAV server",
+                SharedString::from("WebDAV"),
+                tr("unlock.source_wd_desc"),
                 false,
                 Box::new(|this, window, cx| {
                     this.switch_cloud_provider(SyncBackendKind::WebDav, window, cx);
@@ -3952,8 +4004,8 @@ impl UnlockView {
             WizardStep::Welcome,
             0,
             3,
-            "Where is your vault?",
-            Some("Choose where your existing .kdbx file is stored.".into()),
+            tr("unlock.existing_source_title"),
+            Some(tr("unlock.existing_source_subtitle")),
             list,
             cx,
         )
@@ -3981,7 +4033,7 @@ impl UnlockView {
                     .large()
                     .w_full()
                     .icon(IconName::FolderOpen)
-                    .label("Choose .kdbx file…")
+                    .label(tr("unlock.choose_kdbx_button"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.browse_open_vault(true, window, cx);
                     })),
@@ -3997,7 +4049,7 @@ impl UnlockView {
                                 .text_xs()
                                 .font_medium()
                                 .text_color(muted_fg)
-                                .child("Recent vaults"),
+                                .child(tr("unlock.recent_vaults")),
                         )
                         .child(
                             div()
@@ -4012,8 +4064,8 @@ impl UnlockView {
                                     let name = path
                                         .file_stem()
                                         .and_then(|s| s.to_str())
-                                        .unwrap_or("Vault")
-                                        .to_string();
+                                        .map(String::from)
+                                        .unwrap_or_else(|| ts("common.vault"));
                                     let short = compact_display_path(&path);
                                     div()
                                         .id(SharedString::from(format!("wizard-recent-{idx}")))
@@ -4077,9 +4129,9 @@ impl UnlockView {
                                 .xsmall()
                                 .text_color(muted_fg)
                                 .label(if self.show_manual_local_path {
-                                    "Hide manual path"
+                                    tr("unlock.hide_manual_path")
                                 } else {
-                                    "Enter file path manually"
+                                    tr("unlock.enter_path_manually")
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_manual_local_path = !this.show_manual_local_path;
@@ -4101,7 +4153,7 @@ impl UnlockView {
                                 .child(
                                     Button::new("wizard-local-manual-next")
                                         .outline()
-                                        .label("Next")
+                                        .label(tr("unlock.next"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.advance_to_local_unlock(window, cx);
                                         })),
@@ -4114,8 +4166,8 @@ impl UnlockView {
             WizardStep::ExistingSource,
             1,
             3,
-            "Choose a vault file",
-            Some("Select a KeePass (.kdbx) database on this computer.".into()),
+            tr("unlock.local_file_title"),
+            Some(tr("unlock.local_file_subtitle")),
             content,
             cx,
         )
@@ -4129,8 +4181,8 @@ impl UnlockView {
             .file_stem()
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("Vault")
-            .to_string();
+            .map(String::from)
+            .unwrap_or_else(|| ts("common.vault"));
         let short_path = compact_display_path(&path);
         let busy = self.unlocking;
 
@@ -4155,7 +4207,7 @@ impl UnlockView {
                             Button::new("wizard-browse-kf")
                                 .outline()
                                 .small()
-                                .label("Browse")
+                                .label(tr("unlock.browse_short"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.browse_keyfile(window, cx);
                                 })),
@@ -4172,7 +4224,7 @@ impl UnlockView {
                     .label(if self.unlocking {
                         self.unlock_status.clone()
                     } else {
-                        "Unlock Vault".into()
+                        ts("unlock.unlock_vault_button")
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.submit_open(window, cx);
@@ -4184,9 +4236,9 @@ impl UnlockView {
                         .ghost()
                         .xsmall()
                         .label(if self.show_keyfile {
-                            "Hide keyfile"
+                            tr("unlock.hide_keyfile")
                         } else {
-                            "Use a keyfile"
+                            tr("unlock.use_a_keyfile")
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_keyfile = !this.show_keyfile;
@@ -4199,7 +4251,7 @@ impl UnlockView {
             WizardStep::LocalFile,
             2,
             3,
-            format!("Unlock {vault_name}"),
+            rust_i18n::t!("unlock.unlock_named", name = vault_name).into_owned(),
             Some(SharedString::from(short_path)),
             content,
             cx,
@@ -4227,9 +4279,9 @@ impl UnlockView {
                         .xsmall()
                         .text_color(muted_fg)
                         .label(if copied {
-                            "Copied sign-in link"
+                            tr("unlock.copied_signin_link")
                         } else {
-                            "Copy sign-in link"
+                            tr("unlock.copy_signin_link")
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.copy_cloud_oauth_url(window, cx);
@@ -4241,7 +4293,7 @@ impl UnlockView {
                     .ghost()
                     .xsmall()
                     .text_color(muted_fg)
-                    .label("Cancel")
+                    .label(tr("common.cancel"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.cancel_cloud_oauth(cx);
                     })),
@@ -4352,449 +4404,504 @@ impl UnlockView {
 
         let (heading, subtitle) = match kind {
             SyncBackendKind::Dropbox => (
-                "Connect to Dropbox",
+                tr("unlock.connect_dbx_title"),
                 if connected {
-                    "Choose a .kdbx file from your Dropbox."
+                    tr("unlock.connect_dbx_sub_connected")
                 } else {
-                    "Sign in with your browser to find your vault."
+                    tr("unlock.connect_dbx_sub_idle")
                 },
             ),
             SyncBackendKind::GoogleDrive => (
-                "Connect to Google Drive",
+                tr("unlock.connect_gd_title"),
                 if connected {
-                    "Choose your authorized .kdbx file from Google Drive."
+                    tr("unlock.connect_gd_sub_connected")
                 } else {
-                    "Sign in and choose your .kdbx file via Google Picker (single-file access)."
+                    tr("unlock.connect_gd_sub_idle")
                 },
             ),
             SyncBackendKind::OneDrive => (
-                "Connect to OneDrive",
+                tr("unlock.connect_od_title"),
                 if connected {
-                    "Choose a .kdbx file from your OneDrive."
+                    tr("unlock.connect_od_sub_connected")
                 } else {
-                    "Sign in with your personal Microsoft account to find your vault."
+                    tr("unlock.connect_od_sub_idle")
                 },
             ),
-            SyncBackendKind::WebDav => (
-                "Connect to WebDAV",
-                "Enter the full URL of your .kdbx file and server credentials.",
-            ),
+            SyncBackendKind::WebDav => (tr("unlock.connect_wd_title"), tr("unlock.connect_wd_sub")),
         };
 
         let mut cloud_file_rows_opt = Some(cloud_file_rows);
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap_3p5()
-            // Dropbox OAuth flow
-            .when(kind == SyncBackendKind::Dropbox, |col| {
-                let rows = cloud_file_rows_opt.take().unwrap_or_default();
-                col.when(connected, |c| {
-                    c.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .rounded_lg()
-                            .bg(hsla(0.475, 0.65, 0.44, 0.14))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(primary)
-                                    .child(Icon::new(IconName::Check).size_3p5())
-                                    .child(SharedString::from(format!(
-                                        "Connected: {}",
-                                        self.cloud_account
-                                    ))),
-                            )
-                            .child(
-                                Button::new("cloud-reconnect-dbx")
-                                    .ghost()
-                                    .xsmall()
-                                    .disabled(self.cloud_oauth_cooldown)
-                                    .label(if self.cloud_oauth_cooldown {
-                                        "Opening…"
-                                    } else if self.cloud_oauth_in_progress {
-                                        "Open again"
-                                    } else {
-                                        "Reconnect"
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.start_cloud_oauth(window, cx);
-                                    })),
-                            ),
-                    )
-                })
-                .when(!connected, |c| {
-                    c.child(
-                        Button::new("cloud-oauth-signin")
-                            .primary()
-                            .large()
-                            .w_full()
-                            .disabled(self.cloud_busy || self.cloud_oauth_cooldown)
-                            .icon(if self.cloud_oauth_cooldown {
-                                IconName::LoaderCircle
-                            } else {
-                                IconName::ExternalLink
-                            })
-                            .label(if self.cloud_oauth_cooldown {
-                                "Opening browser…"
-                            } else if self.cloud_oauth_in_progress {
-                                "Open browser again"
-                            } else {
-                                "Sign in with Dropbox"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_cloud_oauth(window, cx);
-                            })),
-                    )
-                    .when(self.cloud_oauth_in_progress, |c| {
-                        c.child(self.render_cloud_oauth_waiting_actions("dbx", muted_fg, cx))
-                    })
-                    .child(
-                        div().flex().justify_center().child(
-                            Button::new("cloud-dbx-adv-toggle")
-                                .ghost()
-                                .xsmall()
-                                .text_color(muted_fg)
-                                .label(if self.show_cloud_advanced {
-                                    "Hide custom App Key"
-                                } else {
-                                    "Advanced: Custom App Key"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_cloud_advanced = !this.show_cloud_advanced;
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                    .when(self.show_cloud_advanced, |adv| {
-                        adv.child(
+        let content =
+            div()
+                .flex()
+                .flex_col()
+                .gap_3p5()
+                // Dropbox OAuth flow
+                .when(kind == SyncBackendKind::Dropbox, |col| {
+                    let rows = cloud_file_rows_opt.take().unwrap_or_default();
+                    col.when(connected, |c| {
+                        c.child(
                             div()
                                 .flex()
-                                .flex_col()
-                                .gap_1p5()
-                                .child(Input::new(&self.cloud_app_key))
-                                .child(div().text_xs().text_color(muted_fg).child(
-                                    SharedString::from(format!(
-                                        "Redirect URI: {DROPBOX_REDIRECT_URI}"
-                                    )),
-                                )),
-                        )
-                    })
-                })
-                .when(connected && !rows.is_empty(), |c| {
-                    c.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .rounded_lg()
-                            .bg(secondary)
-                            .border_1()
-                            .border_color(border)
-                            .overflow_hidden()
-                            .children(rows),
-                    )
-                })
-                .when(connected, |c| {
-                    c.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(muted_fg)
-                                    .child("Or enter Dropbox path"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(Input::new(&self.cloud_remote_path)),
-                                    )
-                                    .child(
-                                        Button::new("cloud-dbx-continue")
-                                            .primary()
-                                            .label("Continue")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.advance_to_cloud_unlock(window, cx);
-                                            })),
-                                    ),
-                            ),
-                    )
-                })
-            })
-            // Google Drive OAuth flow
-            .when(kind == SyncBackendKind::GoogleDrive, |col| {
-                let rows = cloud_file_rows_opt.take().unwrap_or_default();
-                col.when(connected, |c| {
-                    c.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .rounded_lg()
-                            .bg(hsla(0.475, 0.65, 0.44, 0.14))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(primary)
-                                    .child(Icon::new(IconName::Check).size_3p5())
-                                    .child(SharedString::from(format!(
-                                        "Connected: {}",
-                                        self.cloud_account
-                                    ))),
-                            )
-                            .child(
-                                Button::new("cloud-reconnect-gd")
-                                    .ghost()
-                                    .xsmall()
-                                    .disabled(self.cloud_oauth_cooldown)
-                                    .label(if self.cloud_oauth_cooldown {
-                                        "Opening…"
-                                    } else if self.cloud_oauth_in_progress {
-                                        "Open again"
-                                    } else {
-                                        "Reconnect"
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.start_cloud_oauth(window, cx);
-                                    })),
-                            ),
-                    )
-                })
-                .when(!connected, |c| {
-                    c.child(
-                        Button::new("cloud-oauth-signin")
-                            .primary()
-                            .large()
-                            .w_full()
-                            .disabled(self.cloud_busy || self.cloud_oauth_cooldown)
-                            .icon(if self.cloud_oauth_cooldown {
-                                IconName::LoaderCircle
-                            } else {
-                                IconName::ExternalLink
-                            })
-                            .label(if self.cloud_oauth_cooldown {
-                                "Opening browser…"
-                            } else if self.cloud_oauth_in_progress {
-                                "Open browser again"
-                            } else {
-                                "Sign in & Choose .kdbx"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_cloud_oauth(window, cx);
-                            })),
-                    )
-                    .when(self.cloud_oauth_in_progress, |c| {
-                        c.child(self.render_cloud_oauth_waiting_actions("gd", muted_fg, cx))
-                    })
-                    .child(
-                        div().flex().justify_center().child(
-                            Button::new("cloud-gd-adv-toggle")
-                                .ghost()
-                                .xsmall()
-                                .text_color(muted_fg)
-                                .label(if self.show_cloud_advanced {
-                                    "Hide OAuth Client ID"
-                                } else {
-                                    "Advanced: OAuth Client ID"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_cloud_advanced = !this.show_cloud_advanced;
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                    .when(self.show_cloud_advanced, |adv| {
-                        adv.child(
-                            div()
-                                .flex()
-                                .flex_col()
+                                .items_center()
+                                .justify_between()
                                 .gap_2()
-                                .child(Input::new(&self.cloud_app_key))
-                                .child(Input::new(&self.cloud_client_secret).mask_toggle()),
+                                .px_3()
+                                .py_2()
+                                .rounded_lg()
+                                .bg(hsla(0.475, 0.65, 0.44, 0.14))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(primary)
+                                        .child(Icon::new(IconName::Check).size_3p5())
+                                        .child(SharedString::from(
+                                            rust_i18n::t!(
+                                                "unlock.connected_account",
+                                                account = &self.cloud_account
+                                            )
+                                            .into_owned(),
+                                        )),
+                                )
+                                .child(
+                                    Button::new("cloud-reconnect-dbx")
+                                        .ghost()
+                                        .xsmall()
+                                        .disabled(self.cloud_oauth_cooldown)
+                                        .label(if self.cloud_oauth_cooldown {
+                                            tr("settings.sync.opening_short")
+                                        } else if self.cloud_oauth_in_progress {
+                                            tr("settings.sync.open_again")
+                                        } else {
+                                            tr("unlock.reconnect")
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_cloud_oauth(window, cx);
+                                        })),
+                                ),
                         )
                     })
-                })
-                .when(connected && !rows.is_empty(), |c| {
-                    c.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .rounded_lg()
-                            .bg(secondary)
-                            .border_1()
-                            .border_color(border)
-                            .overflow_hidden()
-                            .children(rows),
-                    )
-                })
-                .when(connected, |c| {
-                    c.child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&self.cloud_remote_path)),
-                            )
-                            .child(
-                                Button::new("cloud-gd-continue")
-                                    .primary()
-                                    .label("Continue")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.advance_to_cloud_unlock(window, cx);
-                                    })),
-                            ),
-                    )
-                })
-            })
-            // OneDrive OAuth flow
-            .when(kind == SyncBackendKind::OneDrive, |col| {
-                let rows = cloud_file_rows_opt.take().unwrap_or_default();
-                col.when(connected, |c| {
-                    c.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .rounded_lg()
-                            .bg(hsla(0.475, 0.65, 0.44, 0.14))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(primary)
-                                    .child(Icon::new(IconName::Check).size_3p5())
-                                    .child(SharedString::from(format!(
-                                        "Connected: {}",
-                                        self.cloud_account
-                                    ))),
-                            )
-                            .child(
-                                Button::new("cloud-reconnect-od")
+                    .when(!connected, |c| {
+                        c.child(
+                            Button::new("cloud-oauth-signin")
+                                .primary()
+                                .large()
+                                .w_full()
+                                .disabled(self.cloud_busy || self.cloud_oauth_cooldown)
+                                .icon(if self.cloud_oauth_cooldown {
+                                    IconName::LoaderCircle
+                                } else {
+                                    IconName::ExternalLink
+                                })
+                                .label(if self.cloud_oauth_cooldown {
+                                    tr("settings.sync.opening_browser")
+                                } else if self.cloud_oauth_in_progress {
+                                    tr("settings.sync.open_browser_again")
+                                } else {
+                                    tr("settings.sync.dbx_signin_btn")
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.start_cloud_oauth(window, cx);
+                                })),
+                        )
+                        .when(self.cloud_oauth_in_progress, |c| {
+                            c.child(self.render_cloud_oauth_waiting_actions("dbx", muted_fg, cx))
+                        })
+                        .child(
+                            div().flex().justify_center().child(
+                                Button::new("cloud-dbx-adv-toggle")
                                     .ghost()
                                     .xsmall()
-                                    .disabled(self.cloud_oauth_cooldown)
-                                    .label(if self.cloud_oauth_cooldown {
-                                        "Opening…"
-                                    } else if self.cloud_oauth_in_progress {
-                                        "Open again"
+                                    .text_color(muted_fg)
+                                    .label(if self.show_cloud_advanced {
+                                        tr("unlock.adv_dbx_hide")
                                     } else {
-                                        "Reconnect"
+                                        tr("unlock.adv_dbx_show")
                                     })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.start_cloud_oauth(window, cx);
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_cloud_advanced = !this.show_cloud_advanced;
+                                        cx.notify();
                                     })),
                             ),
-                    )
-                })
-                .when(!connected, |c| {
-                    c.child(
-                        Button::new("cloud-oauth-signin-od")
-                            .primary()
-                            .large()
-                            .w_full()
-                            .disabled(self.cloud_busy || self.cloud_oauth_cooldown)
-                            .icon(if self.cloud_oauth_cooldown {
-                                IconName::LoaderCircle
-                            } else {
-                                IconName::ExternalLink
-                            })
-                            .label(if self.cloud_oauth_cooldown {
-                                "Opening browser…"
-                            } else if self.cloud_oauth_in_progress {
-                                "Open browser again"
-                            } else {
-                                "Sign in with Microsoft"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_cloud_oauth(window, cx);
-                            })),
-                    )
-                    .when(self.cloud_oauth_in_progress, |c| {
-                        c.child(self.render_cloud_oauth_waiting_actions("od", muted_fg, cx))
+                        )
+                        .when(self.show_cloud_advanced, |adv| {
+                            adv.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1p5()
+                                    .child(Input::new(&self.cloud_app_key))
+                                    .child(
+                                        div().text_xs().text_color(muted_fg).child(
+                                            SharedString::from(
+                                                rust_i18n::t!(
+                                                    "settings.sync.redirect_uri",
+                                                    uri = DROPBOX_REDIRECT_URI
+                                                )
+                                                .into_owned(),
+                                            ),
+                                        ),
+                                    ),
+                            )
+                        })
                     })
-                    .child(
-                        div().flex().justify_center().child(
-                            Button::new("cloud-od-adv-toggle")
-                                .ghost()
-                                .xsmall()
-                                .text_color(muted_fg)
-                                .label(if self.show_cloud_advanced {
-                                    "Hide Client ID"
-                                } else {
-                                    "Advanced: Microsoft Client ID"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_cloud_advanced = !this.show_cloud_advanced;
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                    .when(self.show_cloud_advanced, |adv| {
-                        adv.child(
+                    .when(connected && !rows.is_empty(), |c| {
+                        c.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .rounded_lg()
+                                .bg(secondary)
+                                .border_1()
+                                .border_color(border)
+                                .overflow_hidden()
+                                .children(rows),
+                        )
+                    })
+                    .when(connected, |c| {
+                        c.child(
                             div()
                                 .flex()
                                 .flex_col()
                                 .gap_1p5()
-                                .child(Input::new(&self.cloud_app_key))
-                                .child(div().text_xs().text_color(muted_fg).child(
-                                    SharedString::from(format!(
-                                        "Redirect URI: {ONEDRIVE_REDIRECT_URI}"
-                                    )),
-                                )),
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(muted_fg)
+                                        .child(tr("unlock.or_enter_dbx_path")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(Input::new(&self.cloud_remote_path)),
+                                        )
+                                        .child(
+                                            Button::new("cloud-dbx-continue")
+                                                .primary()
+                                                .label(tr("common.continue"))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.advance_to_cloud_unlock(window, cx);
+                                                })),
+                                        ),
+                                ),
                         )
                     })
                 })
-                .when(connected && !rows.is_empty(), |c| {
-                    c.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .rounded_lg()
-                            .bg(secondary)
-                            .border_1()
-                            .border_color(border)
-                            .overflow_hidden()
-                            .children(rows),
-                    )
+                // Google Drive OAuth flow
+                .when(kind == SyncBackendKind::GoogleDrive, |col| {
+                    let rows = cloud_file_rows_opt.take().unwrap_or_default();
+                    col.when(connected, |c| {
+                        c.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .px_3()
+                                .py_2()
+                                .rounded_lg()
+                                .bg(hsla(0.475, 0.65, 0.44, 0.14))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(primary)
+                                        .child(Icon::new(IconName::Check).size_3p5())
+                                        .child(SharedString::from(
+                                            rust_i18n::t!(
+                                                "unlock.connected_account",
+                                                account = &self.cloud_account
+                                            )
+                                            .into_owned(),
+                                        )),
+                                )
+                                .child(
+                                    Button::new("cloud-reconnect-gd")
+                                        .ghost()
+                                        .xsmall()
+                                        .disabled(self.cloud_oauth_cooldown)
+                                        .label(if self.cloud_oauth_cooldown {
+                                            tr("settings.sync.opening_short")
+                                        } else if self.cloud_oauth_in_progress {
+                                            tr("settings.sync.open_again")
+                                        } else {
+                                            tr("unlock.reconnect")
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_cloud_oauth(window, cx);
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(!connected, |c| {
+                        c.child(
+                            Button::new("cloud-oauth-signin")
+                                .primary()
+                                .large()
+                                .w_full()
+                                .disabled(self.cloud_busy || self.cloud_oauth_cooldown)
+                                .icon(if self.cloud_oauth_cooldown {
+                                    IconName::LoaderCircle
+                                } else {
+                                    IconName::ExternalLink
+                                })
+                                .label(if self.cloud_oauth_cooldown {
+                                    tr("settings.sync.opening_browser")
+                                } else if self.cloud_oauth_in_progress {
+                                    tr("settings.sync.open_browser_again")
+                                } else {
+                                    tr("unlock.signin_choose_kdbx")
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.start_cloud_oauth(window, cx);
+                                })),
+                        )
+                        .when(self.cloud_oauth_in_progress, |c| {
+                            c.child(self.render_cloud_oauth_waiting_actions("gd", muted_fg, cx))
+                        })
+                        .child(
+                            div().flex().justify_center().child(
+                                Button::new("cloud-gd-adv-toggle")
+                                    .ghost()
+                                    .xsmall()
+                                    .text_color(muted_fg)
+                                    .label(if self.show_cloud_advanced {
+                                        tr("unlock.adv_gd_hide")
+                                    } else {
+                                        tr("unlock.adv_gd_show")
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_cloud_advanced = !this.show_cloud_advanced;
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                        .when(self.show_cloud_advanced, |adv| {
+                            adv.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(Input::new(&self.cloud_app_key))
+                                    .child(Input::new(&self.cloud_client_secret).mask_toggle()),
+                            )
+                        })
+                    })
+                    .when(connected && !rows.is_empty(), |c| {
+                        c.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .rounded_lg()
+                                .bg(secondary)
+                                .border_1()
+                                .border_color(border)
+                                .overflow_hidden()
+                                .children(rows),
+                        )
+                    })
+                    .when(connected, |c| {
+                        c.child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(&self.cloud_remote_path)),
+                                )
+                                .child(
+                                    Button::new("cloud-gd-continue")
+                                        .primary()
+                                        .label(tr("common.continue"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.advance_to_cloud_unlock(window, cx);
+                                        })),
+                                ),
+                        )
+                    })
                 })
-                .when(connected, |c| {
-                    c.child(
+                // OneDrive OAuth flow
+                .when(kind == SyncBackendKind::OneDrive, |col| {
+                    let rows = cloud_file_rows_opt.take().unwrap_or_default();
+                    col.when(connected, |c| {
+                        c.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .px_3()
+                                .py_2()
+                                .rounded_lg()
+                                .bg(hsla(0.475, 0.65, 0.44, 0.14))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(primary)
+                                        .child(Icon::new(IconName::Check).size_3p5())
+                                        .child(SharedString::from(
+                                            rust_i18n::t!(
+                                                "unlock.connected_account",
+                                                account = &self.cloud_account
+                                            )
+                                            .into_owned(),
+                                        )),
+                                )
+                                .child(
+                                    Button::new("cloud-reconnect-od")
+                                        .ghost()
+                                        .xsmall()
+                                        .disabled(self.cloud_oauth_cooldown)
+                                        .label(if self.cloud_oauth_cooldown {
+                                            tr("settings.sync.opening_short")
+                                        } else if self.cloud_oauth_in_progress {
+                                            tr("settings.sync.open_again")
+                                        } else {
+                                            tr("unlock.reconnect")
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_cloud_oauth(window, cx);
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(!connected, |c| {
+                        c.child(
+                            Button::new("cloud-oauth-signin-od")
+                                .primary()
+                                .large()
+                                .w_full()
+                                .disabled(self.cloud_busy || self.cloud_oauth_cooldown)
+                                .icon(if self.cloud_oauth_cooldown {
+                                    IconName::LoaderCircle
+                                } else {
+                                    IconName::ExternalLink
+                                })
+                                .label(if self.cloud_oauth_cooldown {
+                                    tr("settings.sync.opening_browser")
+                                } else if self.cloud_oauth_in_progress {
+                                    tr("settings.sync.open_browser_again")
+                                } else {
+                                    tr("settings.sync.od_signin_btn")
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.start_cloud_oauth(window, cx);
+                                })),
+                        )
+                        .when(self.cloud_oauth_in_progress, |c| {
+                            c.child(self.render_cloud_oauth_waiting_actions("od", muted_fg, cx))
+                        })
+                        .child(
+                            div().flex().justify_center().child(
+                                Button::new("cloud-od-adv-toggle")
+                                    .ghost()
+                                    .xsmall()
+                                    .text_color(muted_fg)
+                                    .label(if self.show_cloud_advanced {
+                                        tr("unlock.adv_od_hide")
+                                    } else {
+                                        tr("unlock.adv_od_show")
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_cloud_advanced = !this.show_cloud_advanced;
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                        .when(self.show_cloud_advanced, |adv| {
+                            adv.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1p5()
+                                    .child(Input::new(&self.cloud_app_key))
+                                    .child(
+                                        div().text_xs().text_color(muted_fg).child(
+                                            SharedString::from(
+                                                rust_i18n::t!(
+                                                    "settings.sync.redirect_uri",
+                                                    uri = ONEDRIVE_REDIRECT_URI
+                                                )
+                                                .into_owned(),
+                                            ),
+                                        ),
+                                    ),
+                            )
+                        })
+                    })
+                    .when(connected && !rows.is_empty(), |c| {
+                        c.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .rounded_lg()
+                                .bg(secondary)
+                                .border_1()
+                                .border_color(border)
+                                .overflow_hidden()
+                                .children(rows),
+                        )
+                    })
+                    .when(connected, |c| {
+                        c.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(muted_fg)
+                                        .child(tr("unlock.or_enter_od_path")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(Input::new(&self.cloud_remote_path)),
+                                        )
+                                        .child(
+                                            Button::new("cloud-od-continue")
+                                                .primary()
+                                                .label(tr("common.continue"))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.advance_to_cloud_unlock(window, cx);
+                                                })),
+                                        ),
+                                ),
+                        )
+                    })
+                })
+                // WebDAV flow
+                .when(kind == SyncBackendKind::WebDav, |col| {
+                    col.child(
                         div()
                             .flex()
                             .flex_col()
@@ -4804,92 +4911,56 @@ impl UnlockView {
                                     .text_xs()
                                     .font_medium()
                                     .text_color(muted_fg)
-                                    .child("Or enter OneDrive path"),
+                                    .child(tr("unlock.vault_url_label")),
                             )
+                            .child(Input::new(&self.cloud_webdav_url)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
                             .child(
                                 div()
-                                    .flex()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(Input::new(&self.cloud_remote_path)),
-                                    )
-                                    .child(
-                                        Button::new("cloud-od-continue")
-                                            .primary()
-                                            .label("Continue")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.advance_to_cloud_unlock(window, cx);
-                                            })),
-                                    ),
-                            ),
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(muted_fg)
+                                    .child(tr("field.username")),
+                            )
+                            .child(Input::new(&self.cloud_webdav_user)),
                     )
-                })
-            })
-            // WebDAV flow
-            .when(kind == SyncBackendKind::WebDav, |col| {
-                col.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_medium()
-                                .text_color(muted_fg)
-                                .child("Vault URL (.kdbx)"),
-                        )
-                        .child(Input::new(&self.cloud_webdav_url)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_medium()
-                                .text_color(muted_fg)
-                                .child("Username"),
-                        )
-                        .child(Input::new(&self.cloud_webdav_user)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_medium()
-                                .text_color(muted_fg)
-                                .child("Password"),
-                        )
-                        .child(Input::new(&self.cloud_webdav_pass).mask_toggle()),
-                )
-                .child(
-                    Button::new("cloud-wd-continue")
-                        .primary()
-                        .large()
-                        .w_full()
-                        .label("Continue")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.advance_to_cloud_unlock(window, cx);
-                        })),
-                )
-            });
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(muted_fg)
+                                    .child(tr("field.password")),
+                            )
+                            .child(Input::new(&self.cloud_webdav_pass).mask_toggle()),
+                    )
+                    .child(
+                        Button::new("cloud-wd-continue")
+                            .primary()
+                            .large()
+                            .w_full()
+                            .label(tr("common.continue"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.advance_to_cloud_unlock(window, cx);
+                            })),
+                    )
+                });
 
         self.wizard_card(
             WizardStep::ExistingSource,
             1,
             3,
             heading,
-            Some(subtitle.into()),
+            Some(subtitle),
             content,
             cx,
         )
@@ -4914,8 +4985,8 @@ impl UnlockView {
             .file_stem()
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("Vault")
-            .to_string();
+            .map(String::from)
+            .unwrap_or_else(|| ts("common.vault"));
         let cache_preview =
             compact_display_path(Path::new(self.cloud_local_cache.read(cx).value().trim()));
 
@@ -4933,7 +5004,7 @@ impl UnlockView {
                             .text_xs()
                             .font_medium()
                             .text_color(muted_fg)
-                            .child("Master password"),
+                            .child(tr("unlock.master_password")),
                     )
                     .child(Input::new(&self.cloud_password).large().mask_toggle()),
             )
@@ -4947,7 +5018,7 @@ impl UnlockView {
                             .text_xs()
                             .font_medium()
                             .text_color(muted_fg)
-                            .child("Local synced copy"),
+                            .child(tr("unlock.local_synced_copy")),
                     )
                     .child(
                         div()
@@ -4976,7 +5047,7 @@ impl UnlockView {
                                 Button::new("wizard-cloud-change-cache")
                                     .ghost()
                                     .xsmall()
-                                    .label("Change…")
+                                    .label(tr("settings.vault.change_ellipsis"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.browse_cloud_cache_path(window, cx);
                                     })),
@@ -4995,9 +5066,9 @@ impl UnlockView {
                         IconName::Cloud
                     })
                     .label(if self.cloud_busy {
-                        "Downloading & unlocking…"
+                        tr("unlock.status_downloading")
                     } else {
-                        "Download & Unlock"
+                        tr("unlock.download_and_unlock")
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.submit_cloud_open(window, cx);
@@ -5008,7 +5079,7 @@ impl UnlockView {
             WizardStep::CloudConnect,
             2,
             3,
-            format!("Unlock {vault_name}"),
+            rust_i18n::t!("unlock.unlock_named", name = vault_name).into_owned(),
             Some(SharedString::from(format!(
                 "{} · {}",
                 self.cloud_kind.label(),

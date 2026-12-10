@@ -8,6 +8,7 @@
 //!   directly into the workspace on the first frame, skipping the unlock screen animation.
 //! - `KEEPASSZ_DEBUG_KEYFILE`: Optional keyfile path paired with `KEEPASSZ_DEBUG_PASSWORD`.
 //! - `KEEPASSZ_DEBUG_THEME`: Override theme mode in memory (`system` | `light` | `dark`).
+//! - `KEEPASSZ_DEBUG_LOCALE`: Override UI language in memory (`system` | `en` | `ja`).
 //! - `KEEPASSZ_DEBUG_ZOOM`: Override UI zoom percent in memory (`75`–`200`, normalized).
 //! - `KEEPASSZ_DEBUG_SELECT`: Case-insensitive title substring to select after auto-unlock.
 //! - `KEEPASSZ_DEBUG_VIEW`: Initial screen/state after auto-unlock:
@@ -42,6 +43,7 @@ pub(crate) struct DebugLaunchOptions {
     pub password: Option<SecretString>,
     pub keyfile: Option<PathBuf>,
     pub theme: Option<ThemePreference>,
+    pub locale: Option<Option<String>>,
     pub ui_zoom_percent: Option<u32>,
     pub select_query: Option<String>,
     pub initial_view: Option<DebugInitialView>,
@@ -59,6 +61,9 @@ impl DebugLaunchOptions {
         let theme = std::env::var("KEEPASSZ_DEBUG_THEME")
             .ok()
             .and_then(|v| parse_theme(&v));
+        let locale = std::env::var("KEEPASSZ_DEBUG_LOCALE")
+            .ok()
+            .and_then(|v| parse_locale(&v));
         let ui_zoom_percent = std::env::var("KEEPASSZ_DEBUG_ZOOM")
             .ok()
             .and_then(|v| parse_zoom(&v));
@@ -74,6 +79,7 @@ impl DebugLaunchOptions {
             password,
             keyfile,
             theme,
+            locale,
             ui_zoom_percent,
             select_query,
             initial_view,
@@ -83,6 +89,9 @@ impl DebugLaunchOptions {
     pub(crate) fn apply_to_config(&self, config: &mut AppConfig) {
         if let Some(theme) = self.theme {
             config.theme = theme;
+        }
+        if let Some(locale) = &self.locale {
+            config.language = locale.clone();
         }
         if let Some(zoom) = self.ui_zoom_percent {
             config.ui_zoom_percent = zoom;
@@ -128,6 +137,26 @@ fn parse_theme(raw: &str) -> Option<ThemePreference> {
             None
         }
         _ => None,
+    }
+}
+
+fn parse_locale(raw: &str) -> Option<Option<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "system" | "auto" | "default"
+    ) {
+        return Some(None);
+    }
+    match crate::i18n::normalize_supported_locale(trimmed) {
+        Some(code) => Some(Some(code.to_string())),
+        None => {
+            eprintln!("keepassz[debug]: ignoring unknown KEEPASSZ_DEBUG_LOCALE={raw:?}");
+            None
+        }
     }
 }
 
@@ -215,6 +244,13 @@ mod tests {
         assert_eq!(parse_theme("dark"), Some(ThemePreference::Dark));
         assert_eq!(parse_theme("LIGHT"), Some(ThemePreference::Light));
         assert_eq!(parse_theme("nope"), None);
+
+        assert_eq!(parse_locale("system"), Some(None));
+        assert_eq!(parse_locale("auto"), Some(None));
+        assert_eq!(parse_locale("ja"), Some(Some("ja".into())));
+        assert_eq!(parse_locale("ja_JP.UTF-8"), Some(Some("ja".into())));
+        assert_eq!(parse_locale("en-US"), Some(Some("en".into())));
+        assert_eq!(parse_locale("fr"), None);
 
         assert_eq!(parse_zoom("150"), Some(150));
         assert_eq!(parse_zoom("125%"), Some(125));

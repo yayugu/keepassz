@@ -71,7 +71,7 @@ pub fn strength_indicator(strength: PasswordStrength, muted_fg: Hsla) -> impl In
             div()
                 .text_xs()
                 .text_color(muted_fg)
-                .child(SharedString::from(strength.label())),
+                .child(crate::i18n::strength_label(strength)),
         )
         .child(
             div()
@@ -827,7 +827,7 @@ pub fn strength_badge(strength: PasswordStrength) -> impl IntoElement {
         .text_xs()
         .font_medium()
         .text_color(fg)
-        .child(SharedString::from(strength.label()))
+        .child(crate::i18n::strength_label(strength))
 }
 
 /// Deterministic monogram avatar badge (similar to 1Password's clean entry icons).

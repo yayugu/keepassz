@@ -65,7 +65,10 @@ impl VaultWorkspace {
 
     pub fn remove_browser_association(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.unlocked.vault.browser_remove_association(id) {
-            self.persist_vault(Some(format!("Disconnected “{id}”")), cx);
+            self.persist_vault(
+                Some(rust_i18n::t!("workspace.toast.disconnected_browser", id = id).into_owned()),
+                cx,
+            );
         }
     }
 
@@ -157,7 +160,16 @@ impl VaultWorkspace {
                         .vault
                         .browser_create_group_path(&path)
                         .inspect(|(name, _)| {
-                            self.persist_vault(Some(format!("Created group “{name}”")), cx);
+                            self.persist_vault(
+                                Some(
+                                    rust_i18n::t!(
+                                        "workspace.toast.created_group_named",
+                                        name = name
+                                    )
+                                    .into_owned(),
+                                ),
+                                cx,
+                            );
                         })
                 }) {
                     Ok((name, uuid)) => Ok(HostReply::Group { name, uuid }),
@@ -300,13 +312,21 @@ impl VaultWorkspace {
                 entry_id, rp_id, ..
             } => {
                 self.selected_id = Some(*entry_id);
-                self.persist_vault(Some(format!("Saved passkey for {rp_id}")), cx);
+                self.persist_vault(
+                    Some(
+                        rust_i18n::t!("workspace.toast.saved_passkey", rp_id = rp_id).into_owned(),
+                    ),
+                    cx,
+                );
             }
             BrowserPasskeyOutcome::Asserted {
                 entry_id, rp_id, ..
             } => {
                 self.record_entry_usage(*entry_id, cx);
-                self.show_toast(format!("Signed in to {rp_id} with a passkey"), cx);
+                self.show_toast(
+                    rust_i18n::t!("workspace.toast.signed_in_passkey", rp_id = rp_id).into_owned(),
+                    cx,
+                );
             }
             BrowserPasskeyOutcome::Failed(_) => {}
         }
@@ -356,7 +376,13 @@ impl VaultWorkspace {
                         return false;
                     }
                     self.selected_id = Some(id);
-                    self.persist_vault(Some(format!("Updated “{title}”")), cx);
+                    self.persist_vault(
+                        Some(
+                            rust_i18n::t!("workspace.toast.updated_item", title = title)
+                                .into_owned(),
+                        ),
+                        cx,
+                    );
                     return true;
                 }
             }
@@ -364,7 +390,13 @@ impl VaultWorkspace {
         match vault.browser_add_login(url, login, password, group_uuid) {
             Ok(id) => {
                 self.selected_id = Some(id);
-                self.persist_vault(Some(format!("Saved login for {}", url_host(url))), cx);
+                self.persist_vault(
+                    Some(
+                        rust_i18n::t!("workspace.toast.saved_login", host = url_host(url))
+                            .into_owned(),
+                    ),
+                    cx,
+                );
                 true
             }
             Err(_) => false,
@@ -384,7 +416,13 @@ impl VaultWorkspace {
                 self.unlocked
                     .vault
                     .browser_store_association(&name, &id_key);
-                self.persist_vault(Some(format!("Connected browser “{name}”")), cx);
+                self.persist_vault(
+                    Some(
+                        rust_i18n::t!("workspace.toast.connected_browser", name = &name)
+                            .into_owned(),
+                    ),
+                    cx,
+                );
                 cx.emit(WorkspaceEvent::BrowserAssociationsChanged);
                 Ok(HostReply::Associated { id: name })
             }
@@ -394,7 +432,13 @@ impl VaultWorkspace {
                     if self.selected_id == Some(id) {
                         self.selected_id = None;
                     }
-                    self.persist_vault(Some(format!("Moved “{title}” to Trash")), cx);
+                    self.persist_vault(
+                        Some(
+                            rust_i18n::t!("workspace.toast.moved_named_to_trash", title = title)
+                                .into_owned(),
+                        ),
+                        cx,
+                    );
                 }
                 Ok(HostReply::Deleted(ok))
             }

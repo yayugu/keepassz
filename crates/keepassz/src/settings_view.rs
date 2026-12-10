@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::brand_icon::{HeroPadlockState, render_hero_padlock};
 use crate::browser::BrowserServerStatus;
+use crate::i18n::{self, tr, ts};
 use crate::theme::{MONO_FONT_FAMILY, MONO_FONT_WEIGHT, detail_label_color, tabular_font_features};
 use crate::ui_helpers::{
     OAUTH_RETRY_COOLDOWN, grouped_card, grouped_divider, open_browser_url, segmented_option,
@@ -78,6 +79,8 @@ enum RemotePathStatus {
 pub enum SettingsEvent {
     Close,
     SetTheme(ThemePreference),
+    /// UI language override (`None` = follow OS language).
+    SetLanguage(Option<String>),
     /// UI zoom in percent (one of `UI_ZOOM_STEPS`).
     SetUiZoom(u32),
     SetCompactDensity(bool),
@@ -123,6 +126,7 @@ pub struct SettingsView {
     focus_handle: FocusHandle,
     section: SettingsSection,
     theme: ThemePreference,
+    language: Option<String>,
     ui_zoom_percent: u32,
     compact_density: bool,
     launch_at_login: bool,
@@ -335,23 +339,23 @@ impl SettingsView {
 
         let vault_name_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Vault name")
+                .placeholder(tr("settings.vault.name_placeholder"))
                 .default_value(vault_name.to_string())
         });
         let current_pw_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Current master password")
+                .placeholder(tr("settings.vault.current_password_placeholder"))
         });
         let new_pw_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("New master password")
+                .placeholder(tr("settings.vault.new_password_placeholder"))
         });
         let confirm_pw_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Re-enter new master password")
+                .placeholder(tr("settings.vault.confirm_password_placeholder"))
         });
 
         let sub_name = cx.subscribe_in(&vault_name_input, window, |this, _, ev, _, cx| match ev {
@@ -428,6 +432,7 @@ impl SettingsView {
             focus_handle,
             section: initial_section,
             theme: app_config.theme,
+            language: app_config.language.clone(),
             ui_zoom_percent: keepassz_core::normalize_ui_zoom_percent(app_config.ui_zoom_percent),
             compact_density: app_config.compact_density,
             launch_at_login: false,
@@ -475,19 +480,19 @@ impl SettingsView {
             }),
             webdav_user: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Username")
+                    .placeholder(tr("field.username"))
                     .default_value(wd_user)
             }),
             webdav_pass: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("Password or app password")
+                    .placeholder(tr("settings.sync.wd_password_placeholder"))
                     .default_value(wd_pass)
             }),
             dbx_path: dbx_path_input,
             dbx_app_key: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Dropbox App Key")
+                    .placeholder(tr("settings.sync.dbx_app_key"))
                     .default_value(dbx_key)
             }),
             gd_file_name: cx.new(|cx| {
@@ -497,19 +502,19 @@ impl SettingsView {
             }),
             gd_client_id: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Google OAuth Desktop Client ID")
+                    .placeholder(tr("settings.sync.gd_client_id"))
                     .default_value(gd_cid)
             }),
             gd_client_secret: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("Google OAuth Client Secret")
+                    .placeholder(tr("settings.sync.gd_client_secret"))
                     .default_value(gd_csec)
             }),
             od_path: od_path_input,
             od_client_id: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Microsoft Entra ID Application (Client) ID")
+                    .placeholder(tr("settings.sync.od_client_id_placeholder"))
                     .default_value(od_cid)
             }),
             vault_name: vault_name.to_string(),
@@ -546,6 +551,48 @@ impl SettingsView {
             browser_error: None,
             proxy_path: default_proxy_path(),
         }
+    }
+
+    pub fn refresh_locale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.vault_name_input.update(cx, |s, cx| {
+            s.set_placeholder(tr("settings.vault.name_placeholder"), window, cx);
+        });
+        self.current_pw_input.update(cx, |s, cx| {
+            s.set_placeholder(
+                tr("settings.vault.current_password_placeholder"),
+                window,
+                cx,
+            );
+        });
+        self.new_pw_input.update(cx, |s, cx| {
+            s.set_placeholder(tr("settings.vault.new_password_placeholder"), window, cx);
+        });
+        self.confirm_pw_input.update(cx, |s, cx| {
+            s.set_placeholder(
+                tr("settings.vault.confirm_password_placeholder"),
+                window,
+                cx,
+            );
+        });
+        self.webdav_user.update(cx, |s, cx| {
+            s.set_placeholder(tr("field.username"), window, cx);
+        });
+        self.webdav_pass.update(cx, |s, cx| {
+            s.set_placeholder(tr("settings.sync.wd_password_placeholder"), window, cx);
+        });
+        self.dbx_app_key.update(cx, |s, cx| {
+            s.set_placeholder(tr("settings.sync.dbx_app_key"), window, cx);
+        });
+        self.gd_client_id.update(cx, |s, cx| {
+            s.set_placeholder(tr("settings.sync.gd_client_id"), window, cx);
+        });
+        self.gd_client_secret.update(cx, |s, cx| {
+            s.set_placeholder(tr("settings.sync.gd_client_secret"), window, cx);
+        });
+        self.od_client_id.update(cx, |s, cx| {
+            s.set_placeholder(tr("settings.sync.od_client_id_placeholder"), window, cx);
+        });
+        cx.notify();
     }
 
     pub fn set_browser_state(
@@ -656,7 +703,7 @@ impl SettingsView {
     fn submit_rename(&mut self, cx: &mut Context<Self>) {
         let trimmed = self.vault_name_input.read(cx).value().trim().to_string();
         if trimmed.is_empty() {
-            self.rename_error = Some("Vault name cannot be empty.".into());
+            self.rename_error = Some(ts("settings.vault.name_empty"));
             self.rename_saved = false;
             cx.notify();
             return;
@@ -677,26 +724,25 @@ impl SettingsView {
         let confirm = self.confirm_pw_input.read(cx).value().to_string();
 
         if current.is_empty() {
-            self.password_error = Some("Enter your current master password.".into());
+            self.password_error = Some(ts("settings.vault.error_current_empty"));
             self.password_saved = false;
             cx.notify();
             return;
         }
         if new_pw.is_empty() {
-            self.password_error = Some("Enter a new master password.".into());
+            self.password_error = Some(ts("settings.vault.error_new_empty"));
             self.password_saved = false;
             cx.notify();
             return;
         }
         if new_pw != confirm {
-            self.password_error = Some("New passwords do not match.".into());
+            self.password_error = Some(ts("settings.vault.error_mismatch"));
             self.password_saved = false;
             cx.notify();
             return;
         }
         if new_pw == current {
-            self.password_error =
-                Some("New master password must be different from the current password.".into());
+            self.password_error = Some(ts("settings.vault.error_same_password"));
             self.password_saved = false;
             cx.notify();
             return;
@@ -766,7 +812,7 @@ impl SettingsView {
                                                     .text_sm()
                                                     .font_medium()
                                                     .text_color(fg)
-                                                    .child("Vault Name"),
+                                                    .child(tr("settings.vault.name")),
                                             )
                                             .when(self.rename_saved, |row| {
                                                 row.child(
@@ -778,7 +824,7 @@ impl SettingsView {
                                                         .font_medium()
                                                         .text_color(hsla(0.41, 0.72, 0.46, 1.0))
                                                         .child(Icon::new(IconName::Check).size_3())
-                                                        .child("Saved"),
+                                                        .child(tr("settings.vault.saved")),
                                                 )
                                             }),
                                     )
@@ -786,7 +832,7 @@ impl SettingsView {
                                         div()
                                             .text_xs()
                                             .text_color(muted_fg)
-                                            .child("Shown in the sidebar and browser prompts."),
+                                            .child(tr("settings.vault.name_desc")),
                                     ),
                             )
                             .child(
@@ -805,7 +851,7 @@ impl SettingsView {
                                             Button::new("vault-rename-save")
                                                 .primary()
                                                 .small()
-                                                .label("Save")
+                                                .label(tr("common.save"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.submit_rename(cx);
                                                 })),
@@ -850,7 +896,7 @@ impl SettingsView {
                                     .text_sm()
                                     .font_medium()
                                     .text_color(fg)
-                                    .child("Database File"),
+                                    .child(tr("settings.vault.database_file")),
                             )
                             .child(
                                 div()
@@ -870,7 +916,7 @@ impl SettingsView {
                                 .outline()
                                 .small()
                                 .icon(IconName::FolderOpen)
-                                .label("Reveal File")
+                                .label(tr("settings.vault.reveal_file"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     let target = std::fs::canonicalize(&path_to_reveal)
                                         .unwrap_or_else(|_| path_to_reveal.clone());
@@ -882,14 +928,16 @@ impl SettingsView {
 
         let password_card = grouped_card(secondary, border)
             .child(setting_row(
-                "Master Password",
-                Some(SharedString::from(
-                    "Re-encrypt this vault with a new password. A backup of the previous file is saved automatically.",
-                )),
+                tr("settings.vault.master_password"),
+                Some(tr("settings.vault.master_password_desc")),
                 Button::new("vault-pw-toggle")
                     .outline()
                     .small()
-                    .label(if show_pw_form { "Cancel" } else { "Change…" })
+                    .label(if show_pw_form {
+                        tr("common.cancel")
+                    } else {
+                        tr("settings.vault.change_ellipsis")
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_password_form = !this.show_password_form;
                         this.password_error = None;
@@ -910,7 +958,7 @@ impl SettingsView {
                         .font_medium()
                         .text_color(hsla(0.41, 0.72, 0.46, 1.0))
                         .child(Icon::new(IconName::Check).size_3p5())
-                        .child("Master password updated. Previous file backed up."),
+                        .child(tr("settings.vault.password_updated")),
                 )
             })
             .when(show_pw_form, |c| {
@@ -926,7 +974,7 @@ impl SettingsView {
                                 div()
                                     .text_xs()
                                     .text_color(muted_fg)
-                                    .child("Your current keyfile will remain attached to this vault."),
+                                    .child(tr("settings.vault.keyfile_attached")),
                             )
                         })
                         .when(self.sync_configured, |el| {
@@ -934,11 +982,11 @@ impl SettingsView {
                                 div()
                                     .text_xs()
                                     .text_color(muted_fg)
-                                    .child("Sync is enabled — make sure other devices are synced first so remote changes aren't left under the old password."),
+                                    .child(tr("settings.vault.sync_warning")),
                             )
                         })
                         .child(field_group(
-                            "Current Password",
+                            tr("settings.vault.current_password"),
                             Input::new(&self.current_pw_input).mask_toggle(),
                             muted_fg,
                         ))
@@ -958,7 +1006,7 @@ impl SettingsView {
                                                 .text_xs()
                                                 .font_medium()
                                                 .text_color(muted_fg)
-                                                .child("New Password"),
+                                                .child(tr("settings.vault.new_password")),
                                         )
                                         .when_some(new_strength, |row, s| {
                                             row.child(strength_indicator(s, muted_fg))
@@ -967,7 +1015,7 @@ impl SettingsView {
                                 .child(Input::new(&self.new_pw_input).mask_toggle()),
                         )
                         .child(field_group(
-                            "Confirm New Password",
+                            tr("settings.vault.confirm_password"),
                             Input::new(&self.confirm_pw_input).mask_toggle(),
                             muted_fg,
                         ))
@@ -986,26 +1034,21 @@ impl SettingsView {
                             )
                         })
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_end()
-                                .pt_1()
-                                .child(
-                                    Button::new("vault-pw-save")
-                                        .primary()
-                                        .small()
-                                        .icon(IconName::KeyRound)
-                                        .label(if self.changing_password {
-                                            "Updating..."
-                                        } else {
-                                            "Update Master Password"
-                                        })
-                                        .disabled(!can_change_pw)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.submit_password_change(cx);
-                                        })),
-                                ),
+                            div().flex().items_center().justify_end().pt_1().child(
+                                Button::new("vault-pw-save")
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::KeyRound)
+                                    .label(if self.changing_password {
+                                        tr("settings.vault.updating_password")
+                                    } else {
+                                        tr("settings.vault.update_password")
+                                    })
+                                    .disabled(!can_change_pw)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.submit_password_change(cx);
+                                    })),
+                            ),
                         ),
                 )
             });
@@ -1019,12 +1062,17 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_lg().font_semibold().child("Vault"))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_semibold()
+                            .child(tr("settings.vault.title")),
+                    )
                     .child(
                         div()
                             .text_xs()
                             .text_color(muted_fg)
-                            .child("Manage your vault name, database file, and master password."),
+                            .child(tr("settings.vault.subtitle")),
                     ),
             )
             .child(
@@ -1032,7 +1080,10 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(settings_group_label("Vault Details", muted_fg))
+                    .child(settings_group_label(
+                        tr("settings.vault.group_details"),
+                        muted_fg,
+                    ))
                     .child(details_card),
             )
             .child(
@@ -1040,7 +1091,10 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(settings_group_label("Encryption", muted_fg))
+                    .child(settings_group_label(
+                        tr("settings.vault.group_encryption"),
+                        muted_fg,
+                    ))
                     .child(password_card),
             )
     }
@@ -1068,23 +1122,20 @@ impl SettingsView {
             _ => None,
         };
         let keep_supported = keepassz_auth::persist::supported();
-        let label = method.map_or(
-            if cfg!(windows) {
-                "Windows Hello"
-            } else {
-                "System Authentication"
+        let label = method.map_or_else(
+            || {
+                if cfg!(windows) {
+                    tr("auth.method.windows_hello")
+                } else {
+                    tr("settings.security.system_auth")
+                }
             },
-            |m| m.label(),
+            i18n::auth_method_label,
         );
         let description: SharedString = match unavailable_reason.clone() {
             Some(reason) => reason.into(),
-            None if keep_supported => {
-                "After you unlock with your master password, unlock again without typing it.".into()
-            }
-            None => "After you unlock with your master password, unlock again without typing it \
-                     until KeePassZ quits. The password stays encrypted in memory and is never \
-                     saved to disk."
-                .into(),
+            None if keep_supported => tr("settings.security.quick_unlock_desc_keep"),
+            None => tr("settings.security.quick_unlock_desc_session"),
         };
         let enabled = self.quick_unlock;
         let keep = self.quick_unlock_keep_after_restart;
@@ -1136,7 +1187,13 @@ impl SettingsView {
                                     .text_sm()
                                     .font_medium()
                                     .text_color(if disabled_card { muted_fg } else { fg })
-                                    .child(SharedString::from(format!("Unlock with {label}"))),
+                                    .child(SharedString::from(
+                                        rust_i18n::t!(
+                                            "settings.security.unlock_with",
+                                            method = label.as_ref()
+                                        )
+                                        .into_owned(),
+                                    )),
                             )
                             .child(div().text_xs().text_color(muted_fg).child(description)),
                     ),
@@ -1176,7 +1233,7 @@ impl SettingsView {
                                         .text_sm()
                                         .font_medium()
                                         .text_color(if enabled { fg } else { muted_fg })
-                                        .child("Keep after restart"),
+                                        .child(tr("settings.security.keep_after_restart")),
                                 )
                                 .child(
                                     div()
@@ -1200,13 +1257,9 @@ impl SettingsView {
                         )
                         .child(div().text_xs().text_color(muted_fg).child(
                             if cfg!(target_os = "macos") {
-                                "Touch ID keeps working after KeePassZ or macOS restarts. Your \
-                                 master password is saved on this Mac, encrypted with a key that \
-                                 stays in the Secure Enclave and only Touch ID can use."
+                                tr("settings.security.keep_after_restart_desc_macos")
                             } else {
-                                "Windows Hello keeps working after KeePassZ or Windows restarts. Your \
-                                 master password is saved on this PC, encrypted with a key that \
-                                 stays in the TPM and only Windows Hello can use."
+                                tr("settings.security.keep_after_restart_desc_windows")
                             },
                         )),
                 )
@@ -1264,25 +1317,25 @@ impl SettingsView {
             ManifestStatus::KeePassZ { .. } => (
                 hsla(0.42, 0.62, 0.45, 0.14),
                 ok,
-                "Using KeePassZ".to_string(),
+                ts("settings.browser.slot_using_keepassz"),
                 ok,
             ),
             ManifestStatus::Other { .. } if state.is_keepassxc() => (
                 hsla(0.09, 0.85, 0.52, 0.14),
                 warn,
-                "Set to KeePassXC Desktop app".to_string(),
+                ts("settings.browser.slot_keepassxc"),
                 warn,
             ),
             ManifestStatus::Other { .. } => (
                 hsla(0.09, 0.85, 0.52, 0.14),
                 warn,
-                "Set to another app".to_string(),
+                ts("settings.browser.slot_other_app"),
                 warn,
             ),
             ManifestStatus::NotInstalled => (
                 hsla(0.58, 0.18, 0.50, 0.12),
                 muted_fg,
-                "Off".to_string(),
+                ts("settings.browser.slot_off"),
                 muted_fg,
             ),
         };
@@ -1292,7 +1345,7 @@ impl SettingsView {
                 Button::new(SharedString::from(format!("browser-use-{slot_id}")))
                     .small()
                     .primary()
-                    .label("Use KeePassZ")
+                    .label(tr("settings.browser.use_keepassz"))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(SettingsEvent::SetBrowserSlotEnabled {
                             slot_id,
@@ -1414,22 +1467,21 @@ impl SettingsView {
         // Honest overall status combining IPC server, proxy binary, and real browser routing.
         let (summary_text, summary_color, summary_bg, summary_border) = if !enabled {
             (
-                "Off — KeePassZ is not accepting browser extension connections.".to_string(),
+                ts("settings.browser.status_off"),
                 muted_fg,
                 hsla(0.0, 0.0, 0.5, 0.06),
                 border,
             )
         } else if let BrowserServerStatus::Error(e) = &self.browser_status {
             (
-                format!("Connection server error — {e}"),
+                rust_i18n::t!("settings.browser.status_server_error", error = e).into_owned(),
                 err,
                 hsla(0.0, 0.80, 0.58, 0.10),
                 hsla(0.0, 0.80, 0.58, 0.30),
             )
         } else if self.proxy_path.is_none() {
             (
-                "keepassz-proxy was not found next to KeePassZ — browsers cannot connect."
-                    .to_string(),
+                ts("settings.browser.status_no_proxy"),
                 err,
                 hsla(0.0, 0.80, 0.58, 0.10),
                 hsla(0.0, 0.80, 0.58, 0.30),
@@ -1437,7 +1489,7 @@ impl SettingsView {
         } else if active_names.is_empty() && !conflict_names.is_empty() {
             let names = join_names(&conflict_names);
             (
-                format!("Action needed — {names} currently set to KeePassXC Desktop app."),
+                rust_i18n::t!("settings.browser.status_action_needed", names = names).into_owned(),
                 warn,
                 hsla(0.09, 0.85, 0.52, 0.10),
                 hsla(0.09, 0.85, 0.52, 0.32),
@@ -1446,7 +1498,12 @@ impl SettingsView {
             let active = join_names(&active_names);
             let conflicts = join_names(&conflict_names);
             (
-                format!("Active in {active} · {conflicts} still set to KeePassXC Desktop app."),
+                rust_i18n::t!(
+                    "settings.browser.status_partial",
+                    active = active,
+                    conflicts = conflicts
+                )
+                .into_owned(),
                 warn,
                 hsla(0.09, 0.85, 0.52, 0.10),
                 hsla(0.09, 0.85, 0.52, 0.30),
@@ -1454,15 +1511,14 @@ impl SettingsView {
         } else if !active_names.is_empty() {
             let active = join_names(&active_names);
             (
-                format!("Ready — active in {active}."),
+                rust_i18n::t!("settings.browser.status_ready", active = active).into_owned(),
                 ok,
                 hsla(0.42, 0.62, 0.45, 0.10),
                 hsla(0.42, 0.62, 0.45, 0.30),
             )
         } else {
             (
-                "No browsers enabled yet — turn on a browser below to start autofilling."
-                    .to_string(),
+                ts("settings.browser.status_none_enabled"),
                 muted_fg,
                 hsla(0.0, 0.0, 0.5, 0.06),
                 border,
@@ -1483,18 +1539,26 @@ impl SettingsView {
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(div().text_sm().font_medium().child("Browser integration"))
-                            .child(div().text_xs().text_color(muted_fg).child(
-                                "Fill and save logins & passkeys through the KeePassXC-Browser extension.",
-                            )),
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .child(tr("settings.browser.integration_title")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(tr("settings.browser.integration_desc")),
+                            ),
                     )
                     .child(
                         div().flex_shrink_0().child(
-                            Switch::new("browser-enable").checked(enabled).on_click(
-                                cx.listener(|this, v: &bool, _, cx| {
+                            Switch::new("browser-enable")
+                                .checked(enabled)
+                                .on_click(cx.listener(|this, v: &bool, _, cx| {
                                     this.toggle_browser_integration(*v, cx);
-                                }),
-                            ),
+                                })),
                         ),
                     ),
             )
@@ -1535,10 +1599,10 @@ impl SettingsView {
                         .pt_1()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child("1. Install the “KeePassXC-Browser” extension in your browser.")
-                        .child("2. Make sure your browser is switched to KeePassZ below.")
-                        .child("3. Open the extension popup, click Connect (or Reload), and approve it here.")
-                        .child("Passkeys: turn on “Enable Passkeys” in the extension’s settings."),
+                        .child(tr("settings.browser.step_1"))
+                        .child(tr("settings.browser.step_2"))
+                        .child(tr("settings.browser.step_3"))
+                        .child(tr("settings.browser.step_passkeys")),
                 )
             });
 
@@ -1563,10 +1627,18 @@ impl SettingsView {
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(div().text_sm().font_medium().child("Browser setup"))
-                            .child(div().text_xs().text_color(muted_fg).child(
-                                "Choose which browsers route KeePassXC-Browser extension requests to KeePassZ.",
-                            )),
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .child(tr("settings.browser.setup_title")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(tr("settings.browser.setup_desc")),
+                            ),
                     )
                     .child(
                         div()
@@ -1579,7 +1651,7 @@ impl SettingsView {
                                     Button::new("browser-use-all")
                                         .small()
                                         .primary()
-                                        .label("Use KeePassZ for All")
+                                        .label(tr("settings.browser.use_all"))
                                         .on_click(cx.listener(|_, _, _, cx| {
                                             cx.emit(SettingsEvent::ClaimAllConflictSlots);
                                         })),
@@ -1601,7 +1673,7 @@ impl SettingsView {
                     div()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child("No installed browsers detected yet. Open your browser once, then click Refresh."),
+                        .child(tr("settings.browser.no_browsers")),
                 )
             })
             .children(primary_rows)
@@ -1649,11 +1721,14 @@ impl SettingsView {
                                 div()
                                     .text_sm()
                                     .font_medium()
-                                    .child("Keep KeePassZ active if KeePassXC Desktop app launches"),
+                                    .child(tr("settings.browser.auto_restore_title")),
                             )
-                            .child(div().text_xs().text_color(muted_fg).child(
-                                "KeePassXC Desktop app overwrites browser settings each time it starts. While KeePassZ is running, it automatically restores your enabled browsers — you don’t need to quit KeePassXC Desktop app.",
-                            )),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(tr("settings.browser.auto_restore_desc")),
+                            ),
                     )
                     .child(
                         div().flex_shrink_0().pt(px(2.0)).child(
@@ -1670,7 +1745,7 @@ impl SettingsView {
                     div()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child("Tip: To stop overwrites even while KeePassZ is closed, turn off “Update native messaging manifest files at startup” in KeePassXC Desktop app → Settings → Browser Integration → Advanced."),
+                        .child(tr("settings.browser.keepassxc_tip")),
                 )
             });
 
@@ -1683,8 +1758,8 @@ impl SettingsView {
                 let created = a
                     .created
                     .clone()
-                    .map(|c| format!("Paired {c}"))
-                    .unwrap_or_else(|| "Paired".to_string());
+                    .map(|c| rust_i18n::t!("settings.browser.paired_at", date = c).into_owned())
+                    .unwrap_or_else(|| ts("settings.browser.paired_generic"));
                 div()
                     .flex()
                     .items_center()
@@ -1734,7 +1809,7 @@ impl SettingsView {
                             .small()
                             .ghost()
                             .icon(IconName::Unlink)
-                            .label("Disconnect")
+                            .label(tr("common.disconnect"))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(SettingsEvent::RemoveBrowserAssociation(id.clone()));
                             })),
@@ -1748,17 +1823,25 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .child(div().text_sm().font_medium().child("Paired extensions"))
-                    .child(div().text_xs().text_color(muted_fg).child(
-                        "Saved inside this vault (.kdbx), so paired browsers also work with KeePassXC Desktop app on the same file.",
-                    )),
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_medium()
+                            .child(tr("settings.browser.paired_title")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(tr("settings.browser.paired_desc")),
+                    ),
             )
             .when(no_assoc, |c| {
                 c.child(
                     div()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child("No browser extensions are paired with this vault yet."),
+                        .child(tr("settings.browser.paired_empty")),
                 )
             })
             .children(assoc_rows);
@@ -1772,10 +1855,18 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_lg().font_semibold().child("Browser"))
-                    .child(div().text_xs().text_color(muted_fg).child(
-                        "Autofill logins and passkeys using the KeePassXC-Browser extension.",
-                    )),
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_semibold()
+                            .child(tr("settings.browser.title")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(tr("settings.browser.subtitle")),
+                    ),
             )
             .child(integration)
             .when(enabled, |c| c.child(browsers))
@@ -2010,9 +2101,7 @@ impl SettingsView {
             format!("/{raw_path}")
         };
         if norm_path.ends_with('/') {
-            self.path_status = RemotePathStatus::Invalid(
-                "Include a .kdbx filename at the end of the path.".into(),
-            );
+            self.path_status = RemotePathStatus::Invalid(ts("settings.sync.path_need_filename"));
             cx.notify();
             return;
         }
@@ -2352,7 +2441,7 @@ impl SettingsView {
             .filter(|s| s.kind == SyncBackendKind::Dropbox)
             .cloned()
         else {
-            self.last_error = Some("Sign in with Dropbox first.".into());
+            self.last_error = Some(ts("settings.sync.dbx_signin_first"));
             cx.notify();
             return;
         };
@@ -2389,7 +2478,9 @@ impl SettingsView {
                         this.last_error = None;
                     }
                     Err(err) => {
-                        this.last_error = Some(format!("Failed to list Dropbox files: {err}"));
+                        this.last_error = Some(
+                            rust_i18n::t!("settings.sync.dbx_list_error", error = err).into_owned(),
+                        );
                     }
                 }
                 cx.notify();
@@ -2404,8 +2495,7 @@ impl SettingsView {
         }
         let remote_path = remote_path.trim().to_string();
         if remote_path.is_empty() {
-            self.last_error =
-                Some("Enter a Dropbox path for the vault (e.g. /KeePassZ/Vault.kdbx).".into());
+            self.last_error = Some(ts("settings.sync.dbx_path_required"));
             cx.notify();
             return;
         }
@@ -2415,7 +2505,7 @@ impl SettingsView {
             .filter(|s| s.kind == SyncBackendKind::Dropbox)
             .cloned()
         else {
-            self.last_error = Some("Sign in with Dropbox first.".into());
+            self.last_error = Some(ts("settings.sync.dbx_signin_first"));
             cx.notify();
             return;
         };
@@ -2517,9 +2607,7 @@ impl SettingsView {
                             this.remote_files = files;
                             this.last_error = None;
                         } else {
-                            this.last_error = Some(
-                                "No .kdbx file was selected in Google Picker. Click “Sign in & Pick .kdbx” to try again, or upload as a new file below.".into(),
-                            );
+                            this.last_error = Some(ts("settings.sync.gd_no_file_picked"));
                         }
                     }
                     Err(SyncError::Cancelled) => {}
@@ -2548,7 +2636,7 @@ impl SettingsView {
             .filter(|s| s.kind == SyncBackendKind::GoogleDrive)
             .cloned()
         else {
-            self.last_error = Some("Sign in with Google first.".into());
+            self.last_error = Some(ts("settings.sync.gd_signin_first"));
             cx.notify();
             return;
         };
@@ -2577,7 +2665,7 @@ impl SettingsView {
         }
         let file_name = self.gd_file_name.read(cx).value().trim().to_string();
         if file_name.is_empty() {
-            self.last_error = Some("Enter a file name for the new Google Drive vault.".into());
+            self.last_error = Some(ts("settings.sync.gd_filename_required"));
             cx.notify();
             return;
         }
@@ -2713,7 +2801,7 @@ impl SettingsView {
             .filter(|s| s.kind == SyncBackendKind::OneDrive)
             .cloned()
         else {
-            self.last_error = Some("Sign in with Microsoft first.".into());
+            self.last_error = Some(ts("settings.sync.od_signin_first"));
             cx.notify();
             return;
         };
@@ -2744,7 +2832,9 @@ impl SettingsView {
                         this.last_error = None;
                     }
                     Err(err) => {
-                        this.last_error = Some(format!("Failed to list OneDrive files: {err}"));
+                        this.last_error = Some(
+                            rust_i18n::t!("settings.sync.od_list_error", error = err).into_owned(),
+                        );
                     }
                 }
                 cx.notify();
@@ -2765,8 +2855,7 @@ impl SettingsView {
         let remote_path = remote_path.trim().to_string();
         let item_id = item_id.trim().to_string();
         if remote_path.is_empty() && item_id.is_empty() {
-            self.last_error =
-                Some("Enter a OneDrive path for the vault (e.g. /KeePassZ/Vault.kdbx).".into());
+            self.last_error = Some(ts("settings.sync.od_path_required"));
             cx.notify();
             return;
         }
@@ -2776,7 +2865,7 @@ impl SettingsView {
             .filter(|s| s.kind == SyncBackendKind::OneDrive)
             .cloned()
         else {
-            self.last_error = Some("Sign in with Microsoft first.".into());
+            self.last_error = Some(ts("settings.sync.od_signin_first"));
             cx.notify();
             return;
         };
@@ -2800,7 +2889,7 @@ impl SettingsView {
         }
         let url = self.webdav_url.read(cx).value().trim().to_string();
         if !url.starts_with("http://") && !url.starts_with("https://") {
-            self.last_error = Some("WebDAV URL must start with https:// or http://".into());
+            self.last_error = Some(ts("settings.sync.wd_url_invalid"));
             cx.notify();
             return;
         }
@@ -2832,7 +2921,7 @@ impl SettingsView {
         &self,
         id: &str,
         section: SettingsSection,
-        label: &str,
+        label: SharedString,
         icon: IconName,
         badge_bg: Hsla,
         badge_fg: Hsla,
@@ -2873,12 +2962,7 @@ impl SettingsView {
                     .text_color(badge_fg)
                     .child(Icon::new(icon).size_4()),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(fg)
-                    .child(SharedString::from(label.to_string())),
-            )
+            .child(div().text_sm().text_color(fg).child(label))
     }
 
     fn render_general_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -2892,12 +2976,17 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_lg().font_semibold().child("General"))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_semibold()
+                            .child(tr("settings.general.title")),
+                    )
                     .child(div().text_xs().text_color(muted_fg).child(
                         if cfg!(target_os = "macos") {
-                            "Customize appearance, startup, and menu bar behavior."
+                            tr("settings.general.subtitle_macos")
                         } else {
-                            "Customize appearance, startup, and system tray behavior."
+                            tr("settings.general.subtitle_other")
                         },
                     )),
             )
@@ -2906,7 +2995,10 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(settings_group_label("Appearance", muted_fg))
+                    .child(settings_group_label(
+                        tr("settings.general.group_appearance"),
+                        muted_fg,
+                    ))
                     .child(self.render_general_appearance_card(cx)),
             )
             .child(
@@ -2916,9 +3008,9 @@ impl SettingsView {
                     .gap_2()
                     .child(settings_group_label(
                         if cfg!(target_os = "macos") {
-                            "Startup & Menu Bar"
+                            tr("settings.general.group_startup_macos")
                         } else {
-                            "Startup & System Tray"
+                            tr("settings.general.group_startup_other")
                         },
                         muted_fg,
                     ))
@@ -2935,18 +3027,22 @@ impl SettingsView {
         let muted_fg = theme.muted_foreground;
 
         let theme_pref = self.theme;
+        let current_lang = self
+            .language
+            .as_deref()
+            .and_then(i18n::normalize_supported_locale);
         let is_compact = self.compact_density;
         let zoom_percent = self.ui_zoom_percent;
         let zoom_hint = if cfg!(target_os = "macos") {
-            "Scale the whole interface (⌘+ / ⌘− / ⌘0)"
+            tr("settings.general.zoom_hint_macos")
         } else {
-            "Scale the whole interface (Ctrl+ / Ctrl− / Ctrl+0)"
+            tr("settings.general.zoom_hint_other")
         };
 
         let theme_control = segmented_track(is_dark_theme)
             .child(segmented_option(
                 "theme-system-btn",
-                "System",
+                tr("settings.general.theme_system"),
                 None,
                 theme_pref == ThemePreference::System,
                 false,
@@ -2961,7 +3057,7 @@ impl SettingsView {
             ))
             .child(segmented_option(
                 "theme-light-btn",
-                "Light",
+                tr("settings.general.theme_light"),
                 Some(IconName::Sun),
                 theme_pref == ThemePreference::Light,
                 false,
@@ -2976,7 +3072,7 @@ impl SettingsView {
             ))
             .child(segmented_option(
                 "theme-dark-btn",
-                "Dark",
+                tr("settings.general.theme_dark"),
                 Some(IconName::Moon),
                 theme_pref == ThemePreference::Dark,
                 false,
@@ -2990,6 +3086,40 @@ impl SettingsView {
                 }),
             ));
 
+        let mut language_control = segmented_track(is_dark_theme).child(segmented_option(
+            "lang-system-btn",
+            tr("settings.general.language_system"),
+            None,
+            current_lang.is_none(),
+            false,
+            is_dark_theme,
+            fg,
+            muted_fg,
+            cx.listener(|this, _, _, cx| {
+                this.language = None;
+                cx.emit(SettingsEvent::SetLanguage(None));
+                cx.notify();
+            }),
+        ));
+        for info in i18n::SUPPORTED_LOCALES {
+            let code = info.code;
+            language_control = language_control.child(segmented_option(
+                format!("lang-{code}-btn"),
+                info.native_name,
+                None,
+                current_lang == Some(code),
+                false,
+                is_dark_theme,
+                fg,
+                muted_fg,
+                cx.listener(move |this, _, _, cx| {
+                    this.language = Some(code.to_string());
+                    cx.emit(SettingsEvent::SetLanguage(Some(code.to_string())));
+                    cx.notify();
+                }),
+            ));
+        }
+
         let zoom_control = div()
             .flex()
             .items_center()
@@ -2999,7 +3129,7 @@ impl SettingsView {
                     Button::new("zoom-reset-btn")
                         .ghost()
                         .xsmall()
-                        .label("Reset")
+                        .label(tr("settings.general.zoom_reset"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.set_ui_zoom(DEFAULT_UI_ZOOM_PERCENT, cx);
                         })),
@@ -3010,7 +3140,7 @@ impl SettingsView {
                     .outline()
                     .xsmall()
                     .icon(IconName::Minus)
-                    .tooltip("Zoom Out")
+                    .tooltip(tr("settings.general.zoom_out"))
                     .disabled(zoom_percent <= UI_ZOOM_STEPS[0])
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.step_ui_zoom(false, cx);
@@ -3031,7 +3161,7 @@ impl SettingsView {
                     .outline()
                     .xsmall()
                     .icon(IconName::Plus)
-                    .tooltip("Zoom In")
+                    .tooltip(tr("settings.general.zoom_in"))
                     .disabled(zoom_percent >= UI_ZOOM_STEPS[UI_ZOOM_STEPS.len() - 1])
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.step_ui_zoom(true, cx);
@@ -3041,7 +3171,7 @@ impl SettingsView {
         let density_control = segmented_track(is_dark_theme)
             .child(segmented_option(
                 "density-comfort",
-                "Comfortable",
+                tr("settings.general.density_comfortable"),
                 None,
                 !is_compact,
                 false,
@@ -3056,7 +3186,7 @@ impl SettingsView {
             ))
             .child(segmented_option(
                 "density-compact",
-                "Compact",
+                tr("settings.general.density_compact"),
                 None,
                 is_compact,
                 false,
@@ -3071,21 +3201,33 @@ impl SettingsView {
             ));
 
         grouped_card(secondary, border)
-            .child(setting_row("Theme", None, theme_control, fg, muted_fg))
+            .child(setting_row(
+                tr("settings.general.theme"),
+                None,
+                theme_control,
+                fg,
+                muted_fg,
+            ))
             .child(grouped_divider(border))
             .child(setting_row(
-                "Interface Zoom",
-                Some(SharedString::from(zoom_hint)),
+                tr("settings.general.language"),
+                None,
+                language_control,
+                fg,
+                muted_fg,
+            ))
+            .child(grouped_divider(border))
+            .child(setting_row(
+                tr("settings.general.zoom"),
+                Some(zoom_hint),
                 zoom_control,
                 fg,
                 muted_fg,
             ))
             .child(grouped_divider(border))
             .child(setting_row(
-                "List Density",
-                Some(SharedString::from(
-                    "Adjust item row height in the vault list.",
-                )),
+                tr("settings.general.density"),
+                Some(tr("settings.general.density_desc")),
                 density_control,
                 fg,
                 muted_fg,
@@ -3105,7 +3247,7 @@ impl SettingsView {
         segmented_track(is_dark)
             .child(segmented_option(
                 "tray-style-color",
-                "Color",
+                tr("settings.general.tray_style_color"),
                 None,
                 style == TrayIconStyle::Color,
                 false,
@@ -3123,7 +3265,7 @@ impl SettingsView {
             ))
             .child(segmented_option(
                 "tray-style-mono",
-                "Monochrome",
+                tr("settings.general.tray_style_mono"),
                 None,
                 style == TrayIconStyle::Monochrome,
                 false,
@@ -3154,7 +3296,7 @@ impl SettingsView {
         segmented_track(is_dark)
             .child(segmented_option(
                 "tray-theme-system",
-                "System",
+                tr("settings.general.theme_system"),
                 None,
                 icon_theme == TrayIconTheme::System,
                 false,
@@ -3172,7 +3314,7 @@ impl SettingsView {
             ))
             .child(segmented_option(
                 "tray-theme-light",
-                "Light",
+                tr("settings.general.theme_light"),
                 Some(IconName::Sun),
                 icon_theme == TrayIconTheme::Light,
                 false,
@@ -3190,7 +3332,7 @@ impl SettingsView {
             ))
             .child(segmented_option(
                 "tray-theme-dark",
-                "Dark",
+                tr("settings.general.theme_dark"),
                 Some(IconName::Moon),
                 icon_theme == TrayIconTheme::Dark,
                 false,
@@ -3221,12 +3363,12 @@ impl SettingsView {
 
         grouped_card(secondary, border)
             .child(setting_row(
-                "Start at login",
-                Some(SharedString::from(if cfg!(target_os = "macos") {
-                    "Launch KeePassZ in the menu bar when you sign in."
+                tr("settings.general.start_at_login"),
+                Some(if cfg!(target_os = "macos") {
+                    tr("settings.general.start_at_login_desc_macos")
                 } else {
-                    "Launch KeePassZ minimized in the system tray when you sign in."
-                })),
+                    tr("settings.general.start_at_login_desc_other")
+                }),
                 Switch::new("launch-at-login-toggle")
                     .checked(launch_at_login)
                     .on_click(cx.listener(|this, v: &bool, _, cx| {
@@ -3251,17 +3393,15 @@ impl SettingsView {
             .child(grouped_divider(border))
             .child(setting_row(
                 if cfg!(target_os = "macos") {
-                    "Keep running in menu bar"
+                    tr("settings.general.keep_in_tray_macos")
                 } else {
-                    "Keep running in system tray"
+                    tr("settings.general.keep_in_tray_other")
                 },
-                Some(SharedString::from(
-                    if cfg!(target_os = "macos") {
-                    "Closing the window hides KeePassZ from the Dock and keeps it in the menu bar."
+                Some(if cfg!(target_os = "macos") {
+                    tr("settings.general.keep_in_tray_desc_macos")
                 } else {
-                    "Closing the window leaves KeePassZ active for browser autofill and background sync."
-                },
-                )),
+                    tr("settings.general.keep_in_tray_desc_other")
+                }),
                 Switch::new("close-to-tray-toggle")
                     .checked(close_to_tray)
                     .on_click(cx.listener(|this, v: &bool, _, cx| {
@@ -3275,9 +3415,9 @@ impl SettingsView {
             .child(grouped_divider(border))
             .child(setting_row(
                 if cfg!(target_os = "macos") {
-                    "Menu bar icon style"
+                    tr("settings.general.tray_style_macos")
                 } else {
-                    "Tray icon style"
+                    tr("settings.general.tray_style_other")
                 },
                 None,
                 self.render_general_tray_style_control(cx),
@@ -3287,13 +3427,11 @@ impl SettingsView {
             .child(grouped_divider(border))
             .child(setting_row(
                 if cfg!(target_os = "macos") {
-                    "Menu bar icon theme"
+                    tr("settings.general.tray_theme_macos")
                 } else {
-                    "Tray icon theme"
+                    tr("settings.general.tray_theme_other")
                 },
-                Some(SharedString::from(
-                    "System automatically follows your OS light and dark theme.",
-                )),
+                Some(tr("settings.general.tray_theme_desc")),
                 self.render_general_tray_theme_control(cx),
                 fg,
                 muted_fg,
@@ -3305,9 +3443,7 @@ impl SettingsView {
                         .py_2p5()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child(
-                            "No system tray was detected on this desktop. Closing the window will quit KeePassZ until a system tray is available.",
-                        ),
+                        .child(tr("settings.general.no_tray_notice")),
                 )
             })
     }
@@ -3438,7 +3574,7 @@ impl SettingsView {
                         .child(
                             Button::new(SharedString::from(format!("remote-file-merge-{idx}")))
                                 .primary()
-                                .label("Merge")
+                                .label(tr("settings.sync.merge"))
                                 .disabled(self.syncing)
                                 .on_click(cx.listener(move |this, _, _, cx| match kind {
                                     SyncBackendKind::Dropbox => {
@@ -3459,7 +3595,11 @@ impl SettingsView {
             })
             .collect();
 
-        let title = format!("Browse {}", kind.label());
+        let title = rust_i18n::t!(
+            "settings.sync.browse_title",
+            name = i18n::sync_backend_label(kind).as_ref()
+        )
+        .into_owned();
 
         div()
             .id("remote-browser-backdrop")
@@ -3508,9 +3648,12 @@ impl SettingsView {
                                         .text_color(fg)
                                         .child(SharedString::from(title)),
                                 )
-                                .child(div().text_xs().text_color(muted_fg).child(
-                                    "Pick an existing .kdbx file or open a folder to upload into.",
-                                )),
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted_fg)
+                                        .child(tr("settings.sync.browse_subtitle")),
+                                ),
                             Button::new("remote-browser-close")
                                 .ghost()
                                 .w(px(28.0))
@@ -3550,7 +3693,7 @@ impl SettingsView {
                                         Button::new("remote-browser-up")
                                             .outline()
                                             .icon(IconName::ArrowLeft)
-                                            .label("Up")
+                                            .label(tr("settings.sync.browse_up"))
                                             .disabled(!can_go_up || self.remote_browser_loading)
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.open_remote_browser(
@@ -3575,7 +3718,7 @@ impl SettingsView {
                                         .flex_shrink_0()
                                         .text_xs()
                                         .text_color(muted_fg)
-                                        .child("Loading…"),
+                                        .child(tr("common.loading")),
                                 )
                             }),
                     )
@@ -3594,7 +3737,7 @@ impl SettingsView {
                                         .py_4()
                                         .text_xs()
                                         .text_color(muted_fg)
-                                        .child("Loading folder…"),
+                                        .child(tr("settings.sync.browse_loading_folder")),
                                 )
                             })
                             .when_some(
@@ -3623,7 +3766,7 @@ impl SettingsView {
                                             .py_4()
                                             .text_xs()
                                             .text_color(muted_fg)
-                                            .child("No subfolders or .kdbx files in this folder."),
+                                            .child(tr("settings.sync.browse_empty")),
                                     )
                                 },
                             )
@@ -3652,7 +3795,7 @@ impl SettingsView {
                             .child(
                                 Button::new("remote-browser-cancel")
                                     .outline()
-                                    .label("Cancel")
+                                    .label(tr("common.cancel"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.remote_browser_open = false;
                                         cx.notify();
@@ -3661,7 +3804,7 @@ impl SettingsView {
                             .child(
                                 Button::new("remote-browser-use-dir")
                                     .primary()
-                                    .label("Use This Folder")
+                                    .label(tr("settings.sync.browse_use_folder"))
                                     .disabled(self.remote_browser_loading)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.apply_browser_folder(kind, &use_dir, window, cx);
@@ -3688,45 +3831,49 @@ impl SettingsView {
         let (status_text, status_color, cta_label, can_submit, matched_item_id) =
             match &self.path_status {
                 RemotePathStatus::Exists { item_id, .. } => (
-                    "Existing file found at this path — entries will be merged safely. Your local file path stays unchanged.".to_string(),
+                    ts("settings.sync.path_exists"),
                     ok_color,
-                    "Merge & Sync",
+                    tr("settings.sync.merge_and_sync"),
                     true,
                     item_id.clone(),
                 ),
                 RemotePathStatus::NotFound(_) => (
-                    "No file exists at this path yet — a new copy will be uploaded. Your local file path stays unchanged.".to_string(),
+                    ts("settings.sync.path_not_found"),
                     muted_fg,
-                    "Upload & Sync",
+                    tr("settings.sync.upload_and_sync"),
                     true,
                     String::new(),
                 ),
                 RemotePathStatus::Checking(_) => (
-                    "Checking whether this path already exists…".to_string(),
+                    ts("settings.sync.path_checking"),
                     muted_fg,
-                    "Connect & Sync",
+                    tr("settings.sync.connect_and_sync"),
                     true,
                     String::new(),
                 ),
-                RemotePathStatus::Invalid(msg) => {
-                    (msg.clone(), err_color, "Connect & Sync", false, String::new())
-                }
+                RemotePathStatus::Invalid(msg) => (
+                    msg.clone(),
+                    err_color,
+                    tr("settings.sync.connect_and_sync"),
+                    false,
+                    String::new(),
+                ),
                 RemotePathStatus::Idle => (
-                    "Enter a .kdbx path or choose a folder with Browse…".to_string(),
+                    ts("settings.sync.path_idle"),
                     muted_fg,
-                    "Connect & Sync",
+                    tr("settings.sync.connect_and_sync"),
                     false,
                     String::new(),
                 ),
             };
 
         let heading = if has_search_hits {
-            "Or choose a folder / enter a path"
+            tr("settings.sync.path_heading_alt")
         } else {
             match kind {
-                SyncBackendKind::Dropbox => "Vault path in Dropbox",
-                SyncBackendKind::OneDrive => "Vault path in OneDrive",
-                _ => "Remote vault path",
+                SyncBackendKind::Dropbox => tr("settings.sync.path_heading_dbx"),
+                SyncBackendKind::OneDrive => tr("settings.sync.path_heading_od"),
+                _ => tr("settings.sync.path_heading_remote"),
             }
         };
 
@@ -3754,7 +3901,7 @@ impl SettingsView {
                         Button::new("remote-path-browse")
                             .outline()
                             .icon(IconName::FolderOpen)
-                            .label("Browse…")
+                            .label(tr("common.browse"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let start_dir = if current_folder_hint.is_empty() {
                                     "/".to_string()
@@ -3817,17 +3964,18 @@ impl SettingsView {
                                 .text_sm()
                                 .font_semibold()
                                 .text_color(fg)
-                                .child("Sign in to Dropbox"),
+                                .child(tr("settings.sync.dbx_signin_title")),
                         )
                         .child(
-                            div().text_xs().text_color(muted_fg).child(
-                                "Sign in to find existing .kdbx vaults to merge, or upload this vault as a new file. Requires full Dropbox permission so your vault works with other KeePass apps — if that concerns you, use another sync method or a separate empty cloud drive.",
-                            ),
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(tr("settings.sync.dbx_signin_desc")),
                         ),
                 )
                 .when(self.show_dropbox_advanced, |c| {
                     c.child(field_group(
-                        "Dropbox App Key",
+                        tr("settings.sync.dbx_app_key"),
                         Input::new(&self.dbx_app_key),
                         muted_fg,
                     ))
@@ -3835,9 +3983,13 @@ impl SettingsView {
                         div()
                             .text_xs()
                             .text_color(muted_fg)
-                            .child(SharedString::from(format!(
-                                "Redirect URI: {DROPBOX_REDIRECT_URI}"
-                            ))),
+                            .child(SharedString::from(
+                                rust_i18n::t!(
+                                    "settings.sync.redirect_uri",
+                                    uri = DROPBOX_REDIRECT_URI
+                                )
+                                .into_owned(),
+                            )),
                     )
                 })
                 .child(
@@ -3850,9 +4002,9 @@ impl SettingsView {
                             Button::new("set-dbx-adv")
                                 .ghost()
                                 .label(if self.show_dropbox_advanced {
-                                    "Hide advanced OAuth settings"
+                                    tr("settings.sync.hide_advanced_oauth")
                                 } else {
-                                    "Advanced (Custom App Key)"
+                                    tr("settings.sync.dbx_adv_btn")
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_dropbox_advanced = !this.show_dropbox_advanced;
@@ -3868,7 +4020,7 @@ impl SettingsView {
                                     row.child(
                                         Button::new("set-dbx-oauth-cancel")
                                             .outline()
-                                            .label("Cancel")
+                                            .label(tr("common.cancel"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.cancel_oauth(cx);
                                             })),
@@ -3880,11 +4032,11 @@ impl SettingsView {
                                         .icon(IconName::ExternalLink)
                                         .disabled(self.oauth_cooldown)
                                         .label(if self.oauth_cooldown {
-                                            "Opening browser…"
+                                            tr("settings.sync.opening_browser")
                                         } else if self.oauth_in_progress {
-                                            "Open browser again"
+                                            tr("settings.sync.open_browser_again")
                                         } else {
-                                            "Sign in with Dropbox"
+                                            tr("settings.sync.dbx_signin_btn")
                                         })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.start_dropbox_oauth(window, cx);
@@ -3895,9 +4047,13 @@ impl SettingsView {
         };
 
         let acc_text = if session.account_label.is_empty() {
-            "Signed in to Dropbox".to_string()
+            rust_i18n::t!("settings.sync.signed_in_to", service = "Dropbox").into_owned()
         } else {
-            format!("Signed in as {}", session.account_label)
+            rust_i18n::t!(
+                "settings.sync.signed_in_as",
+                account = &session.account_label
+            )
+            .into_owned()
         };
         let has_files = !self.remote_files.is_empty();
         let file_rows: Vec<_> = self
@@ -3939,7 +4095,7 @@ impl SettingsView {
                     .child(
                         Button::new(SharedString::from(format!("set-dbx-merge-{idx}")))
                             .primary()
-                            .label("Merge")
+                            .label(tr("settings.sync.merge"))
                             .disabled(self.syncing)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.connect_dropbox_path(path.clone(), cx);
@@ -3987,9 +4143,9 @@ impl SettingsView {
                                     .ghost()
                                     .icon(IconName::RefreshCw)
                                     .label(if self.listing_files {
-                                        "Searching..."
+                                        tr("settings.sync.searching")
                                     } else {
-                                        "Refresh"
+                                        tr("common.refresh")
                                     })
                                     .disabled(self.listing_files)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -4006,7 +4162,7 @@ impl SettingsView {
                                 row.child(
                                     Button::new("set-dbx-switch-cancel")
                                         .outline()
-                                        .label("Cancel")
+                                        .label(tr("common.cancel"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.cancel_oauth(cx);
                                         })),
@@ -4016,11 +4172,11 @@ impl SettingsView {
                                 Button::new("set-dbx-switch")
                                     .ghost()
                                     .label(if self.oauth_cooldown {
-                                        "Opening…"
+                                        tr("settings.sync.opening_short")
                                     } else if self.oauth_in_progress {
-                                        "Open again"
+                                        tr("settings.sync.open_again")
                                     } else {
-                                        "Switch account"
+                                        tr("settings.sync.switch_account")
                                     })
                                     .disabled(self.oauth_cooldown)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -4034,7 +4190,7 @@ impl SettingsView {
                     div()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child("Searching for existing .kdbx vaults in Dropbox…"),
+                        .child(tr("settings.sync.dbx_searching")),
                 )
             })
             .when(!self.listing_files && has_files, |c| {
@@ -4048,13 +4204,13 @@ impl SettingsView {
                                 .text_xs()
                                 .font_medium()
                                 .text_color(fg)
-                                .child("Found .kdbx vaults in Dropbox"),
+                                .child(tr("settings.sync.dbx_found")),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(muted_fg)
-                                .child("Entries from both vaults are merged safely. Your local file path stays unchanged."),
+                                .child(tr("settings.sync.dbx_merge_note")),
                         )
                         .child(
                             div()
@@ -4091,9 +4247,13 @@ impl SettingsView {
 
         if let Some(session) = gd_session.filter(|_| !self.remote_files.is_empty()) {
             let acc_text = if session.account_label.is_empty() {
-                "Signed in to Google Drive".to_string()
+                rust_i18n::t!("settings.sync.signed_in_to", service = "Google Drive").into_owned()
             } else {
-                format!("Signed in as {}", session.account_label)
+                rust_i18n::t!(
+                    "settings.sync.signed_in_as",
+                    account = &session.account_label
+                )
+                .into_owned()
             };
             let file_rows: Vec<_> = self
                 .remote_files
@@ -4124,7 +4284,7 @@ impl SettingsView {
                         .child(
                             Button::new(SharedString::from(format!("set-gd-merge-{idx}")))
                                 .primary()
-                                .label("Merge")
+                                .label(tr("settings.sync.merge"))
                                 .disabled(self.syncing)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.connect_google_existing(name.clone(), id.clone(), cx);
@@ -4170,7 +4330,7 @@ impl SettingsView {
                                     row.child(
                                         Button::new("set-gd-repick-cancel")
                                             .outline()
-                                            .label("Cancel")
+                                            .label(tr("common.cancel"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.cancel_oauth(cx);
                                             })),
@@ -4180,11 +4340,11 @@ impl SettingsView {
                                     Button::new("set-gd-repick")
                                         .ghost()
                                         .label(if self.oauth_cooldown {
-                                            "Opening…"
+                                            tr("settings.sync.opening_short")
                                         } else if self.oauth_in_progress {
-                                            "Open again"
+                                            tr("settings.sync.open_again")
                                         } else {
-                                            "Pick again"
+                                            tr("settings.sync.pick_again")
                                         })
                                         .disabled(self.oauth_cooldown)
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -4203,7 +4363,7 @@ impl SettingsView {
                                 .text_xs()
                                 .font_medium()
                                 .text_color(fg)
-                                .child("Choose which .kdbx file to merge"),
+                                .child(tr("settings.sync.gd_choose_file")),
                         )
                         .child(
                             div()
@@ -4225,9 +4385,10 @@ impl SettingsView {
             .flex_col()
             .gap_3p5()
             .child(
-                div().text_xs().text_color(muted_fg).child(
-                    "Uses single-file access (drive.file) — KeePassZ can only access the .kdbx file you choose or create, not the rest of your Google Drive.",
-                ),
+                div()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child(tr("settings.sync.gd_scope_note")),
             )
             .child(
                 div()
@@ -4249,11 +4410,14 @@ impl SettingsView {
                                     .text_sm()
                                     .font_semibold()
                                     .text_color(fg)
-                                    .child("Link an existing .kdbx"),
+                                    .child(tr("settings.sync.gd_link_title")),
                             )
-                            .child(div().text_xs().text_color(muted_fg).child(
-                                "Sign in, pick your .kdbx in Google Picker, and merge entries safely. Your local file path stays unchanged.",
-                            )),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(tr("settings.sync.gd_link_desc")),
+                            ),
                     )
                     .child(
                         div()
@@ -4265,7 +4429,7 @@ impl SettingsView {
                                 row.child(
                                     Button::new("set-gd-pick-cancel")
                                         .outline()
-                                        .label("Cancel")
+                                        .label(tr("common.cancel"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.cancel_oauth(cx);
                                         })),
@@ -4278,12 +4442,12 @@ impl SettingsView {
                                     .disabled(self.oauth_cooldown || self.syncing)
                                     .label(if self.oauth_in_progress && !self.oauth_is_gd_upload {
                                         if self.oauth_cooldown {
-                                            "Opening browser…"
+                                            tr("settings.sync.opening_browser")
                                         } else {
-                                            "Open browser again"
+                                            tr("settings.sync.open_browser_again")
                                         }
                                     } else {
-                                        "Sign in & Pick .kdbx"
+                                        tr("settings.sync.gd_pick_btn")
                                     })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.start_google_link_existing(window, cx);
@@ -4311,11 +4475,14 @@ impl SettingsView {
                                     .text_sm()
                                     .font_semibold()
                                     .text_color(fg)
-                                    .child("Upload as a new file"),
+                                    .child(tr("settings.sync.gd_upload_title")),
                             )
-                            .child(div().text_xs().text_color(muted_fg).child(
-                                "Create a new .kdbx copy in Google Drive from this vault. Your local file path stays unchanged.",
-                            )),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(tr("settings.sync.gd_upload_desc")),
+                            ),
                     )
                     .child(
                         div()
@@ -4332,7 +4499,7 @@ impl SettingsView {
                                 row.child(
                                     Button::new("set-gd-upload-cancel")
                                         .outline()
-                                        .label("Cancel")
+                                        .label(tr("common.cancel"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.cancel_oauth(cx);
                                         })),
@@ -4345,12 +4512,12 @@ impl SettingsView {
                                     .disabled(self.oauth_cooldown || self.syncing)
                                     .label(if self.oauth_in_progress && self.oauth_is_gd_upload {
                                         if self.oauth_cooldown {
-                                            "Opening browser…"
+                                            tr("settings.sync.opening_browser")
                                         } else {
-                                            "Open browser again"
+                                            tr("settings.sync.open_browser_again")
                                         }
                                     } else {
-                                        "Sign in & Upload"
+                                        tr("settings.sync.gd_upload_btn")
                                     })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.start_google_upload_new(window, cx);
@@ -4363,9 +4530,9 @@ impl SettingsView {
                     Button::new("set-gd-adv")
                         .ghost()
                         .label(if self.show_google_advanced {
-                            "Hide advanced OAuth settings"
+                            tr("settings.sync.hide_advanced_oauth")
                         } else {
-                            "Advanced (Google OAuth Client ID)"
+                            tr("settings.sync.gd_adv_btn")
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_google_advanced = !this.show_google_advanced;
@@ -4375,12 +4542,12 @@ impl SettingsView {
             )
             .when(self.show_google_advanced, |c| {
                 c.child(field_group(
-                    "Google OAuth Desktop Client ID",
+                    tr("settings.sync.gd_client_id"),
                     Input::new(&self.gd_client_id),
                     muted_fg,
                 ))
                 .child(field_group(
-                    "Client Secret",
+                    tr("settings.sync.gd_client_secret"),
                     Input::new(&self.gd_client_secret).mask_toggle(),
                     muted_fg,
                 ))
@@ -4412,17 +4579,18 @@ impl SettingsView {
                                 .text_sm()
                                 .font_semibold()
                                 .text_color(fg)
-                                .child("Sign in to OneDrive"),
+                                .child(tr("settings.sync.od_signin_title")),
                         )
                         .child(
-                            div().text_xs().text_color(muted_fg).child(
-                                "Sign in with a personal Microsoft account to find existing .kdbx vaults to merge, or upload this vault as a new file. Microsoft’s sign-in screen may note an unverified publisher because KeePassZ is an independent open-source app.",
-                            ),
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(tr("settings.sync.od_signin_desc")),
                         ),
                 )
                 .when(self.show_onedrive_advanced, |c| {
                     c.child(field_group(
-                        "Microsoft Entra ID Client ID",
+                        tr("settings.sync.od_client_id"),
                         Input::new(&self.od_client_id),
                         muted_fg,
                     ))
@@ -4430,9 +4598,13 @@ impl SettingsView {
                         div()
                             .text_xs()
                             .text_color(muted_fg)
-                            .child(SharedString::from(format!(
-                                "Redirect URI: {ONEDRIVE_REDIRECT_URI}"
-                            ))),
+                            .child(SharedString::from(
+                                rust_i18n::t!(
+                                    "settings.sync.redirect_uri",
+                                    uri = ONEDRIVE_REDIRECT_URI
+                                )
+                                .into_owned(),
+                            )),
                     )
                 })
                 .child(
@@ -4445,9 +4617,9 @@ impl SettingsView {
                             Button::new("set-od-adv")
                                 .ghost()
                                 .label(if self.show_onedrive_advanced {
-                                    "Hide advanced OAuth settings"
+                                    tr("settings.sync.hide_advanced_oauth")
                                 } else {
-                                    "Advanced (Client ID)"
+                                    tr("settings.sync.od_adv_btn")
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_onedrive_advanced = !this.show_onedrive_advanced;
@@ -4463,7 +4635,7 @@ impl SettingsView {
                                     row.child(
                                         Button::new("set-od-oauth-cancel")
                                             .outline()
-                                            .label("Cancel")
+                                            .label(tr("common.cancel"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.cancel_oauth(cx);
                                             })),
@@ -4475,11 +4647,11 @@ impl SettingsView {
                                         .icon(IconName::ExternalLink)
                                         .disabled(self.oauth_cooldown)
                                         .label(if self.oauth_cooldown {
-                                            "Opening browser…"
+                                            tr("settings.sync.opening_browser")
                                         } else if self.oauth_in_progress {
-                                            "Open browser again"
+                                            tr("settings.sync.open_browser_again")
                                         } else {
-                                            "Sign in with Microsoft"
+                                            tr("settings.sync.od_signin_btn")
                                         })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.start_onedrive_oauth(window, cx);
@@ -4490,9 +4662,13 @@ impl SettingsView {
         };
 
         let acc_text = if session.account_label.is_empty() {
-            "Signed in to OneDrive".to_string()
+            rust_i18n::t!("settings.sync.signed_in_to", service = "OneDrive").into_owned()
         } else {
-            format!("Signed in as {}", session.account_label)
+            rust_i18n::t!(
+                "settings.sync.signed_in_as",
+                account = &session.account_label
+            )
+            .into_owned()
         };
         let has_files = !self.remote_files.is_empty();
         let file_rows: Vec<_> = self
@@ -4538,7 +4714,7 @@ impl SettingsView {
                     .child(
                         Button::new(SharedString::from(format!("set-od-merge-{idx}")))
                             .primary()
-                            .label("Merge")
+                            .label(tr("settings.sync.merge"))
                             .disabled(self.syncing)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.connect_onedrive_target(display.clone(), id.clone(), cx);
@@ -4586,9 +4762,9 @@ impl SettingsView {
                                     .ghost()
                                     .icon(IconName::RefreshCw)
                                     .label(if self.listing_files {
-                                        "Searching..."
+                                        tr("settings.sync.searching")
                                     } else {
-                                        "Refresh"
+                                        tr("common.refresh")
                                     })
                                     .disabled(self.listing_files)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -4605,7 +4781,7 @@ impl SettingsView {
                                 row.child(
                                     Button::new("set-od-switch-cancel")
                                         .outline()
-                                        .label("Cancel")
+                                        .label(tr("common.cancel"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.cancel_oauth(cx);
                                         })),
@@ -4615,11 +4791,11 @@ impl SettingsView {
                                 Button::new("set-od-switch")
                                     .ghost()
                                     .label(if self.oauth_cooldown {
-                                        "Opening…"
+                                        tr("settings.sync.opening_short")
                                     } else if self.oauth_in_progress {
-                                        "Open again"
+                                        tr("settings.sync.open_again")
                                     } else {
-                                        "Switch account"
+                                        tr("settings.sync.switch_account")
                                     })
                                     .disabled(self.oauth_cooldown)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -4633,7 +4809,7 @@ impl SettingsView {
                     div()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child("Searching for existing .kdbx vaults in OneDrive…"),
+                        .child(tr("settings.sync.od_searching")),
                 )
             })
             .when(!self.listing_files && has_files, |c| {
@@ -4647,13 +4823,13 @@ impl SettingsView {
                                 .text_xs()
                                 .font_medium()
                                 .text_color(fg)
-                                .child("Found .kdbx vaults in OneDrive"),
+                                .child(tr("settings.sync.od_found")),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(muted_fg)
-                                .child("Entries from both vaults are merged safely. Your local file path stays unchanged."),
+                                .child(tr("settings.sync.dbx_merge_note")),
                         )
                         .child(
                             div()
@@ -4685,17 +4861,17 @@ impl SettingsView {
             .flex_col()
             .gap_4()
             .child(field_group(
-                "WebDAV File URL",
+                tr("settings.sync.wd_url_label"),
                 Input::new(&self.webdav_url),
                 muted_fg,
             ))
             .child(field_group(
-                "Username",
+                tr("field.username"),
                 Input::new(&self.webdav_user),
                 muted_fg,
             ))
             .child(field_group(
-                "Password",
+                tr("field.password"),
                 Input::new(&self.webdav_pass).mask_toggle(),
                 muted_fg,
             ))
@@ -4706,9 +4882,9 @@ impl SettingsView {
                         .icon(IconName::RefreshCw)
                         .disabled(self.syncing)
                         .label(if self.syncing {
-                            "Syncing..."
+                            tr("settings.sync.syncing")
                         } else {
-                            "Connect & Sync"
+                            tr("settings.sync.connect_and_sync")
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.connect_webdav(cx);
@@ -4727,33 +4903,33 @@ impl SettingsView {
         let list_hover = theme.list_hover;
         let primary = theme.primary;
 
-        let providers: [(SyncBackendKind, IconName, &str, &str, bool); 4] = [
+        let providers: [(SyncBackendKind, IconName, &str, SharedString, bool); 4] = [
             (
                 SyncBackendKind::GoogleDrive,
                 IconName::Cloud,
                 "Google Drive",
-                "Single-file access via Google Picker",
+                tr("settings.sync.provider_gd_desc"),
                 true,
             ),
             (
                 SyncBackendKind::Dropbox,
                 IconName::Cloud,
                 "Dropbox",
-                "Direct sync via Dropbox API",
+                tr("settings.sync.provider_dbx_desc"),
                 false,
             ),
             (
                 SyncBackendKind::OneDrive,
                 IconName::Cloud,
                 "OneDrive",
-                "Direct sync with a personal Microsoft account",
+                tr("settings.sync.provider_od_desc"),
                 false,
             ),
             (
                 SyncBackendKind::WebDav,
                 IconName::Globe,
                 "WebDAV",
-                "Nextcloud, ownCloud, NAS, or any WebDAV server",
+                tr("settings.sync.provider_wd_desc"),
                 false,
             ),
         ];
@@ -4818,7 +4994,7 @@ impl SettingsView {
                                                 .text_xs()
                                                 .font_medium()
                                                 .text_color(detail_label_color(is_dark))
-                                                .child("Recommended"),
+                                                .child(tr("settings.sync.recommended")),
                                         )
                                     }),
                             )
@@ -4851,8 +5027,8 @@ impl SettingsView {
             let current_label = self
                 .active_profile
                 .as_ref()
-                .map(|p| p.backend.kind().label())
-                .unwrap_or("Sync");
+                .map(|p| i18n::sync_backend_label(p.backend.kind()))
+                .unwrap_or_else(|| tr("settings.sync.title"));
             return div()
                 .flex()
                 .flex_col()
@@ -4866,7 +5042,7 @@ impl SettingsView {
                             Button::new("sync-overview-back-conn")
                                 .ghost()
                                 .icon(IconName::ArrowLeft)
-                                .label("Back to Current Sync")
+                                .label(tr("settings.sync.back_to_current"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.last_error = None;
                                     this.sync_mode = SyncViewMode::Connected;
@@ -4877,7 +5053,13 @@ impl SettingsView {
                             div()
                                 .text_xs()
                                 .text_color(muted_fg)
-                                .child(SharedString::from(format!("Current: {current_label}"))),
+                                .child(SharedString::from(
+                                    rust_i18n::t!(
+                                        "settings.sync.current_label",
+                                        name = current_label.as_ref()
+                                    )
+                                    .into_owned(),
+                                )),
                         ),
                 )
                 .child(
@@ -4885,7 +5067,10 @@ impl SettingsView {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(settings_group_label("Switch or Reconfigure Sync", muted_fg))
+                        .child(settings_group_label(
+                            tr("settings.sync.switch_service"),
+                            muted_fg,
+                        ))
                         .child(self.render_sync_provider_list(cx)),
                 );
         }
@@ -4921,21 +5106,27 @@ impl SettingsView {
                                 .min_w_0()
                                 .gap_1()
                                 .child(
-                                    div()
-                                        .text_sm()
-                                        .font_semibold()
-                                        .text_color(fg)
-                                        .child(SharedString::from(format!(
-                                            "Synced via {provider} folder"
-                                        ))),
+                                    div().text_sm().font_semibold().text_color(fg).child(
+                                        SharedString::from(
+                                            rust_i18n::t!(
+                                                "settings.sync.synced_via_folder_title",
+                                                provider = provider
+                                            )
+                                            .into_owned(),
+                                        ),
+                                    ),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(muted_fg)
-                                        .child(SharedString::from(format!(
-                                            "Your vault is stored inside your {provider} synced folder. KeePassZ automatically reloads and merges changes from other devices — no cloud API sign-in is needed."
-                                        ))),
+                                        .child(SharedString::from(
+                                            rust_i18n::t!(
+                                                "settings.sync.synced_via_folder_desc",
+                                                provider = provider
+                                            )
+                                            .into_owned(),
+                                        )),
                                 ),
                         ),
                 )
@@ -4965,16 +5156,16 @@ impl SettingsView {
                             .items_center()
                             .justify_between()
                             .child(settings_group_label(
-                                "Direct Cloud Sync (Optional)",
+                                tr("settings.sync.direct_cloud_optional"),
                                 muted_fg,
                             ))
                             .child(
                                 Button::new("sync-toggle-cloud-anyway")
                                     .ghost()
                                     .label(if self.show_cloud_options_anyway {
-                                        "Hide"
+                                        tr("settings.sync.hide")
                                     } else {
-                                        "Connect to a cloud API instead"
+                                        tr("settings.sync.connect_cloud_instead")
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.show_cloud_options_anyway =
@@ -4989,47 +5180,46 @@ impl SettingsView {
             );
         }
 
-        let synced_folder_callout = grouped_card(secondary, border)
-            .p_4()
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .w(px(30.0))
-                            .h(px(30.0))
-                            .rounded_lg()
-                            .bg(hsla(0.475, 0.55, 0.45, if is_dark { 0.14 } else { 0.10 }))
-                            .text_color(detail_label_color(is_dark))
-                            .child(Icon::new(IconName::Folder).size_4()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_medium()
-                                    .text_color(fg)
-                                    .child("Already using a synced folder?"),
-                            )
-                            .child(
-                                div().text_xs().text_color(muted_fg).child(
-                                    "If you already use Dropbox, OneDrive, iCloud Drive, Google Drive, or Syncthing locally, simply place your .kdbx file in that folder and open it directly. KeePassZ detects external updates and merges conflicts safely — no cloud permissions needed.",
-                                ),
-                            ),
-                    ),
-            );
+        let synced_folder_callout = grouped_card(secondary, border).p_4().child(
+            div()
+                .flex()
+                .items_start()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .w(px(30.0))
+                        .h(px(30.0))
+                        .rounded_lg()
+                        .bg(hsla(0.475, 0.55, 0.45, if is_dark { 0.14 } else { 0.10 }))
+                        .text_color(detail_label_color(is_dark))
+                        .child(Icon::new(IconName::Folder).size_4()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(fg)
+                                .child(tr("settings.sync.synced_folder_tip_title")),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(tr("settings.sync.synced_folder_tip_desc")),
+                        ),
+                ),
+        );
 
         div()
             .flex()
@@ -5040,7 +5230,10 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(settings_group_label("Choose a Sync Service", muted_fg))
+                    .child(settings_group_label(
+                        tr("settings.sync.choose_service"),
+                        muted_fg,
+                    ))
                     .child(self.render_sync_provider_list(cx)),
             )
             .child(synced_folder_callout)
@@ -5071,18 +5264,22 @@ impl SettingsView {
                     .format("%Y-%m-%d %H:%M")
                     .to_string()
             })
-            .unwrap_or_else(|| "Not synced yet".into());
+            .unwrap_or_else(|| ts("settings.sync.not_synced_yet"));
 
         let (status_text, status_color, status_bg, status_border) = if self.syncing {
             (
-                format!("Syncing with {}…", active_kind.label()),
+                rust_i18n::t!(
+                    "settings.sync.syncing_with",
+                    name = i18n::sync_backend_label(active_kind).as_ref()
+                )
+                .into_owned(),
                 info,
                 hsla(0.56, 0.72, 0.52, 0.10),
                 hsla(0.56, 0.72, 0.52, 0.30),
             )
         } else if let Some(err) = &self.last_error {
             (
-                format!("Sync error — {err}"),
+                rust_i18n::t!("settings.sync.sync_error", error = err).into_owned(),
                 err_color,
                 hsla(0.0, 0.80, 0.58, 0.10),
                 hsla(0.0, 0.80, 0.58, 0.30),
@@ -5091,10 +5288,16 @@ impl SettingsView {
             let summary = self
                 .last_state
                 .last_summary
-                .clone()
-                .unwrap_or_else(|| "Connected".into());
+                .as_deref()
+                .map(i18n::localize_sync_summary)
+                .unwrap_or_else(|| ts("settings.sync.connected"));
             (
-                format!("{summary} · Last synced {ts_text}"),
+                rust_i18n::t!(
+                    "settings.sync.last_synced",
+                    summary = summary,
+                    time = ts_text
+                )
+                .into_owned(),
                 ok,
                 hsla(0.42, 0.62, 0.45, 0.10),
                 hsla(0.42, 0.62, 0.45, 0.30),
@@ -5180,7 +5383,7 @@ impl SettingsView {
                             .child(
                                 Button::new("sync-conn-change")
                                     .outline()
-                                    .label("Change…")
+                                    .label(tr("settings.vault.change_ellipsis"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.sync_mode = SyncViewMode::Overview;
                                         this.reset_remote_browse_state();
@@ -5193,9 +5396,9 @@ impl SettingsView {
                                     .primary()
                                     .icon(IconName::RefreshCw)
                                     .label(if self.syncing {
-                                        "Syncing..."
+                                        tr("settings.sync.syncing")
                                     } else {
-                                        "Sync Now"
+                                        tr("settings.sync.sync_now")
                                     })
                                     .disabled(self.syncing)
                                     .on_click(cx.listener(|_, _, _, cx| {
@@ -5243,7 +5446,7 @@ impl SettingsView {
                                 .text_xs()
                                 .font_medium()
                                 .text_color(muted_fg)
-                                .child("Remote Vault"),
+                                .child(tr("settings.sync.remote_vault")),
                         )
                         .child(
                             div()
@@ -5265,7 +5468,7 @@ impl SettingsView {
                 div()
                     .text_xs()
                     .text_color(muted_fg)
-                    .child("Syncs automatically on unlock, after saving, and in the background."),
+                    .child(tr("settings.sync.auto_sync_note")),
             );
 
         let disconnect_card = grouped_card(secondary, border).child(
@@ -5287,19 +5490,20 @@ impl SettingsView {
                                 .text_sm()
                                 .font_medium()
                                 .text_color(fg)
-                                .child("Disconnect sync"),
+                                .child(tr("settings.sync.disconnect_title")),
                         )
                         .child(
-                            div().text_xs().text_color(muted_fg).child(
-                                "Stops syncing this vault. Your local file and cloud copy are kept intact.",
-                            ),
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(tr("settings.sync.disconnect_desc")),
                         ),
                 )
                 .child(
                     Button::new("set-sync-disconnect-conn")
                         .outline()
                         .icon(IconName::Unlink)
-                        .label("Disconnect")
+                        .label(tr("common.disconnect"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.disconnect_sync_clicked(cx);
                         })),
@@ -5341,7 +5545,7 @@ impl SettingsView {
                         Button::new("sync-setup-back")
                             .ghost()
                             .icon(IconName::ArrowLeft)
-                            .label("All Sync Services")
+                            .label(tr("settings.sync.all_services"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.cancel_oauth(cx);
                                 this.last_error = None;
@@ -5409,19 +5613,24 @@ impl SettingsView {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_lg().font_semibold().child("Sync"))
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_semibold()
+                                    .child(tr("settings.sync.title")),
+                            )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(muted_fg)
-                                    .child("Keep your KDBX vault automatically merged across computers and phones."),
+                                    .child(tr("settings.sync.subtitle")),
                             ),
                     )
                     .child(
                         Button::new("sync-open-guide")
                             .ghost()
                             .icon(IconName::ExternalLink)
-                            .label("Sync Guide")
+                            .label(tr("settings.sync.guide"))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 let _ = open_browser_url(SYNC_GUIDE_URL, cx);
                             })),
@@ -5441,8 +5650,17 @@ impl SettingsView {
 
         let clip_secs = self.clipboard_clear_secs;
         let clip_options: Vec<_> = [
-            (keepassz_core::config::CLIPBOARD_CLEAR_SECS, "90s"),
-            (0, "Never"),
+            (
+                keepassz_core::config::CLIPBOARD_CLEAR_SECS,
+                SharedString::from(
+                    rust_i18n::t!(
+                        "settings.security.seconds_short",
+                        count = keepassz_core::config::CLIPBOARD_CLEAR_SECS
+                    )
+                    .into_owned(),
+                ),
+            ),
+            (0, tr("common.never")),
         ]
         .into_iter()
         .map(|(val, label)| {
@@ -5468,57 +5686,54 @@ impl SettingsView {
         .collect();
 
         let lock_mins = self.auto_lock_minutes;
-        let lock_options: Vec<_> = [
-            (5u64, "5m"),
-            (15, "15m"),
-            (30, "30m"),
-            (60, "60m"),
-            (0, "Never"),
-        ]
-        .into_iter()
-        .map(|(val, label)| {
-            segmented_option(
-                format!("sec-lock-{val}"),
-                label,
-                None,
-                lock_mins == val,
-                false,
-                is_dark,
-                fg,
-                muted_fg,
-                cx.listener(move |this, _, _, cx| {
-                    this.auto_lock_minutes = val;
-                    cx.emit(SettingsEvent::SetSecurity {
-                        clipboard_clear_secs: this.clipboard_clear_secs,
-                        auto_lock_minutes: this.auto_lock_minutes,
-                    });
-                    cx.notify();
-                }),
-            )
-        })
-        .collect();
+        let lock_options: Vec<_> = [5u64, 15, 30, 60, 0]
+            .into_iter()
+            .map(|val| {
+                let label = if val == 0 {
+                    tr("common.never")
+                } else {
+                    SharedString::from(
+                        rust_i18n::t!("settings.security.minutes_short", count = val).into_owned(),
+                    )
+                };
+                segmented_option(
+                    format!("sec-lock-{val}"),
+                    label,
+                    None,
+                    lock_mins == val,
+                    false,
+                    is_dark,
+                    fg,
+                    muted_fg,
+                    cx.listener(move |this, _, _, cx| {
+                        this.auto_lock_minutes = val;
+                        cx.emit(SettingsEvent::SetSecurity {
+                            clipboard_clear_secs: this.clipboard_clear_secs,
+                            auto_lock_minutes: this.auto_lock_minutes,
+                        });
+                        cx.notify();
+                    }),
+                )
+            })
+            .collect();
 
         let clip_description = if clipboard_clear_needs_focus(cx) {
-            "Automatically erase copied passwords and codes. On GNOME, only the focused window can \
-             change the clipboard, so a copied value may not be erased while KeePassZ is in the \
-             background."
+            tr("settings.security.clear_clipboard_desc_gnome")
         } else {
-            "Automatically erase copied passwords and codes."
+            tr("settings.security.clear_clipboard_desc")
         };
         let timeouts_card = grouped_card(secondary, border)
             .child(setting_row(
-                "Clear clipboard",
-                Some(SharedString::from(clip_description)),
+                tr("settings.security.clear_clipboard"),
+                Some(clip_description),
                 segmented_track(is_dark).children(clip_options),
                 fg,
                 muted_fg,
             ))
             .child(grouped_divider(border))
             .child(setting_row(
-                "Auto-lock on inactivity",
-                Some(SharedString::from(
-                    "Lock the vault automatically after being idle.",
-                )),
+                tr("settings.security.auto_lock"),
+                Some(tr("settings.security.auto_lock_desc")),
                 segmented_track(is_dark).children(lock_options),
                 fg,
                 muted_fg,
@@ -5533,12 +5748,17 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_lg().font_semibold().child("Security"))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_semibold()
+                            .child(tr("settings.security.title")),
+                    )
                     .child(
                         div()
                             .text_xs()
                             .text_color(muted_fg)
-                            .child("Protect sensitive secrets in memory and on your clipboard."),
+                            .child(tr("settings.security.subtitle")),
                     ),
             )
             .child(
@@ -5546,7 +5766,10 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(settings_group_label("Quick Unlock", muted_fg))
+                    .child(settings_group_label(
+                        tr("settings.security.group_quick_unlock"),
+                        muted_fg,
+                    ))
                     .child(os_auth_card),
             )
             .child(
@@ -5554,7 +5777,10 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(settings_group_label("Clipboard & Auto-Lock", muted_fg))
+                    .child(settings_group_label(
+                        tr("settings.security.group_timeouts"),
+                        muted_fg,
+                    ))
                     .child(timeouts_card),
             )
     }
@@ -5598,7 +5824,13 @@ impl SettingsView {
                             .text_xs()
                             .text_color(muted_fg)
                             .font_features(tabular_font_features())
-                            .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+                            .child(SharedString::from(
+                                rust_i18n::t!(
+                                    "settings.about.version",
+                                    version = env!("CARGO_PKG_VERSION")
+                                )
+                                .into_owned(),
+                            )),
                     ),
             )
     }
@@ -5608,12 +5840,16 @@ fn join_names(names: &[String]) -> String {
     match names.len() {
         0 => String::new(),
         1 => names[0].clone(),
-        2 => format!("{} and {}", names[0], names[1]),
-        _ => format!("{} browsers", names.len()),
+        2 => rust_i18n::t!("settings.browser.join_two", a = &names[0], b = &names[1]).into_owned(),
+        n => rust_i18n::t!("settings.browser.join_many", count = n).into_owned(),
     }
 }
 
-fn field_group(label: &str, input: impl IntoElement, muted_fg: Hsla) -> impl IntoElement {
+fn field_group(
+    label: impl Into<SharedString>,
+    input: impl IntoElement,
+    muted_fg: Hsla,
+) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -5623,7 +5859,7 @@ fn field_group(label: &str, input: impl IntoElement, muted_fg: Hsla) -> impl Int
                 .text_xs()
                 .font_medium()
                 .text_color(muted_fg)
-                .child(SharedString::from(label.to_string())),
+                .child(label.into()),
         )
         .child(input)
 }
@@ -5639,7 +5875,7 @@ impl Render for SettingsView {
         let nav_general = self.nav_item(
             "set-nav-general",
             SettingsSection::General,
-            "General",
+            tr("settings.nav.general"),
             IconName::Settings,
             hsla(0.92, 0.72, 0.56, 0.16),
             hsla(0.92, 0.78, 0.62, 1.0),
@@ -5648,7 +5884,7 @@ impl Render for SettingsView {
         let nav_vault = self.nav_item(
             "set-nav-vault",
             SettingsSection::Vault,
-            "Vault",
+            tr("settings.nav.vault"),
             IconName::KeyRound,
             hsla(0.48, 0.65, 0.45, 0.16),
             hsla(0.48, 0.72, 0.48, 1.0),
@@ -5657,7 +5893,7 @@ impl Render for SettingsView {
         let nav_sync = self.nav_item(
             "set-nav-sync",
             SettingsSection::Sync,
-            "Sync",
+            tr("settings.nav.sync"),
             IconName::Cloud,
             hsla(0.58, 0.78, 0.54, 0.16),
             hsla(0.58, 0.82, 0.60, 1.0),
@@ -5666,7 +5902,7 @@ impl Render for SettingsView {
         let nav_browser = self.nav_item(
             "set-nav-browser",
             SettingsSection::Browser,
-            "Browser",
+            tr("settings.nav.browser"),
             IconName::Puzzle,
             hsla(0.75, 0.60, 0.58, 0.16),
             hsla(0.75, 0.66, 0.66, 1.0),
@@ -5675,7 +5911,7 @@ impl Render for SettingsView {
         let nav_security = self.nav_item(
             "set-nav-security",
             SettingsSection::Security,
-            "Security",
+            tr("settings.nav.security"),
             IconName::Lock,
             hsla(0.10, 0.82, 0.52, 0.16),
             hsla(0.10, 0.85, 0.56, 1.0),
@@ -5684,7 +5920,7 @@ impl Render for SettingsView {
         let nav_about = self.nav_item(
             "set-nav-about",
             SettingsSection::About,
-            "About",
+            tr("settings.nav.about"),
             IconName::Info,
             hsla(0.42, 0.65, 0.46, 0.16),
             hsla(0.42, 0.70, 0.50, 1.0),
@@ -5752,7 +5988,7 @@ impl Render for SettingsView {
                                         .ghost()
                                         .small()
                                         .icon(IconName::ArrowLeft)
-                                        .label("Back to Vault")
+                                        .label(tr("settings.back_to_vault"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.cancel_oauth(cx);
                                             cx.emit(SettingsEvent::Close);
@@ -5767,7 +6003,9 @@ impl Render for SettingsView {
                                     .h_full()
                                     .min_w_0()
                                     .pl_3()
-                                    .child(div().text_sm().font_semibold().child("Settings")),
+                                    .child(
+                                        div().text_sm().font_semibold().child(tr("settings.title")),
+                                    ),
                             ))
                             .children(window_chrome::trailing_controls_reserve(window, cx)),
                     )

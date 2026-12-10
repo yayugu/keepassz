@@ -98,6 +98,10 @@ impl PlatformTray {
         }
     }
 
+    pub fn refresh_labels(&self) {
+        // Context menu is rebuilt fresh on each right-click using the active locale.
+    }
+
     pub fn shutdown(&mut self) {
         let raw = self.hwnd_raw.swap(0, Ordering::SeqCst);
         if raw != 0 {
@@ -309,9 +313,17 @@ unsafe fn show_context_menu(hwnd: HWND, tx: &async_channel::Sender<TrayEvent>) {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
-        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, w!("Open KeePassZ"));
+        let open_wide: Vec<u16> = crate::i18n::ts("tray.open_keepassz")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let quit_wide: Vec<u16> = crate::i18n::ts("tray.quit_keepassz")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, PCWSTR(open_wide.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit KeePassZ"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, PCWSTR(quit_wide.as_ptr()));
         let _ = SetMenuDefaultItem(menu, CMD_OPEN as u32, 0);
 
         let mut pt = POINT::default();

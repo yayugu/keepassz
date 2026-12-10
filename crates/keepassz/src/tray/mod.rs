@@ -82,6 +82,13 @@ impl SystemTray {
         }
     }
 
+    /// Refresh localized tray menu labels after a live language change.
+    pub fn refresh_labels(&self) {
+        if let Some(inner) = &self.inner {
+            inner.refresh_labels();
+        }
+    }
+
     /// Unregister and remove the tray icon cleanly before exiting.
     pub fn shutdown(&mut self) {
         if let Some(mut inner) = self.inner.take() {
@@ -115,6 +122,8 @@ mod stub {
         }
 
         pub fn set_icon_appearance(&self, _style: TrayIconStyle, _theme: TrayIconTheme) {}
+
+        pub fn refresh_labels(&self) {}
 
         pub fn shutdown(&mut self) {}
     }

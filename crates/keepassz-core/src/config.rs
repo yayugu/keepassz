@@ -93,6 +93,9 @@ pub struct AppConfig {
     /// Application color theme (`system`, `light`, or `dark`). Defaults to `system`.
     #[serde(default)]
     pub theme: ThemePreference,
+    /// UI language override (`"en"`, `"ja"`, …). `None` follows the OS language automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     #[serde(default)]
     pub compact_density: bool,
     #[serde(default = "default_clipboard_clear_secs")]
@@ -242,6 +245,7 @@ impl Default for AppConfig {
         Self {
             recent_vaults: Vec::new(),
             theme: ThemePreference::default(),
+            language: None,
             compact_density: false,
             clipboard_clear_secs: default_clipboard_clear_secs(),
             auto_lock_minutes: default_auto_lock_minutes(),

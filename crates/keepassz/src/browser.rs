@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::brand_icon::render_outline_padlock;
+use crate::i18n::{tr, ts};
 use crate::ui_helpers::avatar_badge;
 
 actions!(
@@ -84,9 +85,9 @@ pub fn start_server() -> Result<(BrowserServer, async_channel::Receiver<BrowserC
     match BrowserServer::start(&path, Arc::new(GuiHost { tx })) {
         Ok(server) => Ok((server, rx)),
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            Err("Another KeePassZ window is already handling browser requests.".into())
+            Err(ts("browser_prompt.server_already_running"))
         }
-        Err(e) => Err(format!("Could not start browser integration: {e}")),
+        Err(e) => Err(rust_i18n::t!("browser_prompt.server_start_failed", error = e).into_owned()),
     }
 }
 
@@ -126,12 +127,9 @@ impl PendingPasskey {
     /// Reason shown by the OS authentication dialog (where the OS lets us set one).
     pub fn reason(&self) -> String {
         if self.is_register() {
-            format!("KeePassZ is trying to save a passkey for {}.", self.rp_id)
+            rust_i18n::t!("browser_prompt.passkey_reason_save", rp_id = &self.rp_id).into_owned()
         } else {
-            format!(
-                "KeePassZ is trying to sign in to {} with a passkey.",
-                self.rp_id
-            )
+            rust_i18n::t!("browser_prompt.passkey_reason_signin", rp_id = &self.rp_id).into_owned()
         }
     }
 }
@@ -221,7 +219,8 @@ impl BrowserPromptView {
         if let PromptKind::Associate { suggested_name, .. } = &kind {
             let suggested = suggested_name.clone();
             let input = cx.new(|cx| {
-                let mut s = InputState::new(window, cx).placeholder("e.g. chrome-laptop");
+                let mut s =
+                    InputState::new(window, cx).placeholder(tr("browser_prompt.name_placeholder"));
                 s.set_value(suggested, window, cx);
                 s
             });
@@ -238,7 +237,7 @@ impl BrowserPromptView {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("Master password")
+                    .placeholder(tr("browser_prompt.master_password_placeholder"))
             });
             subs.push(cx.subscribe_in(&input, window, |this, _, ev, _, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -370,7 +369,7 @@ impl BrowserPromptView {
 
 fn browser_label(browser: &str) -> String {
     if browser.trim().is_empty() {
-        "A browser".to_string()
+        ts("browser_prompt.generic_browser")
     } else {
         browser.to_string()
     }
@@ -385,181 +384,203 @@ impl Render for BrowserPromptView {
         let fg = theme.foreground;
 
         let mut body = div().flex().flex_col().gap_4();
-        let (cancel_label, confirm_label, destructive): (&str, String, bool) = match &self.kind {
-            PromptKind::Associate { browser, .. } => {
-                body = body
-                    .child(Self::header(
-                        IconName::Plug,
-                        0.58,
-                        "Connect browser extension?".into(),
-                        format!(
-                            "{} wants to connect to “{}” through KeePassXC-Browser. Connected browsers can request logins for the websites you visit.",
-                            browser_label(browser),
-                            self.vault_name
-                        ),
+        let (cancel_label, confirm_label, destructive): (SharedString, SharedString, bool) =
+            match &self.kind {
+                PromptKind::Associate { browser, .. } => {
+                    body = body
+                        .child(Self::header(
+                            IconName::Plug,
+                            0.58,
+                            ts("browser_prompt.associate_title"),
+                            rust_i18n::t!(
+                                "browser_prompt.associate_subtitle",
+                                browser = browser_label(browser),
+                                vault = &self.vault_name
+                            )
+                            .into_owned(),
+                            muted,
+                        ))
+                        .when_some(self.name_input.clone(), |b, input| {
+                            b.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(muted)
+                                            .child(tr("browser_prompt.connection_name")),
+                                    )
+                                    .child(Input::new(&input)),
+                            )
+                        });
+                    (tr("common.cancel"), tr("common.connect"), false)
+                }
+                PromptKind::DeleteEntry { title, .. } => {
+                    body = body.child(Self::header(
+                        IconName::Trash,
+                        0.0,
+                        rust_i18n::t!("browser_prompt.delete_title", title = title).into_owned(),
+                        ts("browser_prompt.delete_subtitle"),
                         muted,
-                    ))
-                    .when_some(self.name_input.clone(), |b, input| {
-                        b.child(
+                    ));
+                    (
+                        tr("common.cancel"),
+                        tr("browser_prompt.move_to_trash"),
+                        true,
+                    )
+                }
+                PromptKind::ChoosePasskey { pending, accounts } => {
+                    let theme = cx.theme();
+                    let row_hover = theme.list_hover;
+                    let row_active = theme.list_active;
+                    let row_active_border = theme.list_active_border;
+                    let selected = self.selected;
+                    body = body
+                        .child(Self::header(
+                            IconName::FingerprintPattern,
+                            0.42,
+                            rust_i18n::t!(
+                                "browser_prompt.choose_passkey_title",
+                                rp_id = &pending.rp_id
+                            )
+                            .into_owned(),
+                            rust_i18n::t!(
+                                "browser_prompt.choose_passkey_subtitle",
+                                vault = &self.vault_name
+                            )
+                            .into_owned(),
+                            muted,
+                        ))
+                        .child(
                             div()
+                                .id("passkey-accounts")
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .child(
+                                .max_h(px(260.0))
+                                .overflow_y_scroll()
+                                .children(accounts.iter().enumerate().map(|(i, a)| {
+                                    let primary = if a.username.is_empty() {
+                                        a.title.clone()
+                                    } else {
+                                        a.username.clone()
+                                    };
+                                    let secondary = if a.username.is_empty() {
+                                        pending.rp_id.clone()
+                                    } else {
+                                        a.title.clone()
+                                    };
+                                    let id = a.entry_id;
+                                    let is_sel = i == selected;
                                     div()
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(muted)
-                                        .child("Connection name"),
-                                )
-                                .child(Input::new(&input)),
+                                        .id(SharedString::from(format!("passkey-acct-{i}")))
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_lg()
+                                        .border_1()
+                                        .cursor_pointer()
+                                        .when(is_sel, |d| {
+                                            d.bg(row_active).border_color(row_active_border)
+                                        })
+                                        .when(!is_sel, |d| {
+                                            d.border_color(hsla(0.0, 0.0, 0.0, 0.0))
+                                                .hover(move |s| s.bg(row_hover))
+                                        })
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(PromptDecision::ChoosePasskey(id));
+                                        }))
+                                        .child(avatar_badge(&a.title, 32.0, cx.theme().is_dark()))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .font_medium()
+                                                        .truncate()
+                                                        .child(SharedString::from(primary)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(muted)
+                                                        .truncate()
+                                                        .child(SharedString::from(secondary)),
+                                                ),
+                                        )
+                                })),
+                        );
+                    (tr("common.cancel"), tr("browser_prompt.sign_in"), false)
+                }
+                PromptKind::VerifyPassword { pending } => {
+                    let subtitle = if pending.is_register() {
+                        rust_i18n::t!(
+                            "browser_prompt.verify_subtitle_save",
+                            rp_id = &pending.rp_id,
+                            vault = &self.vault_name
                         )
-                    });
-                ("Cancel", "Connect".to_string(), false)
-            }
-            PromptKind::DeleteEntry { title, .. } => {
-                body = body.child(Self::header(
-                    IconName::Trash,
-                    0.0,
-                    format!("Move “{title}” to Trash?"),
-                    "The browser extension asked to delete this item. You can restore it from Trash."
-                        .into(),
-                    muted,
-                ));
-                ("Cancel", "Move to Trash".to_string(), true)
-            }
-            PromptKind::ChoosePasskey { pending, accounts } => {
-                let theme = cx.theme();
-                let row_hover = theme.list_hover;
-                let row_active = theme.list_active;
-                let row_active_border = theme.list_active_border;
-                let selected = self.selected;
-                body = body
-                    .child(Self::header(
-                        IconName::FingerprintPattern,
-                        0.42,
-                        format!("Sign in to {}", pending.rp_id),
-                        format!("Choose a passkey from “{}”.", self.vault_name),
-                        muted,
-                    ))
-                    .child(
-                        div()
-                            .id("passkey-accounts")
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .max_h(px(260.0))
-                            .overflow_y_scroll()
-                            .children(accounts.iter().enumerate().map(|(i, a)| {
-                                let primary = if a.username.is_empty() {
-                                    a.title.clone()
-                                } else {
-                                    a.username.clone()
-                                };
-                                let secondary = if a.username.is_empty() {
-                                    pending.rp_id.clone()
-                                } else {
-                                    a.title.clone()
-                                };
-                                let id = a.entry_id;
-                                let is_sel = i == selected;
-                                div()
-                                    .id(SharedString::from(format!("passkey-acct-{i}")))
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_lg()
-                                    .border_1()
-                                    .cursor_pointer()
-                                    .when(is_sel, |d| {
-                                        d.bg(row_active).border_color(row_active_border)
-                                    })
-                                    .when(!is_sel, |d| {
-                                        d.border_color(hsla(0.0, 0.0, 0.0, 0.0))
-                                            .hover(move |s| s.bg(row_hover))
-                                    })
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(PromptDecision::ChoosePasskey(id));
-                                    }))
-                                    .child(avatar_badge(&a.title, 32.0, cx.theme().is_dark()))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_medium()
-                                                    .truncate()
-                                                    .child(SharedString::from(primary)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .truncate()
-                                                    .child(SharedString::from(secondary)),
-                                            ),
+                        .into_owned()
+                    } else {
+                        rust_i18n::t!(
+                            "browser_prompt.verify_subtitle_signin",
+                            rp_id = &pending.rp_id,
+                            vault = &self.vault_name
+                        )
+                        .into_owned()
+                    };
+                    body = body
+                        .child(Self::header(
+                            IconName::Lock,
+                            0.58,
+                            ts("browser_prompt.verify_title"),
+                            subtitle,
+                            muted,
+                        ))
+                        .when_some(self.password_input.clone(), |b, input| {
+                            let field = div().relative().child(Input::new(&input).mask_toggle());
+                            let field = if self.error_gen > 0 {
+                                field
+                                    .with_animation(
+                                        SharedString::from(format!(
+                                            "verify-shake-{}",
+                                            self.error_gen
+                                        )),
+                                        Animation::new(std::time::Duration::from_millis(320)),
+                                        |el, delta| {
+                                            let offset = (delta * std::f32::consts::TAU * 3.0)
+                                                .sin()
+                                                * 8.0
+                                                * (1.0 - delta);
+                                            el.left(px(offset))
+                                        },
                                     )
-                            })),
-                    );
-                ("Cancel", "Sign In".to_string(), false)
-            }
-            PromptKind::VerifyPassword { pending } => {
-                let action = if pending.is_register() {
-                    "save a passkey"
-                } else {
-                    "sign in with a passkey"
-                };
-                body = body
-                    .child(Self::header(
-                        IconName::Lock,
-                        0.58,
-                        "Verify it’s you".into(),
-                        format!(
-                            "{} requires verification to {action}. Enter the master password of “{}”.",
-                            pending.rp_id, self.vault_name
-                        ),
-                        muted,
-                    ))
-                    .when_some(self.password_input.clone(), |b, input| {
-                        let field = div()
-                            .relative()
-                            .child(Input::new(&input).mask_toggle());
-                        let field = if self.error_gen > 0 {
-                            field
-                                .with_animation(
-                                    SharedString::from(format!("verify-shake-{}", self.error_gen)),
-                                    Animation::new(std::time::Duration::from_millis(320)),
-                                    |el, delta| {
-                                        let offset = (delta * std::f32::consts::TAU * 3.0).sin()
-                                            * 8.0
-                                            * (1.0 - delta);
-                                        el.left(px(offset))
-                                    },
-                                )
-                                .into_any_element()
-                        } else {
-                            field.into_any_element()
-                        };
-                        b.child(field)
-                    })
-                    .when_some(self.error.clone(), |b, err| {
-                        b.child(
-                            div()
-                                .text_xs()
-                                .font_medium()
-                                .text_color(hsla(0.0, 0.80, 0.56, 1.0))
-                                .child(SharedString::from(err)),
-                        )
-                    });
-                ("Cancel", "Verify".to_string(), false)
-            }
-        };
+                                    .into_any_element()
+                            } else {
+                                field.into_any_element()
+                            };
+                            b.child(field)
+                        })
+                        .when_some(self.error.clone(), |b, err| {
+                            b.child(
+                                div()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(hsla(0.0, 0.80, 0.56, 1.0))
+                                    .child(SharedString::from(err)),
+                            )
+                        });
+                    (tr("common.cancel"), tr("browser_prompt.verify"), false)
+                }
+            };
 
         div()
             .key_context("KeePassZBrowserPrompt")
@@ -611,7 +632,7 @@ impl Render for BrowserPromptView {
                                 Button::new("bp-confirm")
                                     .when(destructive, |b| b.danger())
                                     .when(!destructive, |b| b.primary())
-                                    .label(SharedString::from(confirm_label))
+                                    .label(confirm_label)
                                     .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                             ),
                     ),

@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use gpui_kit::component::theme::{Theme, ThemeMode, ThemeTokens};
 use gpui_kit::{
@@ -177,22 +177,64 @@ fn build_ui_font_fallbacks(region: LocaleRegion) -> Vec<String> {
     }
 }
 
+static UI_LOCALE_OVERRIDE: RwLock<Option<LocaleRegion>> = RwLock::new(None);
+
+/// Sync CJK font fallback preference with the app's active UI language.
+///
+/// When the user explicitly selects a CJK UI language (e.g. Japanese on an English OS), prefer
+/// that language's glyph variant. When set to `None` (System Default) or a non-CJK language
+/// (e.g. English on a Japanese OS), keep the OS locale so CJK vault content retains native glyphs.
+pub fn set_ui_locale_override(language: Option<&str>) {
+    let region = language
+        .map(parse_locale_region)
+        .filter(|r| *r != LocaleRegion::Other);
+    if let Ok(mut guard) = UI_LOCALE_OVERRIDE.write() {
+        *guard = region;
+    }
+}
+
+fn effective_locale_region() -> LocaleRegion {
+    if let Ok(guard) = UI_LOCALE_OVERRIDE.read()
+        && let Some(region) = *guard
+    {
+        return region;
+    }
+    static OS_REGION: OnceLock<LocaleRegion> = OnceLock::new();
+    *OS_REGION.get_or_init(detect_locale_region)
+}
+
+fn fallbacks_for_region(region: LocaleRegion) -> Option<FontFallbacks> {
+    static CACHE: OnceLock<[Option<FontFallbacks>; 6]> = OnceLock::new();
+    let table = CACHE.get_or_init(|| {
+        [
+            LocaleRegion::Japanese,
+            LocaleRegion::SimplifiedChinese,
+            LocaleRegion::TraditionalChineseTw,
+            LocaleRegion::TraditionalChineseHk,
+            LocaleRegion::Korean,
+            LocaleRegion::Other,
+        ]
+        .map(|r| {
+            let names = build_ui_font_fallbacks(r);
+            (!names.is_empty()).then(|| FontFallbacks::from_fonts(names))
+        })
+    });
+    let idx = match region {
+        LocaleRegion::Japanese => 0,
+        LocaleRegion::SimplifiedChinese => 1,
+        LocaleRegion::TraditionalChineseTw => 2,
+        LocaleRegion::TraditionalChineseHk => 3,
+        LocaleRegion::Korean => 4,
+        LocaleRegion::Other => 5,
+    };
+    table[idx].clone()
+}
+
 /// Global UI font (`Inter`) paired with minimal locale-aware fallbacks.
 pub fn ui_font() -> Font {
-    static FALLBACKS: OnceLock<Option<FontFallbacks>> = OnceLock::new();
-    let fallbacks = FALLBACKS
-        .get_or_init(|| {
-            let names = build_ui_font_fallbacks(detect_locale_region());
-            if names.is_empty() {
-                None
-            } else {
-                Some(FontFallbacks::from_fonts(names))
-            }
-        })
-        .clone();
     Font {
         family: UI_FONT_FAMILY.into(),
-        fallbacks,
+        fallbacks: fallbacks_for_region(effective_locale_region()),
         ..Default::default()
     }
 }

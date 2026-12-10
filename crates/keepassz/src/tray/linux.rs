@@ -97,7 +97,7 @@ impl Tray for KeePassZTray {
     fn menu(&self) -> Vec<MenuItem<Self>> {
         vec![
             StandardItem {
-                label: "Open KeePassZ".into(),
+                label: crate::i18n::ts("tray.open_keepassz"),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.try_send(TrayEvent::Activate);
                 }),
@@ -106,7 +106,7 @@ impl Tray for KeePassZTray {
             .into(),
             MenuItem::Separator,
             StandardItem {
-                label: "Quit KeePassZ".into(),
+                label: crate::i18n::ts("tray.quit_keepassz"),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.try_send(TrayEvent::Quit);
                 }),
@@ -238,6 +238,21 @@ impl PlatformTray {
                 .name("keepassz-tray-icon".into())
                 .spawn(move || {
                     handle.update(|t| t.set_appearance(style, theme));
+                })
+                .ok();
+        }
+    }
+
+    pub fn refresh_labels(&self) {
+        let handle = {
+            let guard = self.shared.lock().expect("tray mutex poisoned");
+            guard.handle.clone()
+        };
+        if let Some(handle) = handle {
+            std::thread::Builder::new()
+                .name("keepassz-tray-labels".into())
+                .spawn(move || {
+                    handle.update(|_| {});
                 })
                 .ok();
         }

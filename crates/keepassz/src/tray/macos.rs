@@ -89,6 +89,8 @@ pub struct PlatformTray {
     status_item: Option<Retained<NSStatusItem>>,
     target: Option<Retained<KeePassZTrayTarget>>,
     _menu: Option<Retained<NSMenu>>,
+    open_item: Option<Retained<NSMenuItem>>,
+    quit_item: Option<Retained<NSMenuItem>>,
 }
 
 impl PlatformTray {
@@ -103,6 +105,8 @@ impl PlatformTray {
                 status_item: None,
                 target: None,
                 _menu: None,
+                open_item: None,
+                quit_item: None,
             };
         };
 
@@ -120,7 +124,7 @@ impl PlatformTray {
         let open_item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
-                &NSString::from_str("Open KeePassZ"),
+                &NSString::from_str(&crate::i18n::ts("tray.open_keepassz")),
                 Some(sel!(openKeePassZ:)),
                 &NSString::from_str(""),
             )
@@ -133,7 +137,7 @@ impl PlatformTray {
         let quit_item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
-                &NSString::from_str("Quit KeePassZ"),
+                &NSString::from_str(&crate::i18n::ts("tray.quit_keepassz")),
                 Some(sel!(quitKeePassZ:)),
                 &NSString::from_str(""),
             )
@@ -160,6 +164,8 @@ impl PlatformTray {
             status_item: Some(status_item),
             target: Some(target),
             _menu: Some(menu),
+            open_item: Some(open_item),
+            quit_item: Some(quit_item),
         }
     }
 
@@ -174,6 +180,15 @@ impl PlatformTray {
         }
         if let Some(item) = &self.status_item {
             apply_icon(item, style, theme, mtm);
+        }
+    }
+
+    pub fn refresh_labels(&self) {
+        if let Some(open_item) = &self.open_item {
+            open_item.setTitle(&NSString::from_str(&crate::i18n::ts("tray.open_keepassz")));
+        }
+        if let Some(quit_item) = &self.quit_item {
+            quit_item.setTitle(&NSString::from_str(&crate::i18n::ts("tray.quit_keepassz")));
         }
     }
 

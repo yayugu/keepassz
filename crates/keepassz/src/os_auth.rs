@@ -23,7 +23,7 @@ pub async fn availability() -> Availability {
     on_thread(keepassz_auth::availability)
         .await
         .unwrap_or_else(|| {
-            Availability::Unavailable("System authentication failed to start.".into())
+            Availability::Unavailable(crate::i18n::ts("browser_prompt.system_auth_failed_start"))
         })
 }
 
