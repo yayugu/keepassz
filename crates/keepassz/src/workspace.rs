@@ -647,11 +647,7 @@ impl VaultWorkspace {
         let outer_resizable = cx.new(|_| ResizableState::default());
         let inner_resizable = cx.new(|_| ResizableState::default());
 
-        let initial_search_placeholder = rust_i18n::t!(
-            "workspace.search.placeholder_in",
-            scope = ts("workspace.sidebar.all_items")
-        )
-        .into_owned();
+        let initial_search_placeholder = ts("workspace.search.placeholder_all");
         let search_input = cx
             .new(|cx| InputState::new(window, cx).placeholder(initial_search_placeholder.clone()));
         let sub_search =
@@ -1454,11 +1450,15 @@ impl VaultWorkspace {
     }
 
     fn search_placeholder_for_current_scope(&self) -> String {
-        rust_i18n::t!(
-            "workspace.search.placeholder_in",
-            scope = self.scope_label()
-        )
-        .into_owned()
+        if matches!(self.filter, SidebarFilter::All) {
+            ts("workspace.search.placeholder_all")
+        } else {
+            rust_i18n::t!(
+                "workspace.search.placeholder_in",
+                scope = self.scope_label()
+            )
+            .into_owned()
+        }
     }
 
     fn set_filter(&mut self, filter: SidebarFilter, window: &mut Window, cx: &mut Context<Self>) {

@@ -916,11 +916,9 @@ impl SettingsView {
                                 .outline()
                                 .small()
                                 .icon(IconName::FolderOpen)
-                                .label(tr("settings.vault.reveal_file"))
+                                .label(tr("settings.vault.open_folder"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
-                                    let target = std::fs::canonicalize(&path_to_reveal)
-                                        .unwrap_or_else(|_| path_to_reveal.clone());
-                                    cx.reveal_path(&target);
+                                    open_vault_folder(&path_to_reveal, cx);
                                 })),
                         ),
                     ),
@@ -3431,7 +3429,7 @@ impl SettingsView {
                 } else {
                     tr("settings.general.tray_theme_other")
                 },
-                Some(tr("settings.general.tray_theme_desc")),
+                None,
                 self.render_general_tray_theme_control(cx),
                 fg,
                 muted_fg,
@@ -5436,6 +5434,13 @@ impl SettingsView {
                     ),
             )
             .when(!target_display.is_empty(), |el| {
+                let remote_label = match active_kind {
+                    SyncBackendKind::Dropbox | SyncBackendKind::OneDrive => {
+                        tr("settings.sync.remote_vault_path")
+                    }
+                    SyncBackendKind::GoogleDrive => tr("settings.sync.remote_vault_file"),
+                    SyncBackendKind::WebDav => tr("settings.sync.remote_vault_url"),
+                };
                 el.child(
                     div()
                         .flex()
@@ -5446,7 +5451,7 @@ impl SettingsView {
                                 .text_xs()
                                 .font_medium()
                                 .text_color(muted_fg)
-                                .child(tr("settings.sync.remote_vault")),
+                                .child(remote_label),
                         )
                         .child(
                             div()
@@ -6083,6 +6088,32 @@ impl Render for SettingsView {
     }
 }
 
+/// Open the folder containing `vault_path` in the OS file manager.
+fn open_vault_folder(vault_path: &std::path::Path, cx: &App) {
+    let dir = vault_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let target = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    #[cfg(target_os = "windows")]
+    let target = strip_windows_verbatim_prefix(&target);
+    cx.open_with_system(&target);
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn strip_windows_verbatim_prefix(path: &std::path::Path) -> PathBuf {
+    let Some(raw) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// Whether the compositor only lets the focused window change the clipboard, so the timed clear
 /// can fail while KeePassZ is in the background. That is Mutter (GNOME, and Pantheon's Gala,
 /// which is built on it) on Wayland; the other major compositors and X11 accept the change.
@@ -6093,4 +6124,25 @@ fn clipboard_clear_needs_focus(cx: &App) -> bool {
                 desktop.eq_ignore_ascii_case("GNOME") || desktop.eq_ignore_ascii_case("Pantheon")
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_windows_verbatim_prefix_handles_drive_and_unc() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(std::path::Path::new(r"\\?\C:\Users\alice\Vaults")),
+            PathBuf::from(r"C:\Users\alice\Vaults")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(std::path::Path::new(r"\\?\UNC\nas\share\Vaults")),
+            PathBuf::from(r"\\nas\share\Vaults")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(std::path::Path::new(r"C:\Users\alice\Vaults")),
+            PathBuf::from(r"C:\Users\alice\Vaults")
+        );
+    }
 }

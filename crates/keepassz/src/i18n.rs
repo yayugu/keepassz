@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(active_locale(), "ja");
         assert_eq!(custom_field_display_label("Card Number"), "カード番号");
         assert_eq!(custom_field_display_label("CustomUserKey"), "CustomUserKey");
-        assert_eq!(localize_sync_summary("Up to date"), "最新です");
+        assert_eq!(localize_sync_summary("Up to date"), "最新");
         assert_eq!(
             localize_sync_summary("Merged (3 changes)"),
             "マージ完了（3件の変更）"
