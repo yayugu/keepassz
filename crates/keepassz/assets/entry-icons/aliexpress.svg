@@ -1,14 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
-  <!-- Shopping bag handle + body -->
-  <path fill="none" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" d="
-    M23.5 22.5 V18.5 C23.5 14.0 27.2 11.2 32 11.2 C36.8 11.2 40.5 14.0 40.5 18.5 V22.5
-  "/>
-  <path fill="none" stroke="#FFFFFF" stroke-width="3.6" stroke-linejoin="round" d="
-    M15.5 22.5 H48.5 L51.0 51.0 H13.0 Z
-  "/>
-  <!-- Iconic golden checkmark swoosh -->
-  <path fill="#FFC71F" d="
-    M13.5 28.5 L27.5 38.2 C33.5 32.2 41.8 28.4 51.2 28.0
-    C42.5 32.8 34.4 38.6 27.6 46.8 L13.5 28.5 Z
-  "/>
+  <g transform="scale(0.062500)">
+    <path fill="#FFFFFF" d="M343 353C343 226 419 119 512 119 605 119 681 226 681 353 681 367 671 378 657 378 643 378 633 367 633 353 633 250 578 168 512 168 446 168 391 250 391 353 391 367 381 378 367 378 353 378 343 367 343 353Z"/>
+    <path fill="#FFFFFF" d="M146 482 158 355C163 302 203 260 250 260H774C821 260 861 302 866 355L878 482C862 481 846 481 829 482L818 358C815 331 797 309 774 309H250C227 309 209 331 206 358L195 482Z"/>
+    <path fill="#FFFFFF" d="M134 613 177 676 146 1024H97Z"/>
+    <path fill="#FFFFFF" d="M841 618 887 599 925 1024H877Z"/>
+    <path fill="#FFD12E" d="M111 516H305L432 702C580 556 774 479 978 532 749 605 547 749 393 931Z"/>
+  </g>
 </svg>

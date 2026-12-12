@@ -1,22 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
-  <defs>
-    <clipPath id="skeb-clip">
-      <circle cx="32" cy="32" r="18.2"/>
-    </clipPath>
-  </defs>
-  <g transform="rotate(18 32 32)">
-    <g clip-path="url(#skeb-clip)">
-      <!-- Spiral binding spine -->
-      <rect x="21.2" y="13" width="3.0" height="38" fill="#FFFFFF"/>
-      <!-- Binding rings on left -->
-      <rect x="14.5" y="17.5" width="7.8" height="2.8" rx="1.0" fill="#FFFFFF"/>
-      <rect x="14.5" y="23.8" width="7.8" height="2.8" rx="1.0" fill="#FFFFFF"/>
-      <rect x="14.5" y="30.2" width="7.8" height="2.8" rx="1.0" fill="#FFFFFF"/>
-      <rect x="14.5" y="36.6" width="7.8" height="2.8" rx="1.0" fill="#FFFFFF"/>
-      <rect x="14.5" y="43.0" width="7.8" height="2.8" rx="1.0" fill="#FFFFFF"/>
-      <!-- White sketchbook page filling right side of circle cleanly -->
-      <rect x="26.8" y="13" width="26" height="38" fill="#FFFFFF"/>
+  <defs><clipPath id="kpz-skeb-c"><circle cx="512" cy="512" r="436"/></clipPath></defs>
+  <g transform="translate(8.136 8.136) scale(0.046610)">
+    <circle cx="512" cy="512" r="456" fill="none" stroke="#FFFFFF" stroke-width="32"/>
+    <g clip-path="url(#kpz-skeb-c)">
+    <path d="M412 164 536 204 300 900 244 872 272 780 208 756 228 692 292 716 336 588 272 564 292 504 356 528 400 400 336 376 356 316 420 340 464 212 400 192Z" fill="#FFFFFF"/>
+    <path d="M328 204 420 236 396 300 304 268Z" fill="#FFFFFF"/>
+    <path d="M264 392 356 424 332 488 240 456Z" fill="#FFFFFF"/>
+    <path d="M200 580 292 612 268 676 176 644Z" fill="#FFFFFF"/>
+    <path d="M164 772 232 796 212 848 164 828Z" fill="#FFFFFF"/>
+    <path fill="#FFFFFF" d="M584 224 916 336 956 512 956 956H344Z"/>
     </g>
-    <circle cx="32" cy="32" r="19.5" fill="none" stroke="#FFFFFF" stroke-width="3.0"/>
   </g>
 </svg>
