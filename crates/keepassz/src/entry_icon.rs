@@ -1578,6 +1578,1095 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         TileTone::WhiteBase,
         dark_svg: "tokyo-gas-dark.svg"
     ),
+    // --- Batch 5-9: Expanded Services & JP Ecosystem (117) ---
+    entry_icon!(
+        "airtable",
+        "Airtable",
+        "database spreadsheet nocode エアテーブル",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x18BFFF,
+            dark: 0x14A8E0,
+        }
+    ),
+    entry_icon!(
+        "asana",
+        "Asana",
+        "project task management アサナ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xF06A6A,
+            dark: 0xDF5E5E,
+        }
+    ),
+    entry_icon!(
+        "clickup",
+        "ClickUp",
+        "project task management クリックアップ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x7B68EE,
+            dark: 0x6D5AD9,
+        }
+    ),
+    entry_icon!(
+        "trello",
+        "Trello",
+        "kanban board task トレロ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0052CC,
+            dark: 0x0047B3,
+        }
+    ),
+    entry_icon!(
+        "miro",
+        "Miro",
+        "whiteboard diagram collaboration ミロ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFFD02F,
+            dark: 0xE6BA27,
+        }
+    ),
+    entry_icon!(
+        "todoist",
+        "Todoist",
+        "todo task list トゥドゥイスト",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xE44332,
+            dark: 0xCC3B2B,
+        }
+    ),
+    entry_icon!(
+        "obsidian",
+        "Obsidian",
+        "markdown notes knowledge オブシディアン",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x7C3AED,
+            dark: 0x6D31D4,
+        }
+    ),
+    entry_icon!(
+        "postman",
+        "Postman",
+        "api client dev ポストマン",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF6C37,
+            dark: 0xE65F2E,
+        }
+    ),
+    entry_icon!(
+        "grafana",
+        "Grafana",
+        "monitoring dashboard metrics グラファナ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xF46800,
+            dark: 0xDB5D00,
+        }
+    ),
+    entry_icon!(
+        "sentry",
+        "Sentry",
+        "error monitoring crash 開発 セントリー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x362D59,
+            dark: 0x42376B,
+        }
+    ),
+    entry_icon!(
+        "supabase",
+        "Supabase",
+        "postgres backend baas データベース",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x1C1C1C,
+            dark: 0x2A2E37,
+        }
+    ),
+    entry_icon!(
+        "neon",
+        "Neon",
+        "serverless postgres database ネオン",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x111317,
+            dark: 0x2A2E37,
+        }
+    ),
+    entry_icon!(
+        "railway",
+        "Railway",
+        "cloud deploy hosting paas レイルウェイ",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x111317,
+            dark: 0x2A2E37,
+        }
+    ),
+    entry_icon!(
+        "render",
+        "Render",
+        "cloud deploy hosting paas レンダー",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x111317,
+            dark: 0x2A2E37,
+        }
+    ),
+    entry_icon!(
+        "flyio",
+        "Fly.io",
+        "cloud hosting edge container フライ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x7B3FE4,
+            dark: 0x6D36CC,
+        }
+    ),
+    entry_icon!(
+        "digitalocean",
+        "DigitalOcean",
+        "vps cloud droplet デジタルオーシャン",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0080FF,
+            dark: 0x0071E0,
+        }
+    ),
+    entry_icon!(
+        "hetzner",
+        "Hetzner",
+        "vps cloud server hosting ヘッツナー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xD50C2D,
+            dark: 0xBD0A27,
+        }
+    ),
+    entry_icon!(
+        "linode",
+        "Linode",
+        "akamai cloud vps server リノード",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x00A95C,
+            dark: 0x009450,
+        }
+    ),
+    entry_icon!(
+        "fastly",
+        "Fastly",
+        "cdn edge cloud ファストリー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF282D,
+            dark: 0xE32227,
+        }
+    ),
+    entry_icon!(
+        "pypi",
+        "PyPI",
+        "python package index pip パイパイ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x006DAD,
+            dark: 0x005F96,
+        }
+    ),
+    entry_icon!(
+        "huggingface",
+        "Hugging Face",
+        "ai ml models hub ハギングフェイス",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFFD21E,
+            dark: 0xE6BC19,
+        }
+    ),
+    entry_icon!(
+        "mistral",
+        "Mistral AI",
+        "ai llm le chat ミストラル",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xF54E00,
+            dark: 0xDB4500,
+        }
+    ),
+    entry_icon!(
+        "namecheap",
+        "Namecheap",
+        "domain registrar dns ネームチープ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xDE3723,
+            dark: 0xC7301E,
+        }
+    ),
+    entry_icon!(
+        "mega",
+        "MEGA",
+        "cloud storage encrypted メガ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xD9272E,
+            dark: 0xC22128,
+        }
+    ),
+    entry_icon!(
+        "fastmail",
+        "Fastmail",
+        "email webmail calendar ファストメール",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x234077,
+            dark: 0x1F396B,
+        }
+    ),
+    entry_icon!(
+        "nordvpn",
+        "NordVPN",
+        "vpn privacy security ノードVPN",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x4687FF,
+            dark: 0x3B77E6,
+        }
+    ),
+    entry_icon!(
+        "mullvad",
+        "Mullvad VPN",
+        "vpn privacy security マルバド",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x1B2E43,
+            dark: 0x253D58,
+        }
+    ),
+    entry_icon!(
+        "signal",
+        "Signal",
+        "messenger chat pin シグナル",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x3A76F0,
+            dark: 0x3267D4,
+        }
+    ),
+    entry_icon!(
+        "whatsapp",
+        "WhatsApp",
+        "messenger chat pin ワッツアップ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x25D366,
+            dark: 0x20BA59,
+        }
+    ),
+    entry_icon!(
+        "pinterest",
+        "Pinterest",
+        "image board design ピンタレスト",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xE60023,
+            dark: 0xCC001F,
+        }
+    ),
+    entry_icon!(
+        "tiktok",
+        "TikTok",
+        "video short sns ティックトック",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x111317,
+            dark: 0x2A2E37,
+        }
+    ),
+    entry_icon!(
+        "bandcamp",
+        "Bandcamp",
+        "music indie audio バンドキャンプ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x1DA0C3,
+            dark: 0x1A90B0,
+        }
+    ),
+    entry_icon!(
+        "dazn",
+        "DAZN",
+        "sports streaming video ダゾーン",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x0C161C,
+            dark: 0x2A2E37,
+        }
+    ),
+    entry_icon!(
+        "etsy",
+        "Etsy",
+        "handmade marketplace shopping エッツィー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xF16521,
+            dark: 0xD9591C,
+        }
+    ),
+    entry_icon!(
+        "temu",
+        "Temu",
+        "shopping ec marketplace テム",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFB7701,
+            dark: 0xE06A00,
+        }
+    ),
+    entry_icon!(
+        "costco",
+        "Costco",
+        "warehouse wholesale shopping コストコ",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "starbucks",
+        "Starbucks",
+        "coffee cafe card スターバックス スタバ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x00704A,
+            dark: 0x006140,
+        }
+    ),
+    entry_icon!(
+        "expedia",
+        "Expedia",
+        "travel hotel flight エクスペディア",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFCD000,
+            dark: 0xE3BA00,
+        }
+    ),
+    entry_icon!(
+        "agoda",
+        "Agoda",
+        "travel hotel booking アゴダ",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "agoda-dark.svg"
+    ),
+    entry_icon!(
+        "coinbase",
+        "Coinbase",
+        "crypto exchange bitcoin コインベース",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0052FF,
+            dark: 0x0049E5,
+        }
+    ),
+    entry_icon!(
+        "kraken",
+        "Kraken",
+        "crypto exchange bitcoin クラーケン",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x5741D9,
+            dark: 0x4D39C2,
+        }
+    ),
+    entry_icon!(
+        "ibkr",
+        "Interactive Brokers",
+        "brokerage stocks trading インタラクティブブローカーズ",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "battlenet",
+        "Battle.net",
+        "blizzard game バトルネット",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x009AE4,
+            dark: 0x0089CC,
+        }
+    ),
+    entry_icon!(
+        "riot",
+        "Riot Games",
+        "valorant lol game ライアット",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xD32936,
+            dark: 0xBC232F,
+        }
+    ),
+    entry_icon!(
+        "roblox",
+        "Roblox",
+        "game platform ロブロックス",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x111317,
+            dark: 0x2A2E37,
+        }
+    ),
+    entry_icon!(
+        "ubisoft",
+        "Ubisoft",
+        "uplay connect game ユービーアイソフト",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x111317,
+            dark: 0x2A2E37,
+        }
+    ),
+    entry_icon!(
+        "gog",
+        "GOG.com",
+        "drm-free pc game ジーオージー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x7B2CBF,
+            dark: 0x6C26A8,
+        }
+    ),
+    entry_icon!(
+        "itchio",
+        "itch.io",
+        "indie pc game イッチ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFA5C5C,
+            dark: 0xE05151,
+        }
+    ),
+    entry_icon!(
+        "nexusmods",
+        "Nexus Mods",
+        "pc game mods ネクサスモッズ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xDA8E35,
+            dark: 0xC47E2E,
+        }
+    ),
+    entry_icon!(
+        "hoyoverse",
+        "HoYoverse",
+        "genshin star rail game ホヨバース 原神",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x141926,
+            dark: 0x2A2E37,
+        }
+    ),
+    entry_icon!(
+        "square-enix",
+        "SQUARE ENIX",
+        "ff14 dqx game スクウェア・エニックス スクエニ",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x111317,
+            dark: 0x2A2E37,
+        }
+    ),
+    entry_icon!(
+        "capcom",
+        "CAPCOM",
+        "capcom id game カプコン",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "capcom-dark.svg"
+    ),
+    entry_icon!(
+        "bandai-namco",
+        "Bandai Namco",
+        "bandai namco id game バンダイナムコ バンナム",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "sakura",
+        "さくらインターネット",
+        "sakura internet vps server hosting レンタルサーバー",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "conoha",
+        "ConoHa",
+        "gmo vps wing server コノハ レンタルサーバー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x1BB3E5,
+            dark: 0x179FCC,
+        }
+    ),
+    entry_icon!(
+        "xserver",
+        "Xserver",
+        "rental server domain エックスサーバー",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "xserver-dark.svg"
+    ),
+    entry_icon!(
+        "onamae",
+        "お名前.com",
+        "onamae gmo domain registrar ドメイン",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "onamae-dark.svg"
+    ),
+    entry_icon!(
+        "muumuu",
+        "ムームードメイン",
+        "muumuu domain registrar ドメイン",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "muumuu-dark.svg"
+    ),
+    entry_icon!(
+        "chatwork",
+        "Chatwork",
+        "business chat kubell チャットワーク",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "chatwork-dark.svg"
+    ),
+    entry_icon!(
+        "cybozu",
+        "サイボウズ",
+        "cybozu kintone garoon キントーン",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "sansan",
+        "Sansan",
+        "eight business card 名刺 サンサン",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "sansan-dark.svg"
+    ),
+    entry_icon!(
+        "kingoftime",
+        "KING OF TIME",
+        "attendance kintai 勤怠 キングオブタイム",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x008840,
+            dark: 0x007537,
+        }
+    ),
+    entry_icon!(
+        "wantedly",
+        "Wantedly",
+        "recruit career job ウォンテッドリー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x21BDDB,
+            dark: 0x1CA8C4,
+        }
+    ),
+    entry_icon!(
+        "nuro",
+        "NURO 光",
+        "nuro hikari sony fiber internet ニューロ光",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "nuro-dark.svg"
+    ),
+    entry_icon!(
+        "biglobe",
+        "BIGLOBE",
+        "isp fiber mobile ビッグローブ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0075C2,
+            dark: 0x0067AB,
+        }
+    ),
+    entry_icon!(
+        "mineo",
+        "mineo",
+        "mvno mobile sim マイネオ",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "mineo-dark.svg"
+    ),
+    entry_icon!(
+        "ymobile",
+        "Y!mobile",
+        "ymobile mobile carrier ワイモバイル",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "ymobile-dark.svg"
+    ),
+    entry_icon!(
+        "resona",
+        "りそな銀行",
+        "resona bank finance 銀行",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x009944,
+            dark: 0x00853B,
+        }
+    ),
+    entry_icon!(
+        "paypay-bank",
+        "PayPay銀行",
+        "paypay bank japan net bank 銀行",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "seven-bank",
+        "セブン銀行",
+        "seven bank direct 銀行",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "seven-bank-dark.svg"
+    ),
+    entry_icon!(
+        "jibun-bank",
+        "auじぶん銀行",
+        "jibun bank au finance 銀行",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "jibun-bank-dark.svg"
+    ),
+    entry_icon!(
+        "sbi-shinsei",
+        "SBI新生銀行",
+        "sbi shinsei bank finance 銀行",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "sbi-shinsei-dark.svg"
+    ),
+    entry_icon!(
+        "nomura",
+        "野村證券",
+        "nomura securities stock 証券",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xC8102E,
+            dark: 0xB30E29,
+        }
+    ),
+    entry_icon!(
+        "daiwa",
+        "大和証券",
+        "daiwa securities stock 証券",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "daiwa-dark.svg"
+    ),
+    entry_icon!(
+        "matsui",
+        "松井証券",
+        "matsui securities stock 証券",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x00866B,
+            dark: 0x00755D,
+        }
+    ),
+    entry_icon!(
+        "monex",
+        "マネックス証券",
+        "monex securities stock 証券",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0B2C5F,
+            dark: 0x153A75,
+        }
+    ),
+    entry_icon!(
+        "myjcb",
+        "MyJCB",
+        "jcb credit card portal マイジェーシービー",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "myjcb-dark.svg"
+    ),
+    entry_icon!(
+        "epos",
+        "エポスカード",
+        "epos net credit card marui エポスネット",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "epos-dark.svg"
+    ),
+    entry_icon!(
+        "orico",
+        "オリコ",
+        "orico e-orico credit card オリコカード",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "orico-dark.svg"
+    ),
+    entry_icon!(
+        "viewcard",
+        "ビューカード",
+        "viewcard views net jr credit card",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x008C45,
+            dark: 0x007A3C,
+        }
+    ),
+    entry_icon!(
+        "seven-id",
+        "7iD",
+        "seven eleven omni7 セブンイレブン セブンID",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "seven-id-dark.svg"
+    ),
+    entry_icon!(
+        "lawson",
+        "ローソン",
+        "lawson id convenience store コンビニ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x006CB8,
+            dark: 0x005EA0,
+        }
+    ),
+    entry_icon!(
+        "gu",
+        "GU",
+        "gu fashion apparel ジーユー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x004098,
+            dark: 0x003782,
+        }
+    ),
+    entry_icon!(
+        "workman",
+        "ワークマン",
+        "workman outdoor apparel shopping",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFACC15,
+            dark: 0xDFB510,
+        }
+    ),
+    entry_icon!(
+        "yamada",
+        "ヤマダデンキ",
+        "yamada denki webcom electronics 家電",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "yamada-dark.svg"
+    ),
+    entry_icon!(
+        "ksdenki",
+        "ケーズデンキ",
+        "ksdenki electronics 家電",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "joshin",
+        "Joshin",
+        "joshin web electronics 上新電機 ジョーシン 家電",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xE60012,
+            dark: 0xCC0010,
+        }
+    ),
+    entry_icon!(
+        "dospara",
+        "ドスパラ",
+        "dospara pc hardware thirdwave パソコン",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x005BAC,
+            dark: 0x004F96,
+        }
+    ),
+    entry_icon!(
+        "soundhouse",
+        "サウンドハウス",
+        "soundhouse audio music gear 楽器",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x005BAC,
+            dark: 0x004F96,
+        }
+    ),
+    entry_icon!(
+        "monotaro",
+        "モノタロウ",
+        "monotaro tools industrial b2b",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xE60012,
+            dark: 0xCC0010,
+        }
+    ),
+    entry_icon!(
+        "qoo10",
+        "Qoo10",
+        "qoo10 shopping ec キューテン",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xF2244C,
+            dark: 0xD91E43,
+        }
+    ),
+    entry_icon!(
+        "animate",
+        "アニメイト",
+        "animate club anime manga goods",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "animate-dark.svg"
+    ),
+    entry_icon!(
+        "surugaya",
+        "駿河屋",
+        "surugaya secondhand anime games books",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "surugaya-dark.svg"
+    ),
+    entry_icon!(
+        "cmoa",
+        "コミックシーモア",
+        "cmoa comic ebook manga マンガ",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "cmoa-dark.svg"
+    ),
+    entry_icon!(
+        "tabelog",
+        "食べログ",
+        "tabelog restaurant gourmet reservation グルメ",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "demaecan",
+        "出前館",
+        "demaecan food delivery デリバリー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xEC3513,
+            dark: 0xD42F11,
+        }
+    ),
+    entry_icon!(
+        "jr-west",
+        "JR西日本",
+        "wester jr west train e5489 新幹線",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0072BC,
+            dark: 0x0063A3,
+        }
+    ),
+    entry_icon!(
+        "jr-kyushu",
+        "JR九州",
+        "jr kyushu train rail 電車",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xE60012,
+            dark: 0xCC0010,
+        }
+    ),
+    entry_icon!(
+        "peach",
+        "Peach",
+        "peach aviation lcc airline ピーチ 航空",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xB32B78,
+            dark: 0x9E2569,
+        }
+    ),
+    entry_icon!(
+        "apa",
+        "アパホテル",
+        "apa hotel travel booking ホテル",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x111317,
+            dark: 0x2A2E37,
+        }
+    ),
+    entry_icon!(
+        "toyoko-inn",
+        "東横INN",
+        "toyoko inn hotel travel ホテル",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "toyoko-inn-dark.svg"
+    ),
+    entry_icon!(
+        "go-taxi",
+        "GO タクシー",
+        "go taxi ride mobility アプリ",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "go-taxi-dark.svg"
+    ),
+    entry_icon!(
+        "times",
+        "タイムズ",
+        "times car share parking タイムズカー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFFD000,
+            dark: 0xE6BB00,
+        }
+    ),
+    entry_icon!(
+        "luup",
+        "LUUP",
+        "luup scooter bike share ループ",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "etc",
+        "ETCマイレージ",
+        "etc mileage highway expressway 高速道路",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x6A65A3,
+            dark: 0x7772B5,
+        }
+    ),
+    entry_icon!(
+        "sagawa",
+        "佐川急便",
+        "sagawa express delivery courier 配送",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x39489D,
+            dark: 0x4253B3,
+        }
+    ),
+    entry_icon!(
+        "mynaportal",
+        "マイナポータル",
+        "myna portal mynumber gov 政府 行政",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xD2E7F1,
+            dark: 0xB2D2E3,
+        }
+    ),
+    entry_icon!(
+        "etax",
+        "e-Tax",
+        "etax nta tax filing 確定申告 国税庁",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "osaka-gas",
+        "大阪ガス",
+        "osaka gas utility myosakagas ガス",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x006EBC,
+            dark: 0x0060A3,
+        }
+    ),
+    entry_icon!(
+        "hepco",
+        "北海道電力",
+        "hepco hokuden electric power ほくでん 電気",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "hepco-dark.svg"
+    ),
+    entry_icon!(
+        "tohoku-epco",
+        "東北電力",
+        "tohoku epco electric power 電気",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xE60012,
+            dark: 0xCC0010,
+        }
+    ),
+    entry_icon!(
+        "chuden",
+        "中部電力",
+        "chuden miraiz katene electric power 電気",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "chuden-dark.svg"
+    ),
+    entry_icon!(
+        "rikuden",
+        "北陸電力",
+        "rikuden hokuriku electric power 電気",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x343D92,
+            dark: 0x3E48A8,
+        }
+    ),
+    entry_icon!(
+        "kepco",
+        "関西電力",
+        "kepco hapi e miruden electric power 電気",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xE60012,
+            dark: 0xCC0010,
+        }
+    ),
+    entry_icon!(
+        "yonden",
+        "四国電力",
+        "yonden shikoku electric power 電気",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xE50012,
+            dark: 0xCC0010,
+        }
+    ),
+    entry_icon!(
+        "kyuden",
+        "九州電力",
+        "kyuden kyushu electric power 電気",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x005BAB,
+            dark: 0x004F94,
+        }
+    ),
+    entry_icon!(
+        "okiden",
+        "沖縄電力",
+        "okiden okinawa electric power 電気",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0073BC,
+            dark: 0x0064A3,
+        }
+    ),
     // --- Categories ---
     entry_icon!(
         "card-visa",

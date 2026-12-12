@@ -43,20 +43,31 @@ Entry Icons are designed for **password manager lists (`28px` / `36px`) and deta
 
 ---
 
-## 2. Asset Sourcing & SVG Authoring Pipeline
+## 2. Asset Sourcing, Adaptation & SVG Authoring Pipeline
 
-### Authenticity First (Never Hand-Draw Brand Lettering)
-Human perception of typography is unforgiving—approximate hand-coded letter paths always look counterfeit. Every built-in Service Icon **must** come from an authentic source in strict priority order:
+### Authenticity First (Never Hand-Draw Brand Lettering or Invent Motifs)
+Human perception of brand typography and marks is unforgiving—approximate hand-coded letter paths or invented decorations always look counterfeit. Every built-in Service Icon **must** come from an authentic source in strict priority order:
 
-1. **Simple Icons CC0** verbatim vector paths — strip redundant outer circle/square frames (e.g., `hatenabookmark`, `pixiv`, `telegram`, `linkedin`, `canva`, `booking`, `facebook`) and skip overly wide wordmarks when a compact official app mark exists (e.g., `zoom`, `nintendo`).
-2. **Official Brand SVGs / Wikimedia Commons `.svg`** verbatim paths — flatten any gradients to solid brand colors; prefer extracting exact letter/symbol subpaths over clipping boxes, and verify zero edge slicing.
-3. **High-Resolution Official App Icons (`1024×1024` PNG) → `potrace` Vector Trace** — for services whose square app mark has no public SVG (common for Japanese services like `e+`, `l-tike`, `yodobashi`, `biccamera`, `radiko`, `kakaku`). For multi-color logos (`価格.com`), trace each color layer on a shared coordinate canvas so layers align sub-pixel-exact.
+1. **Simple Icons CC0** verbatim vector paths — **always strip redundant outer circle/square frames** when KeePassZ's squircle tile already provides the container (e.g., `hatenabookmark`, `pixiv`, `telegram`, `linkedin`, `canva`, `booking`, `facebook`, `expedia`, `hetzner`, `mega`, `railway`, `starbucks`, `todoist`, `trello`). Check the service's official App Store / web icon to confirm how the brand itself drops outer frames or picks tile colors (e.g., `expedia` navy arrow on yellow, `starbucks` full-bleed white Siren on green, `mullvad` frameless mole).
+2. **Official Homepage SVGs / Wikimedia Commons Corporate `.svg`** verbatim paths — **always check the service's official website and Wikimedia corporate logos before falling back to App Store icons** (mobile apps frequently use app-specific sub-brand badges such as `"日本株"` or mascots that do not represent the actual service login).
+   - Verify exact official corporate colors directly from the source SVG rather than guessing regional or industry colors (e.g., `chuden`/`kepco`/`tohoku-epco`/`yonden` red, `rikuden` indigo, `etc` purple, `sagawa` indigo, `nuro` monochrome).
+   - Prefer extracting exact letter/symbol subpaths cleanly over blind box clipping; avoid inventing synthetic curve extensions when removing gradients (if flattening a gradient breaks the silhouette, omit the icon instead).
+3. **High-Resolution Official Rasters (Homepage PNG / App Store `512–1024px` PNG) → `Unlimited-SVG` Vector Trace** — for services whose official mark has no public SVG (common for Japanese services like `e+`, `l-tike`, `yodobashi`, `biccamera`, `radiko`, `kakaku`, `myjcb`, `nuro`, `apa`, `mullvad`).
+   - Strip noisy/textured backgrounds before tracing and drop the generated `<g id="background">` layer.
+   - Verify small Japanese kanji/kana carefully: if dense strokes drop or distort during tracing, either crop and trace the text larger or omit rather than shipping garbled lettering.
+
+### Adaptation Rules (Subtraction, Not Addition)
+When adapting a horizontal or complex corporate logo into a `64×64` square tile:
+- **Adaptation means subtraction, framing, and stacking** — removing redundant frames/shadows (`yamada`, `todoist`, `trello`), extracting the official symbol or distinctive wordmark (`cmoa`, `surugaya`, `dospara`), or cleanly stacking official 2-row components (`jibun-bank`, `sbi-shinsei`).
+- **Never invent decorative motifs** (e.g., do not add generic bank pediments/roofs, coin rings, or chart bars around a brand's letters).
+- **Respect full-bleed framing when iconic**: If a mark is natively designed to span edge-to-edge (e.g., `starbucks`, `todoist`, `yodobashi`, `peach`, `mynaportal`), keep that framing rather than shrinking it into a floating box.
+- **Skip cleanly when an authentic flat adaptation doesn't hold up**: If a brand depends on gradients/shadows for recognition or lacks a clean distinct login mark, omit it and let KeePassZ's pastel Placeholder handle it.
 
 ### Technical SVG Constraints
 - **No `<text>` elements**: `resvg` runs with an empty font database (`usvg::Options::default()`), so `<text>` silently renders blank. Every glyph must be pure `<path>` / geometric primitives.
-- **Unique `<clipPath>` / `<mask>` IDs**: Always scope IDs per icon (`kpz-<slug>-...`) so multiple SVGs never collide when combined into QA sheets or KDBX PNG exports.
-- **Skip overly intricate emblems**: If a service's only mark is a dense crest or illustration that turns muddy at `36px`, omit it rather than forcing a noisy icon—let KeePassZ's pastel Placeholder handle it cleanly.
-- **Visual QA Gate**: Always inspect new/modified icons on a HiDPI Light + Dark contact sheet before committing, verifying no clipped strokes, no box-in-box redundancy, and clean dark-mode contrast.
+- **No gradients, filters, embedded `<image>`, or inline `style=` attributes**: Keep SVGs strictly flat with explicit `fill` attributes so dark-mode overrides and `resvg` rendering are deterministic.
+- **Unique `<clipPath>` / `<mask>` IDs**: Always scope IDs per icon (`kpz-<slug>-...`) and strip unused `<g id="...">` attributes from traced SVGs so multiple SVGs never collide when combined into QA sheets or KDBX PNG exports.
+- **Visual QA Gate (Grouped by Provenance)**: Always inspect new/modified icons at **both `96px` and `36px` in Light and Dark mode**, organized into separate contact sheets by source/processing type (Bespoke/Adapted, Official SVG Direct, Traced Official Logo, Traced App Icon, Simple Icons CC0) so high-risk items get focused review before committing.
 
 ### 1:1 Device-Pixel Rendering & Continuous Squircle Masking (GPUI)
 - GPUI's sprite atlas samples with bilinear filtering and **no mipmaps**; passing raw SVGs or oversized PNGs into `gpui::img()` causes severe downscaling aliasing, and stacking `.bg().rounded()` + `img().rounded()` + `.border_1().rounded()` hardens corner antialiasing into visible jaggies.
@@ -69,7 +80,7 @@ Human perception of typography is unforgiving—approximate hand-coded letter pa
 ## 3. Scope & Domain-Matching Policy
 
 ### Login-Only Scope
-- Include only services where users **actually store login credentials** (exclude non-login sites, programming languages, and standalone icons for sub-services that strictly share a parent SSO like YouTube → Google).
+- Include only services where users **actually store independent login credentials** (exclude non-login sites, programming languages, and standalone icons for sub-services that strictly share a parent SSO such as YouTube → Google, Rakuten Card → Rakuten ID, PayPay Card / LOHACO → Yahoo! JAPAN ID, Lemino → d-account, UQ mobile → au ID). Never add a service icon solely "for the manual picker."
 - Exclude federated / arbitrary multi-instance platforms (e.g., Mastodon) so instances remain distinguishable via their placeholder monograms.
 
 ### Conservative Domain Bundling
@@ -84,12 +95,14 @@ Bundle multiple domains under one Service Icon **only** when they share the exac
   - `smbc.co.jp` (`smbc-bank`) ≠ `smbc-card.com` (`smbc-card`)
   - `auone.jp` / `au.com` (`au`) ≠ `povo.jp` / `povo-order.au.com` (`povo`)
   - `softbank.jp` (`softbank`) ≠ `linemo.jp` (`linemo`)
-  - `netbk.co.jp` (`sbi-netbank`) ≠ `sbisec.co.jp` (`sbi-sec`)
+  - `netbk.co.jp` (`sbi-netbank`) ≠ `sbisec.co.jp` (`sbi-sec`) ≠ `sbishinseibank.co.jp` (`sbi-shinsei`)
+  - `auone.jp` / `au.com` (`au`) ≠ `jibunbank.co.jp` (`jibun-bank`)
   - `jp-bank.japanpost.jp` (`jp-bank`) ≠ `japanpost.jp` (`japanpost`)
   - `rakuten.co.jp` (`rakuten`) — never bundled with `rakuten-bank.co.jp` or `rakuten-card.co.jp`
+  - `e-tax.nta.go.jp` (`etax`) — never bundled with general `nta.go.jp`
   - `facebook.com` ≠ `instagram.com` ≠ `threads.net`
 
-Matching evaluates explicit host/subdomain overrides first (e.g., `*.aws.amazon.com`, `jp-bank.japanpost.jp`, `povo-order.au.com`), then exact registrable domain (`eTLD+1` via `psl`).
+Matching evaluates explicit host/subdomain overrides first (e.g., `*.aws.amazon.com`, `jp-bank.japanpost.jp`, `povo-order.au.com`, `e-tax.nta.go.jp`, `go.mo-t.com`, `go.goinc.jp`), then exact registrable domain (`eTLD+1` via `psl`).
 
 ---
 

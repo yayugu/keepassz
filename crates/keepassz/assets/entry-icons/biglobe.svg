@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+  <defs><mask id="kpz-biglobe-m" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><rect x="0" y="0" width="1024" height="1024" fill="#FFFFFF"/><circle cx="382" cy="304" r="72" fill="#000000"/><circle cx="636" cy="304" r="72" fill="#000000"/><circle cx="382" cy="304" r="39" fill="#000000"/><circle cx="636" cy="304" r="39" fill="#000000"/></mask></defs>
+  <g transform="translate(1.055 1.055) scale(0.060440)">
+    <g mask="url(#kpz-biglobe-m)">
+    <circle cx="512" cy="512" r="364" fill="#FFFFFF"/>
+    </g>
+  </g>
+</svg>
