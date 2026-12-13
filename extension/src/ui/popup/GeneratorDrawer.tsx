@@ -89,19 +89,14 @@ export function GeneratorDrawer({
         </div>
 
         <div class="kpz-seg-tabs">
-          {(["random", "passphrase", "pin"] as const).map((m) => (
+          {(["random", "passphrase"] as const).map((m) => (
             <button
               key={m}
               type="button"
               class={`kpz-seg-btn ${options.mode === m ? "active" : ""}`}
-              onClick={() =>
-                update({
-                  mode: m,
-                  length: m === "pin" ? 6 : m === "random" ? Math.max(12, options.length) : options.length,
-                })
-              }
+              onClick={() => update({ mode: m })}
             >
-              {m === "random" ? "Random" : m === "passphrase" ? "Passphrase" : "PIN"}
+              {m === "random" ? "Random" : "Passphrase"}
             </button>
           ))}
         </div>
@@ -249,25 +244,6 @@ export function GeneratorDrawer({
                 onChange={(e) => update({ digits: (e.target as HTMLInputElement).checked })}
               />
             </label>
-          </div>
-        )}
-
-        {options.mode === "pin" && (
-          <div class="kpz-field-card" style={{ marginBottom: 0 }}>
-            <div class="kpz-field-row static" style={{ flexDirection: "column", alignItems: "stretch", gap: "6px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px" }}>
-                <span style={{ color: "var(--kpz-text-muted)" }}>Digits</span>
-                <strong class="kpz-tabular">{options.length}</strong>
-              </div>
-              <input
-                type="range"
-                class="kpz-range"
-                min={4}
-                max={12}
-                value={Math.min(12, Math.max(4, options.length))}
-                onInput={(e) => update({ length: Number((e.target as HTMLInputElement).value) })}
-              />
-            </div>
           </div>
         )}
 

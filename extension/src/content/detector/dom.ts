@@ -24,13 +24,9 @@ export function isElementVisible(el: HTMLElement): boolean {
 }
 
 /**
- * Traverse Document, Open Shadow DOMs, and any registered Closed Shadow roots
- * exposed via our MAIN-world hook helper.
+ * Traverse Document and Open Shadow DOMs to collect input elements.
  */
-export function collectInputsDeep(
-  root: Document | ShadowRoot | Element,
-  extraRoots: Iterable<ShadowRoot> = [],
-): HTMLInputElement[] {
+export function collectInputsDeep(root: Document | ShadowRoot | Element): HTMLInputElement[] {
   const out: HTMLInputElement[] = [];
   const visited = new Set<Node>();
 
@@ -53,9 +49,6 @@ export function collectInputsDeep(
   }
 
   walk(root);
-  for (const sr of extraRoots) {
-    walk(sr);
-  }
   return out;
 }
 

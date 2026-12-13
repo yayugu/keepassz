@@ -15,7 +15,7 @@ type ToastKind = "undo-hide" | "save-credential" | "passkey-register" | null;
 function ToastApp() {
   const cardRef = useRef<HTMLDivElement>(null);
   const [kind, setKind] = useState<ToastKind>(null);
-  const [undoInfo, setUndoInfo] = useState<{ reason: string; rule: string } | null>(null);
+  const [undoInfo, setUndoInfo] = useState<{ rule: string } | null>(null);
   const [pending, setPending] = useState<PendingCredentialSave | null>(null);
   const [title, setTitle] = useState("");
   const [username, setUsername] = useState("");
@@ -69,7 +69,7 @@ function ToastApp() {
         const k = d.kind as ToastKind;
         setKind(k);
         if (k === "undo-hide") {
-          setUndoInfo({ reason: String(d.reason ?? "host"), rule: String(d.rule ?? "") });
+          setUndoInfo({ rule: String(d.rule ?? "") });
           timer = setTimeout(() => postParent({ action: "close" }), 4500);
         } else if (k === "save-credential" && d.pending) {
           const p = d.pending as PendingCredentialSave;
@@ -119,9 +119,7 @@ function ToastApp() {
           type="button"
           class="kpz-btn kpz-btn-primary"
           style={{ padding: "4px 10px", fontSize: "12px" }}
-          onClick={() =>
-            postParent({ action: "undo-hide", reason: undoInfo.reason, rule: undoInfo.rule })
-          }
+          onClick={() => postParent({ action: "undo-hide", rule: undoInfo.rule })}
         >
           Undo
         </button>

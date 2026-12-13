@@ -1,15 +1,11 @@
 import {
-  addIgnoredField,
   addIgnoredHost,
-  addIgnoredPath,
   disableBrowserBuiltInPasswordManager,
   isUrlExcluded,
   loadSettings,
   normalizeHost,
   removeCustomFieldMapping,
-  removeIgnoredField,
   removeIgnoredHost,
-  removeIgnoredPath,
   saveCustomFieldMapping,
   saveSettings,
 } from "../shared/storage";
@@ -27,7 +23,6 @@ import { NativeClient } from "./native-client";
 const client = new NativeClient();
 const multiStepByTab = new Map<number, MultiStepMemory>();
 const pendingSaveByTab = new Map<number, PendingCredentialSave>();
-const sessionHiddenTabs = new Set<number>();
 
 let popupTransient: PopupTransientState | null = null;
 const POPUP_STATE_TTL_MS = 30_000;
@@ -170,7 +165,6 @@ chrome.commands.onCommand.addListener(async (command) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   multiStepByTab.delete(tabId);
   pendingSaveByTab.delete(tabId);
-  sessionHiddenTabs.delete(tabId);
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
@@ -217,7 +211,6 @@ async function handleMessage(
         capabilities,
         settings,
         exclusion,
-        sessionHidden: tabId >= 0 ? sessionHiddenTabs.has(tabId) : false,
       };
     }
 
@@ -292,7 +285,7 @@ async function handleMessage(
       const url = typeof msg.url === "string" ? msg.url : sender.url ?? "";
       const settings = await loadSettings();
       const exclusion = isUrlExcluded(settings, url);
-      if (exclusion.excluded || (tabId >= 0 && sessionHiddenTabs.has(tabId))) {
+      if (exclusion.excluded) {
         return { excluded: true, exclusion, entries: [], icons: { builtin: {}, custom: {} } };
       }
       const cap = await client.getCapabilities();
@@ -466,7 +459,7 @@ async function handleMessage(
       return { ok: true };
     }
 
-    // Site exclusion (1-click Hide on this site / page / field / session)
+    // Site exclusion (1-click Hide on this site)
     case "exclude-host": {
       const url = String(msg.url ?? sender.tab?.url ?? "");
       const settings = await addIgnoredHost(url);
@@ -477,45 +470,9 @@ async function handleMessage(
       return { ok: true, host: normalizeHost(url), settings };
     }
 
-    case "exclude-path": {
-      const url = String(msg.url ?? sender.tab?.url ?? "");
-      const settings = await addIgnoredPath(url);
-      if (tabId >= 0) {
-        chrome.tabs.sendMessage(tabId, { type: "kpz-settings-updated", settings }).catch(() => {});
-        await refreshBadgeForTab(tabId, url);
-      }
-      return { ok: true, settings };
-    }
-
-    case "exclude-field": {
-      const url = String(msg.url ?? sender.tab?.url ?? "");
-      const selector = String(msg.selector ?? "");
-      const settings = await addIgnoredField(url, selector);
-      if (tabId >= 0) {
-        chrome.tabs.sendMessage(tabId, { type: "kpz-settings-updated", settings }).catch(() => {});
-      }
-      return { ok: true, settings };
-    }
-
-    case "hide-session": {
-      if (tabId >= 0) {
-        sessionHiddenTabs.add(tabId);
-        chrome.tabs.sendMessage(tabId, { type: "kpz-session-hidden" }).catch(() => {});
-      }
-      return { ok: true };
-    }
-
     case "restore-exclusion": {
-      let settings: ExtensionSettings;
-      if (msg.reason === "path" && typeof msg.rule === "string") {
-        settings = await removeIgnoredPath(msg.rule);
-      } else if (msg.reason === "field" && typeof msg.host === "string" && typeof msg.selector === "string") {
-        settings = await removeIgnoredField(msg.host, msg.selector);
-      } else {
-        settings = await removeIgnoredHost(String(msg.rule ?? msg.url ?? ""));
-      }
+      const settings = await removeIgnoredHost(String(msg.rule ?? msg.url ?? ""));
       if (tabId >= 0) {
-        sessionHiddenTabs.delete(tabId);
         chrome.tabs.sendMessage(tabId, { type: "kpz-settings-updated", settings }).catch(() => {});
         await refreshBadgeForTab(tabId, typeof msg.url === "string" ? msg.url : sender.tab?.url);
       }
@@ -571,19 +528,6 @@ async function handleMessage(
 
     case "open-options": {
       await chrome.runtime.openOptionsPage();
-      return { ok: true };
-    }
-
-    case "open-popout": {
-      const url = chrome.runtime.getURL(
-        `popup.html?popout=1&sourceTabId=${encodeURIComponent(String(msg.sourceTabId ?? ""))}`,
-      );
-      await chrome.windows.create({
-        url,
-        type: "popup",
-        width: 616,
-        height: 492,
-      });
       return { ok: true };
     }
 

@@ -2,9 +2,7 @@
  * MAIN-world bootstrap script (run_at: document_start, all_frames: true).
  *
  * 1. WebAuthn (Passkey) interception without inline <script> injection (CSP-safe).
- * 2. Closed Shadow DOM observation (Dashlane-style) so login forms inside closed
- *    Web Components are still discoverable.
- * 3. Top-Layer (<dialog>.showModal) notification so KeePassZ popover overlays stay on top.
+ * 2. Top-Layer (<dialog>.showModal) notification so KeePassZ popover overlays stay on top.
  */
 
 (() => {
@@ -12,23 +10,7 @@
   if ((window as unknown as Record<string, unknown>)[FLAG]) return;
   (window as unknown as Record<string, unknown>)[FLAG] = true;
 
-  // --- 1. Closed Shadow DOM observation ---
-  const origAttachShadow = Element.prototype.attachShadow;
-  Element.prototype.attachShadow = function (init: ShadowRootInit): ShadowRoot {
-    const root = origAttachShadow.call(this, init);
-    if (init && init.mode === "closed") {
-      try {
-        // Expose on a non-enumerable symbol-like property only when closed inputs exist.
-        // We notify the isolated world via a lightweight DOM event on document.
-        document.dispatchEvent(new CustomEvent("kpz:closed-shadow-created"));
-      } catch {
-        // ignore
-      }
-    }
-    return root;
-  };
-
-  // --- 2. Top-Layer (<dialog>.showModal) observation ---
+  // --- 1. Top-Layer (<dialog>.showModal) observation ---
   if (typeof HTMLDialogElement !== "undefined" && HTMLDialogElement.prototype.showModal) {
     const origShowModal = HTMLDialogElement.prototype.showModal;
     HTMLDialogElement.prototype.showModal = function (): void {

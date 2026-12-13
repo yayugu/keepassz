@@ -615,9 +615,6 @@ impl Vault {
 
         let q = query.trim().to_lowercase();
         let filter_norm = filter.trim().to_lowercase();
-        let group_filter_uuid = filter_norm
-            .strip_prefix("group:")
-            .and_then(|s| Uuid::parse_str(s).ok());
 
         let mut rows: Vec<_> = self
             .search_entries("")
@@ -653,9 +650,7 @@ impl Vault {
                 }
                 match filter_norm.as_str() {
                     "favorites" => s.favorite,
-                    "passkeys" => s.has_passkey,
                     "totp" => s.has_totp,
-                    _ if group_filter_uuid.is_some() => Some(s.group_id) == group_filter_uuid,
                     _ => true,
                 }
             })
@@ -709,7 +704,6 @@ impl Vault {
                     "iconId": icon_id,
                     "customIconUuid": custom_icon_uuid,
                     "matchedForUrl": matched_set.contains(&s.id),
-                    "usageCount": s.usage_count,
                 })
             })
             .collect();
@@ -772,7 +766,6 @@ impl Vault {
             "url": d.url,
             "additionalUrls": d.additional_urls,
             "notes": d.notes,
-            "tags": d.tags,
             "favorite": d.favorite,
             "groupName": d.group_name,
             "groupUuid": d.group_id.simple().to_string(),
@@ -854,7 +847,7 @@ impl Vault {
         }
     }
 
-    /// KeePassZ extension (`kpz-generate-password`): generate random password, passphrase, or PIN.
+    /// KeePassZ extension (`kpz-generate-password`): generate random password or passphrase.
     #[allow(clippy::too_many_arguments)]
     pub fn browser_kpz_generate_password(
         mode: &str,
@@ -877,16 +870,6 @@ impl Vault {
                 capitalize: true,
                 include_number: digits,
             }),
-            "pin" => {
-                let len = length.clamp(4, 16);
-                let mut out = String::with_capacity(len);
-                let mut buf = [0u8; 32];
-                let _ = getrandom::fill(&mut buf);
-                for i in 0..len {
-                    out.push((b'0' + (buf[i % buf.len()] % 10)) as char);
-                }
-                out
-            }
             _ => generate_password(&PasswordOptions {
                 length: length.clamp(8, 128),
                 uppercase: upper,
@@ -1578,7 +1561,7 @@ mod tests {
         assert_eq!(updated["password"], "pw-1"); // preserved when empty
         assert_eq!(updated["favorite"], true);
 
-        // Generator supports random, passphrase, and pin.
+        // Generator supports random and passphrase.
         let pw = Vault::browser_kpz_generate_password("random", 24, true, true, true, true, 5, "-");
         assert_eq!(pw.len(), 24);
         let pp = Vault::browser_kpz_generate_password(
@@ -1592,8 +1575,5 @@ mod tests {
             "-",
         );
         assert_eq!(pp.split('-').count(), 4);
-        let pin = Vault::browser_kpz_generate_password("pin", 6, false, false, true, false, 5, "-");
-        assert_eq!(pin.len(), 6);
-        assert!(pin.chars().all(|c| c.is_ascii_digit()));
     }
 }

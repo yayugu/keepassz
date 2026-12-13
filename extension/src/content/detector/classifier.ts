@@ -1,9 +1,4 @@
-import type {
-  CustomFieldMapping,
-  FieldKind,
-  FormIntent,
-  IgnoredFieldRule,
-} from "../../shared/types";
+import type { CustomFieldMapping, FieldKind, FormIntent } from "../../shared/types";
 import {
   collectInputsDeep,
   computeFieldSelector,
@@ -36,9 +31,7 @@ export interface DetectedForm {
 
 export interface DetectOptions {
   host?: string;
-  ignoredFields?: IgnoredFieldRule[];
   customMapping?: CustomFieldMapping;
-  extraShadowRoots?: Iterable<ShadowRoot>;
 }
 
 const SUPPORTED_INPUT_TYPES = new Set(["text", "email", "password", "tel", "number", ""]);
@@ -266,9 +259,6 @@ export function detectForms(
   opts: DetectOptions = {},
 ): DetectedForm[] {
   const host = (opts.host ?? window.location.hostname).toLowerCase();
-  const ignoredSelectors = new Set(
-    (opts.ignoredFields ?? []).filter((r) => r.host === host).map((r) => r.selector),
-  );
 
   // 1. Custom field mapping override (KeePassXC-style power-user escape hatch)
   const custom = opts.customMapping;
@@ -301,12 +291,8 @@ export function detectForms(
     }
   }
 
-  // 2. Deep collect visible, non-excluded inputs
-  const allInputs = collectInputsDeep(doc, opts.extraShadowRoots).filter((el) => {
-    if (!isElementVisible(el)) return false;
-    const sel = computeFieldSelector(el);
-    return !ignoredSelectors.has(sel);
-  });
+  // 2. Deep collect visible inputs
+  const allInputs = collectInputsDeep(doc).filter((el) => isElementVisible(el));
 
   if (allInputs.length === 0) return [];
 

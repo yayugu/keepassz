@@ -260,8 +260,7 @@ button {
 
 /* Inputs */
 .kpz-input,
-.kpz-select,
-.kpz-textarea {
+.kpz-select {
   width: 100%;
   padding: 6px 10px;
   border-radius: 7px;
@@ -273,13 +272,11 @@ button {
   transition: border-color 0.12s, box-shadow 0.12s;
 }
 .kpz-input:focus,
-.kpz-select:focus,
-.kpz-textarea:focus {
+.kpz-select:focus {
   border-color: var(--kpz-ring);
   box-shadow: 0 0 0 2px var(--kpz-accent-soft);
 }
-.kpz-input::placeholder,
-.kpz-textarea::placeholder {
+.kpz-input::placeholder {
   color: var(--kpz-text-muted);
 }
 
@@ -670,8 +667,7 @@ button {
   transition: opacity 0.1s;
   padding: 2px 4px;
 }
-.kpz-field-row:hover .kpz-copy-hint,
-.kpz-copy-hint.visible {
+.kpz-field-row:hover .kpz-copy-hint {
   opacity: 1;
 }
 
@@ -746,7 +742,7 @@ button {
 /* Neutral recessed segmented control (ui_helpers.rs::segmented_track) */
 .kpz-seg-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 2px;
   padding: 3px;
   border-radius: 9px;
@@ -857,8 +853,7 @@ button {
   text-align: left;
   transition: background 0.1s;
 }
-.kpz-inline-item:hover,
-.kpz-inline-item.focused {
+.kpz-inline-item:hover {
   background: var(--kpz-row-hover);
 }
 
@@ -956,21 +951,6 @@ button {
 }
 .kpz-options-row:last-child {
   border-bottom: none;
-}
-.kpz-tag-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.kpz-tag-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 99px;
-  background: var(--kpz-bg);
-  border: 1px solid var(--kpz-border);
-  font-size: 12px;
 }
 
 .kpz-mini-toast {

@@ -117,14 +117,6 @@ export function IconCopy(p: IconProps) {
   );
 }
 
-export function IconCheck(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="m5 12.5 4.5 4.5L19 7.5" />
-    </Svg>
-  );
-}
-
 export function IconRefresh(p: IconProps) {
   return (
     <Svg {...p}>
@@ -143,17 +135,6 @@ export function IconBan(p: IconProps) {
   );
 }
 
-export function IconFileX(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-      <path d="M14 2v6h6" />
-      <path d="m9.5 12.5 5 5" />
-      <path d="m14.5 12.5-5 5" />
-    </Svg>
-  );
-}
-
 export function IconCrosshair(p: IconProps) {
   return (
     <Svg {...p}>
@@ -162,15 +143,6 @@ export function IconCrosshair(p: IconProps) {
       <path d="M12 18v4" />
       <path d="M2 12h4" />
       <path d="M18 12h4" />
-    </Svg>
-  );
-}
-
-export function IconPause(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <rect x="6" y="4" width="4" height="16" rx="1" />
-      <rect x="14" y="4" width="4" height="16" rx="1" />
     </Svg>
   );
 }
@@ -221,23 +193,6 @@ export function IconX(p: IconProps) {
     <Svg {...p}>
       <path d="M18 6 6 18" />
       <path d="m6 6 12 12" />
-    </Svg>
-  );
-}
-
-export function IconSparkles(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
-    </Svg>
-  );
-}
-
-export function IconShield(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
-      <path d="m9 12 2 2 4-4" />
     </Svg>
   );
 }

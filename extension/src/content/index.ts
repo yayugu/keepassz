@@ -26,7 +26,6 @@ import { SubmitWatcher } from "./submit-watcher";
   (window as unknown as Record<string, unknown>).__kpzContentInstalled = true;
 
   let settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
-  let sessionHidden = false;
   let forms: DetectedForm[] = [];
   let activeInput: HTMLInputElement | null = null;
   let activeForm: DetectedForm | null = null;
@@ -40,7 +39,6 @@ import { SubmitWatcher } from "./submit-watcher";
   let rescanTimer: ReturnType<typeof setTimeout> | null = null;
 
   function isExcludedHere(): boolean {
-    if (sessionHidden) return true;
     if (settings.inlineIconMode === "off") return true;
     return isUrlExcluded(settings, window.location.href).excluded;
   }
@@ -53,7 +51,6 @@ import { SubmitWatcher } from "./submit-watcher";
     const host = currentHost();
     forms = detectForms(document, {
       host,
-      ignoredFields: settings.ignoredFields,
       customMapping: settings.customFields[host],
     });
     if (activeInput && !activeInput.isConnected) {
@@ -280,7 +277,6 @@ import { SubmitWatcher } from "./submit-watcher";
       mode,
       url: window.location.href,
       host: currentHost(),
-      fieldSelector: field.selector,
       theme: settings.theme,
       desktopTheme: candRes.capabilities?.theme,
       capabilities: candRes.capabilities,
@@ -393,35 +389,7 @@ import { SubmitWatcher } from "./submit-watcher";
       });
       if (res.settings) settings = res.settings;
       hideInlineUi();
-      showUndoHideToast("host", res.host || currentHost());
-      return;
-    }
-    if (action === "exclude-path") {
-      const res = await sendBg<{ settings: ExtensionSettings }>({
-        type: "exclude-path",
-        url: window.location.href,
-      });
-      if (res.settings) settings = res.settings;
-      hideInlineUi();
-      showUndoHideToast("path", `${currentHost()}${window.location.pathname}`);
-      return;
-    }
-    if (action === "exclude-field" && typeof data.selector === "string") {
-      const res = await sendBg<{ settings: ExtensionSettings }>({
-        type: "exclude-field",
-        url: window.location.href,
-        selector: data.selector,
-      });
-      if (res.settings) settings = res.settings;
-      hideInlineUi();
-      rescan();
-      showUndoHideToast("field", data.selector);
-      return;
-    }
-    if (action === "hide-session") {
-      sessionHidden = true;
-      await sendBg({ type: "hide-session" });
-      hideInlineUi();
+      showUndoHideToast(res.host || currentHost());
       return;
     }
     if (action === "start-custom-picker") {
@@ -436,13 +404,12 @@ import { SubmitWatcher } from "./submit-watcher";
     }
   }
 
-  function showUndoHideToast(reason: "host" | "path" | "field", rule: string): void {
+  function showUndoHideToast(rule: string): void {
     const t = ensureToastOverlay();
     t.showTopRight(340, 88);
     t.post({
       type: "kpz-toast-show",
       kind: "undo-hide",
-      reason,
       rule,
       host: currentHost(),
       url: window.location.href,
@@ -480,14 +447,10 @@ import { SubmitWatcher } from "./submit-watcher";
     if (action === "undo-hide") {
       const res = await sendBg<{ settings: ExtensionSettings }>({
         type: "restore-exclusion",
-        reason: data.reason,
         rule: data.rule,
-        host: currentHost(),
-        selector: data.rule,
         url: window.location.href,
       });
       if (res.settings) settings = res.settings;
-      sessionHidden = false;
       toastOverlay?.hide();
       rescan();
       return;
@@ -609,8 +572,6 @@ import { SubmitWatcher } from "./submit-watcher";
     menuOverlay?.promote();
     toastOverlay?.promote();
   });
-
-  document.addEventListener("kpz:closed-shadow-created", () => scheduleRescan());
 
   // MAIN-world WebAuthn (Passkey) bridge
   document.addEventListener("kpz:passkey-request", (ev) => {
@@ -771,12 +732,6 @@ import { SubmitWatcher } from "./submit-watcher";
       return false;
     }
 
-    if (m.type === "kpz-session-hidden") {
-      sessionHidden = true;
-      hideInlineUi();
-      return false;
-    }
-
     if (m.type === "kpz-vault-event") {
       if (m.event === "locked") {
         hideMenu();
@@ -842,12 +797,11 @@ import { SubmitWatcher } from "./submit-watcher";
   // Bootstrap initial settings
   void (async () => {
     try {
-      const res = await sendBg<{ settings: ExtensionSettings; sessionHidden: boolean }>({
+      const res = await sendBg<{ settings: ExtensionSettings }>({
         type: "get-status",
         url: window.location.href,
       });
       if (res.settings) settings = res.settings;
-      sessionHidden = Boolean(res.sessionHidden);
     } catch {
       // ignore on restricted pages
     }

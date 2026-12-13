@@ -39,12 +39,6 @@ import {
 } from "../components/Icons";
 import { GeneratorDrawer } from "./GeneratorDrawer";
 
-const urlParams = new URLSearchParams(window.location.search);
-const isPopout = urlParams.get("popout") === "1";
-const popoutSourceTabId = urlParams.get("sourceTabId")
-  ? Number(urlParams.get("sourceTabId"))
-  : null;
-
 /** Matches crates/keepassz/src/ui_helpers.rs::split_url_scheme */
 function splitUrlScheme(url: string): [string, string] {
   const pos = url.indexOf("://");
@@ -60,11 +54,11 @@ function PopupApp() {
   const [loading, setLoading] = useState(true);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
   const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS);
-  const [exclusion, setExclusion] = useState<{ excluded: boolean; reason?: string; rule?: string }>({
+  const [exclusion, setExclusion] = useState<{ excluded: boolean; rule?: string }>({
     excluded: false,
   });
 
-  const [tabId, setTabId] = useState<number | null>(popoutSourceTabId);
+  const [tabId, setTabId] = useState<number | null>(null);
   const [tabUrl, setTabUrl] = useState("");
   const [pageHasForm, setPageHasForm] = useState(false);
 
@@ -131,13 +125,7 @@ function PopupApp() {
   const refreshStatusAndLoad = async () => {
     setLoading(true);
     try {
-      let activeTab: chrome.tabs.Tab | null = null;
-      if (popoutSourceTabId) {
-        activeTab = await chrome.tabs.get(popoutSourceTabId).catch(() => null);
-      }
-      if (!activeTab) {
-        activeTab = await getActiveTab();
-      }
+      const activeTab = await getActiveTab();
       const curTabId = activeTab?.id ?? null;
       const curUrl = activeTab?.url ?? "";
       setTabId(curTabId);
@@ -156,7 +144,7 @@ function PopupApp() {
         sendBg<{
           capabilities: Capabilities;
           settings: ExtensionSettings;
-          exclusion: { excluded: boolean; reason?: string; rule?: string };
+          exclusion: { excluded: boolean; rule?: string };
         }>({ type: "get-status", url: curUrl, tabId: curTabId }),
         sendBg<{ state: PopupTransientState | null }>({ type: "get-popup-state" }),
       ]);
@@ -329,13 +317,13 @@ function PopupApp() {
   const handleAutofill = async (uuid: string) => {
     if (!tabId) return;
     await sendBg({ type: "fill-entry-on-tab", tabId, uuid, url: tabUrl });
-    if (!isPopout) window.close();
+    window.close();
   };
 
   const handleAutofillGenerated = async (pw: string) => {
     if (!tabId) return;
     await chrome.tabs.sendMessage(tabId, { type: "kpz-fill-generated", password: pw }).catch(() => {});
-    if (!isPopout) window.close();
+    window.close();
   };
 
   const handleLaunchAndReconnect = async () => {
@@ -385,7 +373,6 @@ function PopupApp() {
     if (exclusion.excluded) {
       const res = await sendBg<{ settings: ExtensionSettings }>({
         type: "restore-exclusion",
-        reason: exclusion.reason,
         rule: exclusion.rule,
         url: tabUrl,
         tabId,
@@ -400,7 +387,7 @@ function PopupApp() {
         tabId,
       });
       if (res.settings) setSettings(res.settings);
-      setExclusion({ excluded: true, reason: "host", rule: res.host });
+      setExclusion({ excluded: true, rule: res.host });
       flashToast(`Hidden on ${res.host}`);
     }
   };
@@ -637,20 +624,6 @@ function PopupApp() {
           <IconKey size={15} />
         </button>
 
-        {!isPopout && (
-          <button
-            type="button"
-            class="kpz-icon-btn"
-            title="Pop out window"
-            onClick={() => {
-              void sendBg({ type: "open-popout", sourceTabId: tabId });
-              window.close();
-            }}
-          >
-            <IconPopout size={14} />
-          </button>
-        )}
-
         <button
           type="button"
           class="kpz-icon-btn"
@@ -707,7 +680,6 @@ function PopupApp() {
             {(
               [
                 ["suggested", "Suggested"],
-                ["all", "All"],
                 ["favorites", "Favorites"],
                 ["totp", "OTP"],
               ] as const
@@ -844,7 +816,7 @@ function PopupApp() {
                   title="Open in KeePassZ"
                   onClick={async () => {
                     await sendBg({ type: "open-entry", uuid: detail.uuid });
-                    if (!isPopout) window.close();
+                    window.close();
                   }}
                 >
                   <IconPopout size={13} />
@@ -1044,7 +1016,7 @@ function PopupApp() {
                     style={{ fontSize: "11.5px", padding: "4px 7px" }}
                     onClick={() => {
                       chrome.tabs.sendMessage(tabId, { type: "kpz-start-custom-picker" }).catch(() => {});
-                      if (!isPopout) window.close();
+                      window.close();
                     }}
                   >
                     <IconCrosshair size={13} />

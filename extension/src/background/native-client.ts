@@ -21,7 +21,6 @@ import type {
 } from "../shared/types";
 
 export const KPZ_HOST_NAME = "org.keepassz.keepassz_browser";
-export const KPXC_FALLBACK_HOST_NAME = "org.keepassxc.keepassxc_browser";
 
 interface PendingRequest {
   action: string;
@@ -148,34 +147,25 @@ export class NativeClient {
       this.serverPublicKey = null;
       this.associated = false;
 
-      const tryHost = async (hostName: string) => {
-        const port = this.openPort(hostName);
-        this.port = port;
-        const nonceB64 = toBase64(randomNonce());
-        const expectedNonce = incrementNonce(nonceB64);
-        const resp = await this.sendRaw(
-          {
-            action: "change-public-keys",
-            publicKey: toBase64(this.keyPair.publicKey),
-            nonce: nonceB64,
-            clientID: this.clientId,
-          },
-          "change-public-keys",
-          expectedNonce,
-          5000,
-        );
-        const pk = typeof resp.publicKey === "string" ? resp.publicKey : "";
-        if (!pk) throw new Error("Missing server public key");
-        this.serverPublicKey = fromBase64(pk);
-        this.lastError = undefined;
-      };
-
-      try {
-        await tryHost(KPZ_HOST_NAME);
-      } catch {
-        this.resetSession();
-        await tryHost(KPXC_FALLBACK_HOST_NAME);
-      }
+      const port = this.openPort(KPZ_HOST_NAME);
+      this.port = port;
+      const nonceB64 = toBase64(randomNonce());
+      const expectedNonce = incrementNonce(nonceB64);
+      const resp = await this.sendRaw(
+        {
+          action: "change-public-keys",
+          publicKey: toBase64(this.keyPair.publicKey),
+          nonce: nonceB64,
+          clientID: this.clientId,
+        },
+        "change-public-keys",
+        expectedNonce,
+        5000,
+      );
+      const pk = typeof resp.publicKey === "string" ? resp.publicKey : "";
+      if (!pk) throw new Error("Missing server public key");
+      this.serverPublicKey = fromBase64(pk);
+      this.lastError = undefined;
     })();
 
     try {
@@ -380,7 +370,6 @@ export class NativeClient {
         appVersion: typeof resp.appVersion === "string" ? resp.appVersion : "",
         kpzProtocolVersion:
           typeof resp.kpzProtocolVersion === "number" ? resp.kpzProtocolVersion : 1,
-        features: Array.isArray(resp.features) ? (resp.features as string[]) : [],
       };
     } catch (e) {
       return {
@@ -391,7 +380,6 @@ export class NativeClient {
         theme: "dark",
         appVersion: "",
         kpzProtocolVersion: 0,
-        features: [],
         error: e instanceof Error ? e.message : String(e ?? this.lastError ?? "Disconnected"),
       };
     }
@@ -586,12 +574,6 @@ export class NativeClient {
 }
 
 function fallbackGeneratePassword(opts: GeneratorOptions): string {
-  if (opts.mode === "pin") {
-    const len = Math.max(4, Math.min(16, opts.length));
-    const buf = new Uint8Array(len);
-    crypto.getRandomValues(buf);
-    return Array.from(buf, (b) => String(b % 10)).join("");
-  }
   let charset = "";
   if (opts.upper) charset += "ABCDEFGHJKLMNPQRSTUVWXYZ";
   if (opts.lower) charset += "abcdefghijkmnopqrstuvwxyz";

@@ -187,23 +187,6 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].passwordField?.id).toBe("sp");
   });
 
-  it("respects per-field exclusion rules", () => {
-    const doc = mount(`
-      <form>
-        <input id="u" type="text" autocomplete="username" />
-        <input id="p" type="password" />
-        <button type="submit">Sign in</button>
-      </form>
-    `);
-    const forms = detectForms(doc, {
-      host: "example.com",
-      ignoredFields: [{ host: "example.com", selector: "#u" }],
-    });
-    expect(forms).toHaveLength(1);
-    expect(forms[0].usernameField).toBeUndefined();
-    expect(forms[0].passwordField?.id).toBe("p");
-  });
-
   it("respects custom field mapping overrides", () => {
     const doc = mount(`
       <div>

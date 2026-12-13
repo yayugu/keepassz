@@ -195,10 +195,10 @@ function OptionsApp() {
         </div>
       </div>
 
-      {/* Hidden Sites & Ignored Fields */}
+      {/* Hidden Websites */}
       <div class="kpz-options-card">
         <div class="kpz-field-label" style={{ fontSize: "12px" }}>
-          Hidden Websites &amp; Ignored Fields
+          Hidden Websites
         </div>
         <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
           Inline autofill icons and save prompts are suppressed on these sites. Manual autofill via
@@ -231,13 +231,11 @@ function OptionsApp() {
           </button>
         </form>
 
-        {settings.ignoredHosts.length === 0 &&
-          settings.ignoredPaths.length === 0 &&
-          settings.ignoredFields.length === 0 && (
-            <div style={{ fontSize: "12px", color: "var(--kpz-text-subtle)", padding: "4px 0" }}>
-              No hidden websites or ignored fields yet.
-            </div>
-          )}
+        {settings.ignoredHosts.length === 0 && (
+          <div style={{ fontSize: "12px", color: "var(--kpz-text-subtle)", padding: "4px 0" }}>
+            No hidden websites yet.
+          </div>
+        )}
 
         {settings.ignoredHosts.map((host) => (
           <div key={host} class="kpz-options-row">
@@ -254,66 +252,7 @@ function OptionsApp() {
               onClick={async () => {
                 const res = await sendBg<{ settings: ExtensionSettings }>({
                   type: "restore-exclusion",
-                  reason: "host",
                   rule: host,
-                });
-                if (res.settings) setSettings(res.settings);
-              }}
-            >
-              Restore
-            </button>
-          </div>
-        ))}
-
-        {settings.ignoredPaths.map((p) => (
-          <div key={p} class="kpz-options-row">
-            <div>
-              <span class="kpz-pill kpz-pill-accent" style={{ marginRight: "8px" }}>
-                PAGE
-              </span>
-              <span class="kpz-mono" style={{ fontSize: "12px" }}>
-                {p}
-              </span>
-            </div>
-            <button
-              type="button"
-              class="kpz-btn"
-              style={{ padding: "4px 9px", fontSize: "12px" }}
-              onClick={async () => {
-                const res = await sendBg<{ settings: ExtensionSettings }>({
-                  type: "restore-exclusion",
-                  reason: "path",
-                  rule: p,
-                });
-                if (res.settings) setSettings(res.settings);
-              }}
-            >
-              Restore
-            </button>
-          </div>
-        ))}
-
-        {settings.ignoredFields.map((f, i) => (
-          <div key={i} class="kpz-options-row">
-            <div>
-              <span class="kpz-pill kpz-pill-accent" style={{ marginRight: "8px" }}>
-                FIELD
-              </span>
-              <strong>{f.host}</strong>{" "}
-              <span class="kpz-mono" style={{ fontSize: "11.5px", color: "var(--kpz-text-muted)" }}>
-                {f.selector}
-              </span>
-            </div>
-            <button
-              type="button"
-              class="kpz-btn"
-              style={{ padding: "4px 9px", fontSize: "12px" }}
-              onClick={async () => {
-                const res = await sendBg<{ settings: ExtensionSettings }>({
-                  type: "restore-exclusion",
-                  reason: "field",
-                  host: f.host,
-                  selector: f.selector,
                 });
                 if (res.settings) setSettings(res.settings);
               }}

@@ -10,11 +10,8 @@ import { EntryBadge, TotpRing } from "../components/EntryBadge";
 import {
   IconBan,
   IconClock,
-  IconCrosshair,
-  IconFileX,
   IconFillArrow,
   IconFingerprint,
-  IconPause,
   IconRefresh,
   IconSearch,
   IconSettings,
@@ -45,7 +42,6 @@ function InlineMenuApp() {
   const [dark, setDark] = useState(true);
   const [mode, setMode] = useState<"login" | "generate" | "totp">("login");
   const [host, setHost] = useState("");
-  const [fieldSelector, setFieldSelector] = useState("");
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
   const [entries, setEntries] = useState<EntrySummary[]>([]);
   const [icons, setIcons] = useState<IconBundle>({ builtin: {}, custom: {} });
@@ -109,7 +105,6 @@ function InlineMenuApp() {
         setDark(eff === "dark");
         setMode((d.mode as "login" | "generate" | "totp") ?? "login");
         setHost(String(d.host ?? ""));
-        setFieldSelector(String(d.fieldSelector ?? ""));
         setCapabilities((d.capabilities as Capabilities) ?? null);
         setEntries(Array.isArray(d.entries) ? (d.entries as EntrySummary[]) : []);
         setIcons((d.icons as IconBundle) ?? { builtin: {}, custom: {} });
@@ -185,32 +180,6 @@ function InlineMenuApp() {
           >
             <IconBan size={14} />
             <span>Hide on {host || "this site"}</span>
-          </button>
-          <button
-            type="button"
-            class="kpz-quick-item"
-            onClick={() => postParent({ action: "exclude-path" })}
-          >
-            <IconFileX size={14} />
-            <span>Hide on this page only</span>
-          </button>
-          {fieldSelector && (
-            <button
-              type="button"
-              class="kpz-quick-item"
-              onClick={() => postParent({ action: "exclude-field", selector: fieldSelector })}
-            >
-              <IconCrosshair size={14} />
-              <span>Ignore this field only</span>
-            </button>
-          )}
-          <button
-            type="button"
-            class="kpz-quick-item"
-            onClick={() => postParent({ action: "hide-session" })}
-          >
-            <IconPause size={14} />
-            <span>Pause for this tab session</span>
           </button>
           <div style={{ borderTop: "1px solid var(--kpz-border)", margin: "4px 0" }} />
           <button

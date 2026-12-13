@@ -39,14 +39,10 @@ function makeManifest(target) {
     permissions: [
       "storage",
       "tabs",
-      "activeTab",
-      "scripting",
-      "webNavigation",
       "contextMenus",
       "nativeMessaging",
-      "alarms",
     ],
-    optional_permissions: ["privacy", "clipboardWrite"],
+    optional_permissions: ["privacy"],
     host_permissions: ["http://*/*", "https://*/*"],
     content_scripts: [
       {

@@ -40,8 +40,6 @@ export async function loadSettings(): Promise<ExtensionSettings> {
     ...DEFAULT_SETTINGS,
     ...(raw ?? {}),
     ignoredHosts: Array.isArray(raw?.ignoredHosts) ? raw.ignoredHosts : [],
-    ignoredPaths: Array.isArray(raw?.ignoredPaths) ? raw.ignoredPaths : [],
-    ignoredFields: Array.isArray(raw?.ignoredFields) ? raw.ignoredFields : [],
     customFields:
       raw?.customFields && typeof raw.customFields === "object" ? raw.customFields : {},
   };
@@ -63,38 +61,15 @@ export function normalizeHost(urlOrHost: string): string {
   }
 }
 
-export function normalizePagePath(url: string): string {
-  try {
-    const u = new URL(url);
-    return `${u.hostname.toLowerCase()}${u.pathname}`;
-  } catch {
-    return url.trim().toLowerCase();
-  }
-}
-
 export function isUrlExcluded(settings: ExtensionSettings, url: string): {
   excluded: boolean;
-  reason?: "host" | "path";
   rule?: string;
 } {
   const host = normalizeHost(url);
   if (host && settings.ignoredHosts.includes(host)) {
-    return { excluded: true, reason: "host", rule: host };
-  }
-  const pagePath = normalizePagePath(url);
-  if (pagePath && settings.ignoredPaths.includes(pagePath)) {
-    return { excluded: true, reason: "path", rule: pagePath };
+    return { excluded: true, rule: host };
   }
   return { excluded: false };
-}
-
-export function isFieldExcluded(
-  settings: ExtensionSettings,
-  url: string,
-  selector: string,
-): boolean {
-  const host = normalizeHost(url);
-  return settings.ignoredFields.some((r) => r.host === host && r.selector === selector);
 }
 
 export async function addIgnoredHost(urlOrHost: string): Promise<ExtensionSettings> {
@@ -108,36 +83,6 @@ export async function removeIgnoredHost(host: string): Promise<ExtensionSettings
   const h = normalizeHost(host);
   const s = await loadSettings();
   return saveSettings({ ignoredHosts: s.ignoredHosts.filter((x) => x !== h) });
-}
-
-export async function addIgnoredPath(url: string): Promise<ExtensionSettings> {
-  const p = normalizePagePath(url);
-  const s = await loadSettings();
-  if (!p || s.ignoredPaths.includes(p)) return s;
-  return saveSettings({ ignoredPaths: [...s.ignoredPaths, p].sort() });
-}
-
-export async function removeIgnoredPath(pagePath: string): Promise<ExtensionSettings> {
-  const s = await loadSettings();
-  return saveSettings({ ignoredPaths: s.ignoredPaths.filter((x) => x !== pagePath) });
-}
-
-export async function addIgnoredField(url: string, selector: string): Promise<ExtensionSettings> {
-  const host = normalizeHost(url);
-  const s = await loadSettings();
-  if (!host || !selector) return s;
-  if (s.ignoredFields.some((r) => r.host === host && r.selector === selector)) return s;
-  return saveSettings({ ignoredFields: [...s.ignoredFields, { host, selector }] });
-}
-
-export async function removeIgnoredField(
-  host: string,
-  selector: string,
-): Promise<ExtensionSettings> {
-  const s = await loadSettings();
-  return saveSettings({
-    ignoredFields: s.ignoredFields.filter((r) => !(r.host === host && r.selector === selector)),
-  });
 }
 
 export async function saveCustomFieldMapping(
