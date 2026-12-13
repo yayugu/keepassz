@@ -271,12 +271,12 @@ function OptionsApp() {
           <div>
             <div style={{ fontWeight: 600 }}>Theme</div>
             <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
-              Follow your browser and system appearance automatically, or choose Light or Dark.
+              Follow your system appearance, or choose Light or Dark.
             </div>
           </div>
           <select
             class="kpz-select"
-            style={{ width: "210px" }}
+            style={{ width: "160px" }}
             value={settings.theme}
             onChange={(e) =>
               void update({
@@ -284,7 +284,7 @@ function OptionsApp() {
               })
             }
           >
-            <option value="system">Auto (Browser / System)</option>
+            <option value="system">System</option>
             <option value="light">Light</option>
             <option value="dark">Dark</option>
           </select>
