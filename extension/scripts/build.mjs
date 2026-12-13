@@ -149,7 +149,12 @@ async function buildTarget(target, watch) {
 
   // Static assets, CSS, HTML pages, manifest
   copyDir(path.join(root, "public"), outdir);
-  fs.copyFileSync(path.join(root, "src/ui/theme.css"), path.join(outdir, "theme.css"));
+  // Package the desktop typefaces and their licenses, without a network dependency.
+  copyDir(path.join(root, "../crates/keepassz/assets/fonts"), path.join(outdir, "fonts"));
+  const styles = ["controls.css", "theme.css"].map((name) =>
+    fs.readFileSync(path.join(root, "src/ui", name), "utf8"),
+  );
+  fs.writeFileSync(path.join(outdir, "theme.css"), styles.join("\n"));
   fs.writeFileSync(
     path.join(outdir, "popup.html"),
     htmlPage("KeePassZ", "popup.js", "kpz-popup-body"),
@@ -190,6 +195,7 @@ async function buildTarget(target, watch) {
     entryPoints,
     outdir,
     bundle: true,
+    loader: { ".css": "text" }, // Shared controls in the field picker's shadow root.
     format: "iife",
     target: ["chrome120", "firefox128"],
     jsx: "automatic",
@@ -210,7 +216,7 @@ async function buildTarget(target, watch) {
     await ctx.rebuild();
     await ctx.dispose();
     const totalBytes = fs
-      .readdirSync(outdir)
+      .readdirSync(outdir, { recursive: true })
       .filter((f) => fs.statSync(path.join(outdir, f)).isFile())
       .reduce((sum, f) => sum + fs.statSync(path.join(outdir, f)).size, 0);
     console.log(`[${target}] built -> ${outdir} (${(totalBytes / 1024).toFixed(1)} KB)`);

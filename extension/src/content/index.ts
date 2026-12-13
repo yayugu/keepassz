@@ -117,13 +117,13 @@ import { SubmitWatcher } from "./submit-watcher";
     const r = activeInput.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0 || r.bottom < 0 || r.top > window.innerHeight) {
       buttonOverlay?.hide();
-      menuOverlay?.hide();
+      hideMenu();
       return;
     }
 
-    // Place 28x24 button inside right edge of input
-    const btnW = 30;
-    const btnH = 24;
+    // Keep the trigger in the field's coordinate system, even on dense forms.
+    const btnH = Math.max(1, Math.min(24, r.height - 4));
+    const btnW = Math.max(1, Math.min(btnH + 2, r.width - 10));
     const btnLeft = Math.max(r.left + 4, r.right - btnW - 6);
     const btnTop = r.top + (r.height - btnH) / 2;
     ensureButtonOverlay().showAt({
@@ -133,22 +133,7 @@ import { SubmitWatcher } from "./submit-watcher";
       height: btnH,
     });
 
-    if (menuOpen && menuOverlay) {
-      const menuW = Math.min(340, Math.max(300, Math.round(r.width)));
-      const approxH = 310;
-      const spaceBelow = window.innerHeight - r.bottom - 8;
-      const top =
-        spaceBelow >= 200 || spaceBelow >= r.top
-          ? r.bottom + 4
-          : Math.max(8, r.top - approxH - 4);
-      const left = Math.min(Math.max(8, r.left), window.innerWidth - menuW - 8);
-      menuOverlay.showAt({
-        left,
-        top,
-        width: menuW,
-        height: approxH,
-      });
-    }
+    if (menuOpen) menuOverlay?.showMenu(r);
   }
 
   async function showInlineButtonFor(
@@ -417,7 +402,6 @@ import { SubmitWatcher } from "./submit-watcher";
       return;
     }
     if (action === "start-custom-picker") {
-      hideInlineUi();
       startCustomPicker();
       return;
     }
@@ -442,6 +426,7 @@ import { SubmitWatcher } from "./submit-watcher";
   }
 
   function showSaveToast(pending: PendingCredentialSave): void {
+    hideInlineUi();
     const t = ensureToastOverlay();
     t.showTopRight(356, 300);
     t.post({
@@ -531,6 +516,7 @@ import { SubmitWatcher } from "./submit-watcher";
   }
 
   function startCustomPicker(): void {
+    hideInlineUi();
     customPicker?.stop();
     customPicker = new CustomFieldPicker(async (mapping) => {
       customPicker = null;
@@ -543,7 +529,7 @@ import { SubmitWatcher } from "./submit-watcher";
         rescan();
       }
     });
-    customPicker.start();
+    customPicker.start(settings.theme);
   }
 
   // Event listeners
@@ -563,7 +549,7 @@ import { SubmitWatcher } from "./submit-watcher";
       const path = ev.composedPath?.() ?? [ev.target];
       const target = path[0];
       if (!(target instanceof HTMLInputElement)) return;
-      if (isExcludedHere()) return;
+      if (customPicker || isExcludedHere()) return;
 
       rescan();
       const hit = findFormForInput(forms, target);
@@ -650,6 +636,7 @@ import { SubmitWatcher } from "./submit-watcher";
           const choice = await new Promise<{ action: "save" | "fallback"; targetEntryUuid?: string }>(
             (resolve) => {
               passkeyToastResolver = resolve;
+              hideInlineUi();
               const t = ensureToastOverlay();
               t.showTopRight(356, 260);
               t.post({
@@ -802,6 +789,7 @@ import { SubmitWatcher } from "./submit-watcher";
 
     if (m.type === "kpz-settings-updated" && m.settings) {
       settings = m.settings as ExtensionSettings;
+      customPicker?.setTheme(settings.theme);
       buttonOverlay?.post({ type: "kpz-theme-update", theme: settings.theme });
       menuOverlay?.post({ type: "kpz-theme-update", theme: settings.theme });
       toastOverlay?.post({ type: "kpz-theme-update", theme: settings.theme });

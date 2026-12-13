@@ -8,9 +8,16 @@ Browser extension for [KeePassZ](../README.md) targeting Chromium-based browsers
 cd extension
 npm install
 npm run typecheck
-npm run build        # outputs dist/chrome (~227 KB) and dist/firefox (~227 KB)
-npm test             # runs Vitest unit tests (detector + crypto)
+npm run build        # outputs dist/chrome and dist/firefox
+npm test             # runs Vitest unit tests
 ```
+
+### Appearance and sizing
+
+The build packages the desktop app’s Inter and Cascadia Mono fonts and their licenses from `crates/keepassz/assets/fonts`. `src/ui/controls.css` is shared with the field picker; `src/ui/theme.css` styles extension documents.
+
+- **Settings → Appearance → Popup zoom** controls the toolbar popup only. Its 640 × 480 layout scales to 90%, 100% (default), 110% or 125%, staying within 800 × 600. The list and details scroll independently.
+- Field icons, suggestions, the field picker and save prompts follow the website’s zoom. Placement uses measured sizes in page CSS pixels. The settings tab uses ordinary browser zoom. Neither inherits desktop zoom.
 
 ### Loading Unpacked
 

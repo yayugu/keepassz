@@ -2,6 +2,7 @@ import {
   type AssociationKey,
   type CustomFieldMapping,
   DEFAULT_SETTINGS,
+  POPUP_ZOOM_STEPS,
   type ExtensionSettings,
 } from "./types";
 
@@ -38,7 +39,8 @@ export async function loadSettings(): Promise<ExtensionSettings> {
   const raw = data[KEY_SETTINGS] as Partial<ExtensionSettings> | undefined;
   return {
     ...DEFAULT_SETTINGS,
-    ...(raw ?? {}),
+    ...raw,
+    popupZoom: POPUP_ZOOM_STEPS.find((zoom) => zoom === raw?.popupZoom) ?? DEFAULT_SETTINGS.popupZoom,
     ignoredHosts: Array.isArray(raw?.ignoredHosts) ? raw.ignoredHosts : [],
     customFields:
       raw?.customFields && typeof raw.customFields === "object" ? raw.customFields : {},

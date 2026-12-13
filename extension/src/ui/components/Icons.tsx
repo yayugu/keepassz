@@ -206,26 +206,14 @@ export function IconFillArrow(p: IconProps) {
   );
 }
 
-/** KeePassZ brand padlock mark matching desktop `#34B5A2` palette. */
-export function KpzLogoMark({ size = 18 }: { size?: number }) {
+export function IconStar(p: IconProps) {
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 64 64"
-      fill="none"
-      style={{ flexShrink: 0, display: "block" }}
-      aria-hidden="true"
-    >
-      <path
-        d="M21 27V19C21 12.925 25.925 8 32 8C38.075 8 43 12.925 43 19V27"
-        stroke="currentColor"
-        stroke-width="6.5"
-        stroke-linecap="round"
-      />
-      <rect x="13" y="25" width="38" height="31" rx="9" fill="#34b5a2" />
-      <circle cx="32" cy="38" r="4.2" fill="#ffffff" />
-      <path d="M32 41v6.5" stroke="#ffffff" stroke-width="3.6" stroke-linecap="round" />
-    </svg>
+    <Svg {...p}>
+      <path fill="currentColor" d="m12 2 3.1 6.5 7 .95-5.1 5 .99 7.05L12 18l-6 3.5 1-7.05-5.1-5 7-.95Z" />
+    </Svg>
   );
+}
+
+export function KpzLogoMark({ size = 18 }: { size?: number }) {
+  return <span aria-hidden="true" class="kpz-logo" style={{ width: size, height: size }} />;
 }

@@ -1,54 +1,38 @@
-/**
- * Iframe-isolated overlay host with Top-Layer (popover="manual") promotion so
- * KeePassZ inline icons, autofill cards, and right-top toasts never get styled
- * by host pages or hidden behind <dialog>.showModal().
- */
-
+/** Isolated overlays promoted above page dialogs via the popover top layer. */
 export type OverlayMessageHandler = (data: Record<string, unknown>) => void;
+type Anchor = Pick<DOMRect, "left" | "top" | "bottom" | "width">;
+type Bounds = Pick<DOMRect, "left" | "top" | "width" | "height">;
 
-function supportsPopover(el: HTMLElement): boolean {
-  return typeof (el as HTMLElement & { showPopover?: () => void }).showPopover === "function";
-}
-
-function promoteTopLayer(el: HTMLElement): void {
-  if (!supportsPopover(el)) return;
-  const p = el as HTMLElement & {
-    popover: string;
-    showPopover: () => void;
-    hidePopover: () => void;
-  };
-  try {
-    p.popover = "manual";
-    try {
-      p.hidePopover();
-    } catch {
-      // not yet open
-    }
-    p.showPopover();
-  } catch {
-    // fallback to z-index
-  }
+/** Position in page CSS pixels, including at non-default browser zoom. */
+export function menuBounds(anchor: Anchor, naturalHeight: number, viewport: { width: number; height: number }): Bounds {
+  const margin = 8;
+  const gap = 4;
+  const width = Math.max(1, Math.min(340, Math.max(300, anchor.width), viewport.width - 2 * margin));
+  const left = Math.max(margin, Math.min(anchor.left, viewport.width - width - margin));
+  const below = viewport.height - anchor.bottom - gap - margin;
+  const above = anchor.top - gap - margin;
+  const openBelow = below >= naturalHeight || below >= above;
+  const height = Math.max(1, Math.min(naturalHeight, openBelow ? below : above));
+  const top = openBelow ? anchor.bottom + gap : anchor.top - gap - height;
+  return { left, top, width, height };
 }
 
 export class IframeOverlay {
   readonly token = Math.random().toString(36).slice(2) + Date.now().toString(36);
-  readonly host: HTMLDivElement;
-  readonly iframe: HTMLIFrameElement;
+  readonly host = document.createElement("div");
+  readonly iframe = document.createElement("iframe");
   private readonly autoSize: boolean;
   private ready = false;
-  private measuredHeight: number | null = null;
+  private measuredHeight?: number;
+  private anchor?: Anchor;
   private queued: Record<string, unknown>[] = [];
-  private extOrigin: string;
-  private onMsg: OverlayMessageHandler;
-  private msgListener: (ev: MessageEvent) => void;
+  private readonly extOrigin: string;
+  private readonly msgListener: (ev: MessageEvent) => void;
 
   constructor(pagePath: string, onMessage: OverlayMessageHandler) {
-    this.onMsg = onMessage;
     this.autoSize = pagePath !== "inline-button.html";
     const url = chrome.runtime.getURL(`${pagePath}?token=${encodeURIComponent(this.token)}`);
     this.extOrigin = new URL(url).origin;
-
-    this.host = document.createElement("div");
     this.host.setAttribute("data-kpz-overlay", pagePath);
     Object.assign(this.host.style, {
       position: "fixed",
@@ -58,22 +42,18 @@ export class IframeOverlay {
       border: "none",
       background: "transparent",
       overflow: "hidden",
-      borderRadius: pagePath === "inline-button.html" ? "6px" : "12px",
-      boxShadow:
-        pagePath === "inline-button.html"
-          ? "none"
-          : "0 12px 32px rgba(0, 0, 0, 0.38), 0 2px 8px rgba(0, 0, 0, 0.22)",
+      borderRadius: this.autoSize ? "12px" : "6px",
+      boxShadow: this.autoSize ? "0 10px 28px #0f172a33, 0 2px 6px #0f172a1a" : "none",
+      maxWidth: pagePath === "toast.html" ? "calc(100vw - 32px)" : "none",
+      maxHeight: pagePath === "toast.html" ? "calc(100vh - 28px)" : "none",
       zIndex: "2147483647",
       pointerEvents: "none",
       display: "none",
     });
-
-    this.iframe = document.createElement("iframe");
     this.iframe.src = url;
     this.iframe.setAttribute("aria-label", "KeePassZ");
     this.iframe.setAttribute("tabindex", "-1");
     this.iframe.setAttribute("allowtransparency", "true");
-    // Omit `colorScheme` so Firefox keeps the iframe transparent on light pages with dark overlays.
     Object.assign(this.iframe.style, {
       width: "100%",
       height: "100%",
@@ -84,95 +64,91 @@ export class IframeOverlay {
       display: "block",
       pointerEvents: "auto",
     });
-
     this.host.appendChild(this.iframe);
     (document.documentElement ?? document.body).appendChild(this.host);
 
-    this.msgListener = (ev: MessageEvent) => {
-      if (ev.origin !== this.extOrigin) return;
-      if (ev.source !== this.iframe.contentWindow) return;
+    this.msgListener = (ev) => {
+      if (ev.origin !== this.extOrigin || ev.source !== this.iframe.contentWindow) return;
       const d = ev.data as Record<string, unknown> | null;
       if (!d || d.token !== this.token) return;
       if (d.type === "kpz-iframe-ready") {
         this.ready = true;
-        const pending = this.queued.splice(0, this.queued.length);
-        for (const m of pending) this.post(m);
-        return;
+        for (const m of this.queued.splice(0)) this.post(m);
+      } else if (d.type === "kpz-iframe-resize") {
+        if (!this.autoSize || typeof d.height !== "number" || d.height <= 0) return;
+        this.measuredHeight = Math.ceil(d.height);
+        if (this.anchor) this.positionMenu(this.anchor);
+        else this.host.style.height = `${this.measuredHeight}px`;
+        this.host.style.visibility = "visible";
+      } else {
+        onMessage(d);
       }
-      if (d.type === "kpz-iframe-resize") {
-        const w = typeof d.width === "number" ? Math.ceil(d.width) : undefined;
-        const h = typeof d.height === "number" ? Math.ceil(d.height) : undefined;
-        if (w !== undefined && w > 0) this.host.style.width = `${w}px`;
-        if (h !== undefined && h > 0) {
-          this.measuredHeight = h;
-          this.host.style.height = `${h}px`;
-          this.host.style.visibility = "visible";
-        }
-        return;
-      }
-      this.onMsg(d);
     };
     window.addEventListener("message", this.msgListener);
   }
 
   post(data: Record<string, unknown>): void {
-    const msg = { ...data, token: this.token };
     if (!this.ready || !this.iframe.contentWindow) {
       this.queued.push(data);
       return;
     }
-    this.iframe.contentWindow.postMessage(msg, this.extOrigin);
+    this.iframe.contentWindow.postMessage({ ...data, token: this.token }, this.extOrigin);
   }
 
-  showAt(rect: { left: number; top: number; width: number; height: number }): void {
-    const effectiveH = this.autoSize && this.measuredHeight !== null ? this.measuredHeight : rect.height;
-    this.host.style.display = "block";
-    if (this.autoSize && this.measuredHeight === null) {
-      this.host.style.visibility = "hidden";
-    } else {
-      this.host.style.visibility = "visible";
-    }
+  private position(rect: Bounds): void {
     this.host.style.left = `${Math.round(rect.left)}px`;
     this.host.style.top = `${Math.round(rect.top)}px`;
-    this.host.style.right = "auto";
     this.host.style.width = `${Math.round(rect.width)}px`;
-    this.host.style.height = `${Math.round(effectiveH)}px`;
-    promoteTopLayer(this.host);
+    this.host.style.height = `${Math.round(rect.height)}px`;
+  }
+
+  private positionMenu(anchor: Anchor): void {
+    this.position(menuBounds(anchor, this.measuredHeight ?? 300, {
+      width: window.innerWidth, height: window.innerHeight,
+    }));
+  }
+
+  private show(): void {
+    this.host.style.display = "block";
+    this.host.style.visibility = this.autoSize && !this.measuredHeight ? "hidden" : "visible";
+    this.promote();
+  }
+
+  showAt(rect: Bounds): void {
+    this.position(rect);
+    this.show();
+  }
+
+  showMenu(anchor: Anchor): void {
+    this.anchor = anchor;
+    this.positionMenu(anchor);
+    this.show();
   }
 
   showTopRight(width: number, height: number): void {
-    const effectiveH = this.autoSize && this.measuredHeight !== null ? this.measuredHeight : height;
-    this.host.style.display = "block";
-    if (this.autoSize && this.measuredHeight === null) {
-      this.host.style.visibility = "hidden";
-    } else {
-      this.host.style.visibility = "visible";
-    }
-    this.host.style.left = "auto";
     this.host.style.right = "16px";
     this.host.style.top = "14px";
-    this.host.style.width = `${Math.round(width)}px`;
-    this.host.style.height = `${Math.round(effectiveH)}px`;
-    promoteTopLayer(this.host);
+    this.host.style.width = `${width}px`;
+    this.host.style.height = `${this.measuredHeight ?? height}px`;
+    this.show();
   }
 
   promote(): void {
-    if (this.host.style.display !== "none") {
-      promoteTopLayer(this.host);
+    if (!this.isVisible() || !this.host.showPopover) return;
+    try {
+      this.host.popover = "manual";
+      if (this.host.matches(":popover-open")) this.host.hidePopover();
+      this.host.showPopover();
+    } catch {
+      // Fall back to fixed positioning and z-index.
     }
   }
 
   hide(): void {
-    this.measuredHeight = null;
+    this.measuredHeight = undefined;
     this.host.style.display = "none";
     this.host.style.visibility = "hidden";
-    if (supportsPopover(this.host)) {
-      try {
-        (this.host as HTMLElement & { hidePopover: () => void }).hidePopover();
-      } catch {
-        // ignore
-      }
-    }
+    if (this.host.hidePopover && this.host.matches(":popover-open")) this.host.hidePopover();
   }
 
   isVisible(): boolean {

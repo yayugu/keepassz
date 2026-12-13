@@ -87,7 +87,12 @@ export interface CustomFieldMapping {
   submitSelector?: string;
 }
 
+// A 640 × 480 toolbar popup fits the browser's 800 × 600 limit up to 125%.
+export const POPUP_ZOOM_STEPS = [90, 100, 110, 125] as const;
+export type PopupZoom = (typeof POPUP_ZOOM_STEPS)[number];
+
 export interface ExtensionSettings {
+  popupZoom: PopupZoom;
   theme: "system" | "light" | "dark";
   inlineIconMode: "focus" | "always" | "off";
   autoOpenInlineOnFocus: boolean;
@@ -100,6 +105,7 @@ export interface ExtensionSettings {
 }
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
+  popupZoom: 100,
   theme: "system",
   inlineIconMode: "focus",
   autoOpenInlineOnFocus: true,

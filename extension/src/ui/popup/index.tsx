@@ -1,1081 +1,345 @@
 import { render } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { getActiveTab, resolveEffectiveTheme, sendBg, subscribeEffectiveTheme } from "../../shared/browser-api";
 import {
-  formatPasswordColored,
-  getActiveTab,
-  resolveEffectiveTheme,
-  sendBg,
-  subscribeEffectiveTheme,
-} from "../../shared/browser-api";
-import {
-  type DefaultPmStatus,
-  fetchDefaultPmStatus,
-  resumePendingDefaultPm,
-  setDefaultPmFromUserGesture,
+  type DefaultPmStatus, fetchDefaultPmStatus, resumePendingDefaultPm, setDefaultPmFromUserGesture,
 } from "../../shared/default-pm";
-import { normalizeHost } from "../../shared/storage";
+import { loadSettings, normalizeHost } from "../../shared/storage";
 import {
-  DEFAULT_GENERATOR_OPTIONS,
-  DEFAULT_SETTINGS,
-  type Capabilities,
-  type EntryDetail,
-  type EntrySummary,
-  type ExtensionSettings,
-  type GeneratorOptions,
-  type IconBundle,
-  type PopupTransientState,
+  DEFAULT_GENERATOR_OPTIONS, DEFAULT_SETTINGS, type Capabilities, type EntrySummary,
+  type ExtensionSettings, type IconBundle, type PopupTransientState,
 } from "../../shared/types";
-import { EntryBadge, TotpRing } from "../components/EntryBadge";
+import { Segments } from "../components/Controls";
+import { EntryRow } from "../components/Entry";
 import {
-  IconBan,
-  IconClock,
-  IconCrosshair,
-  IconEye,
-  IconEyeOff,
-  IconFillArrow,
-  IconFingerprint,
-  IconKey,
-  IconLock,
-  IconPopout,
-  IconSearch,
-  IconSettings,
-  IconUnlock,
-  IconX,
-  KpzLogoMark,
+  IconBan, IconCrosshair, IconKey, IconLock, IconSearch, IconSettings, IconUnlock, IconX, KpzLogoMark,
 } from "../components/Icons";
-import { GeneratorDrawer } from "./GeneratorDrawer";
+import { Detail } from "./Detail";
+import { Generator } from "./Generator";
 
-/** Matches crates/keepassz/src/ui_helpers.rs::split_url_scheme */
-function splitUrlScheme(url: string): [string, string] {
-  const pos = url.indexOf("://");
-  if (pos >= 0) {
-    return [url.slice(0, pos + 3), url.slice(pos + 3)];
-  }
-  return ["", url];
+interface Status {
+  capabilities: Capabilities;
+  settings: ExtensionSettings;
+  exclusion: { excluded: boolean; rule?: string };
+}
+
+const initialState: PopupTransientState = {
+  updatedAt: 0, query: "", filter: "suggested", selectedUuid: null, generatorOpen: false,
+  generatorOptions: DEFAULT_GENERATOR_OPTIONS, generatedHistory: [],
+};
+
+function SettingsButton() {
+  return (
+    <button class="kpz-icon-btn" title="Extension Settings" onClick={() => chrome.runtime.openOptionsPage()}>
+      <IconSettings size={17} />
+    </button>
+  );
 }
 
 function PopupApp() {
   const searchRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const generatorRef = useRef<HTMLButtonElement>(null);
   const [dark, setDark] = useState(() => resolveEffectiveTheme("system") === "dark");
   const [loading, setLoading] = useState(true);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
-  const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS);
-  const [defaultPm, setDefaultPm] = useState<DefaultPmStatus>({
-    state: "disabled",
-    enabled: false,
-    canToggle: false,
-    hasPermission: false,
-  });
-  const [exclusion, setExclusion] = useState<{ excluded: boolean; rule?: string }>({
-    excluded: false,
-  });
-
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [defaultPm, setDefaultPm] = useState<DefaultPmStatus | null>(null);
+  const [exclusion, setExclusion] = useState<Status["exclusion"]>({ excluded: false });
   const [tabId, setTabId] = useState<number | null>(null);
   const [tabUrl, setTabUrl] = useState("");
   const [pageHasForm, setPageHasForm] = useState(false);
-
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState("suggested");
   const [entries, setEntries] = useState<EntrySummary[]>([]);
+  const [searching, setSearching] = useState(true);
+  const [searchFailed, setSearchFailed] = useState(false);
   const [icons, setIcons] = useState<IconBundle>({ builtin: {}, custom: {} });
+  const [state, setState] = useState(initialState);
+  const { query, filter, selectedUuid, generatorOpen } = state;
+  const [toast, setToast] = useState("");
+  const [busy, setBusy] = useState(false);
+  const host = /^https?:\/\//.test(tabUrl) ? normalizeHost(tabUrl) : "";
+  const ready = capabilities?.connected && capabilities.vaultUnlocked && capabilities.associated;
 
-  const [selectedUuid, setSelectedUuid] = useState<string | null>(null);
-  const [detail, setDetail] = useState<EntryDetail | null>(null);
-  const [revealedPassword, setRevealedPassword] = useState<string | null>(null);
-
-  const [generatorOpen, setGeneratorOpen] = useState(false);
-  const [genOptions, setGenOptions] = useState<GeneratorOptions>(DEFAULT_GENERATOR_OPTIONS);
-  const [genHistory, setGenHistory] = useState<string[]>([]);
-
-  const [toast, setToast] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState(false);
-
-  const flashToast = (msg: string) => {
+  const flash = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2000);
+    setTimeout(() => setToast((cur) => cur === msg ? "" : cur), 2000);
   };
 
-  // Persist transient state for 30s (reopen continuity)
-  const saveTransient = (patch: Partial<PopupTransientState> = {}) => {
-    const state: PopupTransientState = {
-      updatedAt: Date.now(),
-      query: patch.query ?? query,
-      filter: patch.filter ?? filter,
-      selectedUuid: patch.selectedUuid !== undefined ? patch.selectedUuid : selectedUuid,
-      generatorOpen: patch.generatorOpen ?? generatorOpen,
-      generatorOptions: patch.generatorOptions ?? genOptions,
-      generatedHistory: patch.generatedHistory ?? genHistory,
-    };
-    void sendBg({ type: "set-popup-state", state });
+  const copy = async (text: string, message: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      flash(message);
+    } catch {
+      flash("Copy failed");
+    }
   };
 
-  const loadEntries = async (q: string, f: string, url: string, preferUuid?: string | null) => {
-    const res = await sendBg<{
-      entries: EntrySummary[];
-      icons: IconBundle;
-      error?: string;
-    }>({
-      type: "search-entries",
-      query: q,
-      filter: f,
-      url,
-      limit: 120,
-    });
-    if (res.error) return;
-    setEntries(res.entries);
-    setIcons((prev) => ({
-      builtin: { ...prev.builtin, ...res.icons.builtin },
-      custom: { ...prev.custom, ...res.icons.custom },
-    }));
-    const nextSel =
-      preferUuid && res.entries.some((e) => e.uuid === preferUuid)
-        ? preferUuid
-        : res.entries[0]?.uuid ?? null;
-    setSelectedUuid(nextSel);
+  // The worker retains the last popup state for 30 seconds.
+  const update = (patch: Partial<PopupTransientState>) => {
+    const next = { ...state, ...patch, updatedAt: Date.now() };
+    setState(next);
+    void sendBg({ type: "set-popup-state", state: next });
   };
 
-  const refreshStatusAndLoad = async () => {
+  const refresh = async () => {
     setLoading(true);
     try {
-      const activeTab = await getActiveTab();
-      const curTabId = activeTab?.id ?? null;
-      const curUrl = activeTab?.url ?? "";
-      setTabId(curTabId);
-      setTabUrl(curUrl);
-
-      if (curTabId && /^https?:\/\//.test(curUrl)) {
-        chrome.tabs
-          .sendMessage(curTabId, { type: "kpz-page-form-info" })
-          .then((info: { hasForm?: boolean } | undefined) => {
-            setPageHasForm(Boolean(info?.hasForm));
-          })
+      const tab = await getActiveTab();
+      const id = tab?.id ?? null;
+      const url = tab?.url ?? "";
+      setTabId(id);
+      setTabUrl(url);
+      if (id && /^https?:\/\//.test(url)) {
+        chrome.tabs.sendMessage(id, { type: "kpz-page-form-info" })
+          .then((info) => setPageHasForm(Boolean(info?.hasForm)))
           .catch(() => setPageHasForm(false));
       }
-
-      const [status, transientRes, resumedPm] = await Promise.all([
-        sendBg<{
-          capabilities: Capabilities;
-          settings: ExtensionSettings;
-          exclusion: { excluded: boolean; rule?: string };
-        }>({ type: "get-status", url: curUrl, tabId: curTabId }),
+      const [status, saved, pm] = await Promise.all([
+        sendBg<Status>({ type: "get-status", url, tabId: id }),
         sendBg<{ state: PopupTransientState | null }>({ type: "get-popup-state" }),
-        resumePendingDefaultPm().then((r) => r ?? fetchDefaultPmStatus()),
+        resumePendingDefaultPm().then((result) => result ?? fetchDefaultPmStatus()),
       ]);
-
       setCapabilities(status.capabilities);
       setSettings(status.settings);
       setExclusion(status.exclusion);
-      setDefaultPm(resumedPm);
-
-      const tr = transientRes.state;
-      const initQuery = tr?.query ?? "";
-      const initFilter = tr?.filter ?? "suggested";
-      if (tr) {
-        setQuery(initQuery);
-        setFilter(initFilter);
-        setGeneratorOpen(tr.generatorOpen);
-        setGenOptions(tr.generatorOptions);
-        setGenHistory(tr.generatedHistory);
-      }
-
-      if (
-        status.capabilities.connected &&
-        status.capabilities.vaultUnlocked &&
-        status.capabilities.associated
-      ) {
-        await loadEntries(initQuery, initFilter, curUrl, tr?.selectedUuid ?? null);
-      }
+      setDefaultPm(pm);
+      setState(saved.state ?? initialState);
+    } catch {
+      setCapabilities(null);
     } finally {
       setLoading(false);
-      setTimeout(() => searchRef.current?.focus(), 40);
     }
   };
 
-  useEffect(
-    () => subscribeEffectiveTheme(settings.theme, (eff) => setDark(eff === "dark")),
-    [settings.theme],
-  );
-
-  useEffect(() => {
-    void refreshStatusAndLoad();
+  useLayoutEffect(() => {
+    // Size the popup before waiting for the native app to respond.
+    void loadSettings().then(setSettings);
+    void refresh();
   }, []);
-
-  // Load selected entry details
+  useLayoutEffect(() => {
+    document.body.style.setProperty("--popup-scale", String(settings.popupZoom / 100));
+  }, [settings.popupZoom]);
+  useLayoutEffect(() => subscribeEffectiveTheme(settings.theme, (theme) => setDark(theme === "dark")), [settings.theme]);
   useEffect(() => {
-    if (!selectedUuid || !capabilities?.vaultUnlocked || !capabilities.associated) {
-      setDetail(null);
-      setRevealedPassword(null);
-      return;
-    }
-    setRevealedPassword(null);
+    if (ready && !loading && !generatorOpen) searchRef.current?.focus();
+  }, [ready, loading]);
+
+  useEffect(() => {
+    if (!ready || loading) return;
     let cancelled = false;
-    void sendBg<{ entry: EntryDetail; icons: IconBundle }>({
-      type: "get-entry",
-      uuid: selectedUuid,
-      includeSecret: false,
-    })
-      .then((res) => {
-        if (cancelled || !res.entry) return;
-        setDetail(res.entry);
-        if (res.icons) {
-          setIcons((prev) => ({
-            builtin: { ...prev.builtin, ...res.icons.builtin },
-            custom: { ...prev.custom, ...res.icons.custom },
-          }));
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setDetail(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedUuid, capabilities?.vaultUnlocked, capabilities?.associated]);
+    setSearchFailed(false);
+    setSearching(true);
+    void sendBg<{ entries: EntrySummary[]; icons: IconBundle; error?: string }>({
+      type: "search-entries", query, filter, url: tabUrl, limit: 120,
+    }).then((res) => {
+      if (cancelled) return;
+      if (res.error) throw new Error(res.error);
+      setEntries(res.entries);
+      setIcons(res.icons);
+      setState((cur) => ({
+        ...cur,
+        selectedUuid: res.entries.some((e) => e.uuid === cur.selectedUuid)
+          ? cur.selectedUuid : res.entries[0]?.uuid ?? null,
+      }));
+    }).catch(() => {
+      if (cancelled) return;
+      setEntries([]);
+      setSearchFailed(true);
+    }).finally(() => {
+      if (!cancelled) setSearching(false);
+    });
+    return () => { cancelled = true; };
+  }, [ready, loading, query, filter, tabUrl]);
 
-  // Live TOTP countdown & rollover refresh
-  useEffect(() => {
-    if (!detail?.totp || !selectedUuid) return;
-    const id = setInterval(() => {
-      setDetail((prev) => {
-        if (!prev?.totp) return prev;
-        if (prev.totp.remainingSecs <= 1) {
-          void sendBg<{ entry: EntryDetail }>({
-            type: "get-entry",
-            uuid: selectedUuid,
-            includeSecret: false,
-          }).then((r) => {
-            if (r.entry) setDetail(r.entry);
-          });
-          return prev;
-        }
-        return {
-          ...prev,
-          totp: { ...prev.totp, remainingSecs: prev.totp.remainingSecs - 1 },
-        };
-      });
-    }, 1000);
-    return () => clearInterval(id);
-  }, [Boolean(detail?.totp), selectedUuid]);
+  useLayoutEffect(() => {
+    listRef.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [selectedUuid, entries]);
 
-  // Keyboard navigation
-  useEffect(() => {
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        if (generatorOpen) {
-          ev.preventDefault();
-          setGeneratorOpen(false);
-          saveTransient({ generatorOpen: false });
-        } else if (query) {
-          ev.preventDefault();
-          setQuery("");
-          void loadEntries("", filter, tabUrl);
-        }
+  const fill = async (uuid: string) => {
+    if (!tabId || !host) return;
+    await sendBg({ type: "fill-entry-on-tab", tabId, uuid, url: tabUrl });
+    window.close();
+  };
+  const closeGenerator = () => {
+    update({ generatorOpen: false });
+    requestAnimationFrame(() => generatorRef.current?.focus());
+  };
+
+  useLayoutEffect(() => {
+    if (!ready || loading) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      if (event.key === "Escape" && (generatorOpen || query)) {
+        event.preventDefault();
+        if (generatorOpen) closeGenerator();
+        else update({ query: "", selectedUuid: null });
         return;
       }
-      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
-        if (entries.length === 0) return;
-        ev.preventDefault();
-        const curIdx = entries.findIndex((e) => e.uuid === selectedUuid);
-        const delta = ev.key === "ArrowDown" ? 1 : -1;
-        const nextIdx =
-          curIdx === -1 ? 0 : (curIdx + delta + entries.length) % entries.length;
-        const nextUuid = entries[nextIdx].uuid;
-        setSelectedUuid(nextUuid);
-        saveTransient({ selectedUuid: nextUuid });
-        return;
-      }
-      if (ev.key === "Enter" && selectedUuid && !generatorOpen) {
-        const activeTag = document.activeElement?.tagName.toLowerCase();
-        if (activeTag === "button" || activeTag === "select") return;
-        ev.preventDefault();
-        void handleAutofill(selectedUuid);
+      if (generatorOpen || !entries.length) return;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const index = entries.findIndex((e) => e.uuid === selectedUuid);
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        const next = entries[(index + delta + entries.length) % entries.length];
+        update({ selectedUuid: next.uuid });
+        searchRef.current?.focus();
+      } else if (event.key === "Enter" && selectedUuid && event.target === searchRef.current) {
+        event.preventDefault();
+        void fill(selectedUuid);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [entries, selectedUuid, generatorOpen, query, filter, tabUrl]);
+  });
 
-  const copyText = async (text: string, label = "Copied") => {
+  const connect = async (type: "launch-and-connect" | "associate" | "request-unlock" | "lock-database") => {
+    setBusy(true);
     try {
-      await navigator.clipboard.writeText(text);
-      flashToast(label);
-    } catch {
-      flashToast("Copy failed");
-    }
-  };
-
-  const copySecretPassword = async (uuid: string) => {
-    const res = await sendBg<{ entry: EntryDetail }>({
-      type: "get-entry",
-      uuid,
-      includeSecret: true,
-    });
-    if (res.entry?.password) {
-      await copyText(res.entry.password, "Password copied");
-    }
-  };
-
-  const toggleRevealPassword = async () => {
-    if (!detail) return;
-    if (revealedPassword !== null) {
-      setRevealedPassword(null);
-      return;
-    }
-    const res = await sendBg<{ entry: EntryDetail }>({
-      type: "get-entry",
-      uuid: detail.uuid,
-      includeSecret: true,
-    });
-    setRevealedPassword(res.entry?.password ?? "");
-  };
-
-  const handleAutofill = async (uuid: string) => {
-    if (!tabId) return;
-    await sendBg({ type: "fill-entry-on-tab", tabId, uuid, url: tabUrl });
-    window.close();
-  };
-
-  const handleAutofillGenerated = async (pw: string) => {
-    if (!tabId) return;
-    await chrome.tabs.sendMessage(tabId, { type: "kpz-fill-generated", password: pw }).catch(() => {});
-    window.close();
-  };
-
-  const handleLaunchAndReconnect = async () => {
-    setBusyAction(true);
-    try {
-      const res = await sendBg<{ ok: boolean; error?: string }>({ type: "launch-and-connect" });
-      if (res.error) flashToast(res.error);
-      await refreshStatusAndLoad();
+      const res = await sendBg<{ error?: string; unlocked?: boolean }>({ type });
+      if (res?.error) flash(res.error);
+      if (type !== "request-unlock" || res.unlocked) await refresh();
     } catch (e) {
-      flashToast(e instanceof Error ? e.message : "Failed to launch KeePassZ");
+      flash(e instanceof Error ? e.message : "Connection failed");
     } finally {
-      setBusyAction(false);
+      setBusy(false);
     }
   };
 
-  const handleAssociate = async () => {
-    setBusyAction(true);
-    try {
-      await sendBg({ type: "associate" });
-      await refreshStatusAndLoad();
-    } catch (e) {
-      flashToast(e instanceof Error ? e.message : "Pairing failed");
-    } finally {
-      setBusyAction(false);
-    }
+  const toggleSite = async () => {
+    const res = await sendBg<{ host: string; settings: ExtensionSettings }>({
+      type: exclusion.excluded ? "restore-exclusion" : "exclude-host",
+      rule: exclusion.rule, url: tabUrl, tabId,
+    });
+    if (res.settings) setSettings(res.settings);
+    setExclusion({ excluded: !exclusion.excluded, rule: res.host });
+    flash(exclusion.excluded ? "Enabled on this site" : `Hidden on ${host}`);
   };
 
-  const handleUnlock = async () => {
-    setBusyAction(true);
-    try {
-      const res = await sendBg<{ unlocked: boolean }>({ type: "request-unlock" });
-      if (res.unlocked) {
-        await refreshStatusAndLoad();
-      }
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleLock = async () => {
-    await sendBg({ type: "lock-database" });
-    await refreshStatusAndLoad();
-  };
-
-  const handleToggleSiteExclusion = async () => {
-    if (!tabUrl || !/^https?:\/\//.test(tabUrl)) return;
-    if (exclusion.excluded) {
-      const res = await sendBg<{ settings: ExtensionSettings }>({
-        type: "restore-exclusion",
-        rule: exclusion.rule,
-        url: tabUrl,
-        tabId,
-      });
-      if (res.settings) setSettings(res.settings);
-      setExclusion({ excluded: false });
-      flashToast("Enabled on this site");
-    } else {
-      const res = await sendBg<{ host: string; settings: ExtensionSettings }>({
-        type: "exclude-host",
-        url: tabUrl,
-        tabId,
-      });
-      if (res.settings) setSettings(res.settings);
-      setExclusion({ excluded: true, rule: res.host });
-      flashToast(`Hidden on ${res.host}`);
-    }
-  };
-
-  const host = tabUrl && /^https?:\/\//.test(tabUrl) ? normalizeHost(tabUrl) : "";
-
-  if (loading) {
+  const notification = toast && <div class="kpz-mini-toast" role="status">{toast}</div>;
+  if (loading || !ready) {
+    const offline = !capabilities?.connected;
+    const locked = !offline && !capabilities?.vaultUnlocked;
     return (
       <div class="kpz-popup-root">
-        <div class="kpz-center-view" style={{ color: "var(--kpz-text-muted)" }}>
-          <KpzLogoMark size={32} />
-          <span>Connecting to KeePassZ…</span>
-        </div>
-      </div>
-    );
-  }
-
-  if (!capabilities?.connected) {
-    return (
-      <div class="kpz-popup-root">
-        <div class="kpz-topbar">
-          <div class="kpz-brand-chip">
-            <KpzLogoMark size={18} />
-            <strong style={{ fontSize: "13px" }}>KeePassZ</strong>
-          </div>
-          <div style={{ flex: 1 }} />
-          <button
-            type="button"
-            class="kpz-icon-btn"
-            onClick={() => chrome.runtime.openOptionsPage()}
-            title="Settings"
-          >
-            <IconSettings size={15} />
-          </button>
-        </div>
+        <div class="kpz-status-settings"><SettingsButton /></div>
         <div class="kpz-center-view">
-          <KpzLogoMark size={44} />
-          <div style={{ fontWeight: 600, fontSize: "15.5px" }}>KeePassZ Desktop Not Connected</div>
-          <div style={{ fontSize: "12.5px", color: "var(--kpz-text-muted)", maxWidth: "380px" }}>
-            Launch KeePassZ desktop or verify Browser Integration is enabled in Settings → Browser.
-          </div>
-          <button
-            type="button"
-            class="kpz-btn kpz-btn-primary"
-            disabled={busyAction}
-            onClick={() => void handleLaunchAndReconnect()}
-          >
-            {busyAction ? "Launching KeePassZ…" : "Launch & Reconnect"}
-          </button>
+          <KpzLogoMark size={64} />
+          {loading ? "Connecting to KeePassZ…" : (
+            <>
+              <h1>{offline ? "KeePassZ is offline" : locked ? "KeePassZ is locked" : "Connect to KeePassZ"}</h1>
+              <p class="kpz-muted">
+                {offline ? "Open the desktop app and enable Browser Integration in Settings → Browser."
+                  : locked ? "Unlock your vault in the desktop app to browse and autofill items."
+                  : `Approve this browser in the desktop app to use ${capabilities?.vaultName || "your vault"}.`}
+              </p>
+              <button class="kpz-btn kpz-btn-primary" disabled={busy}
+                onClick={() => void connect(offline ? "launch-and-connect" : locked ? "request-unlock" : "associate")}>
+                {locked && <IconUnlock />}
+                {busy ? "Waiting for KeePassZ…" : offline ? "Launch & Reconnect" : locked ? "Unlock KeePassZ" : "Connect to KeePassZ"}
+              </button>
+            </>
+          )}
         </div>
-        {toast && <div class="kpz-mini-toast">{toast}</div>}
+        {notification}
       </div>
     );
   }
 
-  if (!capabilities.vaultUnlocked) {
-    return (
-      <div class="kpz-popup-root">
-        <div class="kpz-topbar">
-          <div class="kpz-brand-chip">
-            <KpzLogoMark size={18} />
-            <strong style={{ fontSize: "13px" }}>KeePassZ</strong>
-          </div>
-          <div style={{ flex: 1 }} />
-          <button
-            type="button"
-            class="kpz-icon-btn"
-            onClick={() => chrome.runtime.openOptionsPage()}
-            title="Settings"
-          >
-            <IconSettings size={15} />
-          </button>
-        </div>
-        <div class="kpz-center-view">
-          <KpzLogoMark size={44} />
-          <div style={{ fontWeight: 600, fontSize: "15.5px" }}>KeePassZ is Locked</div>
-          <div style={{ fontSize: "12.5px", color: "var(--kpz-text-muted)" }}>
-            Unlock your vault in KeePassZ desktop to browse and autofill items.
-          </div>
-          <button
-            type="button"
-            class="kpz-btn kpz-btn-primary"
-            disabled={busyAction}
-            onClick={() => void handleUnlock()}
-          >
-            <IconUnlock size={14} />
-            <span>{busyAction ? "Waiting for unlock…" : "Unlock KeePassZ"}</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (!capabilities.associated) {
-    return (
-      <div class="kpz-popup-root">
-        <div class="kpz-topbar">
-          <div class="kpz-brand-chip">
-            <KpzLogoMark size={18} />
-            <strong style={{ fontSize: "13px" }}>KeePassZ</strong>
-          </div>
-        </div>
-        <div class="kpz-center-view">
-          <KpzLogoMark size={44} />
-          <div style={{ fontWeight: 600, fontSize: "15.5px" }}>Connect Browser to KeePassZ</div>
-          <div style={{ fontSize: "12.5px", color: "var(--kpz-text-muted)", maxWidth: "400px" }}>
-            Pair this browser with <strong>{capabilities.vaultName || "your vault"}</strong> using
-            an encrypted local NaCl session.
-          </div>
-          <button
-            type="button"
-            class="kpz-btn kpz-btn-primary"
-            disabled={busyAction}
-            onClick={() => void handleAssociate()}
-          >
-            {busyAction ? "Approve in KeePassZ…" : "Connect to KeePassZ"}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  const showSections = filter === "suggested" && !query.trim();
-  const matchedEntries = showSections ? entries.filter((e) => e.matchedForUrl) : entries;
-  const recentEntries = showSections ? entries.filter((e) => !e.matchedForUrl) : [];
-
-  const renderEntryRow = (entry: EntrySummary, showQuickFill: boolean) => {
-    const isSel = selectedUuid === entry.uuid;
-    return (
-      <button
-        key={entry.uuid}
-        type="button"
-        class={`kpz-entry-row ${isSel ? "selected" : ""}`}
-        onClick={() => {
-          setSelectedUuid(entry.uuid);
-          saveTransient({ selectedUuid: entry.uuid });
-        }}
-        onDblClick={() => void handleAutofill(entry.uuid)}
-      >
-        <EntryBadge
-          title={entry.title}
-          iconId={entry.iconId}
-          customIconUuid={entry.customIconUuid}
-          icons={icons}
-          dark={dark}
-          selected={isSel}
-          size={30}
-        />
-        <div class="kpz-entry-meta">
-          <div class="kpz-entry-title">{entry.title}</div>
-          <div class="kpz-entry-sub kpz-disambig">{entry.username || entry.subtitle}</div>
-        </div>
-        {entry.hasTotp && (
-          <span class="kpz-entry-meta-icon" title="Has 2FA">
-            <IconClock size={13} />
-          </span>
-        )}
-        {entry.hasPasskey && (
-          <span class="kpz-entry-meta-icon" title="Has Passkey">
-            <IconFingerprint size={13} />
-          </span>
-        )}
-        {showQuickFill && pageHasForm && (
-          <span
-            class="kpz-row-fill-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              void handleAutofill(entry.uuid);
-            }}
-          >
-            Fill
-          </span>
-        )}
-      </button>
-    );
-  };
+  const sections = filter === "suggested" && !query.trim();
+  const matches = sections ? entries.filter((e) => e.matchedForUrl) : entries;
+  const other = sections ? entries.filter((e) => !e.matchedForUrl) : [];
+  const rows = (items: EntrySummary[], label?: string) => items.length > 0 && (
+    <>
+      {label && <div class="kpz-section-label"><span>{label}</span><span>{items.length}</span></div>}
+      {items.map((entry) => (
+        <EntryRow key={entry.uuid} entry={entry} icons={icons} dark={dark} selected={selectedUuid === entry.uuid}
+          onSelect={() => update({ selectedUuid: entry.uuid })} onFill={() => void fill(entry.uuid)}
+          quickFill={entry.matchedForUrl && pageHasForm} />
+      ))}
+    </>
+  );
 
   return (
     <div class="kpz-popup-root">
-      {/* Top Bar — mirrors KeePassZ Desktop's Search + "+ New" + Utility icons */}
-      <div class="kpz-topbar">
-        <button
-          type="button"
-          class="kpz-icon-btn"
-          title={`Connected: ${capabilities.vaultName || "KeePassZ"} — Click to Lock`}
-          onClick={() => void handleLock()}
-        >
-          <KpzLogoMark size={19} />
-        </button>
-
-        <div class="kpz-search-wrap">
-          <span class="kpz-search-icon">
-            <IconSearch size={14} />
-          </span>
-          <input
-            ref={searchRef}
-            type="text"
-            class="kpz-search-input"
-            placeholder="Search all items…"
-            value={query}
-            onInput={(e) => {
-              const q = (e.target as HTMLInputElement).value;
-              setQuery(q);
-              saveTransient({ query: q });
-              void loadEntries(q, filter, tabUrl);
-            }}
-          />
-          {query && (
-            <button
-              type="button"
-              class="kpz-search-clear"
-              onClick={() => {
-                setQuery("");
-                saveTransient({ query: "" });
-                void loadEntries("", filter, tabUrl);
-                searchRef.current?.focus();
-              }}
-            >
-              <IconX size={13} />
-            </button>
-          )}
-        </div>
-
-        <button
-          type="button"
-          class={`kpz-icon-btn ${generatorOpen ? "active" : ""}`}
-          title="Password Generator"
-          onClick={() => {
-            const next = !generatorOpen;
-            setGeneratorOpen(next);
-            saveTransient({ generatorOpen: next });
-          }}
-        >
-          <IconKey size={15} />
-        </button>
-
-        <button
-          type="button"
-          class="kpz-icon-btn"
-          title="Extension Settings"
-          onClick={() => chrome.runtime.openOptionsPage()}
-        >
-          <IconSettings size={15} />
-        </button>
-      </div>
-
-      {/* One-time prompt to make KeePassZ the default password manager */}
-      {!settings.defaultPmPromptDismissed && defaultPm.canToggle && !defaultPm.enabled && (
-        <div class="kpz-banner">
-          <span>Make KeePassZ your default password manager?</span>
-          <div style={{ display: "flex", gap: "4px", flexShrink: 0, alignItems: "center" }}>
-            <button
-              type="button"
-              class="kpz-btn kpz-btn-primary"
-              style={{ padding: "3px 8px", fontSize: "11px" }}
-              onClick={() => {
-                void setDefaultPmFromUserGesture(true, defaultPm.hasPermission).then((res) => {
-                  setDefaultPm(res.status);
-                  if (res.status.enabled) {
-                    setSettings((prev) => ({ ...prev, defaultPmPromptDismissed: true }));
-                    flashToast("KeePassZ set as default");
-                  } else if (res.denied) {
-                    flashToast("Permission skipped");
-                  }
-                });
-              }}
-            >
-              Set as Default
-            </button>
-            <button
-              type="button"
-              class="kpz-icon-btn"
-              style={{ width: "22px", height: "22px" }}
-              title="Dismiss"
-              onClick={async () => {
-                const res = await sendBg<{ settings: ExtensionSettings }>({
-                  type: "update-settings",
-                  patch: { defaultPmPromptDismissed: true },
-                });
-                if (res.settings) setSettings(res.settings);
-              }}
-            >
-              <IconX size={13} />
-            </button>
+      <main inert={generatorOpen}>
+        <header class="kpz-topbar">
+          <button class="kpz-vault" title={`Lock ${capabilities.vaultName || "KeePassZ"}`}
+            onClick={() => void connect("lock-database")}>
+            <IconLock size={17} /> <span class="kpz-ellipsis">{capabilities.vaultName || "KeePassZ"}</span>
+          </button>
+          <div class="kpz-search">
+            <IconSearch size={16} />
+            <input ref={searchRef} aria-label="Search items" placeholder="Search in All Items…" value={query}
+              onInput={(event) => update({ query: event.currentTarget.value, selectedUuid: null })} />
+            {query && <button class="kpz-icon-btn" title="Clear search" onClick={() => {
+              update({ query: "", selectedUuid: null });
+              searchRef.current?.focus();
+            }}><IconX /></button>}
           </div>
-        </div>
-      )}
-
-      {/* Two-Pane Workspace */}
-      <div class="kpz-panes">
-        {/* Left Column: Filter Tabs + Entry List + Site Hide Footer */}
-        <div class="kpz-left-pane">
-          <div class="kpz-filter-bar">
-            {(
-              [
-                ["suggested", "Suggested"],
-                ["favorites", "Favorites"],
-                ["totp", "OTP"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                class={`kpz-filter-tab ${filter === id ? "active" : ""}`}
-                onClick={() => {
-                  setFilter(id);
-                  saveTransient({ filter: id });
-                  void loadEntries(query, id, tabUrl);
-                }}
-              >
-                {label}
-              </button>
-            ))}
+          <button ref={generatorRef} class="kpz-icon-btn" title="Password Generator"
+            onClick={() => update({ generatorOpen: true })}><IconKey size={17} /></button>
+          <SettingsButton />
+        </header>
+        {!settings.defaultPmPromptDismissed && defaultPm?.canToggle && !defaultPm.enabled && (
+          <div class="kpz-banner">
+            <span class="kpz-grow">Make KeePassZ your default password manager?</span>
+            <button class="kpz-btn kpz-btn-primary kpz-compact" onClick={async () => {
+              const res = await setDefaultPmFromUserGesture(true, defaultPm.hasPermission);
+              setDefaultPm(res.status);
+              if (res.status.enabled) flash("KeePassZ set as default");
+              else if (res.denied) flash("Permission skipped");
+            }}>Set as Default</button>
+            <button class="kpz-icon-btn" title="Dismiss" onClick={async () => {
+              const res = await sendBg<{ settings: ExtensionSettings }>({
+                type: "update-settings", patch: { defaultPmPromptDismissed: true },
+              });
+              if (res.settings) setSettings(res.settings);
+            }}><IconX /></button>
           </div>
-
-          <div class="kpz-list-scroll">
-            {showSections && matchedEntries.length > 0 && (
-              <div class="kpz-section-label">
-                <span>{host || "This Site"}</span>
-                <span>{matchedEntries.length}</span>
-              </div>
-            )}
-            {matchedEntries.map((entry) => renderEntryRow(entry, Boolean(entry.matchedForUrl)))}
-
-            {showSections && recentEntries.length > 0 && (
-              <>
-                <div class="kpz-section-label">
-                  <span>All Items</span>
-                  <span>{recentEntries.length}</span>
-                </div>
-                {recentEntries.map((entry) => renderEntryRow(entry, false))}
-              </>
-            )}
-
-            {entries.length === 0 && (
-              <div
-                style={{
-                  padding: "28px 12px",
-                  textAlign: "center",
-                  color: "var(--kpz-text-muted)",
-                  fontSize: "12px",
-                }}
-              >
-                No matching items
-              </div>
-            )}
-          </div>
-
-          {/* Left Footer: Current vault / site 1-click Hide toggle */}
-          <div class="kpz-left-footer">
-            {host ? (
-              <>
-                <span
-                  style={{
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "5px",
-                    color: exclusion.excluded ? "var(--kpz-warning)" : "var(--kpz-text-muted)",
-                  }}
-                  title={host}
-                >
-                  {exclusion.excluded && <IconBan size={12} />}
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                    {exclusion.excluded ? `Hidden: ${host}` : host}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  class="kpz-btn"
-                  style={{ padding: "2px 8px", fontSize: "11px", flexShrink: 0 }}
-                  onClick={() => void handleToggleSiteExclusion()}
-                >
-                  {exclusion.excluded ? "Enable" : "Hide"}
-                </button>
-              </>
-            ) : (
-              <>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
-                  <IconLock size={12} />
-                  <span>{capabilities.vaultName || "KeePassZ"}</span>
-                </span>
-                <span>{entries.length} items</span>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Right Detail Pane — mirrors KeePassZ Desktop Detail View */}
-        <div class="kpz-right-pane">
-          {detail ? (
-            <>
-              {/* Header: Squircle Badge + Title */}
-              <div class="kpz-detail-header">
-                <EntryBadge
-                  title={detail.title}
-                  iconId={detail.iconId}
-                  customIconUuid={detail.customIconUuid}
-                  icons={icons}
-                  dark={dark}
-                  size={40}
-                />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div class="kpz-detail-title">{detail.title}</div>
-                  {detail.groupName && <div class="kpz-detail-sub">{detail.groupName}</div>}
-                </div>
-              </div>
-
-              {/* Action Toolbar: Primary Autofill + Open in KeePassZ */}
-              <div class="kpz-detail-toolbar">
-                {tabId && /^https?:\/\//.test(tabUrl) ? (
-                  <button
-                    type="button"
-                    class="kpz-btn kpz-btn-primary"
-                    style={{ padding: "5px 12px" }}
-                    onClick={() => void handleAutofill(detail.uuid)}
-                  >
-                    <IconFillArrow size={14} />
-                    <span>Autofill</span>
-                  </button>
-                ) : (
-                  <span />
-                )}
-                <button
-                  type="button"
-                  class="kpz-btn"
-                  style={{ padding: "5px 10px" }}
-                  title="Open in KeePassZ"
-                  onClick={async () => {
-                    await sendBg({ type: "open-entry", uuid: detail.uuid });
-                    window.close();
-                  }}
-                >
-                  <IconPopout size={13} />
-                  <span>Open in App</span>
-                </button>
-              </div>
-
-              {/* Grouped Primary Credentials Card (matches KeePassZ desktop grouped_card) */}
-              {(detail.username || detail.hasPassword || detail.totp) && (
-                <div class="kpz-field-card">
-                  {detail.username && (
-                    <div
-                      class="kpz-field-row"
-                      onClick={() => void copyText(detail.username, "Username copied")}
-                      title="Click to copy username"
-                    >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div class="kpz-field-label">Username</div>
-                        <div class="kpz-field-value kpz-disambig">{detail.username}</div>
-                      </div>
-                      <span class="kpz-copy-hint">Copy</span>
-                    </div>
-                  )}
-
-                  {detail.hasPassword && (
-                    <div
-                      class="kpz-field-row"
-                      onClick={() => void copySecretPassword(detail.uuid)}
-                      title="Click to copy password"
-                    >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div class="kpz-field-label">Password</div>
-                        <div
-                          class={`kpz-field-value ${revealedPassword !== null ? "kpz-mono" : ""}`}
-                        >
-                          {revealedPassword !== null
-                            ? formatPasswordColored(revealedPassword).map((t, idx) => (
-                                <span key={idx} class={t.cls}>
-                                  {t.ch}
-                                </span>
-                              ))
-                            : "••••••••••"}
-                        </div>
-                      </div>
-                      <div class="kpz-field-actions">
-                        <span class="kpz-copy-hint">Copy</span>
-                        <button
-                          type="button"
-                          class="kpz-icon-btn"
-                          style={{ width: "26px", height: "26px" }}
-                          title={revealedPassword !== null ? "Hide password" : "Reveal password"}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void toggleRevealPassword();
-                          }}
-                        >
-                          {revealedPassword !== null ? (
-                            <IconEyeOff size={14} />
-                          ) : (
-                            <IconEye size={14} />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {detail.totp && (
-                    <div
-                      class="kpz-field-row"
-                      onClick={() => void copyText(detail.totp!.code, "One-time password copied")}
-                      title="Click to copy one-time password"
-                    >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div class="kpz-field-label">One-Time Password</div>
-                        <div
-                          class="kpz-field-value kpz-tabular"
-                          style={{ fontSize: "15px", fontWeight: 600, letterSpacing: "0.06em" }}
-                        >
-                          {detail.totp.formatted}
-                        </div>
-                      </div>
-                      <div class="kpz-field-actions">
-                        <span class="kpz-copy-hint">Copy</span>
-                        <TotpRing
-                          remaining={detail.totp.remainingSecs}
-                          period={detail.totp.periodSecs}
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
+        )}
+        <div class="kpz-panes">
+          <aside class="kpz-list">
+            <Segments label="Filter items" choices={[["suggested", "Suggested"], ["favorites", "Favorites"], ["totp", "OTP"]]}
+              value={filter} onChange={(next) => {
+                if (filter !== next) update({ filter: next, selectedUuid: null });
+              }} />
+            <div ref={listRef} class="kpz-list-scroll">
+              {rows(matches, sections ? "This Site" : undefined)}
+              {rows(other, "All Items")}
+              {!entries.length && !searching && (
+                <p class="kpz-empty">{searchFailed ? "Couldn’t load items" : "No matching items"}</p>
               )}
-
-              {/* Website Row (matches desktop split_url_scheme styling) */}
-              {detail.url && (
-                <div
-                  class="kpz-field-row"
-                  style={{ borderRadius: "8px", borderBottom: "none", padding: "8px 10px", marginBottom: "6px" }}
-                  onClick={() => void chrome.tabs.create({ url: detail.url })}
-                  title="Open website"
-                >
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div class="kpz-field-label">Website</div>
-                    <div class="kpz-field-value" style={{ fontSize: "12.5px" }}>
-                      {(() => {
-                        const [scheme, rest] = splitUrlScheme(detail.url);
-                        return (
-                          <>
-                            {scheme && <span class="kpz-url-scheme">{scheme}</span>}
-                            <span class="kpz-url-host">{rest}</span>
-                          </>
-                        );
-                      })()}
-                    </div>
-                  </div>
-                  <span class="kpz-copy-hint">Open</span>
-                </div>
-              )}
-
-              {/* Passkey Block (matches KeePassZ desktop Passkey section) */}
-              {detail.passkey && (
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "10px",
-                    padding: "8px 10px",
-                    marginBottom: "8px",
-                  }}
-                >
-                  <span class="kpz-passkey-icon-box">
-                    <IconFingerprint size={17} />
-                  </span>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div class="kpz-field-label">Passkey</div>
-                    <div class="kpz-field-value kpz-disambig" style={{ fontSize: "12.5px" }}>
-                      {detail.passkey.username || detail.passkey.rpId}
-                    </div>
-                    <div style={{ fontSize: "11px", color: "var(--kpz-text-muted)" }}>
-                      {detail.passkey.rpId}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Custom Fields */}
-              {detail.customFields.length > 0 && (
-                <div class="kpz-field-card">
-                  {detail.customFields.map((cf, i) => (
-                    <div
-                      key={i}
-                      class={`kpz-field-row ${cf.protected || !cf.value ? "static" : ""}`}
-                      onClick={() => {
-                        if (!cf.protected && cf.value) {
-                          void copyText(cf.value, `${cf.name} copied`);
-                        }
-                      }}
-                    >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div class="kpz-field-label">{cf.name}</div>
-                        <div class="kpz-field-value kpz-disambig">
-                          {cf.protected ? "••••••••••" : cf.value}
-                        </div>
-                      </div>
-                      {!cf.protected && cf.value && <span class="kpz-copy-hint">Copy</span>}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Notes Card */}
-              {detail.notes && (
-                <div
-                  class="kpz-field-card"
-                  style={{ background: "var(--kpz-card)", borderColor: "transparent" }}
-                >
-                  <div class="kpz-field-row static">
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div class="kpz-field-label">Notes</div>
-                      <div
-                        class="kpz-field-value"
-                        style={{ fontSize: "12px", whiteSpace: "pre-wrap" }}
-                      >
-                        {detail.notes}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Quiet utility footer inside right pane */}
-              {tabId && /^https?:\/\//.test(tabUrl) && (
-                <div style={{ marginTop: "auto", paddingTop: "8px" }}>
-                  <button
-                    type="button"
-                    class="kpz-btn kpz-btn-ghost"
-                    style={{ fontSize: "11.5px", padding: "4px 7px" }}
-                    onClick={() => {
-                      chrome.tabs.sendMessage(tabId, { type: "kpz-start-custom-picker" }).catch(() => {});
-                      window.close();
-                    }}
-                  >
-                    <IconCrosshair size={13} />
-                    <span>Map custom fields on this page</span>
-                  </button>
-                </div>
-              )}
-            </>
-          ) : (
-            <div class="kpz-center-view" style={{ color: "var(--kpz-text-muted)" }}>
-              Select an item to view details or autofill.
             </div>
-          )}
-
-          {generatorOpen && (
-            <GeneratorDrawer
-              options={genOptions}
-              history={genHistory}
-              canAutofill={Boolean(tabId && /^https?:\/\//.test(tabUrl))}
-              onChangeOptions={(next) => {
-                setGenOptions(next);
-                saveTransient({ generatorOptions: next });
-              }}
-              onGenerated={(pw) => {
-                const nextHist = [pw, ...genHistory.filter((x) => x !== pw)].slice(0, 20);
-                setGenHistory(nextHist);
-                saveTransient({ generatedHistory: nextHist });
-              }}
-              onCopy={(pw) => void copyText(pw, "Password copied")}
-              onAutofill={(pw) => void handleAutofillGenerated(pw)}
-              onClose={() => {
-                setGeneratorOpen(false);
-                saveTransient({ generatorOpen: false });
-              }}
-            />
-          )}
+          </aside>
+          {selectedUuid && entries.some((entry) => entry.uuid === selectedUuid) ? (
+            <Detail key={selectedUuid} uuid={selectedUuid} icons={icons} dark={dark} copy={copy}
+              onFill={host && tabId ? () => void fill(selectedUuid) : undefined} />
+          ) : !searching && <div class="kpz-center-view kpz-muted">Select an item to view details.</div>}
         </div>
-      </div>
-
-      {toast && <div class="kpz-mini-toast">{toast}</div>}
+        {host && tabId && (
+          <footer class="kpz-site-bar">
+            {exclusion.excluded && <IconBan size={14} />}
+            <span class="kpz-ellipsis" title={host}>{exclusion.excluded ? `Hidden on ${host}` : host}</span>
+            <button class="kpz-btn kpz-compact" onClick={() => void toggleSite()}>
+              {exclusion.excluded ? "Enable" : "Hide on This Site"}
+            </button>
+            <button class="kpz-btn kpz-btn-ghost kpz-compact" onClick={() => {
+              chrome.tabs.sendMessage(tabId, { type: "kpz-start-custom-picker" }).catch(() => {});
+              window.close();
+            }}><IconCrosshair size={14} /> Map Login Fields</button>
+          </footer>
+        )}
+      </main>
+      {generatorOpen && (
+        <Generator options={state.generatorOptions} history={state.generatedHistory}
+          onChange={(generatorOptions, generatedHistory) => update({ generatorOptions, generatedHistory })}
+          onCopy={(pw) => void copy(pw, "Password copied")} onClose={closeGenerator}
+          onAutofill={tabId && host ? async (password) => {
+            await chrome.tabs.sendMessage(tabId, { type: "kpz-fill-generated", password }).catch(() => {});
+            window.close();
+          } : undefined} />
+      )}
+      {notification}
     </div>
   );
 }

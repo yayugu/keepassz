@@ -31,13 +31,13 @@ const LIGHT_PALETTES: [string, string][] = [
   ["hsla(234, 62%, 56%, 0.16)", "hsl(234, 62%, 42%)"], // Indigo
 ];
 
-function djb2Hash(s: string): number {
-  const bytes = new TextEncoder().encode(s);
-  let hash = 5381;
-  for (let i = 0; i < bytes.length; i++) {
-    hash = ((hash * 33) + bytes[i]) >>> 0;
+// Match the desktop's wrapping usize on 64-bit platforms, even for long titles.
+function paletteIndex(title: string, count: number): number {
+  let hash = 5381n;
+  for (const byte of new TextEncoder().encode(title)) {
+    hash = BigInt.asUintN(64, hash * 33n + BigInt(byte));
   }
-  return hash;
+  return Number(hash % BigInt(count));
 }
 
 function isWideScript(ch: string): boolean {
@@ -128,7 +128,7 @@ export function EntryBadge({
   const palettes = dark ? DARK_PALETTES : LIGHT_PALETTES;
   const [bg, fg] = selected
     ? ["rgba(255, 255, 255, 0.22)", "#ffffff"]
-    : palettes[djb2Hash(title) % palettes.length];
+    : palettes[paletteIndex(title, palettes.length)];
 
   return (
     <span
@@ -137,63 +137,10 @@ export function EntryBadge({
         ...style,
         background: bg,
         color: fg,
+        fontSize: size * (isWideScript(initials) ? 0.44 : 0.4),
       }}
     >
       {initials}
-    </span>
-  );
-}
-
-export function TotpRing({
-  remaining,
-  period = 30,
-  size = 20,
-}: {
-  remaining: number;
-  period?: number;
-  size?: number;
-}) {
-  const r = (size - 3.5) / 2;
-  const circ = 2 * Math.PI * r;
-  const ratio = Math.max(0, Math.min(1, remaining / Math.max(1, period)));
-  const offset = circ * (1 - ratio);
-  const urgent = remaining <= 5;
-  const color = urgent ? "var(--kpz-danger)" : "var(--kpz-ring)";
-
-  return (
-    <span
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: "5px",
-        fontSize: "11.5px",
-        color: urgent ? "var(--kpz-danger)" : "var(--kpz-text-muted)",
-        fontFeatureSettings: '"tnum" 1, "zero" 1, "ss02" 1',
-      }}
-    >
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={r}
-          fill="none"
-          stroke="var(--kpz-border)"
-          stroke-width="2.2"
-        />
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={r}
-          fill="none"
-          stroke={color}
-          stroke-width="2.2"
-          stroke-dasharray={circ}
-          stroke-dashoffset={offset}
-          stroke-linecap="round"
-          transform={`rotate(-90 ${size / 2} ${size / 2})`}
-        />
-      </svg>
-      <span>{remaining}s</span>
     </span>
   );
 }

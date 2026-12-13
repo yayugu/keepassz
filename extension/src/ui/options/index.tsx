@@ -1,403 +1,205 @@
-import { render } from "preact";
+import { render, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { sendBg, subscribeEffectiveTheme } from "../../shared/browser-api";
 import {
-  type DefaultPmStatus,
-  fetchDefaultPmStatus,
-  resumePendingDefaultPm,
-  setDefaultPmFromUserGesture,
-  subscribeDefaultPmChanges,
+  type DefaultPmStatus, fetchDefaultPmStatus, resumePendingDefaultPm,
+  setDefaultPmFromUserGesture, subscribeDefaultPmChanges,
 } from "../../shared/default-pm";
-import { DEFAULT_SETTINGS, type ExtensionSettings } from "../../shared/types";
+import { DEFAULT_SETTINGS, POPUP_ZOOM_STEPS, type ExtensionSettings } from "../../shared/types";
+import { Segments, ToggleSwitch } from "../components/Controls";
 import { KpzLogoMark } from "../components/Icons";
-
-function ToggleSwitch({
-  checked,
-  disabled = false,
-  onChange,
-}: {
-  checked: boolean;
-  disabled?: boolean;
-  onChange: (checked: boolean) => void;
-}) {
-  return (
-    <span class={`kpz-switch ${disabled ? "disabled" : ""}`}>
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange((e.target as HTMLInputElement).checked)}
-      />
-      <span class="kpz-switch-track" aria-hidden="true" />
-    </span>
-  );
-}
 
 function defaultPmDescription(status: DefaultPmStatus): string {
   switch (status.state) {
     case "controlled_by_other":
-      return "Currently managed by another password manager extension in this browser.";
+      return "Another password manager controls this setting.";
     case "not_controllable":
-      return "Locked by your browser or organization policy and cannot be changed here.";
+      return "Your browser or organization manages this setting.";
     case "unsupported":
-      return "This browser does not expose built-in password manager controls to extensions.";
+      return "This browser doesn’t let extensions control the built-in password manager.";
     default:
-      return "Turns off the browser's built-in password saving prompts so they don't overlap with KeePassZ.";
+      return "Turn off the browser’s built-in password saving prompts.";
   }
 }
 
+function Group({ title, children }: { title: string; children: ComponentChildren }) {
+  return (
+    <section>
+      <h2 class="kpz-section-label">{title}</h2>
+      <div class="kpz-options-card">{children}</div>
+    </section>
+  );
+}
+
+function Row({ title, description, children, label }: {
+  title: string;
+  description?: string;
+  children: ComponentChildren;
+  label?: boolean;
+}) {
+  const Container = label ? "label" : "div";
+  return (
+    <Container class="kpz-options-row">
+      <span class="kpz-grow">
+        <span>{title}</span>
+        {description && <span class="kpz-caption">{description}</span>}
+      </span>
+      {children}
+    </Container>
+  );
+}
+
 function OptionsApp() {
-  const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [defaultPm, setDefaultPm] = useState<DefaultPmStatus>({
-    state: "disabled",
-    enabled: false,
-    canToggle: true,
-    hasPermission: false,
+    state: "disabled", enabled: false, canToggle: false, hasPermission: false,
   });
   const [defaultPmBusy, setDefaultPmBusy] = useState(false);
   const [newHost, setNewHost] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
+  const zoomIndex = POPUP_ZOOM_STEPS.indexOf(settings.popupZoom);
+  const mappings = Object.values(settings.customFields);
 
   const flash = (msg: string) => {
     setStatusMsg(msg);
-    setTimeout(() => setStatusMsg((cur) => (cur === msg ? "" : cur)), 2500);
+    setTimeout(() => setStatusMsg((cur) => cur === msg ? "" : cur), 2500);
   };
 
   useEffect(() => subscribeEffectiveTheme(settings.theme), [settings.theme]);
-
   useEffect(() => {
     void sendBg<{ settings: ExtensionSettings }>({ type: "get-settings" }).then((res) => {
-      if (res.settings) {
-        setSettings(res.settings);
-      }
+      if (res.settings) setSettings(res.settings);
     });
-
-    const refreshDefaultPm = async () => {
+    const refresh = async () => {
       const resumed = await resumePendingDefaultPm();
-      const status = resumed ?? (await fetchDefaultPmStatus());
-      setDefaultPm(status);
+      setDefaultPm(resumed ?? await fetchDefaultPmStatus());
     };
-
-    void refreshDefaultPm();
-
-    const unsubPm = subscribeDefaultPmChanges(() => {
-      void refreshDefaultPm();
-    });
-    const onFocus = () => {
-      void refreshDefaultPm();
-    };
+    void refresh();
+    const unsubscribe = subscribeDefaultPmChanges(refresh);
     const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        void refreshDefaultPm();
-      }
+      if (document.visibilityState === "visible") void refresh();
     };
-    window.addEventListener("focus", onFocus);
+    window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      unsubPm();
-      window.removeEventListener("focus", onFocus);
+      unsubscribe();
+      window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 
-  const update = async (patch: Partial<ExtensionSettings>) => {
-    const res = await sendBg<{ settings: ExtensionSettings }>({
-      type: "update-settings",
-      patch,
-    });
+  const save = async (message: Record<string, unknown>) => {
+    const res = await sendBg<{ settings: ExtensionSettings }>(message);
     if (res.settings) {
       setSettings(res.settings);
       flash("Settings saved");
     }
   };
+  const update = (patch: Partial<ExtensionSettings>) => void save({ type: "update-settings", patch });
 
-  const handleDefaultPmToggle = (nextEnabled: boolean) => {
+  const toggleDefaultPm = (enabled: boolean) => {
     if (defaultPmBusy || !defaultPm.canToggle) return;
     setDefaultPmBusy(true);
-    // Invoke synchronously inside the event handler so Firefox/Chrome preserve the user gesture.
-    void setDefaultPmFromUserGesture(nextEnabled, defaultPm.hasPermission)
-      .then((res) => {
-        setDefaultPm(res.status);
-        if (res.denied) {
-          flash("Privacy permission was not granted");
-        } else if (res.status.enabled) {
-          flash("KeePassZ set as default password manager");
-        } else if (!nextEnabled) {
-          flash("Built-in password manager control released");
-        } else if (res.status.state === "controlled_by_other") {
-          flash("Controlled by another extension");
-        } else if (res.status.state === "not_controllable") {
-          flash("Managed by browser policy");
-        }
+    // Request permission in the user gesture, before yielding to the worker.
+    void setDefaultPmFromUserGesture(enabled, defaultPm.hasPermission)
+      .then(({ status, denied }) => {
+        setDefaultPm(status);
+        if (denied) flash("Privacy permission was not granted");
+        else if (status.enabled) flash("KeePassZ set as default password manager");
+        else if (!enabled) flash("Built-in password manager control released");
+        else if (!status.canToggle) flash(defaultPmDescription(status));
       })
-      .finally(() => {
-        setDefaultPmBusy(false);
-      });
+      .finally(() => setDefaultPmBusy(false));
   };
 
   return (
-    <div class="kpz-options-shell">
-      <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-        <KpzLogoMark size={32} />
-        <div>
-          <h1 style={{ margin: 0, fontSize: "19px", fontWeight: 600 }}>KeePassZ Browser Settings</h1>
-          <div style={{ fontSize: "12.5px", color: "var(--kpz-text-muted)" }}>
-            Configure autofill, passkeys, appearance, and hidden websites.
+    <main class="kpz-options-shell">
+      <header class="kpz-heading"><KpzLogoMark size={28} /><h1>KeePassZ Browser Settings</h1></header>
+      <Group title="Appearance">
+        <Row title="Theme">
+          <Segments label="Theme" value={settings.theme} onChange={(theme) => update({ theme })}
+            choices={[["system", "System"], ["light", "Light"], ["dark", "Dark"]] as const} />
+        </Row>
+        <Row title="Popup zoom" description="On websites, suggestions and save prompts follow page zoom.">
+          <div class="kpz-zoom" role="group" aria-label="Popup zoom">
+            {settings.popupZoom !== DEFAULT_SETTINGS.popupZoom && (
+              <button class="kpz-btn kpz-compact" onClick={() => update({ popupZoom: DEFAULT_SETTINGS.popupZoom })}>Reset</button>
+            )}
+            <button class="kpz-icon-btn" disabled={zoomIndex <= 0} title="Zoom out"
+              onClick={() => update({ popupZoom: POPUP_ZOOM_STEPS[zoomIndex - 1] })}>−</button>
+            <output class="kpz-tabular">{settings.popupZoom}%</output>
+            <button class="kpz-icon-btn" disabled={zoomIndex >= POPUP_ZOOM_STEPS.length - 1} title="Zoom in"
+              onClick={() => update({ popupZoom: POPUP_ZOOM_STEPS[zoomIndex + 1] })}>+</button>
           </div>
-        </div>
-        {statusMsg && (
-          <span
-            style={{
-              marginLeft: "auto",
-              padding: "4px 10px",
-              borderRadius: "99px",
-              background: "var(--kpz-accent-soft)",
-              color: "var(--kpz-detail-label)",
-              fontSize: "12px",
-              fontWeight: 600,
-            }}
-          >
-            {statusMsg}
-          </span>
-        )}
-      </div>
-
-      {/* Autofill & Inline Behavior */}
-      <div class="kpz-options-card">
-        <div class="kpz-field-label" style={{ fontSize: "12px" }}>
-          Autofill &amp; Inline Menu
-        </div>
-
-        <label
-          class="kpz-options-row"
-          style={{ cursor: defaultPm.canToggle && !defaultPmBusy ? "pointer" : "default" }}
-        >
-          <div>
-            <div style={{ fontWeight: 600 }}>Make KeePassZ the default password manager</div>
-            <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
-              {defaultPmDescription(defaultPm)}
-            </div>
-          </div>
-          <ToggleSwitch
-            checked={defaultPm.enabled}
-            disabled={!defaultPm.canToggle || defaultPmBusy}
-            onChange={handleDefaultPmToggle}
-          />
-        </label>
-
-        <div class="kpz-options-row">
-          <div>
-            <div style={{ fontWeight: 600 }}>Inline field icon display</div>
-            <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
-              Show KeePassZ icon inside detected login, signup, and 2FA fields.
-            </div>
-          </div>
-          <select
-            class="kpz-select"
-            style={{ width: "210px" }}
-            value={settings.inlineIconMode}
-            onChange={(e) =>
-              void update({
-                inlineIconMode: (e.target as HTMLSelectElement)
-                  .value as ExtensionSettings["inlineIconMode"],
-              })
-            }
-          >
-            <option value="focus">On field focus (Recommended)</option>
-            <option value="always">Always visible</option>
-            <option value="off">Disabled</option>
+        </Row>
+      </Group>
+      <Group title="Autofill">
+        <Row label title="Show KeePassZ in login fields">
+          <select class="kpz-select" value={settings.inlineIconMode}
+            onChange={(e) => update({ inlineIconMode: e.currentTarget.value as ExtensionSettings["inlineIconMode"] })}>
+            <option value="focus">On focus</option>
+            <option value="always">Always</option>
+            <option value="off">Never</option>
           </select>
-        </div>
-
-        <label class="kpz-options-row" style={{ cursor: "pointer" }}>
-          <div>
-            <div style={{ fontWeight: 600 }}>Open suggestions automatically on focus</div>
-            <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
-              Show the inline autofill card immediately when clicking into a login field.
-            </div>
-          </div>
-          <ToggleSwitch
-            checked={settings.autoOpenInlineOnFocus}
-            onChange={(checked) => void update({ autoOpenInlineOnFocus: checked })}
-          />
-        </label>
-
-        <label class="kpz-options-row" style={{ cursor: "pointer" }}>
-          <div>
-            <div style={{ fontWeight: 600 }}>Show right-click context menu</div>
-            <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
-              Add KeePassZ autofill and password generator actions when right-clicking input fields.
-            </div>
-          </div>
-          <ToggleSwitch
-            checked={settings.showContextMenu}
-            onChange={(checked) => void update({ showContextMenu: checked })}
-          />
-        </label>
-
-        <label class="kpz-options-row" style={{ cursor: "pointer" }}>
-          <div>
-            <div style={{ fontWeight: 600 }}>Offer to save &amp; update logins</div>
-            <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
-              Show a non-intrusive top-right card after signing in with new or changed credentials.
-            </div>
-          </div>
-          <ToggleSwitch
-            checked={settings.enableSavePrompt}
-            onChange={(checked) => void update({ enableSavePrompt: checked })}
-          />
-        </label>
-
-        <label class="kpz-options-row" style={{ cursor: "pointer" }}>
-          <div>
-            <div style={{ fontWeight: 600 }}>Offer to save and sign in with passkeys</div>
-            <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
-              Intercept WebAuthn passkey requests (supports attaching to existing login entries).
-            </div>
-          </div>
-          <ToggleSwitch
-            checked={settings.enablePasskeys}
-            onChange={(checked) => void update({ enablePasskeys: checked })}
-          />
-        </label>
-      </div>
-
-      {/* Appearance */}
-      <div class="kpz-options-card">
-        <div class="kpz-field-label" style={{ fontSize: "12px" }}>
-          Appearance
-        </div>
+        </Row>
+        <Row label title="Show suggestions when a field gets focus">
+          <ToggleSwitch checked={settings.autoOpenInlineOnFocus} onChange={(autoOpenInlineOnFocus) => update({ autoOpenInlineOnFocus })} />
+        </Row>
+        <Row label title="Show KeePassZ in the right-click menu" description="Autofill or generate passwords from a field’s context menu.">
+          <ToggleSwitch checked={settings.showContextMenu} onChange={(showContextMenu) => update({ showContextMenu })} />
+        </Row>
+      </Group>
+      <Group title="Passwords and Passkeys">
+        <Row label title="Make KeePassZ the default password manager" description={defaultPmDescription(defaultPm)}>
+          <ToggleSwitch checked={defaultPm.enabled} disabled={!defaultPm.canToggle || defaultPmBusy} onChange={toggleDefaultPm} />
+        </Row>
+        <Row label title="Offer to save and update logins">
+          <ToggleSwitch checked={settings.enableSavePrompt} onChange={(enableSavePrompt) => update({ enableSavePrompt })} />
+        </Row>
+        <Row label title="Offer to save and sign in with passkeys">
+          <ToggleSwitch checked={settings.enablePasskeys} onChange={(enablePasskeys) => update({ enablePasskeys })} />
+        </Row>
+      </Group>
+      <Group title="Hidden Websites">
         <div class="kpz-options-row">
-          <div>
-            <div style={{ fontWeight: 600 }}>Theme</div>
-            <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
-              Follow your system appearance, or choose Light or Dark.
-            </div>
+          <div class="kpz-grow">
+            <p>Hide field icons and save prompts on these sites.</p>
+            <p class="kpz-caption">You can still autofill manually from the popup, context menu or keyboard shortcut.</p>
+            <form onSubmit={async (e) => {
+              e.preventDefault();
+              if (!newHost.trim()) return;
+              await save({ type: "exclude-host", url: newHost.trim() });
+              setNewHost("");
+            }}>
+              <input class="kpz-input" aria-label="Website" placeholder="example.com" value={newHost}
+                onInput={(e) => setNewHost(e.currentTarget.value)} />
+              <button type="submit" class="kpz-btn kpz-btn-primary" disabled={!newHost.trim()}>Add Site</button>
+            </form>
           </div>
-          <select
-            class="kpz-select"
-            style={{ width: "160px" }}
-            value={settings.theme}
-            onChange={(e) =>
-              void update({
-                theme: (e.target as HTMLSelectElement).value as ExtensionSettings["theme"],
-              })
-            }
-          >
-            <option value="system">System</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-          </select>
         </div>
-      </div>
-
-      {/* Hidden Websites */}
-      <div class="kpz-options-card">
-        <div class="kpz-field-label" style={{ fontSize: "12px" }}>
-          Hidden Websites
-        </div>
-        <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
-          Inline autofill icons and save prompts are suppressed on these sites. Manual autofill via
-          the popup, right-click menu, or shortcut always stays available.
-        </div>
-
-        <form
-          style={{ display: "flex", gap: "8px" }}
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (!newHost.trim()) return;
-            const res = await sendBg<{ settings: ExtensionSettings }>({
-              type: "exclude-host",
-              url: newHost.trim(),
-            });
-            if (res.settings) setSettings(res.settings);
-            setNewHost("");
-            flash("Added hidden site");
-          }}
-        >
-          <input
-            type="text"
-            class="kpz-input"
-            placeholder="example.com"
-            value={newHost}
-            onInput={(e) => setNewHost((e.target as HTMLInputElement).value)}
-          />
-          <button type="submit" class="kpz-btn kpz-btn-primary" style={{ flexShrink: 0 }}>
-            Add Site
-          </button>
-        </form>
-
-        {settings.ignoredHosts.length === 0 && (
-          <div style={{ fontSize: "12px", color: "var(--kpz-text-subtle)", padding: "4px 0" }}>
-            No hidden websites yet.
-          </div>
-        )}
-
         {settings.ignoredHosts.map((host) => (
-          <div key={host} class="kpz-options-row">
-            <div>
-              <span class="kpz-pill kpz-pill-accent" style={{ marginRight: "8px" }}>
-                SITE
-              </span>
-              <strong>{host}</strong>
-            </div>
-            <button
-              type="button"
-              class="kpz-btn"
-              style={{ padding: "4px 9px", fontSize: "12px" }}
-              onClick={async () => {
-                const res = await sendBg<{ settings: ExtensionSettings }>({
-                  type: "restore-exclusion",
-                  rule: host,
-                });
-                if (res.settings) setSettings(res.settings);
-              }}
-            >
-              Restore
-            </button>
-          </div>
+          <Row key={host} title={host}>
+            <button class="kpz-btn kpz-compact" onClick={() => void save({ type: "restore-exclusion", rule: host })}>Restore</button>
+          </Row>
         ))}
-      </div>
-
-      {/* Custom Field Mappings */}
-      {Object.keys(settings.customFields).length > 0 && (
-        <div class="kpz-options-card">
-          <div class="kpz-field-label" style={{ fontSize: "12px" }}>
-            Custom Login Field Mappings
-          </div>
-          {Object.values(settings.customFields).map((m) => (
-            <div key={m.host} class="kpz-options-row">
-              <div>
-                <strong>{m.host}</strong>
-                <div class="kpz-mono" style={{ fontSize: "11px", color: "var(--kpz-text-muted)" }}>
-                  {[
-                    m.usernameSelector && `user: ${m.usernameSelector}`,
-                    m.passwordSelector && `pw: ${m.passwordSelector}`,
-                    m.totpSelector && `totp: ${m.totpSelector}`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </div>
-              </div>
-              <button
-                type="button"
-                class="kpz-btn kpz-btn-danger"
-                style={{ padding: "4px 9px", fontSize: "12px" }}
-                onClick={async () => {
-                  const res = await sendBg<{ settings: ExtensionSettings }>({
-                    type: "remove-custom-fields",
-                    host: m.host,
-                  });
-                  if (res.settings) setSettings(res.settings);
-                }}
-              >
-                Remove
-              </button>
-            </div>
+      </Group>
+      {mappings.length > 0 && (
+        <Group title="Custom Login Fields">
+          {mappings.map((m) => (
+            <Row key={m.host} title={m.host} description={[
+              m.usernameSelector && `Username: ${m.usernameSelector}`,
+              m.passwordSelector && `Password: ${m.passwordSelector}`,
+              m.totpSelector && `OTP: ${m.totpSelector}`,
+              m.submitSelector && `Submit: ${m.submitSelector}`,
+            ].filter(Boolean).join(" · ")}>
+              <button class="kpz-btn kpz-btn-danger kpz-compact"
+                onClick={() => void save({ type: "remove-custom-fields", host: m.host })}>Remove</button>
+            </Row>
           ))}
-        </div>
+        </Group>
       )}
-    </div>
+      {statusMsg && <div role="status" class="kpz-mini-toast">{statusMsg}</div>}
+    </main>
   );
 }
 

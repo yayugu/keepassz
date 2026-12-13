@@ -1,4 +1,6 @@
+import { resolveEffectiveTheme, type ThemeSetting } from "../shared/browser-api";
 import type { CustomFieldMapping } from "../shared/types";
+import controls from "../ui/controls.css";
 import { computeFieldSelector } from "./detector/dom";
 
 type Role = "username" | "password" | "totp" | "submit";
@@ -18,13 +20,29 @@ export class CustomFieldPicker {
     this.onDone = onDone;
   }
 
-  start(): void {
+  private theme: ThemeSetting = "system";
+  private readonly appearance = matchMedia("(prefers-color-scheme: dark)");
+  private readonly applyTheme = () => {
+    if (this.host) this.host.dataset.theme = resolveEffectiveTheme(this.theme);
+  };
+  private updateButtons?: () => void;
+
+  setTheme(theme: ThemeSetting): void {
+    this.theme = theme;
+    this.applyTheme();
+  }
+
+  start(theme: ThemeSetting): void {
     if (this.host) return;
     this.host = document.createElement("div");
     this.host.setAttribute("data-kpz-custom-picker", "true");
+    this.setTheme(theme);
+    this.appearance.addEventListener("change", this.applyTheme);
     Object.assign(this.host.style, {
       position: "fixed",
       top: "12px",
+      width: "max-content",
+      maxWidth: "calc(100vw - 24px)",
       left: "50%",
       transform: "translateX(-50%)",
       zIndex: "2147483647",
@@ -33,52 +51,51 @@ export class CustomFieldPicker {
     const shadow = this.host.attachShadow({ mode: "closed" });
     shadow.innerHTML = `
       <style>
+        ${controls}
         .bar {
-          display: flex; align-items: center; gap: 8px;
-          background: #25272d; color: #f0f2f5;
-          border: 1px solid #343740;
-          border-radius: 12px; padding: 8px 12px;
-          box-shadow: 0 12px 32px rgba(0,0,0,0.45);
-          font: 13px/1.3 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+          display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+          background: var(--kpz-popover); color: var(--kpz-text);
+          border: 1px solid var(--kpz-border);
+          border-radius: 12px; padding: 10px 12px;
+          box-shadow: var(--kpz-shadow);
+          font: 14px/1.4 var(--kpz-ui);
         }
-        .title { font-weight: 600; margin-right: 4px; color: #5ec2b3; }
-        button {
-          border: 1px solid #343740;
-          background: #26282e; color: #f0f2f5;
-          border-radius: 7px; padding: 5px 10px;
-          font: 12px/1.2 inherit; cursor: pointer;
-        }
-        button.active { background: #229e8d; border-color: #34b5a2; color: #fff; font-weight: 600; }
-        button.picked { border-color: #34b5a2; color: #5ec2b3; }
-        button.confirm { background: #229e8d; border-color: #229e8d; color: #fff; font-weight: 600; }
-        button.cancel { background: transparent; border-color: transparent; color: #9499a6; }
+        .title { font-weight: 600; margin-right: 4px; }
+        .kpz-seg-tabs { flex-wrap: wrap; }
+        .picked { color: var(--kpz-detail-label); }
+        .picked::before { content: "✓"; }
+        [data-action="cancel"] { margin-left: auto; }
       </style>
       <div class="bar">
-        <span class="title">KeePassZ Field Picker</span>
-        <button data-role="username" class="active">1. Username</button>
-        <button data-role="password">2. Password</button>
-        <button data-role="totp">3. TOTP</button>
-        <button data-role="submit">4. Submit</button>
-        <button data-action="confirm" class="confirm">Save</button>
-        <button data-action="cancel" class="cancel">Cancel</button>
+        <span class="title">KeePassZ · Map Login Fields</span>
+        <div class="kpz-seg-tabs">
+          <button data-role="username" class="kpz-seg-btn">Username</button>
+          <button data-role="password" class="kpz-seg-btn">Password</button>
+          <button data-role="totp" class="kpz-seg-btn">OTP</button>
+          <button data-role="submit" class="kpz-seg-btn">Submit</button>
+        </div>
+        <button data-action="cancel" class="kpz-btn kpz-btn-ghost">Cancel</button>
+        <button data-action="confirm" class="kpz-btn kpz-btn-primary">Save</button>
       </div>
     `;
 
-    const updateButtons = () => {
+    // A closed shadow root is not exposed through host.shadowRoot.
+    this.updateButtons = () => {
       shadow.querySelectorAll<HTMLButtonElement>("button[data-role]").forEach((btn) => {
         const r = btn.dataset.role as Role;
-        btn.classList.toggle("active", r === this.activeRole);
+        btn.setAttribute("aria-pressed", String(r === this.activeRole));
         btn.classList.toggle("picked", Boolean(this.picks[r]));
       });
     };
 
+    this.updateButtons();
     shadow.addEventListener("click", (e) => {
       const btn = (e.target as HTMLElement).closest("button");
       if (!btn) return;
       e.stopPropagation();
       if (btn.dataset.role) {
         this.activeRole = btn.dataset.role as Role;
-        updateButtons();
+        this.updateButtons?.();
       } else if (btn.dataset.action === "confirm") {
         const mapping: CustomFieldMapping = {
           host: window.location.hostname.toLowerCase(),
@@ -138,12 +155,7 @@ export class CustomFieldPicker {
     const next = order[(order.indexOf(this.activeRole) + 1) % order.length];
     this.activeRole = next;
 
-    const shadow = this.host?.shadowRoot;
-    shadow?.querySelectorAll<HTMLButtonElement>("button[data-role]").forEach((btn) => {
-      const r = btn.dataset.role as Role;
-      btn.classList.toggle("active", r === this.activeRole);
-      btn.classList.toggle("picked", Boolean(this.picks[r]));
-    });
+    this.updateButtons?.();
   };
 
   private onKeyDown = (ev: KeyboardEvent): void => {
@@ -154,6 +166,8 @@ export class CustomFieldPicker {
   };
 
   stop(): void {
+    this.appearance.removeEventListener("change", this.applyTheme);
+    this.updateButtons = undefined;
     document.removeEventListener("mouseover", this.onHover, true);
     document.removeEventListener("click", this.onClick, true);
     document.removeEventListener("keydown", this.onKeyDown, true);
