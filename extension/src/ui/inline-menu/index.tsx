@@ -1,11 +1,16 @@
 import { render } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { Capabilities, EntrySummary, IconBundle } from "../../shared/types";
-import { Countdown, EntryRow, PasswordPreview } from "../components/Entry";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
-  IconBan, IconCrosshair, IconFillArrow, IconSearch, IconSettings, IconSliders, IconUnlock, IconX, KpzLogoMark,
+  type FieldRules, type GeneratorOptions, generatePassword, loadGeneratorOptions, saveGeneratorOptions,
+} from "../../shared/generator";
+import type { Capabilities, EntrySummary, IconBundle } from "../../shared/types";
+import { Countdown, EntryRow } from "../components/Entry";
+import { GeneratedPreview, GeneratorOptionsForm } from "../components/Generator";
+import {
+  IconBan, IconChevronDown, IconCrosshair, IconFillArrow, IconSearch, IconSettings, IconSliders, IconUnlock, IconX,
+  KpzLogoMark,
 } from "../components/Icons";
-import { postParent, useOverlay } from "../overlay";
+import { postParent, reportHeight, useOverlay } from "../overlay";
 
 interface Suggestions {
   mode: "login" | "generate" | "totp";
@@ -13,7 +18,10 @@ interface Suggestions {
   capabilities?: Capabilities;
   entries: EntrySummary[];
   icons: IconBundle;
-  generatedPassword: string;
+  /** Requirements of the new-password field, in "generate" mode. */
+  generatorRules: FieldRules | null;
+  /** Same id for the same page field (its new-password field), so reopening keeps the card. */
+  fieldId: number;
   totpInfo: { title: string; code: string; remainingSecs: number; periodSecs: number } | null;
 }
 
@@ -37,6 +45,41 @@ function QuickMenu({ host, onBack }: { host: string; onBack: () => void }) {
   );
 }
 
+/** Suggested password for a new-password field, with the popup's options one click away. */
+function SuggestedPassword({ rules, onUse }: { rules: FieldRules; onUse: (password: string) => void }) {
+  const [options, setOptions] = useState<GeneratorOptions | null>(null);
+  const [showOptions, setShowOptions] = useState(false);
+  const [nonce, setNonce] = useState(0);
+  useEffect(() => { void loadGeneratorOptions().then(setOptions); }, []);
+  // Reopening posts equal rules in a new object; that alone must not change the password.
+  const rulesKey = JSON.stringify(rules);
+  const result = useMemo(() => options && generatePassword(options, rules), [options, rulesKey, nonce]);
+  // Loading options and opening Options resize the card without re-rendering the menu.
+  useLayoutEffect(reportHeight);
+  if (!options || !result) return null;
+  return (
+    <div class="kpz-inline-body kpz-inline-generator">
+      <header class="kpz-heading"><KpzLogoMark /> Suggested Password</header>
+      <div>
+        <GeneratedPreview result={result} onRefresh={() => setNonce(nonce + 1)} />
+      </div>
+      <button class="kpz-btn kpz-btn-primary" onClick={() => onUse(result.password)}>
+        <IconFillArrow /> Use Password
+      </button>
+      <button class="kpz-btn kpz-btn-ghost kpz-compact kpz-disclosure" aria-expanded={showOptions}
+        onClick={() => setShowOptions(!showOptions)}>
+        Options <IconChevronDown size={14} />
+      </button>
+      {showOptions && (
+        <GeneratorOptionsForm options={options} onChange={(next) => {
+          setOptions(next);
+          void saveGeneratorOptions(next);
+        }} />
+      )}
+    </div>
+  );
+}
+
 function InlineMenuApp() {
   const [data, setData] = useState<Suggestions | null>(null);
   const [launching, setLaunching] = useState(false);
@@ -56,9 +99,6 @@ function InlineMenuApp() {
       setQuickMenu(false);
       setQuery(null);
       setResults(null);
-    } else if (msg.type === "kpz-generated-update" && typeof msg.password === "string") {
-      const generatedPassword = msg.password;
-      setData((prev) => prev && { ...prev, generatedPassword });
     } else if (msg.type === "kpz-launch-failed") {
       setLaunching(false);
     } else if (msg.type === "kpz-search-results") {
@@ -85,7 +125,7 @@ function InlineMenuApp() {
   }, [totp]);
 
   if (!data) return null;
-  const { mode, capabilities, host, generatedPassword, icons } = data;
+  const { mode, capabilities, host, icons } = data;
   const offline = capabilities && !capabilities.connected;
   const locked = capabilities?.connected && !capabilities.vaultUnlocked;
   const unpaired = capabilities?.connected && capabilities.vaultUnlocked && !capabilities.associated;
@@ -123,14 +163,8 @@ function InlineMenuApp() {
             )}
           </div>
         ) : mode === "generate" ? (
-          <div class="kpz-inline-body">
-            <header class="kpz-heading"><KpzLogoMark /> Suggested Password</header>
-            <PasswordPreview value={generatedPassword} onRefresh={() => postParent({ action: "reroll-password" })} />
-            <button class="kpz-btn kpz-btn-primary" disabled={!generatedPassword}
-              onClick={() => postParent({ action: "fill-generated", password: generatedPassword })}>
-              <IconFillArrow /> Use Password
-            </button>
-          </div>
+          <SuggestedPassword key={data.fieldId} rules={data.generatorRules ?? {}}
+            onUse={(password) => postParent({ action: "fill-generated", password })} />
         ) : totp ? (
           <div class="kpz-inline-list">
             <button class="kpz-inline-code" disabled={!remaining}

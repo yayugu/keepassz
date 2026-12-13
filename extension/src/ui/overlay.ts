@@ -7,7 +7,8 @@ export function postParent(data: Record<string, unknown>): void {
   window.parent.postMessage({ ...data, token }, "*");
 }
 
-function reportHeight() {
+/** Reports the content height now; for children that change size without a parent render. */
+export function reportHeight() {
   const height = Math.ceil(document.getElementById("root")!.getBoundingClientRect().height);
   if (height > 0) postParent({ type: "kpz-iframe-resize", height });
 }

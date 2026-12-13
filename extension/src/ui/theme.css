@@ -291,7 +291,6 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
 .kpz-gen-preview { display: flex; align-items: flex-start; padding: 12px 14px; gap: 8px; background: var(--kpz-card); }
 .kpz-gen-preview .kpz-password { flex: 1; min-width: 0; font-size: 15px; line-height: 23px; }
 .kpz-gen-preview .kpz-icon-btn { min-height: 24px; width: 24px; }
-.kpz-generator .kpz-gen-preview { margin-bottom: 8px; }
 .kpz-gen-note { margin: 8px 0 0; }
 .kpz-generator .kpz-actions { margin-top: 12px; }
 .kpz-gen-options { margin: 8px 0 0; font-weight: 500; color: var(--kpz-text-muted); }
@@ -315,8 +314,8 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
   background: white;
   box-shadow: 0 1px 3px #0002;
 }
-.kpz-generator .kpz-track { background: rgb(0 0 0 / 7%); }
-[data-theme="dark"] .kpz-generator .kpz-track { background: rgb(255 255 255 / 8%); }
+.kpz-gen-strength { margin-top: 8px; background: rgb(0 0 0 / 7%); }
+[data-theme="dark"] .kpz-gen-strength { background: rgb(255 255 255 / 8%); }
 .kpz-charsets { display: flex; width: 218px; height: 30px; border-radius: 8px; }
 [data-theme="dark"] .kpz-charsets { background: var(--kpz-card); }
 .kpz-charsets button { flex: 1; border: 1px solid var(--kpz-border); margin-left: -1px; }
@@ -409,6 +408,14 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
 .kpz-inline-card .kpz-search { margin: 8px 8px 0; }
 .kpz-inline-body, .kpz-toast-card { display: flex; flex-direction: column; gap: 12px; padding: 14px; }
 .kpz-inline-body .kpz-gen-preview .kpz-password { font-size: 14px; }
+.kpz-inline-generator { gap: 10px; }
+.kpz-inline-generator .kpz-gen-note { margin-top: 6px; }
+.kpz-disclosure { align-self: flex-start; margin: -4px 0 -4px -6px; color: var(--kpz-text-muted); }
+.kpz-disclosure svg { transition: transform 140ms; }
+.kpz-disclosure[aria-expanded="true"] svg { transform: rotate(180deg); }
+.kpz-inline-generator .kpz-gen-options { margin: -4px 0 0; }
+.kpz-inline-generator .kpz-gen-options > div { flex-wrap: wrap; gap: 6px; padding-block: 8px; }
+.kpz-inline-generator .kpz-charsets { width: 100%; }
 .kpz-inline-footer { position: sticky; bottom: 0; padding: 4px 6px; gap: 2px; flex-wrap: wrap; }
 .kpz-inline-footer .kpz-btn { padding-inline: 6px; }
 .kpz-inline-footer .kpz-logo { margin-left: 6px; }

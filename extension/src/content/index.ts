@@ -81,6 +81,16 @@ import { SubmitWatcher } from "./submit-watcher";
 
   // ---- Generated passwords -------------------------------------------------
 
+  // The suggestion card keeps its password and options while it serves the same field, even
+  // when refocusing the window reopens the menu.
+  const fieldIds = new WeakMap<HTMLInputElement, number>();
+  let nextFieldId = 1;
+  function fieldId(input: HTMLInputElement): number {
+    let id = fieldIds.get(input);
+    if (!id) fieldIds.set(input, (id = nextFieldId++));
+    return id;
+  }
+
   interface GeneratedTarget {
     form: DetectedForm | null;
     input: HTMLInputElement;
@@ -253,27 +263,22 @@ import { SubmitWatcher } from "./submit-watcher";
           ? "totp"
           : "login";
 
-    // Fetch live candidates & optional generated password
-    const [candRes, genRes] = await Promise.all([
-      sendBg<{
-        excluded?: boolean;
-        capabilities?: Capabilities;
-        entries: EntrySummary[];
-        icons: IconBundle;
-      }>({
-        type: "get-inline-candidates",
-        url: window.location.href,
-        force: Boolean(opts.force),
-      }).catch(() => ({
-        excluded: false,
-        capabilities: undefined,
-        entries: [] as EntrySummary[],
-        icons: { builtin: {}, custom: {} } as IconBundle,
-      })),
-      mode === "generate"
-        ? generateFor({ form, input }).then((password) => ({ password }))
-        : Promise.resolve({ password: "" }),
-    ]);
+    // Fetch live candidates; the suggestion card generates passwords itself.
+    const candRes = await sendBg<{
+      excluded?: boolean;
+      capabilities?: Capabilities;
+      entries: EntrySummary[];
+      icons: IconBundle;
+    }>({
+      type: "get-inline-candidates",
+      url: window.location.href,
+      force: Boolean(opts.force),
+    }).catch(() => ({
+      excluded: false,
+      capabilities: undefined,
+      entries: [] as EntrySummary[],
+      icons: { builtin: {}, custom: {} } as IconBundle,
+    }));
 
     if (candRes.excluded) {
       hideInlineUi();
@@ -330,7 +335,8 @@ import { SubmitWatcher } from "./submit-watcher";
       capabilities: candRes.capabilities,
       entries: candRes.entries,
       icons: candRes.icons,
-      generatedPassword: genRes.password,
+      generatorRules: mode === "generate" ? fieldRulesFor(newPasswordInputs(form, input)) : null,
+      fieldId: fieldId(form.newPasswordField ?? input),
       totpInfo,
     });
   }
@@ -387,12 +393,6 @@ import { SubmitWatcher } from "./submit-watcher";
         fillFormCredentials(activeForm, { totp: data.code });
       }
       hideMenu();
-      return;
-    }
-    if (action === "reroll-password") {
-      if (!activeInput) return;
-      const password = await generateFor({ form: activeForm, input: activeInput });
-      menuOverlay?.post({ type: "kpz-generated-update", password });
       return;
     }
     if (action === "search-all" && typeof data.query === "string") {

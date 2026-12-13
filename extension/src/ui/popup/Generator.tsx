@@ -1,13 +1,10 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { sendBg } from "../../shared/browser-api";
-import {
-  type FieldRules, type GeneratorOptions, LENGTH_RANGE, WORDS_RANGE, generatePassword, strengthFromBits,
-} from "../../shared/generator";
+import { type FieldRules, type GeneratedPassword, type GeneratorOptions, generatePassword } from "../../shared/generator";
 import type { GeneratedRecord } from "../../shared/types";
-import { ToggleSwitch } from "../components/Controls";
-import { PasswordPreview } from "../components/Entry";
+import { GeneratedPreview, GeneratorOptionsForm } from "../components/Generator";
 import { IconArrowLeft, IconCheck, IconCopy, IconEye, IconEyeOff, IconFillArrow, IconX } from "../components/Icons";
-import { splitGeneratedHistory, strengthStyle, usedAgo } from "./presentation";
+import { splitGeneratedHistory, usedAgo } from "./presentation";
 
 interface Props {
   options: GeneratorOptions;
@@ -21,13 +18,6 @@ interface Props {
   onFill?: (password: string) => Promise<boolean>;
   onBack: () => void;
 }
-
-const charsets = [
-  ["upper", "A-Z", "Uppercase letters"],
-  ["lower", "a-z", "Lowercase letters"],
-  ["digits", "0-9", "Digits"],
-  ["symbols", "!@#", "Symbols"],
-] as const;
 
 export function GeneratorView({ options, rules, host, onOptions, onCopy, onFill, onBack }: Props) {
   const [nonce, setNonce] = useState(0);
@@ -73,92 +63,26 @@ export function GeneratorView({ options, rules, host, onOptions, onCopy, onFill,
 
 function GeneratorPane({ options, result, onOptions, onRefresh, onCopy, onFill }: {
   options: GeneratorOptions;
-  result: ReturnType<typeof generatePassword>;
+  result: GeneratedPassword;
   onOptions: (next: GeneratorOptions) => void;
   onRefresh: () => void;
   onCopy: () => void;
   onFill?: () => void;
 }) {
-  const { password } = result;
-  const rating = strengthFromBits(result.bits, password.length);
-  const strength = strengthStyle[rating];
-  const phrase = options.mode === "passphrase";
-  const range = phrase ? WORDS_RANGE : LENGTH_RANGE;
-  const value = phrase ? options.words : options.length;
-  const enabled = charsets.filter(([key]) => options[key]).length;
-  const set = (patch: Partial<GeneratorOptions>) => onOptions({ ...options, ...patch });
-
   return (
     <section class="kpz-generator" aria-label="Generator">
-      <PasswordPreview value={password} onRefresh={onRefresh} />
-      <div class="kpz-track" title={`Strength: ${rating}`} role="meter" aria-label="Strength"
-        aria-valuenow={strength.ratio} aria-valuetext={rating}>
-        <span style={{ width: `${strength.ratio}%`, background: strength.color }} />
-      </div>
-      {result.adjusted && (
-        <p class="kpz-caption kpz-gen-note">
-          {result.fallback ? "A passphrase doesn’t fit this site’s requirements, so this is a random password."
-            : "Adjusted to this site’s password requirements."}
-        </p>
-      )}
+      <GeneratedPreview result={result} onRefresh={onRefresh} />
       <div class="kpz-actions">
-        <button class={`kpz-btn ${onFill ? "" : "kpz-btn-primary"}`} disabled={!password} onClick={onCopy}>
+        <button class={`kpz-btn ${onFill ? "" : "kpz-btn-primary"}`} disabled={!result.password} onClick={onCopy}>
           <IconCopy /> Copy
         </button>
         {onFill && (
-          <button class="kpz-btn kpz-btn-primary" disabled={!password} onClick={onFill}>
+          <button class="kpz-btn kpz-btn-primary" disabled={!result.password} onClick={onFill}>
             <IconFillArrow /> Autofill
           </button>
         )}
       </div>
-      <div class="kpz-gen-options">
-        <label>
-          Pronounceable
-          <ToggleSwitch checked={phrase} onChange={(checked) => set({ mode: checked ? "passphrase" : "random" })} />
-        </label>
-        <label>
-          <span>{phrase ? "Words" : "Length"}</span>
-          <input type="range" min={range.min} max={range.max} value={value}
-            style={{ "--progress": `${100 * (value - range.min) / (range.max - range.min)}%` }}
-            onInput={(e) => set({ [phrase ? "words" : "length"]: e.currentTarget.valueAsNumber })} />
-          <output class="kpz-tabular">{value}</output>
-        </label>
-        {phrase ? (
-          <>
-            <label>
-              Separator
-              <select class="kpz-select" value={options.separator}
-                onChange={(e) => set({ separator: e.currentTarget.value })}>
-                <option value="-">Hyphen (-)</option>
-                <option value="_">Underscore (_)</option>
-                <option value=".">Period (.)</option>
-                <option value=" ">Space</option>
-              </select>
-            </label>
-            <label>
-              Capitalize
-              <ToggleSwitch checked={options.capitalize} onChange={(capitalize) => set({ capitalize })} />
-            </label>
-            <label>
-              Include number
-              <ToggleSwitch checked={options.wordNumber} onChange={(wordNumber) => set({ wordNumber })} />
-            </label>
-          </>
-        ) : (
-          <div>
-            Characters
-            <div class="kpz-charsets">
-              {charsets.map(([key, label, title]) => (
-                <button key={key} title={title} aria-pressed={options[key]}
-                  disabled={options[key] && enabled === 1}
-                  onClick={() => set({ [key]: !options[key] })}>
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
+      <GeneratorOptionsForm options={options} onChange={onOptions} />
     </section>
   );
 }
