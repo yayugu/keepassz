@@ -89,9 +89,6 @@ function makeManifest(target) {
         },
         description: "Autofill credentials on current page",
       },
-      lock_vault: {
-        description: "Lock KeePassZ database",
-      },
     },
   };
 

@@ -9,13 +9,13 @@ import {
   DEFAULT_GENERATOR_OPTIONS, DEFAULT_SETTINGS, type Capabilities, type EntrySummary,
   type ExtensionSettings, type IconBundle, type PopupTransientState,
 } from "../../shared/types";
-import { Segments } from "../components/Controls";
 import { EntryRow } from "../components/Entry";
 import {
-  IconBan, IconCrosshair, IconKey, IconLock, IconSearch, IconSettings, IconUnlock, IconX, KpzLogoMark,
+  IconBan, IconCrosshair, IconSearch, IconSettings, IconSparkles, IconUnlock, IconX, KpzLogoMark,
 } from "../components/Icons";
 import { Detail } from "./Detail";
 import { Generator } from "./Generator";
+import { groupPopupEntries } from "./presentation";
 
 interface Status {
   capabilities: Capabilities;
@@ -24,7 +24,7 @@ interface Status {
 }
 
 const initialState: PopupTransientState = {
-  updatedAt: 0, query: "", filter: "suggested", selectedUuid: null, generatorOpen: false,
+  updatedAt: 0, query: "", selectedUuid: null, generatorOpen: false,
   generatorOptions: DEFAULT_GENERATOR_OPTIONS, generatedHistory: [],
 };
 
@@ -54,7 +54,7 @@ function PopupApp() {
   const [searchFailed, setSearchFailed] = useState(false);
   const [icons, setIcons] = useState<IconBundle>({ builtin: {}, custom: {} });
   const [state, setState] = useState(initialState);
-  const { query, filter, selectedUuid, generatorOpen } = state;
+  const { query, selectedUuid, generatorOpen } = state;
   const [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
   const host = /^https?:\/\//.test(tabUrl) ? normalizeHost(tabUrl) : "";
@@ -130,16 +130,17 @@ function PopupApp() {
     setSearchFailed(false);
     setSearching(true);
     void sendBg<{ entries: EntrySummary[]; icons: IconBundle; error?: string }>({
-      type: "search-entries", query, filter, url: tabUrl, limit: 120,
+      type: "search-entries", query, filter: "suggested", url: tabUrl, limit: 120,
     }).then((res) => {
       if (cancelled) return;
       if (res.error) throw new Error(res.error);
+      const grouped = groupPopupEntries(res.entries, query);
       setEntries(res.entries);
       setIcons(res.icons);
       setState((cur) => ({
         ...cur,
-        selectedUuid: res.entries.some((e) => e.uuid === cur.selectedUuid)
-          ? cur.selectedUuid : res.entries[0]?.uuid ?? null,
+        selectedUuid: grouped.ordered.some((e) => e.uuid === cur.selectedUuid)
+          ? cur.selectedUuid : grouped.ordered[0]?.uuid ?? null,
       }));
     }).catch(() => {
       if (cancelled) return;
@@ -149,7 +150,10 @@ function PopupApp() {
       if (!cancelled) setSearching(false);
     });
     return () => { cancelled = true; };
-  }, [ready, loading, query, filter, tabUrl]);
+  }, [ready, loading, query, tabUrl]);
+
+  const grouped = groupPopupEntries(entries, query);
+  const { sections, matches, favorites, other, ordered } = grouped;
 
   useLayoutEffect(() => {
     listRef.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
@@ -175,12 +179,12 @@ function PopupApp() {
         else update({ query: "", selectedUuid: null });
         return;
       }
-      if (generatorOpen || !entries.length) return;
+      if (generatorOpen || !ordered.length) return;
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
-        const index = entries.findIndex((e) => e.uuid === selectedUuid);
+        const index = ordered.findIndex((e) => e.uuid === selectedUuid);
         const delta = event.key === "ArrowDown" ? 1 : -1;
-        const next = entries[(index + delta + entries.length) % entries.length];
+        const next = ordered[(index + delta + ordered.length) % ordered.length];
         update({ selectedUuid: next.uuid });
         searchRef.current?.focus();
       } else if (event.key === "Enter" && selectedUuid && event.target === searchRef.current) {
@@ -192,7 +196,7 @@ function PopupApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  const connect = async (type: "launch-and-connect" | "associate" | "request-unlock" | "lock-database") => {
+  const connect = async (type: "launch-and-connect" | "associate" | "request-unlock") => {
     setBusy(true);
     try {
       const res = await sendBg<{ error?: string; unlocked?: boolean }>({ type });
@@ -230,7 +234,7 @@ function PopupApp() {
               <p class="kpz-muted">
                 {offline ? "Open the desktop app and enable Browser Integration in Settings → Browser."
                   : locked ? "Unlock your vault in the desktop app to browse and autofill items."
-                  : `Approve this browser in the desktop app to use ${capabilities?.vaultName || "your vault"}.`}
+                  : "Approve this browser in the desktop app to connect."}
               </p>
               <button class="kpz-btn kpz-btn-primary" disabled={busy}
                 onClick={() => void connect(offline ? "launch-and-connect" : locked ? "request-unlock" : "associate")}>
@@ -245,9 +249,6 @@ function PopupApp() {
     );
   }
 
-  const sections = filter === "suggested" && !query.trim();
-  const matches = sections ? entries.filter((e) => e.matchedForUrl) : entries;
-  const other = sections ? entries.filter((e) => !e.matchedForUrl) : [];
   const rows = (items: EntrySummary[], label?: string) => items.length > 0 && (
     <>
       {label && <div class="kpz-section-label"><span>{label}</span><span>{items.length}</span></div>}
@@ -263,13 +264,9 @@ function PopupApp() {
     <div class="kpz-popup-root">
       <main inert={generatorOpen}>
         <header class="kpz-topbar">
-          <button class="kpz-vault" title={`Lock ${capabilities.vaultName || "KeePassZ"}`}
-            onClick={() => void connect("lock-database")}>
-            <IconLock size={17} /> <span class="kpz-ellipsis">{capabilities.vaultName || "KeePassZ"}</span>
-          </button>
           <div class="kpz-search">
             <IconSearch size={16} />
-            <input ref={searchRef} aria-label="Search items" placeholder="Search in All Items…" value={query}
+            <input ref={searchRef} aria-label="Search items" placeholder="Search…" value={query}
               onInput={(event) => update({ query: event.currentTarget.value, selectedUuid: null })} />
             {query && <button class="kpz-icon-btn" title="Clear search" onClick={() => {
               update({ query: "", selectedUuid: null });
@@ -277,7 +274,7 @@ function PopupApp() {
             }}><IconX /></button>}
           </div>
           <button ref={generatorRef} class="kpz-icon-btn" title="Password Generator"
-            onClick={() => update({ generatorOpen: true })}><IconKey size={17} /></button>
+            onClick={() => update({ generatorOpen: true })}><IconSparkles size={17} /></button>
           <SettingsButton />
         </header>
         {!settings.defaultPmPromptDismissed && defaultPm?.canToggle && !defaultPm.enabled && (
@@ -299,19 +296,16 @@ function PopupApp() {
         )}
         <div class="kpz-panes">
           <aside class="kpz-list">
-            <Segments label="Filter items" choices={[["suggested", "Suggested"], ["favorites", "Favorites"], ["totp", "OTP"]]}
-              value={filter} onChange={(next) => {
-                if (filter !== next) update({ filter: next, selectedUuid: null });
-              }} />
             <div ref={listRef} class="kpz-list-scroll">
               {rows(matches, sections ? "This Site" : undefined)}
+              {rows(favorites, "Favorites")}
               {rows(other, "All Items")}
-              {!entries.length && !searching && (
+              {!ordered.length && !searching && (
                 <p class="kpz-empty">{searchFailed ? "Couldn’t load items" : "No matching items"}</p>
               )}
             </div>
           </aside>
-          {selectedUuid && entries.some((entry) => entry.uuid === selectedUuid) ? (
+          {selectedUuid && ordered.some((entry) => entry.uuid === selectedUuid) ? (
             <Detail key={selectedUuid} uuid={selectedUuid} icons={icons} dark={dark} copy={copy}
               onFill={host && tabId ? () => void fill(selectedUuid) : undefined} />
           ) : !searching && <div class="kpz-center-view kpz-muted">Select an item to view details.</div>}

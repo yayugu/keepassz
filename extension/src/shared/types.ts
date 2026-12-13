@@ -156,7 +156,6 @@ export const DEFAULT_GENERATOR_OPTIONS: GeneratorOptions = {
 export interface PopupTransientState {
   updatedAt: number;
   query: string;
-  filter: string;
   selectedUuid: string | null;
   generatorOpen: boolean;
   generatorOptions: GeneratorOptions;

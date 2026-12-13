@@ -665,8 +665,9 @@ impl Vault {
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => {
                     if filter_norm == "suggested" && q.is_empty() {
-                        b.last_access
-                            .cmp(&a.last_access)
+                        b.favorite
+                            .cmp(&a.favorite)
+                            .then_with(|| b.last_access.cmp(&a.last_access))
                             .then_with(|| b.usage_count.cmp(&a.usage_count))
                             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
                     } else {
@@ -1568,6 +1569,17 @@ mod tests {
         assert_eq!(updated["title"], "Example Updated");
         assert_eq!(updated["password"], "pw-1"); // preserved when empty
         assert_eq!(updated["favorite"], true);
+
+        // Suggested search orders URL matches first, then favorites, then remaining items.
+        let ordered =
+            v.browser_kpz_search_entries("", "suggested", "https://github.com/login", &keys, 50, 0);
+        let titles: Vec<&str> = ordered["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(titles, vec!["GitHub", "Example Updated", "Mail"]);
 
         // Generator supports random and passphrase.
         let pw = Vault::browser_kpz_generate_password("random", 24, true, true, true, true, 5, "-");

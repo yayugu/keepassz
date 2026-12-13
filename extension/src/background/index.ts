@@ -22,6 +22,7 @@ import {
   type PendingCredentialSave,
   type PopupTransientState,
 } from "../shared/types";
+import { resolveToolbarActionState, TOOLBAR_ICON_PATHS, type ToolbarActionState } from "./action-state";
 import { NativeClient } from "./native-client";
 
 const client = new NativeClient();
@@ -52,50 +53,46 @@ client.onEvent((ev) => {
     pendingSaveByTab.clear();
   }
   void broadcastToTabs({ type: "kpz-vault-event", event: ev });
-  void refreshActiveBadge();
+  void refreshActionStates();
 });
 
-async function refreshBadgeForTab(tabId: number, url?: string): Promise<void> {
+async function applyActionState(state: ToolbarActionState, tabId?: number): Promise<void> {
+  const target = tabId !== undefined ? { tabId } : {};
+  await Promise.all([
+    chrome.action.setIcon({ ...target, path: TOOLBAR_ICON_PATHS[state.icon] }),
+    chrome.action.setBadgeText({ ...target, text: state.badgeText }),
+    chrome.action.setTitle({ ...target, title: state.title }),
+    state.badgeText
+      ? chrome.action.setBadgeBackgroundColor({ ...target, color: state.badgeColor })
+      : Promise.resolve(),
+  ]);
+}
+
+async function refreshActionStateForTab(tabId: number, url?: string): Promise<void> {
   try {
-    const settings = await loadSettings();
-    if (url && isUrlExcluded(settings, url).excluded) {
-      await chrome.action.setBadgeText({ tabId, text: "off" });
-      await chrome.action.setBadgeBackgroundColor({ tabId, color: "#64748b" });
-      return;
-    }
-    const cap = await client.getCapabilities();
-    if (!cap.connected) {
-      await chrome.action.setBadgeText({ tabId, text: "!" });
-      await chrome.action.setBadgeBackgroundColor({ tabId, color: "#ef4444" });
-      return;
-    }
-    if (!cap.vaultUnlocked) {
-      await chrome.action.setBadgeText({ tabId, text: "" });
-      return;
-    }
-    if (!cap.associated || !url || !/^https?:\/\//.test(url)) {
-      await chrome.action.setBadgeText({ tabId, text: "" });
-      return;
-    }
-    const res = await client.searchEntries({ url, filter: "suggested", limit: 20 });
-    await chrome.action.setBadgeText({
-      tabId,
-      text: res.matchedCount > 0 ? String(res.matchedCount) : "",
-    });
-    await chrome.action.setBadgeBackgroundColor({ tabId, color: "#2563eb" });
+    const [settings, cap] = await Promise.all([loadSettings(), client.getCapabilities()]);
+    const excluded = Boolean(url && isUrlExcluded(settings, url).excluded);
+    await applyActionState(resolveToolbarActionState(cap, excluded), tabId);
   } catch {
-    // ignore badge errors on closed tabs
+    // ignore action errors on closed tabs
   }
 }
 
-async function refreshActiveBadge(): Promise<void> {
+async function refreshActionStates(): Promise<void> {
   try {
-    const tabs = await chrome.tabs.query({ active: true });
-    for (const t of tabs) {
-      if (t.id !== undefined) {
-        await refreshBadgeForTab(t.id, t.url);
-      }
-    }
+    const [settings, cap, tabs] = await Promise.all([
+      loadSettings(),
+      client.getCapabilities(),
+      chrome.tabs.query({}),
+    ]);
+    await applyActionState(resolveToolbarActionState(cap, false));
+    await Promise.all(
+      tabs.map((t) => {
+        if (t.id === undefined) return Promise.resolve();
+        const excluded = Boolean(t.url && isUrlExcluded(settings, t.url).excluded);
+        return applyActionState(resolveToolbarActionState(cap, excluded), t.id).catch(() => {});
+      }),
+    );
   } catch {
     // ignore
   }
@@ -126,10 +123,12 @@ async function syncContextMenus(): Promise<void> {
 
 chrome.runtime.onInstalled.addListener(() => {
   void syncContextMenus();
+  void refreshActionStates();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   void syncContextMenus();
+  void refreshActionStates();
 });
 
 if (chrome.permissions?.onAdded) {
@@ -166,10 +165,6 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 });
 
 chrome.commands.onCommand.addListener(async (command) => {
-  if (command === "lock_vault") {
-    await client.lockDatabase().catch(() => {});
-    return;
-  }
   if (command === "autofill") {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (tab?.id) {
@@ -185,7 +180,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "complete" && tab.url) {
-    void refreshBadgeForTab(tabId, tab.url);
+    void refreshActionStateForTab(tabId, tab.url);
     // If a save prompt was queued just before navigation, deliver it to the newly loaded page.
     const pending = pendingSaveByTab.get(tabId);
     if (pending && Date.now() - pending.createdAt < 15_000) {
@@ -201,7 +196,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   try {
     const tab = await chrome.tabs.get(tabId);
-    await refreshBadgeForTab(tabId, tab.url);
+    await refreshActionStateForTab(tabId, tab.url);
   } catch {
     // ignore
   }
@@ -232,14 +227,14 @@ async function handleMessage(
 
     case "associate": {
       const assoc = await client.associate();
-      await refreshActiveBadge();
+      await refreshActionStates();
       return { ok: true, association: assoc };
     }
 
     case "launch-and-connect": {
       await client.launchAndConnect();
       const capabilities = await client.getCapabilities();
-      await refreshActiveBadge();
+      await refreshActionStates();
       if (capabilities.connected) {
         void broadcastToTabs({
           type: "kpz-vault-event",
@@ -251,16 +246,11 @@ async function handleMessage(
 
     case "request-unlock": {
       const unlocked = await client.requestUnlock();
-      await refreshActiveBadge();
+      await refreshActionStates();
       if (unlocked) {
         void broadcastToTabs({ type: "kpz-vault-event", event: "unlocked" });
       }
       return { unlocked };
-    }
-
-    case "lock-database": {
-      await client.lockDatabase();
-      return { ok: true };
     }
 
     case "search-entries": {
@@ -406,7 +396,6 @@ async function handleMessage(
         favorite: typeof msg.favorite === "boolean" ? msg.favorite : undefined,
       });
       if (tabId >= 0) pendingSaveByTab.delete(tabId);
-      await refreshActiveBadge();
       return res;
     }
 
@@ -482,7 +471,7 @@ async function handleMessage(
       const settings = await addIgnoredHost(url);
       if (tabId >= 0) {
         chrome.tabs.sendMessage(tabId, { type: "kpz-settings-updated", settings }).catch(() => {});
-        await refreshBadgeForTab(tabId, url);
+        await refreshActionStateForTab(tabId, url);
       }
       return { ok: true, host: normalizeHost(url), settings };
     }
@@ -491,7 +480,7 @@ async function handleMessage(
       const settings = await removeIgnoredHost(String(msg.rule ?? msg.url ?? ""));
       if (tabId >= 0) {
         chrome.tabs.sendMessage(tabId, { type: "kpz-settings-updated", settings }).catch(() => {});
-        await refreshBadgeForTab(tabId, typeof msg.url === "string" ? msg.url : sender.tab?.url);
+        await refreshActionStateForTab(tabId, typeof msg.url === "string" ? msg.url : sender.tab?.url);
       }
       return { ok: true, settings };
     }
@@ -522,7 +511,7 @@ async function handleMessage(
         await syncContextMenus();
       }
       void broadcastToTabs({ type: "kpz-settings-updated", settings });
-      await refreshActiveBadge();
+      await refreshActionStates();
       return { settings };
     }
 

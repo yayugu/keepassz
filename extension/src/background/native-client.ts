@@ -400,11 +400,6 @@ export class NativeClient {
     }
   }
 
-  async lockDatabase(): Promise<void> {
-    await this.sendEncrypted("lock-database");
-    this.associated = false;
-  }
-
   async searchEntries(params: {
     query?: string;
     filter?: string;

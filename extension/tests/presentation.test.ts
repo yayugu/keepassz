@@ -1,10 +1,11 @@
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { IconBundle } from "../src/shared/types";
+import type { EntrySummary, IconBundle } from "../src/shared/types";
+import { resolveToolbarActionState } from "../src/background/action-state";
 import { EntryBadge } from "../src/ui/components/EntryBadge";
 import { Detail } from "../src/ui/popup/Detail";
-import { estimateStrength, fieldTypography } from "../src/ui/popup/presentation";
+import { estimateStrength, fieldTypography, groupPopupEntries } from "../src/ui/popup/presentation";
 
 const root = document.createElement("div");
 afterEach(() => {
@@ -93,5 +94,53 @@ describe("entry presentation", () => {
     expect(estimateStrength("abcdefghijkl")).toBe("Good");
     expect(estimateStrength("abcdefghijklmnop")).toBe("Strong");
     expect(estimateStrength("abcdefghijklmnopQRST")).toBe("Fantastic");
+  });
+
+  it("groups entries into This Site, Favorites, and All Items without duplicating matched favorites", () => {
+    const mk = (uuid: string, matchedForUrl: boolean, favorite: boolean): EntrySummary => ({
+      uuid, title: uuid, username: "", subtitle: "", url: "", groupName: "", groupUuid: "",
+      favorite, hasTotp: false, hasPasskey: false, iconId: null, customIconUuid: null, matchedForUrl,
+    });
+    const list = [
+      mk("site-fav", true, true),
+      mk("other-1", false, false),
+      mk("fav-1", false, true),
+      mk("site-2", true, false),
+      mk("fav-2", false, true),
+    ];
+
+    const grouped = groupPopupEntries(list, "");
+    expect(grouped.sections).toBe(true);
+    expect(grouped.matches.map((e) => e.uuid)).toEqual(["site-fav", "site-2"]);
+    expect(grouped.favorites.map((e) => e.uuid)).toEqual(["fav-1", "fav-2"]);
+    expect(grouped.other.map((e) => e.uuid)).toEqual(["other-1"]);
+    expect(grouped.ordered.map((e) => e.uuid)).toEqual(["site-fav", "site-2", "fav-1", "fav-2", "other-1"]);
+
+    const flat = groupPopupEntries(list, "site");
+    expect(flat.sections).toBe(false);
+    expect(flat.matches).toEqual(list);
+    expect(flat.favorites).toEqual([]);
+    expect(flat.other).toEqual([]);
+    expect(flat.ordered).toEqual(list);
+  });
+});
+
+describe("toolbar action state", () => {
+  it("shows active color icon with no badge when ready and muted states otherwise", () => {
+    expect(resolveToolbarActionState({ connected: true, vaultUnlocked: true, associated: true }, false)).toMatchObject({
+      icon: "active", badgeText: "", title: "KeePassZ",
+    });
+    expect(resolveToolbarActionState({ connected: true, vaultUnlocked: true, associated: true }, true)).toMatchObject({
+      icon: "muted", badgeText: "off",
+    });
+    expect(resolveToolbarActionState({ connected: true, vaultUnlocked: false, associated: true }, false)).toMatchObject({
+      icon: "muted", badgeText: "", title: "KeePassZ — Locked",
+    });
+    expect(resolveToolbarActionState({ connected: true, vaultUnlocked: true, associated: false }, false)).toMatchObject({
+      icon: "muted", badgeText: "!",
+    });
+    expect(resolveToolbarActionState({ connected: false, vaultUnlocked: false, associated: false }, false)).toMatchObject({
+      icon: "muted", badgeText: "!", title: "KeePassZ — Offline",
+    });
   });
 });

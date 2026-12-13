@@ -1,4 +1,4 @@
-import type { CustomField, PasswordStrength } from "../../shared/types";
+import type { CustomField, EntrySummary, PasswordStrength } from "../../shared/types";
 
 // ui_helpers.rs::strength_color and strength_bar. The native host supplies only
 // a rating for saved passwords; never fetch a secret to populate the indicator.
@@ -35,4 +35,34 @@ export function fieldTypography(field: CustomField): string {
   const hasDigit = /[0-9]/.test(value);
   if (hasDigit && /^[0-9 /.:+()-]+$/.test(value)) return "kpz-tabular";
   return hasDigit || /id|user|login|email|key|code|account|license/i.test(field.name) ? "kpz-disambig" : "";
+}
+
+export interface PopupEntryGroups {
+  sections: boolean;
+  matches: EntrySummary[];
+  favorites: EntrySummary[];
+  other: EntrySummary[];
+  ordered: EntrySummary[];
+}
+
+export function groupPopupEntries(entries: EntrySummary[], query: string): PopupEntryGroups {
+  const sections = !query.trim();
+  if (!sections) {
+    return { sections: false, matches: entries, favorites: [], other: [], ordered: entries };
+  }
+  const matches: EntrySummary[] = [];
+  const favorites: EntrySummary[] = [];
+  const other: EntrySummary[] = [];
+  for (const entry of entries) {
+    if (entry.matchedForUrl) matches.push(entry);
+    else if (entry.favorite) favorites.push(entry);
+    else other.push(entry);
+  }
+  return {
+    sections: true,
+    matches,
+    favorites,
+    other,
+    ordered: [...matches, ...favorites, ...other],
+  };
 }

@@ -1,6 +1,6 @@
 import { render } from "preact";
 import { useState } from "preact/hooks";
-import { IconClock, IconKey, KpzLogoMark } from "../components/Icons";
+import { IconClock, IconSparkles, KpzLogoMark } from "../components/Icons";
 import { postParent, useOverlay } from "../overlay";
 
 function InlineButtonApp() {
@@ -14,7 +14,7 @@ function InlineButtonApp() {
     : kind === "totp" ? "Fill one-time password with KeePassZ" : "Fill with KeePassZ";
   return (
     <button class="kpz-inline-trigger" title={title} onClick={() => postParent({ type: "kpz-button-click" })}>
-      {kind === "generate" ? <IconKey /> : kind === "totp" ? <IconClock /> : <KpzLogoMark size={16} />}
+      {kind === "generate" ? <IconSparkles /> : kind === "totp" ? <IconClock /> : <KpzLogoMark size={16} />}
     </button>
   );
 }
