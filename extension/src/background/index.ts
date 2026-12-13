@@ -30,6 +30,10 @@ import {
 const client = new NativeClient();
 const multiStepByTab = new Map<number, MultiStepMemory>();
 const pendingSaveByTab = new Map<number, PendingCredentialSave>();
+/** Credentials captured as the user pressed submit, until the page navigates or reports it. */
+const armedSaveByTab = new Map<number, { creds: SubmittedCredentials; at: number }>();
+const ARMED_SAVE_TTL_MS = 10_000;
+const PENDING_SAVE_TTL_MS = 15_000;
 
 let popupTransient: PopupTransientState | null = null;
 const POPUP_STATE_TTL_MS = 30_000;
@@ -53,6 +57,7 @@ client.onEvent((ev) => {
     popupTransient = null;
     multiStepByTab.clear();
     pendingSaveByTab.clear();
+    armedSaveByTab.clear();
   }
   void broadcastToTabs({ type: "kpz-vault-event", event: ev });
   void refreshActionStates();
@@ -170,23 +175,112 @@ chrome.commands.onCommand.addListener(async (command) => {
   }
 });
 
+interface SubmittedCredentials {
+  url: string;
+  title: string;
+  username: string;
+  password: string;
+}
+
+/** Decides whether a submitted login is new, changed or already saved, and queues the prompt. */
+async function prepareCredentialSave(
+  tabId: number,
+  creds: SubmittedCredentials,
+): Promise<{ show: boolean; pending?: PendingCredentialSave }> {
+  const settings = await loadSettings();
+  if (!settings.enableSavePrompt) return { show: false };
+  const { url, password } = creds;
+  if (!/^https?:/i.test(url) || isUrlExcluded(settings, url).excluded) return { show: false };
+  const mem = tabId >= 0 ? multiStepByTab.get(tabId) : undefined;
+  const memValid =
+    mem && Date.now() - mem.timestamp < MULTISTEP_TTL_MS && mem.host === normalizeHost(url);
+  const rawUsername = creds.username.trim();
+  const username = rawUsername || (memValid ? mem.username.trim() : "");
+  if (!password) return { show: false };
+
+  // The same submit can arrive twice: from the page and from the navigation it started.
+  const queued = tabId >= 0 ? pendingSaveByTab.get(tabId) : undefined;
+  if (queued && queued.password === password && Date.now() - queued.createdAt < PENDING_SAVE_TTL_MS
+    && (!username || queued.username === username)) {
+    return { show: true, pending: queued };
+  }
+
+  const cap = await client.getCapabilities();
+  if (!cap.connected || !cap.vaultUnlocked || !cap.associated) {
+    return { show: false };
+  }
+
+  // Check existing entries on this URL to distinguish New vs Update vs Unchanged.
+  const existing = await client.getLogins(url).catch(() => []);
+  const exactMatch =
+    existing.find(
+      (e) =>
+        (username && e.login.toLowerCase() === username.toLowerCase()) ||
+        (!username && existing.length === 1),
+    ) ?? (memValid ? existing.find((e) => e.uuid === mem.entryUuid) : undefined);
+  if (exactMatch && exactMatch.password === password) {
+    await markGeneratedSaved(password, exactMatch.uuid);
+    return { show: false };
+  }
+
+  const pending: PendingCredentialSave = {
+    tabId,
+    origin: new URL(url).origin,
+    url,
+    title: creds.title || new URL(url).hostname,
+    username: username || exactMatch?.login || "",
+    password,
+    existingUuid: exactMatch?.uuid,
+    existingTitle: exactMatch?.name,
+    existingEntries: existing.map((e) => ({
+      uuid: e.uuid,
+      title: e.name,
+      username: e.login,
+    })),
+    createdAt: Date.now(),
+  };
+  if (tabId >= 0) {
+    pendingSaveByTab.set(tabId, pending);
+    // KeePassZ may answer after the next page has finished loading.
+    void deliverPendingSave(tabId, { navigatedOnly: true });
+  }
+  return { show: true, pending };
+}
+
+/** Shows the queued save prompt on the tab's current page if it is a later page of the site. */
+async function deliverPendingSave(tabId: number, opts: { navigatedOnly?: boolean } = {}): Promise<void> {
+  const pending = pendingSaveByTab.get(tabId);
+  if (!pending || Date.now() - pending.createdAt >= PENDING_SAVE_TTL_MS) return;
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (tab?.status !== "complete" || !tab.url) return;
+  if (normalizeHost(tab.url) !== normalizeHost(pending.url)) return;
+  // The submitting page shows the prompt itself while it is still there.
+  if (opts.navigatedOnly && tab.url === pending.url) return;
+  setTimeout(() => {
+    chrome.tabs.sendMessage(tabId, { type: "kpz-show-save-toast", pending }).catch(() => {});
+  }, 350);
+}
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   multiStepByTab.delete(tabId);
   pendingSaveByTab.delete(tabId);
+  armedSaveByTab.delete(tabId);
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === "loading") {
+    // A submit that navigates can unload the page before its own message gets out. The
+    // snapshot taken as the user pressed submit stands in for it.
+    const armed = armedSaveByTab.get(tabId);
+    armedSaveByTab.delete(tabId);
+    if (armed && Date.now() - armed.at < ARMED_SAVE_TTL_MS) {
+      void prepareCredentialSave(tabId, armed.creds);
+    }
+  }
   if (changeInfo.status === "complete" && tab.url) {
     void refreshActionStateForTab(tabId, tab.url);
-    // If a save prompt was queued just before navigation, deliver it to the newly loaded page.
-    const pending = pendingSaveByTab.get(tabId);
-    if (pending && Date.now() - pending.createdAt < 15_000) {
-      if (normalizeHost(tab.url) === normalizeHost(pending.url)) {
-        setTimeout(() => {
-          chrome.tabs.sendMessage(tabId, { type: "kpz-show-save-toast", pending }).catch(() => {});
-        }, 350);
-      }
-    }
+    // Deliver a save prompt queued just before navigation to the newly loaded page.
+    void deliverPendingSave(tabId);
   }
 });
 
@@ -418,55 +512,28 @@ async function handleMessage(
       return { ok: true };
     }
 
-    case "queue-credential-save": {
-      const settings = await loadSettings();
-      if (!settings.enableSavePrompt) return { show: false };
-      const url = String(msg.url ?? sender.url ?? "");
-      if (isUrlExcluded(settings, url).excluded) return { show: false };
-      const mem = tabId >= 0 ? multiStepByTab.get(tabId) : undefined;
-      const memValid =
-        mem && Date.now() - mem.timestamp < MULTISTEP_TTL_MS && mem.host === normalizeHost(url);
-      const rawUsername = String(msg.username ?? "").trim();
-      const username = rawUsername || (memValid ? mem.username.trim() : "");
+    case "queue-credential-save":
+      armedSaveByTab.delete(tabId);
+      return prepareCredentialSave(tabId, {
+        url: String(msg.url ?? sender.url ?? ""),
+        title: String(msg.title ?? ""),
+        username: String(msg.username ?? ""),
+        password: String(msg.password ?? ""),
+      });
+
+    case "arm-credential-save": {
       const password = String(msg.password ?? "");
-      if (!password) return { show: false };
-
-      const cap = await client.getCapabilities();
-      if (!cap.connected || !cap.vaultUnlocked || !cap.associated) {
-        return { show: false };
-      }
-
-      // Check existing entries on this URL to distinguish New vs Update vs Unchanged.
-      const existing = await client.getLogins(url).catch(() => []);
-      const exactMatch =
-        existing.find(
-          (e) =>
-            (username && e.login.toLowerCase() === username.toLowerCase()) ||
-            (!username && existing.length === 1),
-        ) ?? (memValid ? existing.find((e) => e.uuid === mem.entryUuid) : undefined);
-      if (exactMatch && exactMatch.password === password) {
-        await markGeneratedSaved(password, exactMatch.uuid);
-        return { show: false };
-      }
-
-      const pending: PendingCredentialSave = {
-        tabId,
-        origin: new URL(url).origin,
-        url,
-        title: String(msg.title ?? new URL(url).hostname),
-        username: username || exactMatch?.login || "",
-        password,
-        existingUuid: exactMatch?.uuid,
-        existingTitle: exactMatch?.name,
-        existingEntries: existing.map((e) => ({
-          uuid: e.uuid,
-          title: e.name,
-          username: e.login,
-        })),
-        createdAt: Date.now(),
-      };
-      if (tabId >= 0) pendingSaveByTab.set(tabId, pending);
-      return { show: true, pending };
+      if (tabId < 0 || !password) return { ok: false };
+      armedSaveByTab.set(tabId, {
+        creds: {
+          url: String(msg.url ?? sender.url ?? ""),
+          title: String(msg.title ?? ""),
+          username: String(msg.username ?? ""),
+          password,
+        },
+        at: Date.now(),
+      });
+      return { ok: true };
     }
 
     case "dismiss-pending-save": {

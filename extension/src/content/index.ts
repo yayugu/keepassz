@@ -902,6 +902,10 @@ import { SubmitWatcher } from "./submit-watcher";
         // ignore
       }
     },
+    (creds) => {
+      if (isExcludedHere()) return;
+      void sendBg({ type: "arm-credential-save", ...creds }).catch(() => {});
+    },
   );
   submitWatcher.start();
 

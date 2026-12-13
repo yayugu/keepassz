@@ -15,11 +15,22 @@ export class SubmitWatcher {
   private lastTyped = new Map<Element, { username: string; password: string }>();
   private getForms: () => DetectedForm[];
   private onCapture: (creds: CapturedCredentials) => void;
+  private onArm: (creds: CapturedCredentials) => void;
   private bound = false;
 
-  constructor(getForms: () => DetectedForm[], onCapture: (creds: CapturedCredentials) => void) {
+  /**
+   * `onArm` gets the credentials a moment before a submit (pointer down on the submit button,
+   * Enter in a field): a form that navigates can unload the page before `onCapture`'s message
+   * leaves it.
+   */
+  constructor(
+    getForms: () => DetectedForm[],
+    onCapture: (creds: CapturedCredentials) => void,
+    onArm: (creds: CapturedCredentials) => void = () => {},
+  ) {
     this.getForms = getForms;
     this.onCapture = onCapture;
+    this.onArm = onArm;
   }
 
   start(): void {
@@ -28,6 +39,8 @@ export class SubmitWatcher {
     document.addEventListener("input", this.onInput, true);
     document.addEventListener("submit", this.onSubmit, true);
     document.addEventListener("click", this.onClick, true);
+    document.addEventListener("pointerdown", this.onPointerDown, true);
+    document.addEventListener("keydown", this.onKeyDown, true);
   }
 
   private snapshotForm(form: DetectedForm): { username: string; password: string } {
@@ -47,12 +60,13 @@ export class SubmitWatcher {
     }
   };
 
-  private emitFromForm(form: DetectedForm): void {
+  /** Credentials to report for `form`, or null when there is nothing worth saving. */
+  private credentialsFor(form: DetectedForm): CapturedCredentials | null {
     const snap = this.snapshotForm(form);
     const prev = this.lastTyped.get(form.container);
     const username = snap.username || prev?.username || "";
     const password = snap.password || prev?.password || "";
-    if (!password || password.length < 2) return;
+    if (!password || password.length < 2) return null;
     // Skip mismatched confirmation passwords on signup/change forms
     if (
       form.newPasswordField &&
@@ -60,16 +74,51 @@ export class SubmitWatcher {
       form.confirmPasswordField.value &&
       form.newPasswordField.value !== form.confirmPasswordField.value
     ) {
-      return;
+      return null;
     }
-    this.lastTyped.delete(form.container);
-    this.onCapture({
+    return {
       url: window.location.href,
       title: document.title || window.location.hostname,
       username,
       password,
-    });
+    };
   }
+
+  private emitFromForm(form: DetectedForm): void {
+    const creds = this.credentialsFor(form);
+    if (!creds) return;
+    this.lastTyped.delete(form.container);
+    this.onCapture(creds);
+  }
+
+  private armFromForm(form: DetectedForm | undefined): void {
+    const creds = form && this.credentialsFor(form);
+    if (creds) this.onArm(creds);
+  }
+
+  private formFor(el: Element): DetectedForm | undefined {
+    return this.getForms().find((f) => f.container.contains(el) || f.submitElement === el);
+  }
+
+  private onPointerDown = (ev: PointerEvent): void => {
+    if (ev.button !== 0) return;
+    const target = ev.composedPath?.()[0] ?? ev.target;
+    if (!(target instanceof Element)) return;
+    const btn = target.closest("button, input[type='submit'], input[type='image'], [role='button']");
+    if (!btn) return;
+    const form = this.formFor(btn);
+    // Only what submits: the detected submit control, or a submit button of a real <form>.
+    const submits = form && (form.submitElement === btn
+      || (btn instanceof HTMLButtonElement && btn.type === "submit" && btn.form !== null)
+      || (btn instanceof HTMLInputElement && btn.form !== null));
+    if (submits) this.armFromForm(form);
+  };
+
+  private onKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.key !== "Enter" || ev.isComposing) return;
+    const target = ev.composedPath?.()[0] ?? ev.target;
+    if (target instanceof HTMLInputElement) this.armFromForm(this.formFor(target));
+  };
 
   private onSubmit = (ev: Event): void => {
     const target = ev.target as Element | null;
