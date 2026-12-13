@@ -317,11 +317,15 @@ import { SubmitWatcher } from "./submit-watcher";
           includeSecret: true,
         });
         if (activeForm && res.entry) {
-          fillFormCredentials(activeForm, {
-            username: res.entry.username,
-            password: res.entry.password ?? "",
-            totp: res.entry.totp?.code ?? "",
-          });
+          fillFormCredentials(
+            activeForm,
+            {
+              username: res.entry.username,
+              password: res.entry.password ?? "",
+              totp: res.entry.totp?.code ?? "",
+            },
+            { targetInput: activeInput ?? undefined },
+          );
           void sendBg({
             type: "record-multistep",
             entryUuid: res.entry.uuid,
@@ -685,7 +689,12 @@ import { SubmitWatcher } from "./submit-watcher";
       const targetForm = activeForm ?? forms[0];
       const entry = m.entry as { username?: string; password?: string; totp?: string };
       if (targetForm) {
-        const ok = fillFormCredentials(targetForm, entry);
+        const targetInput =
+          activeInput ??
+          (document.activeElement instanceof HTMLInputElement
+            ? document.activeElement
+            : undefined);
+        const ok = fillFormCredentials(targetForm, entry, { targetInput });
         sendResponse({ ok });
       } else if (document.activeElement instanceof HTMLInputElement) {
         const isPw = document.activeElement.type.toLowerCase() === "password";
@@ -763,11 +772,15 @@ import { SubmitWatcher } from "./submit-watcher";
             uuid: cand.entries[0].uuid,
             includeSecret: true,
           });
-          fillFormCredentials(targetForm, {
-            username: d.entry.username,
-            password: d.entry.password ?? "",
-            totp: d.entry.totp?.code ?? "",
-          });
+          fillFormCredentials(
+            targetForm,
+            {
+              username: d.entry.username,
+              password: d.entry.password ?? "",
+              totp: d.entry.totp?.code ?? "",
+            },
+            { targetInput: preferredAnchor ?? activeInput ?? undefined },
+          );
         } else {
           const anchor =
             preferredAnchor ?? targetForm.usernameField ?? targetForm.passwordField;

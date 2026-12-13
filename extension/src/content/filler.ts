@@ -53,9 +53,31 @@ export function fillSplitOtp(fields: HTMLInputElement[], code: string): boolean 
   return true;
 }
 
+const EMAIL_VALUE_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function looksLikeEmailAddress(value: string): boolean {
+  return EMAIL_VALUE_RE.test(value.trim());
+}
+
+function pickIdentifierField(
+  form: DetectedForm,
+  username: string,
+  targetInput?: HTMLInputElement,
+): HTMLInputElement | undefined {
+  const { usernameField, emailField } = form;
+  if (!usernameField && !emailField) return undefined;
+  if (!emailField || usernameField === emailField) return usernameField ?? emailField;
+  if (!usernameField) return emailField;
+
+  if (targetInput === emailField) return emailField;
+  if (targetInput === usernameField) return usernameField;
+  return looksLikeEmailAddress(username) ? emailField : usernameField;
+}
+
 export function fillFormCredentials(
   form: DetectedForm,
   creds: { username?: string; password?: string; totp?: string },
+  options: { targetInput?: HTMLInputElement } = {},
 ): boolean {
   let filled = false;
 
@@ -66,9 +88,12 @@ export function fillFormCredentials(
     setInputValueSafely(form.totpField, creds.totp);
     filled = true;
   }
-  if (form.usernameField && creds.username) {
-    setInputValueSafely(form.usernameField, creds.username);
-    filled = true;
+  if (creds.username) {
+    const targetUserField = pickIdentifierField(form, creds.username, options.targetInput);
+    if (targetUserField) {
+      setInputValueSafely(targetUserField, creds.username);
+      filled = true;
+    }
   }
   const pwField =
     form.passwordField ??

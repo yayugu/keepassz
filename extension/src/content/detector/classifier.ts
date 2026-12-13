@@ -20,6 +20,7 @@ export interface DetectedForm {
   container: Element;
   intent: FormIntent;
   usernameField?: HTMLInputElement;
+  emailField?: HTMLInputElement;
   passwordField?: HTMLInputElement;
   newPasswordField?: HTMLInputElement;
   confirmPasswordField?: HTMLInputElement;
@@ -36,14 +37,55 @@ export interface DetectOptions {
 
 const SUPPORTED_INPUT_TYPES = new Set(["text", "email", "password", "tel", "number", ""]);
 
-// Negative keywords that almost certainly indicate non-credential fields.
-const NEGATIVE_RE =
-  /\b(search|query|keyword|filter|coupon|promo|voucher|discount|giftcard|zip|postal|postcode|phone|mobile|cell|fax|amount|price|qty|quantity|comment|message|subject|captcha|cvv|cvc|card[-_ ]?number|expir|address|street|city|state|country|first[-_ ]?name|last[-_ ]?name)\b|検索|キーワード|絞り込み|クーポン|プロモ|郵便番号|電話番号|携帯|金額|数量|コメント|お問い合わせ|住所|氏名|フリガナ|カード番号|セキュリティコード/i;
+// Hard negative keywords that indicate non-credential fields even if paired with email/user words
+// (e.g. "Search by email", "Email subject", "Shipping street address").
+const HARD_NEGATIVE_RE =
+  /\b(search|query|keyword|filter|coupon|promo|voucher|discount|giftcard|zip|postal|postcode|fax|amount|price|qty|quantity|comment|message|subject|captcha|cvv|cvc|card[-_ ]?number|expir|street|city|state|country|first[-_ ]?name|last[-_ ]?name)\b|検索|キーワード|絞り込み|クーポン|プロモ|郵便番号|金額|数量|コメント|お問い合わせ|住所|氏名|フリガナ|カード番号|セキュリティコード/i;
+
+// Context-sensitive negatives: physical address and phone inputs should be rejected on their own,
+// but "Email Address" and combined login identifiers like "Email or phone" / "メールアドレスまたは電話番号"
+// are legitimate login fields.
+const ADDRESS_NEGATIVE_RE = /\baddress\b/i;
+const EMAIL_ADDRESS_PHRASE_RE = /\b(e[-_ ]?mail|mail)[-_\s]+address\b/gi;
+const PHONE_NEGATIVE_RE = /\b(phone|mobile|cell)\b|電話番号|携帯/i;
+
+const NEGATIVE_AC_TOKENS = new Set([
+  "street-address",
+  "address-line1",
+  "address-line2",
+  "address-line3",
+  "address-level1",
+  "address-level2",
+  "address-level3",
+  "address-level4",
+  "postal-code",
+  "country",
+  "country-name",
+  "given-name",
+  "additional-name",
+  "family-name",
+  "cc-name",
+  "cc-given-name",
+  "cc-family-name",
+  "cc-number",
+  "cc-exp",
+  "cc-exp-month",
+  "cc-exp-year",
+  "cc-csc",
+  "cc-type",
+  "bday",
+  "bday-day",
+  "bday-month",
+  "bday-year",
+]);
 
 const USERNAME_RE =
-  /\b(user[-_ ]?name|user[-_ ]?id|userid|login[-_ ]?id|login|account|acct|member[-_ ]?id|handle|identifier|uid|uname|email|e-mail|mail)\b|ユーザー名|ユーザ名|ログインid|会員id|アカウント|メール|メールアドレス/i;
+  /\b(user[-_ ]?name|user[-_ ]?id|userid|login[-_ ]?id|login|account|acct|member[-_ ]?id|handle|identifier|uid|uname|e[-_ ]?mail|emailaddress|mailaddress|mail)\b|ユーザー名|ユーザ名|ユーザーid|ユーザid|ログインid|会員id|アカウント|メールアドレス|メール/i;
 
-const EMAIL_RE = /\b(e[-_ ]?mail|mail)\b|メール/i;
+const STRONG_IDENTIFIER_RE =
+  /\b(user[-_ ]?name|user[-_ ]?id|userid|login[-_ ]?id|login|e[-_ ]?mail|emailaddress|mailaddress|mail)\b|ユーザー名|ユーザ名|ユーザーid|ユーザid|ログインid|メールアドレス|メール/i;
+
+const EMAIL_RE = /\b(e[-_ ]?mail|emailaddress|mailaddress|mail)\b|メールアドレス|メール/i;
 
 const NEW_PW_RE =
   /\b(new[-_ ]?pass|create[-_ ]?pass|choose[-_ ]?pass|set[-_ ]?pass|signup[-_ ]?pass|register[-_ ]?pass)\b|新しいパスワード|新規パスワード/i;
@@ -61,13 +103,22 @@ const STRONG_LOGIN_CONTEXT_RE =
   /\b(sign[-_ ]?in|log[-_ ]?in|signin|login|authenticate)\b|ログイン|サインイン/i;
 
 const LOGIN_CONTEXT_RE =
-  /\b(sign[-_ ]?in|log[-_ ]?in|signin|login|authenticate|continue|next)\b|ログイン|サインイン|次へ/i;
+  /\b(sign[-_ ]?in|log[-_ ]?in|signin|login|authenticate|continue|next)\b|ログイン|サインイン|次へ|続ける|進む/i;
 
 const SIGNUP_CONTEXT_RE =
   /\b(sign[-_ ]?up|signup|register|create[-_ ]?(an[-_ ]?)?account|join|get[-_ ]?started)\b|新規登録|アカウント作成|会員登録|無料で始める/i;
 
 const CHANGE_PW_CONTEXT_RE =
   /\b(change[-_ ]?pass|update[-_ ]?pass|reset[-_ ]?pass)\b|パスワード変更|パスワードを再設定|パスワードの更新/i;
+
+function normalizeSignalText(raw: string): string {
+  return raw
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/[_\-./[\]]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 function fieldSignalsText(input: HTMLInputElement): string {
   const attrs = [
@@ -79,7 +130,30 @@ function fieldSignalsText(input: HTMLInputElement): string {
     input.getAttribute("title") ?? "",
     getLabelTextForInput(input),
   ];
-  return attrs.join(" ").replace(/\s+/g, " ").trim();
+  return normalizeSignalText(attrs.join(" "));
+}
+
+function isNegativeField(
+  type: string,
+  acTokens: string[],
+  sig: string,
+): boolean {
+  if (acTokens.some((tok) => NEGATIVE_AC_TOKENS.has(tok))) return true;
+  if (HARD_NEGATIVE_RE.test(sig)) return true;
+
+  const isExplicitEmail = type === "email" || acTokens.includes("email");
+  const sigWithoutEmailAddr = sig.replace(EMAIL_ADDRESS_PHRASE_RE, " ");
+  if (ADDRESS_NEGATIVE_RE.test(sigWithoutEmailAddr) && !isExplicitEmail) {
+    return true;
+  }
+
+  const hasPhoneSignal =
+    PHONE_NEGATIVE_RE.test(sig) || acTokens.some((tok) => tok === "tel" || tok.startsWith("tel-"));
+  if (hasPhoneSignal && !isExplicitEmail && !STRONG_IDENTIFIER_RE.test(sig)) {
+    return true;
+  }
+
+  return false;
 }
 
 function isSearchContext(input: HTMLInputElement): boolean {
@@ -147,7 +221,7 @@ export function classifyField(input: HTMLInputElement): ClassifiedField {
     return { element: input, kind: isDigit ? "otp-digit" : "otp-single", confidence: 0.88, selector };
   }
 
-  if (NEGATIVE_RE.test(sig)) {
+  if (isNegativeField(type, acTokens, sig)) {
     return { element: input, kind: "other", confidence: 0, selector };
   }
 
@@ -346,7 +420,9 @@ export function detectForms(
         c.kind === "confirm-password",
     );
     const otpSingle = classified.find((c) => c.kind === "otp-single");
-    let userField = classified.find((c) => c.kind === "username" || c.kind === "email");
+    const emailField = classified.find((c) => c.kind === "email");
+    const explicitUsernameField = classified.find((c) => c.kind === "username");
+    let userField = explicitUsernameField ?? emailField;
 
     // Positional fallback: if there's a password field and an unclassified text input immediately before it,
     // treat that text input as the username field (very common on minimal login forms).
@@ -355,10 +431,14 @@ export function detectForms(
       for (let i = firstPwIdx - 1; i >= 0; i--) {
         const cand = classified[i];
         const t = (cand.element.getAttribute("type") ?? cand.element.type ?? "text").toLowerCase();
-        if (cand.kind === "other" && (t === "text" || t === "" || t === "tel")) {
+        if (cand.kind === "other" && (t === "text" || t === "" || t === "tel" || t === "email")) {
+          const acTokens = (cand.element.getAttribute("autocomplete") ?? "")
+            .toLowerCase()
+            .split(/\s+/)
+            .filter(Boolean);
           const sig = fieldSignalsText(cand.element);
-          if (!NEGATIVE_RE.test(sig) && !isSearchContext(cand.element)) {
-            cand.kind = "username";
+          if (!isNegativeField(t, acTokens, sig) && !isSearchContext(cand.element)) {
+            cand.kind = t === "email" ? "email" : "username";
             cand.confidence = 0.72;
             userField = cand;
             break;
@@ -433,6 +513,7 @@ export function detectForms(
       container,
       intent,
       usernameField: userField?.element,
+      emailField: emailField?.element ?? (userField?.kind === "email" ? userField.element : undefined),
       passwordField,
       newPasswordField,
       confirmPasswordField,

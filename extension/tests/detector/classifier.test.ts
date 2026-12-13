@@ -267,4 +267,112 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].intent).toBe("signup");
     expect(forms[0].newPasswordField?.id).toBe("pw");
   });
+
+  it("detects and autofills email field with 'Email Address' placeholder (mackerel.io pattern)", () => {
+    const doc = mount(`
+      <section>
+        <h1>Mackerel Sign in</h1>
+        <form action="/signin" method="POST">
+          <label class="form-field">
+            <p class="field-input">
+              <input id="mc-email" type="email" name="email" placeholder="Email Address" tabindex="1" />
+            </p>
+          </label>
+          <label class="form-field">
+            <p class="field-input">
+              <input id="mc-pw" type="password" name="password" autocomplete="current-password" placeholder="Password" tabindex="2" />
+            </p>
+          </label>
+          <input type="submit" value="Sign in" />
+        </form>
+      </section>
+    `);
+    const forms = detectForms(doc, { host: "mackerel.io" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("login-standard");
+    expect(forms[0].usernameField?.id).toBe("mc-email");
+    expect(forms[0].emailField?.id).toBe("mc-email");
+    expect(forms[0].passwordField?.id).toBe("mc-pw");
+
+    expect(
+      fillFormCredentials(forms[0], { username: "dev@example.com", password: "pw-secret" }),
+    ).toBe(true);
+    expect((doc.getElementById("mc-email") as HTMLInputElement).value).toBe("dev@example.com");
+    expect((doc.getElementById("mc-pw") as HTMLInputElement).value).toBe("pw-secret");
+  });
+
+  it("detects snake_case, camelCase, and combined email-or-phone login fields", () => {
+    for (const [label, html] of [
+      [
+        "snake_case mail_address",
+        `<form><h1>Sign in</h1><input id="id" type="text" name="mail_address" /><input type="password" /><button type="submit">Sign in</button></form>`,
+      ],
+      [
+        "camelCase emailAddress",
+        `<form><h1>Sign in</h1><input id="id" type="text" name="emailAddress" placeholder="Email address" /><input type="password" /><button type="submit">Sign in</button></form>`,
+      ],
+      [
+        "email or phone (EN)",
+        `<form><h1>Sign in</h1><input id="id" type="text" name="loginfmt" placeholder="Email, phone, or Skype" /><button type="submit">Next</button></form>`,
+      ],
+      [
+        "email address or phone number",
+        `<form><h1>Log in</h1><input id="id" type="text" placeholder="Email address or phone number" /><input type="password" /><button type="submit">Log in</button></form>`,
+      ],
+      [
+        "email or phone (JP)",
+        `<form><h1>ログイン</h1><input id="id" type="text" placeholder="メールアドレスまたは電話番号" /><input type="password" /><button type="submit">ログイン</button></form>`,
+      ],
+    ] as const) {
+      const doc = mount(html);
+      const forms = detectForms(doc, { host: "example.com" });
+      expect(forms, label).toHaveLength(1);
+      expect(forms[0].emailField?.id, label).toBe("id");
+      expect(forms[0].usernameField?.id, label).toBe("id");
+    }
+  });
+
+  it("still rejects physical address, mailing address, standalone phone, and email subject fields", () => {
+    const doc = mount(`
+      <form>
+        <h1>Sign in</h1>
+        <input id="addr" type="text" name="address" placeholder="Street Address" />
+        <input id="mailing" type="text" name="mailing_address" placeholder="Mailing Address" />
+        <input id="acct_addr" type="text" name="account_address" placeholder="Address" />
+        <input id="phone" type="tel" name="phone" placeholder="Phone number" />
+        <input id="subj" type="text" name="email_subject" placeholder="Email subject" />
+        <input id="street_ac" type="text" autocomplete="street-address" placeholder="Email" />
+        <button type="submit">Next</button>
+      </form>
+    `);
+    const forms = detectForms(doc, { host: "example.com" });
+    expect(forms).toHaveLength(0);
+  });
+
+  it("routes email-like usernames to the email field when a form has both username and email fields", () => {
+    const doc = mount(`
+      <form>
+        <h1>Sign in</h1>
+        <input id="acct" type="text" name="account" placeholder="Account ID" />
+        <input id="em" type="email" name="email" placeholder="Email Address" />
+        <input id="pw" type="password" name="password" />
+        <button type="submit">Sign in</button>
+      </form>
+    `);
+    const forms = detectForms(doc, { host: "app.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].usernameField?.id).toBe("acct");
+    expect(forms[0].emailField?.id).toBe("em");
+
+    fillFormCredentials(forms[0], { username: "alice@example.com", password: "s3cret" });
+    expect((doc.getElementById("acct") as HTMLInputElement).value).toBe("");
+    expect((doc.getElementById("em") as HTMLInputElement).value).toBe("alice@example.com");
+    expect((doc.getElementById("pw") as HTMLInputElement).value).toBe("s3cret");
+
+    // Non-email username fills the username/account field instead.
+    (doc.getElementById("em") as HTMLInputElement).value = "";
+    fillFormCredentials(forms[0], { username: "alice-corp", password: "s3cret" });
+    expect((doc.getElementById("acct") as HTMLInputElement).value).toBe("alice-corp");
+    expect((doc.getElementById("em") as HTMLInputElement).value).toBe("");
+  });
 });

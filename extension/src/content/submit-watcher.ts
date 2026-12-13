@@ -31,7 +31,8 @@ export class SubmitWatcher {
   }
 
   private snapshotForm(form: DetectedForm): { username: string; password: string } {
-    const username = form.usernameField?.value?.trim() ?? "";
+    const username =
+      form.usernameField?.value?.trim() || form.emailField?.value?.trim() || "";
     const password =
       form.newPasswordField?.value || form.passwordField?.value || "";
     return { username, password };
