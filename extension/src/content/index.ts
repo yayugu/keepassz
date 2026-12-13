@@ -17,7 +17,7 @@ import {
   type DetectedForm,
 } from "./detector/classifier";
 import { computeFieldSelector } from "./detector/dom";
-import { fillFormCredentials, fillNewPassword } from "./filler";
+import { fillFormCredentials, fillNewPassword, setInputValueSafely } from "./filler";
 import { IframeOverlay } from "./overlay-host";
 import { SubmitWatcher } from "./submit-watcher";
 
@@ -30,6 +30,7 @@ import { SubmitWatcher } from "./submit-watcher";
   let activeInput: HTMLInputElement | null = null;
   let activeForm: DetectedForm | null = null;
   let activeField: ClassifiedField | null = null;
+  let lastContextInput: HTMLInputElement | null = null;
 
   let buttonOverlay: IframeOverlay | null = null;
   let menuOverlay: IframeOverlay | null = null;
@@ -181,12 +182,35 @@ import { SubmitWatcher } from "./submit-watcher";
     }
   }
 
+  function buildFallbackFormForInput(input: HTMLInputElement): {
+    form: DetectedForm;
+    field: ClassifiedField;
+  } {
+    const isPassword = input.type.toLowerCase() === "password";
+    const field: ClassifiedField = {
+      element: input,
+      kind: isPassword ? "current-password" : "username",
+      confidence: 1,
+      selector: computeFieldSelector(input),
+    };
+    const form: DetectedForm = {
+      id: "kpz-context-fallback",
+      container: input.form ?? input.parentElement ?? document.body,
+      intent: isPassword ? "login-multistep-pw" : "login-multistep-user",
+      usernameField: isPassword ? undefined : input,
+      passwordField: isPassword ? input : undefined,
+      fields: [field],
+    };
+    return { form, field };
+  }
+
   async function openInlineMenu(
     input: HTMLInputElement,
     form: DetectedForm,
     field: ClassifiedField,
+    opts: { force?: boolean } = {},
   ): Promise<void> {
-    if (isExcludedHere()) return;
+    if (!opts.force && isExcludedHere()) return;
     activeInput = input;
     activeForm = form;
     activeField = field;
@@ -212,6 +236,7 @@ import { SubmitWatcher } from "./submit-watcher";
       }>({
         type: "get-inline-candidates",
         url: window.location.href,
+        force: Boolean(opts.force),
       }).catch(() => ({
         excluded: false,
         capabilities: undefined,
@@ -278,7 +303,6 @@ import { SubmitWatcher } from "./submit-watcher";
       url: window.location.href,
       host: currentHost(),
       theme: settings.theme,
-      desktopTheme: candRes.capabilities?.theme,
       capabilities: candRes.capabilities,
       entries: candRes.entries,
       icons: candRes.icons,
@@ -329,7 +353,7 @@ import { SubmitWatcher } from "./submit-watcher";
       if (activeForm) {
         fillNewPassword(activeForm, data.password);
       } else if (activeInput) {
-        activeInput.value = data.password;
+        setInputValueSafely(activeInput, data.password);
       }
       hideMenu();
       return;
@@ -524,6 +548,16 @@ import { SubmitWatcher } from "./submit-watcher";
 
   // Event listeners
   document.addEventListener(
+    "contextmenu",
+    (ev) => {
+      const path = ev.composedPath?.() ?? [ev.target];
+      const target = path[0];
+      lastContextInput = target instanceof HTMLInputElement ? target : null;
+    },
+    true,
+  );
+
+  document.addEventListener(
     "focusin",
     (ev) => {
       const path = ev.composedPath?.() ?? [ev.target];
@@ -666,9 +700,15 @@ import { SubmitWatcher } from "./submit-watcher";
       if (targetForm) {
         const ok = fillFormCredentials(targetForm, entry);
         sendResponse({ ok });
-      } else if (document.activeElement instanceof HTMLInputElement && entry.password) {
-        document.activeElement.value = entry.password;
-        sendResponse({ ok: true });
+      } else if (document.activeElement instanceof HTMLInputElement) {
+        const isPw = document.activeElement.type.toLowerCase() === "password";
+        const val = isPw ? entry.password : entry.username || entry.password;
+        if (val) {
+          setInputValueSafely(document.activeElement, val);
+          sendResponse({ ok: true });
+        } else {
+          sendResponse({ ok: false });
+        }
       } else {
         sendResponse({ ok: false });
       }
@@ -677,9 +717,30 @@ import { SubmitWatcher } from "./submit-watcher";
 
     if (m.type === "kpz-fill-generated" && typeof m.password === "string") {
       rescan();
-      const targetForm = activeForm ?? forms.find((f) => f.newPasswordField || f.passwordField) ?? forms[0];
+      const ctxInput =
+        m.fromContext && lastContextInput && lastContextInput.isConnected
+          ? lastContextInput
+          : null;
+      if (ctxInput) {
+        const hit = findFormForInput(forms, ctxInput);
+        if (
+          hit &&
+          (hit.field.kind === "new-password" || hit.field.kind === "confirm-password")
+        ) {
+          fillNewPassword(hit.form, m.password);
+        } else {
+          setInputValueSafely(ctxInput, m.password);
+        }
+        sendResponse({ ok: true });
+        return false;
+      }
+      const targetForm =
+        activeForm ?? forms.find((f) => f.newPasswordField || f.passwordField) ?? forms[0];
       if (targetForm) {
         fillNewPassword(targetForm, m.password);
+        sendResponse({ ok: true });
+      } else if (document.activeElement instanceof HTMLInputElement) {
+        setInputValueSafely(document.activeElement, m.password);
         sendResponse({ ok: true });
       } else {
         sendResponse({ ok: false });
@@ -689,12 +750,23 @@ import { SubmitWatcher } from "./submit-watcher";
 
     if (m.type === "kpz-command-autofill") {
       rescan();
-      const targetForm = activeForm ?? forms[0];
+      const ctxInput =
+        m.fromContext && lastContextInput && lastContextInput.isConnected
+          ? lastContextInput
+          : null;
+      const ctxHit = ctxInput ? findFormForInput(forms, ctxInput) : null;
+      const fallback =
+        !ctxHit && ctxInput ? buildFallbackFormForInput(ctxInput) : null;
+      const targetForm = ctxHit?.form ?? fallback?.form ?? activeForm ?? forms[0];
       if (!targetForm) return false;
+      const preferredAnchor = ctxHit?.field.element ?? fallback?.field.element;
+      const preferredField = ctxHit?.field ?? fallback?.field;
+
       void (async () => {
         const cand = await sendBg<{ entries: EntrySummary[] }>({
           type: "get-inline-candidates",
           url: window.location.href,
+          force: true,
         });
         if (cand.entries.length === 1) {
           const d = await sendBg<{
@@ -709,15 +781,20 @@ import { SubmitWatcher } from "./submit-watcher";
             password: d.entry.password ?? "",
             totp: d.entry.totp?.code ?? "",
           });
-        } else if (targetForm.usernameField || targetForm.passwordField) {
-          const anchor = (targetForm.usernameField ?? targetForm.passwordField)!;
-          const field = targetForm.fields.find((f) => f.element === anchor) ?? {
-            element: anchor,
-            kind: "username" as const,
-            confidence: 1,
-            selector: computeFieldSelector(anchor),
-          };
-          await openInlineMenu(anchor, targetForm, field);
+        } else {
+          const anchor =
+            preferredAnchor ?? targetForm.usernameField ?? targetForm.passwordField;
+          if (anchor) {
+            const field =
+              preferredField ??
+              targetForm.fields.find((f) => f.element === anchor) ?? {
+                element: anchor,
+                kind: "username" as const,
+                confidence: 1,
+                selector: computeFieldSelector(anchor),
+              };
+            await openInlineMenu(anchor, targetForm, field, { force: true });
+          }
         }
       })();
       return false;
@@ -725,6 +802,9 @@ import { SubmitWatcher } from "./submit-watcher";
 
     if (m.type === "kpz-settings-updated" && m.settings) {
       settings = m.settings as ExtensionSettings;
+      buttonOverlay?.post({ type: "kpz-theme-update", theme: settings.theme });
+      menuOverlay?.post({ type: "kpz-theme-update", theme: settings.theme });
+      toastOverlay?.post({ type: "kpz-theme-update", theme: settings.theme });
       if (isExcludedHere()) {
         hideInlineUi();
       }

@@ -1,9 +1,10 @@
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
-  applyThemeAttribute,
   formatPasswordColored,
   resolveEffectiveTheme,
+  subscribeEffectiveTheme,
+  type ThemeSetting,
 } from "../../shared/browser-api";
 import type { Capabilities, EntrySummary, IconBundle } from "../../shared/types";
 import { EntryBadge, TotpRing } from "../components/EntryBadge";
@@ -39,7 +40,8 @@ interface TotpPayload {
 function InlineMenuApp() {
   const cardRef = useRef<HTMLDivElement>(null);
   const [loaded, setLoaded] = useState(false);
-  const [dark, setDark] = useState(true);
+  const [themeSetting, setThemeSetting] = useState<ThemeSetting>("system");
+  const [dark, setDark] = useState(() => resolveEffectiveTheme("system") === "dark");
   const [mode, setMode] = useState<"login" | "generate" | "totp">("login");
   const [host, setHost] = useState("");
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
@@ -92,17 +94,19 @@ function InlineMenuApp() {
     return () => clearInterval(id);
   }, [Boolean(totpInfo)]);
 
+  useEffect(
+    () => subscribeEffectiveTheme(themeSetting, (eff) => setDark(eff === "dark")),
+    [themeSetting],
+  );
+
   useEffect(() => {
     const onMsg = (ev: MessageEvent) => {
       const d = ev.data as Record<string, unknown> | null;
       if (!d || d.token !== token) return;
       if (d.type === "kpz-menu-data") {
-        const eff = resolveEffectiveTheme(
-          (d.theme as "system" | "light" | "dark") ?? "system",
-          d.desktopTheme as "light" | "dark" | undefined,
-        );
-        applyThemeAttribute(eff);
-        setDark(eff === "dark");
+        if (d.theme === "system" || d.theme === "light" || d.theme === "dark") {
+          setThemeSetting(d.theme);
+        }
         setMode((d.mode as "login" | "generate" | "totp") ?? "login");
         setHost(String(d.host ?? ""));
         setCapabilities((d.capabilities as Capabilities) ?? null);
@@ -116,6 +120,10 @@ function InlineMenuApp() {
         setSearchQuery("");
         setSearchResults(null);
         setLoaded(true);
+      } else if (d.type === "kpz-theme-update") {
+        if (d.theme === "system" || d.theme === "light" || d.theme === "dark") {
+          setThemeSetting(d.theme);
+        }
       } else if (d.type === "kpz-generated-update" && typeof d.password === "string") {
         setGeneratedPw(d.password);
       } else if (d.type === "kpz-launch-failed") {

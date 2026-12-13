@@ -1,6 +1,6 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { applyThemeAttribute, resolveEffectiveTheme } from "../../shared/browser-api";
+import { subscribeEffectiveTheme, type ThemeSetting } from "../../shared/browser-api";
 import { IconClock, IconKey, KpzLogoMark } from "../components/Icons";
 
 const token = new URLSearchParams(window.location.search).get("token") ?? "";
@@ -11,6 +11,9 @@ function postParent(data: Record<string, unknown>): void {
 
 function InlineButtonApp() {
   const [kind, setKind] = useState<"login" | "generate" | "totp">("login");
+  const [themeSetting, setThemeSetting] = useState<ThemeSetting>("system");
+
+  useEffect(() => subscribeEffectiveTheme(themeSetting), [themeSetting]);
 
   useEffect(() => {
     const onMsg = (ev: MessageEvent) => {
@@ -20,10 +23,13 @@ function InlineButtonApp() {
         if (d.kind === "generate" || d.kind === "totp" || d.kind === "login") {
           setKind(d.kind);
         }
-        const t = resolveEffectiveTheme(
-          (d.theme as "system" | "light" | "dark") ?? "system",
-        );
-        applyThemeAttribute(t);
+        if (d.theme === "system" || d.theme === "light" || d.theme === "dark") {
+          setThemeSetting(d.theme);
+        }
+      } else if (d.type === "kpz-theme-update") {
+        if (d.theme === "system" || d.theme === "light" || d.theme === "dark") {
+          setThemeSetting(d.theme);
+        }
       }
     };
     window.addEventListener("message", onMsg);

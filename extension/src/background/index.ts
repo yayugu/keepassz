@@ -1,6 +1,10 @@
 import {
+  applyDefaultPmSetting,
+  getDefaultPmStatus,
+  resumePendingDefaultPm,
+} from "../shared/default-pm";
+import {
   addIgnoredHost,
-  disableBrowserBuiltInPasswordManager,
   isUrlExcluded,
   loadSettings,
   normalizeHost,
@@ -97,13 +101,15 @@ async function refreshActiveBadge(): Promise<void> {
   }
 }
 
-// Context menus
-function setupContextMenus(): void {
+// Context menus — focused on editable fields as a fallback when inline UI is absent or disabled
+async function syncContextMenus(): Promise<void> {
+  const settings = await loadSettings();
   chrome.contextMenus.removeAll(() => {
+    if (!settings.showContextMenu) return;
     chrome.contextMenus.create({
       id: "kpz-autofill",
       title: "Autofill with KeePassZ",
-      contexts: ["editable", "page"],
+      contexts: ["editable"],
     });
     chrome.contextMenus.create({
       id: "kpz-generate",
@@ -111,41 +117,51 @@ function setupContextMenus(): void {
       contexts: ["editable"],
     });
     chrome.contextMenus.create({
-      id: "kpz-hide-site",
-      title: "Hide KeePassZ on this site",
-      contexts: ["editable", "page"],
-    });
-    chrome.contextMenus.create({
       id: "kpz-custom-fields",
       title: "Choose custom login fields...",
-      contexts: ["editable", "page"],
+      contexts: ["editable"],
     });
   });
 }
 
 chrome.runtime.onInstalled.addListener(() => {
-  setupContextMenus();
+  void syncContextMenus();
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  setupContextMenus();
+  void syncContextMenus();
 });
+
+if (chrome.permissions?.onAdded) {
+  chrome.permissions.onAdded.addListener((perms) => {
+    if (perms.permissions?.includes("privacy")) {
+      void resumePendingDefaultPm();
+    }
+  });
+}
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (!tab?.id) return;
+  const sendOpts =
+    typeof info.frameId === "number" ? { frameId: info.frameId } : undefined;
+  const sendToTarget = (payload: Record<string, unknown>) => {
+    const p = sendOpts
+      ? chrome.tabs.sendMessage(tab.id!, payload, sendOpts)
+      : chrome.tabs.sendMessage(tab.id!, payload);
+    p.catch(() => {});
+  };
+
   if (info.menuItemId === "kpz-autofill") {
-    chrome.tabs.sendMessage(tab.id, { type: "kpz-command-autofill" }).catch(() => {});
+    sendToTarget({ type: "kpz-command-autofill", fromContext: true });
   } else if (info.menuItemId === "kpz-generate") {
-    const pw = await client.generatePassword(DEFAULT_GENERATOR_OPTIONS);
-    chrome.tabs.sendMessage(tab.id, { type: "kpz-fill-generated", password: pw }).catch(() => {});
-  } else if (info.menuItemId === "kpz-hide-site" && tab.url) {
-    const next = await addIgnoredHost(tab.url);
-    chrome.tabs
-      .sendMessage(tab.id, { type: "kpz-settings-updated", settings: next })
-      .catch(() => {});
-    await refreshBadgeForTab(tab.id, tab.url);
+    try {
+      const pw = await client.generatePassword(DEFAULT_GENERATOR_OPTIONS);
+      sendToTarget({ type: "kpz-fill-generated", password: pw, fromContext: true });
+    } catch {
+      // ignore if app is unavailable
+    }
   } else if (info.menuItemId === "kpz-custom-fields") {
-    chrome.tabs.sendMessage(tab.id, { type: "kpz-start-custom-picker" }).catch(() => {});
+    sendToTarget({ type: "kpz-start-custom-picker" });
   }
 });
 
@@ -283,9 +299,10 @@ async function handleMessage(
 
     case "get-inline-candidates": {
       const url = typeof msg.url === "string" ? msg.url : sender.url ?? "";
+      const force = Boolean(msg.force);
       const settings = await loadSettings();
       const exclusion = isUrlExcluded(settings, url);
-      if (exclusion.excluded) {
+      if (!force && exclusion.excluded) {
         return { excluded: true, exclusion, entries: [], icons: { builtin: {}, custom: {} } };
       }
       const cap = await client.getCapabilities();
@@ -501,14 +518,22 @@ async function handleMessage(
     case "update-settings": {
       const patch = (msg.patch ?? {}) as Partial<ExtensionSettings>;
       const settings = await saveSettings(patch);
+      if (typeof patch.showContextMenu === "boolean") {
+        await syncContextMenus();
+      }
       void broadcastToTabs({ type: "kpz-settings-updated", settings });
       await refreshActiveBadge();
       return { settings };
     }
 
-    case "disable-browser-pm": {
-      const ok = await disableBrowserBuiltInPasswordManager();
-      return { ok, settings: await loadSettings() };
+    case "get-default-pm-status": {
+      const status = await getDefaultPmStatus();
+      return { status };
+    }
+
+    case "apply-default-pm": {
+      const status = await applyDefaultPmSetting(Boolean(msg.enabled));
+      return { status, settings: await loadSettings() };
     }
 
     case "get-popup-state": {

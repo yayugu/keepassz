@@ -366,7 +366,6 @@ export class NativeClient {
         associated,
         vaultUnlocked,
         vaultName: typeof resp.vaultName === "string" ? resp.vaultName : "",
-        theme: resp.theme === "light" ? "light" : "dark",
         appVersion: typeof resp.appVersion === "string" ? resp.appVersion : "",
         kpzProtocolVersion:
           typeof resp.kpzProtocolVersion === "number" ? resp.kpzProtocolVersion : 1,
@@ -377,7 +376,6 @@ export class NativeClient {
         associated: false,
         vaultUnlocked: false,
         vaultName: "",
-        theme: "dark",
         appVersion: "",
         kpzProtocolVersion: 0,
         error: e instanceof Error ? e.message : String(e ?? this.lastError ?? "Disconnected"),

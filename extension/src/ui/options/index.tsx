@@ -1,15 +1,60 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { sendBg, subscribeEffectiveTheme } from "../../shared/browser-api";
 import {
-  applyThemeAttribute,
-  resolveEffectiveTheme,
-  sendBg,
-} from "../../shared/browser-api";
+  type DefaultPmStatus,
+  fetchDefaultPmStatus,
+  resumePendingDefaultPm,
+  setDefaultPmFromUserGesture,
+  subscribeDefaultPmChanges,
+} from "../../shared/default-pm";
 import { DEFAULT_SETTINGS, type ExtensionSettings } from "../../shared/types";
 import { KpzLogoMark } from "../components/Icons";
 
+function ToggleSwitch({
+  checked,
+  disabled = false,
+  onChange,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <span class={`kpz-switch ${disabled ? "disabled" : ""}`}>
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange((e.target as HTMLInputElement).checked)}
+      />
+      <span class="kpz-switch-track" aria-hidden="true" />
+    </span>
+  );
+}
+
+function defaultPmDescription(status: DefaultPmStatus): string {
+  switch (status.state) {
+    case "controlled_by_other":
+      return "Currently managed by another password manager extension in this browser.";
+    case "not_controllable":
+      return "Locked by your browser or organization policy and cannot be changed here.";
+    case "unsupported":
+      return "This browser does not expose built-in password manager controls to extensions.";
+    default:
+      return "Turns off the browser's built-in password saving prompts so they don't overlap with KeePassZ.";
+  }
+}
+
 function OptionsApp() {
   const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS);
+  const [defaultPm, setDefaultPm] = useState<DefaultPmStatus>({
+    state: "disabled",
+    enabled: false,
+    canToggle: true,
+    hasPermission: false,
+  });
+  const [defaultPmBusy, setDefaultPmBusy] = useState(false);
   const [newHost, setNewHost] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
 
@@ -18,13 +63,41 @@ function OptionsApp() {
     setTimeout(() => setStatusMsg((cur) => (cur === msg ? "" : cur)), 2500);
   };
 
+  useEffect(() => subscribeEffectiveTheme(settings.theme), [settings.theme]);
+
   useEffect(() => {
     void sendBg<{ settings: ExtensionSettings }>({ type: "get-settings" }).then((res) => {
       if (res.settings) {
         setSettings(res.settings);
-        applyThemeAttribute(resolveEffectiveTheme(res.settings.theme));
       }
     });
+
+    const refreshDefaultPm = async () => {
+      const resumed = await resumePendingDefaultPm();
+      const status = resumed ?? (await fetchDefaultPmStatus());
+      setDefaultPm(status);
+    };
+
+    void refreshDefaultPm();
+
+    const unsubPm = subscribeDefaultPmChanges(() => {
+      void refreshDefaultPm();
+    });
+    const onFocus = () => {
+      void refreshDefaultPm();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void refreshDefaultPm();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      unsubPm();
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
 
   const update = async (patch: Partial<ExtensionSettings>) => {
@@ -34,9 +107,32 @@ function OptionsApp() {
     });
     if (res.settings) {
       setSettings(res.settings);
-      applyThemeAttribute(resolveEffectiveTheme(res.settings.theme));
       flash("Settings saved");
     }
+  };
+
+  const handleDefaultPmToggle = (nextEnabled: boolean) => {
+    if (defaultPmBusy || !defaultPm.canToggle) return;
+    setDefaultPmBusy(true);
+    // Invoke synchronously inside the event handler so Firefox/Chrome preserve the user gesture.
+    void setDefaultPmFromUserGesture(nextEnabled, defaultPm.hasPermission)
+      .then((res) => {
+        setDefaultPm(res.status);
+        if (res.denied) {
+          flash("Privacy permission was not granted");
+        } else if (res.status.enabled) {
+          flash("KeePassZ set as default password manager");
+        } else if (!nextEnabled) {
+          flash("Built-in password manager control released");
+        } else if (res.status.state === "controlled_by_other") {
+          flash("Controlled by another extension");
+        } else if (res.status.state === "not_controllable") {
+          flash("Managed by browser policy");
+        }
+      })
+      .finally(() => {
+        setDefaultPmBusy(false);
+      });
   };
 
   return (
@@ -72,6 +168,23 @@ function OptionsApp() {
           Autofill &amp; Inline Menu
         </div>
 
+        <label
+          class="kpz-options-row"
+          style={{ cursor: defaultPm.canToggle && !defaultPmBusy ? "pointer" : "default" }}
+        >
+          <div>
+            <div style={{ fontWeight: 600 }}>Make KeePassZ the default password manager</div>
+            <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
+              {defaultPmDescription(defaultPm)}
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={defaultPm.enabled}
+            disabled={!defaultPm.canToggle || defaultPmBusy}
+            onChange={handleDefaultPmToggle}
+          />
+        </label>
+
         <div class="kpz-options-row">
           <div>
             <div style={{ fontWeight: 600 }}>Inline field icon display</div>
@@ -85,7 +198,8 @@ function OptionsApp() {
             value={settings.inlineIconMode}
             onChange={(e) =>
               void update({
-                inlineIconMode: (e.target as HTMLSelectElement).value as ExtensionSettings["inlineIconMode"],
+                inlineIconMode: (e.target as HTMLSelectElement)
+                  .value as ExtensionSettings["inlineIconMode"],
               })
             }
           >
@@ -102,13 +216,22 @@ function OptionsApp() {
               Show the inline autofill card immediately when clicking into a login field.
             </div>
           </div>
-          <input
-            type="checkbox"
+          <ToggleSwitch
             checked={settings.autoOpenInlineOnFocus}
-            style={{ accentColor: "var(--kpz-accent)" }}
-            onChange={(e) =>
-              void update({ autoOpenInlineOnFocus: (e.target as HTMLInputElement).checked })
-            }
+            onChange={(checked) => void update({ autoOpenInlineOnFocus: checked })}
+          />
+        </label>
+
+        <label class="kpz-options-row" style={{ cursor: "pointer" }}>
+          <div>
+            <div style={{ fontWeight: 600 }}>Show right-click context menu</div>
+            <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
+              Add KeePassZ autofill and password generator actions when right-clicking input fields.
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={settings.showContextMenu}
+            onChange={(checked) => void update({ showContextMenu: checked })}
           />
         </label>
 
@@ -119,13 +242,9 @@ function OptionsApp() {
               Show a non-intrusive top-right card after signing in with new or changed credentials.
             </div>
           </div>
-          <input
-            type="checkbox"
+          <ToggleSwitch
             checked={settings.enableSavePrompt}
-            style={{ accentColor: "var(--kpz-accent)" }}
-            onChange={(e) =>
-              void update({ enableSavePrompt: (e.target as HTMLInputElement).checked })
-            }
+            onChange={(checked) => void update({ enableSavePrompt: checked })}
           />
         </label>
 
@@ -136,34 +255,11 @@ function OptionsApp() {
               Intercept WebAuthn passkey requests (supports attaching to existing login entries).
             </div>
           </div>
-          <input
-            type="checkbox"
+          <ToggleSwitch
             checked={settings.enablePasskeys}
-            style={{ accentColor: "var(--kpz-accent)" }}
-            onChange={(e) =>
-              void update({ enablePasskeys: (e.target as HTMLInputElement).checked })
-            }
+            onChange={(checked) => void update({ enablePasskeys: checked })}
           />
         </label>
-
-        <div class="kpz-options-row">
-          <div>
-            <div style={{ fontWeight: 600 }}>Disable browser&apos;s built-in password manager</div>
-            <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
-              Prevents duplicate autofill and save prompts from Chrome/Firefox.
-            </div>
-          </div>
-          <button
-            type="button"
-            class="kpz-btn"
-            onClick={async () => {
-              const res = await sendBg<{ ok: boolean }>({ type: "disable-browser-pm" });
-              flash(res.ok ? "Built-in manager disabled" : "Permission not granted");
-            }}
-          >
-            Disable Built-in PM
-          </button>
-        </div>
       </div>
 
       {/* Appearance */}
@@ -175,12 +271,12 @@ function OptionsApp() {
           <div>
             <div style={{ fontWeight: 600 }}>Theme</div>
             <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
-              Follow KeePassZ desktop &amp; system theme, or override explicitly.
+              Follow your browser and system appearance automatically, or choose Light or Dark.
             </div>
           </div>
           <select
             class="kpz-select"
-            style={{ width: "180px" }}
+            style={{ width: "210px" }}
             value={settings.theme}
             onChange={(e) =>
               void update({
@@ -188,7 +284,7 @@ function OptionsApp() {
               })
             }
           >
-            <option value="system">System / Desktop</option>
+            <option value="system">Auto (Browser / System)</option>
             <option value="light">Light</option>
             <option value="dark">Dark</option>
           </select>
@@ -202,7 +298,7 @@ function OptionsApp() {
         </div>
         <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
           Inline autofill icons and save prompts are suppressed on these sites. Manual autofill via
-          the popup or shortcut always stays available.
+          the popup, right-click menu, or shortcut always stays available.
         </div>
 
         <form

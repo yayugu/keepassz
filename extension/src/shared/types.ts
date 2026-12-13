@@ -9,7 +9,6 @@ export interface Capabilities {
   associated: boolean;
   vaultUnlocked: boolean;
   vaultName: string;
-  theme: "light" | "dark";
   appVersion: string;
   kpzProtocolVersion: number;
   error?: string;
@@ -92,6 +91,7 @@ export interface ExtensionSettings {
   theme: "system" | "light" | "dark";
   inlineIconMode: "focus" | "always" | "off";
   autoOpenInlineOnFocus: boolean;
+  showContextMenu: boolean;
   enablePasskeys: boolean;
   enableSavePrompt: boolean;
   defaultPmPromptDismissed: boolean;
@@ -103,6 +103,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   theme: "system",
   inlineIconMode: "focus",
   autoOpenInlineOnFocus: true,
+  showContextMenu: true,
   enablePasskeys: true,
   enableSavePrompt: true,
   defaultPmPromptDismissed: false,

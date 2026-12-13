@@ -20,13 +20,11 @@ export async function getActiveTab(): Promise<chrome.tabs.Tab | null> {
   return tabs[0] ?? null;
 }
 
-export function resolveEffectiveTheme(
-  setting: "system" | "light" | "dark",
-  desktopTheme?: "light" | "dark",
-): "light" | "dark" {
+export type ThemeSetting = "system" | "light" | "dark";
+
+export function resolveEffectiveTheme(setting: ThemeSetting): "light" | "dark" {
   if (setting === "light" || setting === "dark") return setting;
-  if (desktopTheme === "light" || desktopTheme === "dark") return desktopTheme;
-  if (typeof window !== "undefined" && window.matchMedia) {
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
     return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   }
   return "dark";
@@ -34,6 +32,35 @@ export function resolveEffectiveTheme(
 
 export function applyThemeAttribute(theme: "light" | "dark"): void {
   document.documentElement.dataset.theme = theme;
+}
+
+/**
+ * Applies the resolved theme immediately and keeps it synchronized with live
+ * browser/OS `prefers-color-scheme` changes when `setting === "system"`.
+ */
+export function subscribeEffectiveTheme(
+  setting: ThemeSetting,
+  onChange?: (theme: "light" | "dark") => void,
+): () => void {
+  const apply = () => {
+    const eff = resolveEffectiveTheme(setting);
+    applyThemeAttribute(eff);
+    onChange?.(eff);
+  };
+  apply();
+
+  if (setting !== "system" || typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return () => {};
+  }
+
+  const mql = window.matchMedia("(prefers-color-scheme: dark)");
+  const listener = () => apply();
+  if (typeof mql.addEventListener === "function") {
+    mql.addEventListener("change", listener);
+    return () => mql.removeEventListener("change", listener);
+  }
+  mql.addListener(listener);
+  return () => mql.removeListener(listener);
 }
 
 export function formatPasswordColored(pw: string): Array<{ ch: string; cls: string }> {

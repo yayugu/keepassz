@@ -101,26 +101,3 @@ export async function removeCustomFieldMapping(host: string): Promise<ExtensionS
   delete next[h];
   return saveSettings({ customFields: next });
 }
-
-export async function disableBrowserBuiltInPasswordManager(): Promise<boolean> {
-  try {
-    const granted = await chrome.permissions.request({ permissions: ["privacy"] });
-    if (!granted) return false;
-    const services = chrome.privacy?.services as
-      | {
-          passwordSavingEnabled?: { set: (d: { value: boolean }) => Promise<void> };
-          autofillEnabled?: { set: (d: { value: boolean }) => Promise<void> };
-        }
-      | undefined;
-    if (services?.passwordSavingEnabled) {
-      await services.passwordSavingEnabled.set({ value: false });
-    }
-    if (services?.autofillEnabled) {
-      await services.autofillEnabled.set({ value: false });
-    }
-    await saveSettings({ defaultPmPromptDismissed: true });
-    return true;
-  } catch {
-    return false;
-  }
-}

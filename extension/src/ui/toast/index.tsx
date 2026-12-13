@@ -1,6 +1,6 @@
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { applyThemeAttribute, resolveEffectiveTheme } from "../../shared/browser-api";
+import { subscribeEffectiveTheme, type ThemeSetting } from "../../shared/browser-api";
 import type { EntrySummary, PendingCredentialSave } from "../../shared/types";
 import { IconEye, IconEyeOff, IconFingerprint, IconX, KpzLogoMark } from "../components/Icons";
 
@@ -14,6 +14,7 @@ type ToastKind = "undo-hide" | "save-credential" | "passkey-register" | null;
 
 function ToastApp() {
   const cardRef = useRef<HTMLDivElement>(null);
+  const [themeSetting, setThemeSetting] = useState<ThemeSetting>("system");
   const [kind, setKind] = useState<ToastKind>(null);
   const [undoInfo, setUndoInfo] = useState<{ rule: string } | null>(null);
   const [pending, setPending] = useState<PendingCredentialSave | null>(null);
@@ -55,17 +56,24 @@ function ToastApp() {
     return () => cancelAnimationFrame(id);
   });
 
+  useEffect(() => subscribeEffectiveTheme(themeSetting), [themeSetting]);
+
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const onMsg = (ev: MessageEvent) => {
       const d = ev.data as Record<string, unknown> | null;
       if (!d || d.token !== token) return;
+      if (d.type === "kpz-theme-update") {
+        if (d.theme === "system" || d.theme === "light" || d.theme === "dark") {
+          setThemeSetting(d.theme);
+        }
+        return;
+      }
       if (d.type === "kpz-toast-show") {
         if (timer) clearTimeout(timer);
-        const eff = resolveEffectiveTheme(
-          (d.theme as "system" | "light" | "dark") ?? "system",
-        );
-        applyThemeAttribute(eff);
+        if (d.theme === "system" || d.theme === "light" || d.theme === "dark") {
+          setThemeSetting(d.theme);
+        }
         const k = d.kind as ToastKind;
         setKind(k);
         if (k === "undo-hide") {

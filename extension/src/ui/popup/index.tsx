@@ -1,12 +1,18 @@
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
-  applyThemeAttribute,
   formatPasswordColored,
   getActiveTab,
   resolveEffectiveTheme,
   sendBg,
+  subscribeEffectiveTheme,
 } from "../../shared/browser-api";
+import {
+  type DefaultPmStatus,
+  fetchDefaultPmStatus,
+  resumePendingDefaultPm,
+  setDefaultPmFromUserGesture,
+} from "../../shared/default-pm";
 import { normalizeHost } from "../../shared/storage";
 import {
   DEFAULT_GENERATOR_OPTIONS,
@@ -50,10 +56,16 @@ function splitUrlScheme(url: string): [string, string] {
 
 function PopupApp() {
   const searchRef = useRef<HTMLInputElement>(null);
-  const [dark, setDark] = useState(true);
+  const [dark, setDark] = useState(() => resolveEffectiveTheme("system") === "dark");
   const [loading, setLoading] = useState(true);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
   const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS);
+  const [defaultPm, setDefaultPm] = useState<DefaultPmStatus>({
+    state: "disabled",
+    enabled: false,
+    canToggle: false,
+    hasPermission: false,
+  });
   const [exclusion, setExclusion] = useState<{ excluded: boolean; rule?: string }>({
     excluded: false,
   });
@@ -140,22 +152,20 @@ function PopupApp() {
           .catch(() => setPageHasForm(false));
       }
 
-      const [status, transientRes] = await Promise.all([
+      const [status, transientRes, resumedPm] = await Promise.all([
         sendBg<{
           capabilities: Capabilities;
           settings: ExtensionSettings;
           exclusion: { excluded: boolean; rule?: string };
         }>({ type: "get-status", url: curUrl, tabId: curTabId }),
         sendBg<{ state: PopupTransientState | null }>({ type: "get-popup-state" }),
+        resumePendingDefaultPm().then((r) => r ?? fetchDefaultPmStatus()),
       ]);
 
       setCapabilities(status.capabilities);
       setSettings(status.settings);
       setExclusion(status.exclusion);
-
-      const effTheme = resolveEffectiveTheme(status.settings.theme, status.capabilities.theme);
-      applyThemeAttribute(effTheme);
-      setDark(effTheme === "dark");
+      setDefaultPm(resumedPm);
 
       const tr = transientRes.state;
       const initQuery = tr?.query ?? "";
@@ -180,6 +190,11 @@ function PopupApp() {
       setTimeout(() => searchRef.current?.focus(), 40);
     }
   };
+
+  useEffect(
+    () => subscribeEffectiveTheme(settings.theme, (eff) => setDark(eff === "dark")),
+    [settings.theme],
+  );
 
   useEffect(() => {
     void refreshStatusAndLoad();
@@ -634,24 +649,28 @@ function PopupApp() {
         </button>
       </div>
 
-      {/* One-time prompt to disable conflicting built-in browser password manager */}
-      {!settings.defaultPmPromptDismissed && (
+      {/* One-time prompt to make KeePassZ the default password manager */}
+      {!settings.defaultPmPromptDismissed && defaultPm.canToggle && !defaultPm.enabled && (
         <div class="kpz-banner">
-          <span>Disable browser&apos;s built-in password manager to avoid duplicate prompts?</span>
+          <span>Make KeePassZ your default password manager?</span>
           <div style={{ display: "flex", gap: "4px", flexShrink: 0, alignItems: "center" }}>
             <button
               type="button"
               class="kpz-btn kpz-btn-primary"
               style={{ padding: "3px 8px", fontSize: "11px" }}
-              onClick={async () => {
-                const res = await sendBg<{ ok: boolean; settings: ExtensionSettings }>({
-                  type: "disable-browser-pm",
+              onClick={() => {
+                void setDefaultPmFromUserGesture(true, defaultPm.hasPermission).then((res) => {
+                  setDefaultPm(res.status);
+                  if (res.status.enabled) {
+                    setSettings((prev) => ({ ...prev, defaultPmPromptDismissed: true }));
+                    flashToast("KeePassZ set as default");
+                  } else if (res.denied) {
+                    flashToast("Permission skipped");
+                  }
                 });
-                if (res.settings) setSettings(res.settings);
-                flashToast(res.ok ? "Built-in manager disabled" : "Permission skipped");
               }}
             >
-              Turn Off
+              Set as Default
             </button>
             <button
               type="button"

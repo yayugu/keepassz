@@ -8,7 +8,6 @@
 
 use base64::Engine as _;
 use gpui_kit::Context;
-use gpui_kit::component::ActiveTheme as _;
 use keepassz_core::browser::{
     BrowserAssociation, BrowserPasskeyOutcome, CallContext, ErrorCode, HostReply, HostRequest,
     HostResult, KPZ_PROTOCOL_VERSION, LoginQuery, LoginUpdateCheck, matching::url_host,
@@ -264,7 +263,6 @@ impl VaultWorkspace {
                 "appVersion": env!("CARGO_PKG_VERSION"),
                 "vaultUnlocked": true,
                 "vaultName": self.unlocked.vault.name(),
-                "theme": if cx.theme().is_dark() { "dark" } else { "light" },
                 "features": [
                     "search-entries",
                     "get-entry",

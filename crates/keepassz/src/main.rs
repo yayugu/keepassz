@@ -1540,7 +1540,6 @@ impl KeePassZApp {
                         "appVersion": env!("CARGO_PKG_VERSION"),
                         "vaultUnlocked": false,
                         "vaultName": "",
-                        "theme": if cx.theme().is_dark() { "dark" } else { "light" },
                         "features": [
                             "search-entries",
                             "get-entry",

@@ -183,7 +183,7 @@ pub enum HostRequest {
         related_origins: Vec<String>,
         keys: Vec<(String, String)>,
     },
-    /// KeePassZ extension (`kpz-capabilities`): server capabilities, unlock status, and theme.
+    /// KeePassZ extension (`kpz-capabilities`): server capabilities and unlock status.
     KpzCapabilities,
     /// KeePassZ extension (`kpz-search-entries`): search/filter active entries without secrets.
     KpzSearchEntries {
@@ -426,7 +426,7 @@ impl Session {
         };
 
         // `kpz-capabilities` is allowed even while the database is locked so the extension can
-        // inspect connection state, lock status, and desktop theme without popping up unlock.
+        // inspect connection state and lock status without popping up unlock.
         let hash = if action == "kpz-capabilities" {
             match host.call(HostRequest::DatabaseHash, &ctx) {
                 Ok(HostReply::Hash(h)) => h,

@@ -127,7 +127,6 @@ impl BrowserHost for Headless {
                 "appVersion": env!("CARGO_PKG_VERSION"),
                 "vaultUnlocked": true,
                 "vaultName": v.name(),
-                "theme": "dark",
                 "features": [
                     "search-entries",
                     "get-entry",
