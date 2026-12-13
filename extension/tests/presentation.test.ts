@@ -5,7 +5,7 @@ import type { EntrySummary, IconBundle } from "../src/shared/types";
 import { resolveToolbarActionState } from "../src/background/action-state";
 import { EntryBadge } from "../src/ui/components/EntryBadge";
 import { Detail } from "../src/ui/popup/Detail";
-import { fieldTypography, groupPopupEntries } from "../src/ui/popup/presentation";
+import { fieldTypography, groupPopupEntries, splitGeneratedHistory, usedAgo } from "../src/ui/popup/presentation";
 
 const root = document.createElement("div");
 afterEach(() => {
@@ -132,5 +132,19 @@ describe("toolbar action state", () => {
     expect(resolveToolbarActionState({ connected: false, vaultUnlocked: false, associated: false }, false)).toMatchObject({
       icon: "muted", badgeText: "!", title: "KeePassZ — Offline",
     });
+  });
+  it("puts this site's generated passwords first, newest first", () => {
+    const r = (password: string, host: string, usedAt: number) => ({ password, host, usedAt, createdAt: usedAt, filled: false });
+    const { site, other } = splitGeneratedHistory([r("a", "x.test", 1), r("b", "y.test", 3), r("c", "x.test", 2)], "x.test");
+    expect(site.map((x) => x.password)).toEqual(["c", "a"]);
+    expect(other.map((x) => x.password)).toEqual(["b"]);
+    expect(splitGeneratedHistory([r("a", "", 1)], "").other).toHaveLength(1);
+  });
+
+  it("describes when a generated password was used", () => {
+    const now = 10 * 3_600_000;
+    expect(usedAgo(now - 20_000, now)).toBe("just now");
+    expect(usedAgo(now - 5 * 60_000, now)).toBe("5 min ago");
+    expect(usedAgo(now - 3 * 3_600_000, now)).toBe("3 h ago");
   });
 });

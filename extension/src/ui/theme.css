@@ -279,25 +279,22 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
 .kpz-notes .kpz-icon-btn { position: absolute; top: 7px; right: 8px; color: var(--kpz-text-muted); }
 .kpz-notes > :last-child { white-space: pre-wrap; user-select: text; line-height: 21px; }
 
-/* Password generator: centered modal, independent of detail scroll position. */
-.kpz-backdrop { position: absolute; inset: 0; background: #0007; display: grid; place-items: center; padding: 12px; }
+/* Password generator: a popup view with the generator beside recently used passwords. */
+.kpz-gen-view .kpz-topbar h1 { font-size: 15px; }
 .kpz-generator {
-  width: min(400px, 100%);
-  max-height: 100%;
-  min-height: 0;
+  flex: 1 1 58%;
+  min-width: 0;
   overflow-y: auto;
-  border-radius: 14px;
-  border: 1px solid var(--kpz-border);
-  padding: 20px;
-  background: var(--kpz-bg);
-  box-shadow: var(--kpz-shadow);
+  padding: 14px 16px;
+  border-right: 1px solid var(--kpz-border);
 }
 .kpz-gen-preview { display: flex; align-items: flex-start; padding: 12px 14px; gap: 8px; background: var(--kpz-card); }
 .kpz-gen-preview .kpz-password { flex: 1; min-width: 0; font-size: 15px; line-height: 23px; }
-.kpz-gen-preview .kpz-icon-btn, .kpz-generator .kpz-heading .kpz-icon-btn { min-height: 24px; width: 24px; }
-.kpz-generator .kpz-gen-preview { margin: 14px 0 8px; }
+.kpz-gen-preview .kpz-icon-btn { min-height: 24px; width: 24px; }
+.kpz-generator .kpz-gen-preview { margin-bottom: 8px; }
 .kpz-gen-note { margin: 8px 0 0; }
-.kpz-gen-options { margin: 14px 0 18px; font-weight: 500; color: var(--kpz-text-muted); }
+.kpz-generator .kpz-actions { margin-top: 12px; }
+.kpz-gen-options { margin: 8px 0 0; font-weight: 500; color: var(--kpz-text-muted); }
 .kpz-gen-options > * { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 4px; min-height: 40px; }
 .kpz-gen-options > * + * { border-top: 1px solid var(--kpz-hairline); }
 .kpz-gen-options label > span { width: 86px; }
@@ -341,9 +338,35 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
   color: hsl(171 72% 70%);
 }
 [data-theme="dark"] .kpz-charsets [aria-pressed="true"]:hover:enabled { background: hsl(171 65% 44% / 32%); }
-.kpz-history { margin-top: 8px; text-align: center; }
-.kpz-history-row { display: flex; justify-content: space-between; width: 100%; gap: 8px; padding: 6px; border-radius: 6px; }
-.kpz-history-row:hover { background: var(--kpz-row-hover); }
+.kpz-gen-history { flex: 1 1 42%; min-width: 0; display: flex; flex-direction: column; }
+.kpz-gen-history > .kpz-heading { padding: 10px 10px 4px 16px; min-height: 42px; gap: 2px; }
+.kpz-gen-history > .kpz-heading h2 { font-size: 13px; }
+.kpz-gen-history > .kpz-heading .kpz-icon-btn { margin-left: 0; color: var(--kpz-text-muted); }
+.kpz-gen-history .kpz-list-scroll { flex: 1; padding-top: 0; }
+.kpz-gen-history .kpz-section-label { padding: 6px 8px 4px; }
+.kpz-gen-record { padding: 7px 4px 2px 8px; border-radius: 8px; }
+.kpz-gen-record:hover { background: var(--kpz-list-hover); }
+.kpz-gen-record + .kpz-section-label { margin-top: 8px; }
+.kpz-gen-record-head { display: flex; align-items: center; gap: 6px; font-weight: 500; font-size: 13px; }
+.kpz-gen-record-head { padding-right: 4px; }
+.kpz-gen-record-head .kpz-caption { flex: none; font-weight: 400; }
+.kpz-gen-record-foot { display: flex; align-items: center; gap: 2px; }
+.kpz-gen-record-foot .kpz-mono { font-size: 12.5px; margin-right: 4px; }
+.kpz-gen-record-foot .kpz-icon-btn { width: 26px; height: 26px; color: var(--kpz-text-muted); }
+.kpz-gen-record-foot .kpz-icon-btn:hover { color: var(--kpz-action); }
+.kpz-saved-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 7px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  line-height: 18px;
+  color: hsl(140 62% 34%);
+  background: hsl(140 60% 40% / 12%);
+}
+[data-theme="dark"] .kpz-saved-badge { color: hsl(140 55% 62%); background: hsl(140 60% 45% / 18%); }
 
 /* Some browser windows constrain the requested popup height. Use the app's
    compact list density before relying on scrolling for the remaining rows. */
@@ -356,8 +379,9 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
   .kpz-detail > * + * { margin-top: 10px; }
   .kpz-field { padding-block: 7px; }
   .kpz-generator { padding-block: 10px; }
-  .kpz-generator .kpz-gen-preview { margin-top: 6px; padding-block: 5px; }
-  .kpz-gen-options { margin: 6px 0 10px; }
+  .kpz-generator .kpz-gen-preview { padding-block: 5px; }
+  .kpz-generator .kpz-actions { margin-top: 8px; }
+  .kpz-gen-options { margin-top: 4px; }
   .kpz-gen-options > * { min-height: 34px; }
 }
 

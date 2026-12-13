@@ -109,11 +109,15 @@ import { SubmitWatcher } from "./submit-watcher";
     return generatePassword(options, fieldRulesFor(newPasswordInputs(target.form, target.input))).password;
   }
 
-  function fillGenerated(target: GeneratedTarget, password: string): void {
+  function fillGenerated(target: GeneratedTarget, password: string, record = true): void {
     if (target.form && (target.form.newPasswordField || target.form.confirmPasswordField)) {
       fillNewPassword(target.form, password);
     } else {
       setInputValueSafely(target.input, password);
+    }
+    // Kept until it is saved, in case the site's submit is never detected.
+    if (record) {
+      void sendBg({ type: "record-generated", password, url: window.location.href, action: "filled" }).catch(() => {});
     }
   }
 
@@ -757,8 +761,10 @@ import { SubmitWatcher } from "./submit-watcher";
       if (!target) return false;
       const resolved = target;
       void (async () => {
-        const password = typeof m.password === "string" ? m.password : await generateFor(resolved);
-        fillGenerated(resolved, password);
+        // The popup records what it fills itself.
+        const fromPopup = typeof m.password === "string";
+        const password = fromPopup ? (m.password as string) : await generateFor(resolved);
+        fillGenerated(resolved, password, !fromPopup);
         sendResponse({ ok: true });
       })();
       return true;

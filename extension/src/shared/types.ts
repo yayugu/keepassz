@@ -136,7 +136,18 @@ export interface PopupTransientState {
   query: string;
   selectedUuid: string | null;
   generatorOpen: boolean;
-  generatedHistory: string[];
+}
+
+/** A generated password that was copied or filled (`storage.session`, see generated-history.ts). */
+export interface GeneratedRecord {
+  password: string;
+  /** Site of the first use; empty when copied outside a website. */
+  host: string;
+  createdAt: number;
+  usedAt: number;
+  filled: boolean;
+  /** Entry that holds this password, once it is saved from the browser. */
+  savedUuid?: string;
 }
 
 export interface MultiStepMemory {

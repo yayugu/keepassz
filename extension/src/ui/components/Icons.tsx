@@ -1,5 +1,5 @@
 import {
-  ArrowRight, Ban, Clock, Copy, Crosshair, ExternalLink, Eye, EyeOff,
+  ArrowLeft, ArrowRight, Ban, Check, Clock, Copy, Crosshair, ExternalLink, Eye, EyeOff,
   LockOpen, Minus, Paperclip, Plus, RefreshCw, Search, Settings, SlidersVertical, Sparkles, Star, UserRoundKey, X,
   type LucideIcon,
 } from "lucide-preact";
@@ -30,6 +30,8 @@ export const IconClock = icon(Clock);
 export const IconPaperclip = icon(Paperclip);
 export const IconX = icon(X);
 export const IconFillArrow = icon(ArrowRight);
+export const IconArrowLeft = icon(ArrowLeft);
+export const IconCheck = icon(Check);
 export const IconStar = icon(Star, true);
 
 export function KpzLogoMark({ size = 18 }: { size?: number }) {

@@ -1,4 +1,4 @@
-import type { CustomField, EntrySummary, PasswordStrength } from "../../shared/types";
+import type { CustomField, EntrySummary, GeneratedRecord, PasswordStrength } from "../../shared/types";
 
 // ui_helpers.rs::strength_color and strength_bar. The native host supplies only
 // a rating for saved passwords; never fetch a secret to populate the indicator.
@@ -48,4 +48,19 @@ export function groupPopupEntries(entries: EntrySummary[], query: string): Popup
     other,
     ordered: [...matches, ...favorites, ...other],
   };
+}
+
+/** Generated-password history with the current site's records first (newest first in each). */
+export function splitGeneratedHistory(items: GeneratedRecord[], host: string) {
+  const sorted = [...items].sort((a, b) => b.usedAt - a.usedAt);
+  const site = host ? sorted.filter((r) => r.host === host) : [];
+  return { site, other: sorted.filter((r) => !site.includes(r)) };
+}
+
+export function usedAgo(time: number, now = Date.now()): string {
+  const minutes = Math.floor((now - time) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 12 * 60) return `${Math.floor(minutes / 60)} h ago`;
+  return new Date(time).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }

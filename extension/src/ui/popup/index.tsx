@@ -17,7 +17,7 @@ import {
   IconBan, IconCrosshair, IconSearch, IconSettings, IconSparkles, IconUnlock, IconX, KpzLogoMark,
 } from "../components/Icons";
 import { Detail } from "./Detail";
-import { Generator } from "./Generator";
+import { GeneratorView } from "./Generator";
 import { groupPopupEntries } from "./presentation";
 
 interface Status {
@@ -27,7 +27,7 @@ interface Status {
 }
 
 const initialState: PopupTransientState = {
-  updatedAt: 0, query: "", selectedUuid: null, generatorOpen: false, generatedHistory: [],
+  updatedAt: 0, query: "", selectedUuid: null, generatorOpen: false,
 };
 
 function SettingsButton() {
@@ -73,8 +73,10 @@ function PopupApp() {
     try {
       await navigator.clipboard.writeText(text);
       flash(message);
+      return true;
     } catch {
       flash("Copy failed");
+      return false;
     }
   };
 
@@ -85,13 +87,6 @@ function PopupApp() {
     return next;
   });
 
-  // Only passwords that left the generator (copied or filled) are worth keeping.
-  const rememberGenerated = (password: string) => setState((cur) => {
-    const generatedHistory = [password, ...cur.generatedHistory.filter((pw) => pw !== password)].slice(0, 20);
-    const next = { ...cur, generatedHistory, updatedAt: Date.now() };
-    void sendBg({ type: "set-popup-state", state: next });
-    return next;
-  });
 
   const refresh = async () => {
     setLoading(true);
@@ -279,7 +274,21 @@ function PopupApp() {
 
   return (
     <div class="kpz-popup-root">
-      <main inert={generatorOpen}>
+      {generatorOpen ? (
+        <GeneratorView options={generatorOptions} rules={generatorRules} host={host}
+          onOptions={(next) => {
+            setGeneratorOptions(next);
+            void saveGeneratorOptions(next);
+          }}
+          onCopy={(pw) => copy(pw, "Password copied")}
+          onBack={closeGenerator}
+          onFill={tabId && generatorRules ? async (password) => {
+            const res = await chrome.tabs.sendMessage(tabId, { type: "kpz-fill-generated", password })
+              .catch(() => null) as { ok?: boolean } | null;
+            if (!res?.ok) flash("No password field to fill on this page");
+            return Boolean(res?.ok);
+          } : undefined} />
+      ) : <main>
         <header class="kpz-topbar">
           <div class="kpz-search">
             <IconSearch size={16} />
@@ -340,29 +349,7 @@ function PopupApp() {
             }}><IconCrosshair size={14} /> Map Login Fields</button>
           </footer>
         )}
-      </main>
-      {generatorOpen && (
-        <Generator options={generatorOptions} rules={generatorRules} history={state.generatedHistory}
-          onOptions={(next) => {
-            setGeneratorOptions(next);
-            void saveGeneratorOptions(next);
-          }}
-          onCopy={(pw) => {
-            rememberGenerated(pw);
-            void copy(pw, "Password copied");
-          }}
-          onClose={closeGenerator}
-          onAutofill={tabId && generatorRules ? async (password) => {
-            const res = await chrome.tabs.sendMessage(tabId, { type: "kpz-fill-generated", password })
-              .catch(() => null) as { ok?: boolean } | null;
-            if (!res?.ok) {
-              flash("No password field to fill on this page");
-              return;
-            }
-            rememberGenerated(password);
-            window.close();
-          } : undefined} />
-      )}
+      </main>}
       {notification}
     </div>
   );

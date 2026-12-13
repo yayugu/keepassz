@@ -23,6 +23,10 @@ import {
 import { resolveToolbarActionState, TOOLBAR_ICON_PATHS, type ToolbarActionState } from "./action-state";
 import { NativeClient } from "./native-client";
 
+import {
+  clearGenerated, loadGeneratedHistory, markGeneratedSaved, recordGenerated, removeGenerated,
+} from "./generated-history";
+
 const client = new NativeClient();
 const multiStepByTab = new Map<number, MultiStepMemory>();
 const pendingSaveByTab = new Map<number, PendingCredentialSave>();
@@ -389,8 +393,25 @@ async function handleMessage(
         favorite: typeof msg.favorite === "boolean" ? msg.favorite : undefined,
       });
       if (tabId >= 0) pendingSaveByTab.delete(tabId);
+      if (res.saved && res.uuid) await markGeneratedSaved(String(msg.password ?? ""), res.uuid);
       return res;
     }
+
+    case "record-generated": {
+      const password = String(msg.password ?? "");
+      if (!password) return { ok: false };
+      await recordGenerated(password, String(msg.url ?? sender.url ?? ""), msg.action === "filled" ? "filled" : "copied");
+      return { ok: true };
+    }
+
+    case "get-generated-history":
+      return { items: await loadGeneratedHistory() };
+
+    case "remove-generated":
+      return { items: await removeGenerated(String(msg.password ?? "")) };
+
+    case "clear-generated":
+      return { items: await clearGenerated() };
 
     case "open-entry": {
       await client.openEntry(String(msg.uuid ?? ""));
@@ -424,6 +445,7 @@ async function handleMessage(
             (!username && existing.length === 1),
         ) ?? (memValid ? existing.find((e) => e.uuid === mem.entryUuid) : undefined);
       if (exactMatch && exactMatch.password === password) {
+        await markGeneratedSaved(password, exactMatch.uuid);
         return { show: false };
       }
 
