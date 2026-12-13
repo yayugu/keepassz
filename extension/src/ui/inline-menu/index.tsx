@@ -51,6 +51,7 @@ function InlineMenuApp() {
   const [icons, setIcons] = useState<IconBundle>({ builtin: {}, custom: {} });
   const [generatedPw, setGeneratedPw] = useState("");
   const [totpInfo, setTotpInfo] = useState<TotpPayload | null>(null);
+  const [launching, setLaunching] = useState(false);
   const [showQuickHide, setShowQuickHide] = useState(false);
   const [searching, setSearching] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -114,6 +115,7 @@ function InlineMenuApp() {
         setIcons((d.icons as IconBundle) ?? { builtin: {}, custom: {} });
         setGeneratedPw(String(d.generatedPassword ?? ""));
         setTotpInfo((d.totpInfo as TotpPayload | null) ?? null);
+        setLaunching(false);
         setShowQuickHide(false);
         setSearching(false);
         setSearchQuery("");
@@ -121,6 +123,8 @@ function InlineMenuApp() {
         setLoaded(true);
       } else if (d.type === "kpz-generated-update" && typeof d.password === "string") {
         setGeneratedPw(d.password);
+      } else if (d.type === "kpz-launch-failed") {
+        setLaunching(false);
       } else if (d.type === "kpz-search-results") {
         setSearchResults(Array.isArray(d.entries) ? (d.entries as EntrySummary[]) : []);
         if (d.icons) {
@@ -227,7 +231,7 @@ function InlineMenuApp() {
           </button>
         </div>
       ) : isDisconnected ? (
-        <div style={{ padding: "12px", display: "flex", flexDirection: "column", gap: "6px" }}>
+        <div style={{ padding: "12px", display: "flex", flexDirection: "column", gap: "8px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "7px", fontWeight: 600 }}>
             <KpzLogoMark size={16} />
             <span>KeePassZ is not running</span>
@@ -235,6 +239,18 @@ function InlineMenuApp() {
           <div style={{ fontSize: "12px", color: "var(--kpz-text-muted)" }}>
             Open KeePassZ desktop to autofill on {host}.
           </div>
+          <button
+            type="button"
+            class="kpz-btn kpz-btn-primary"
+            disabled={launching}
+            onClick={() => {
+              setLaunching(true);
+              postParent({ action: "launch-app" });
+            }}
+          >
+            <IconUnlock size={14} />
+            <span>{launching ? "Opening KeePassZ…" : "Open KeePassZ"}</span>
+          </button>
         </div>
       ) : isLocked ? (
         <div style={{ padding: "12px", display: "flex", flexDirection: "column", gap: "8px" }}>

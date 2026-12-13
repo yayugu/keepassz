@@ -17,7 +17,6 @@ import type {
   EntryDetail,
   EntrySummary,
   GeneratorOptions,
-  GroupNode,
   IconBundle,
 } from "../shared/types";
 
@@ -99,7 +98,7 @@ export class NativeClient {
       return;
     }
 
-    if (action === "change-public-keys") {
+    if (action === "change-public-keys" || action === "kpz-launch-app") {
       req.resolve(msg);
       return;
     }
@@ -181,6 +180,63 @@ export class NativeClient {
 
     try {
       await this.connecting;
+    } finally {
+      this.connecting = null;
+    }
+  }
+
+  async launchAndConnect(): Promise<void> {
+    if (this.port && this.serverPublicKey) return;
+    if (this.connecting) {
+      await this.connecting.catch(() => {});
+      if (this.port && this.serverPublicKey) return;
+    }
+
+    this.connecting = (async () => {
+      this.resetSession();
+      this.keyPair = generateKeyPair();
+      this.clientId = randomClientId();
+
+      const port = this.openPort(KPZ_HOST_NAME);
+      this.port = port;
+      const launchResp = await this.sendRaw(
+        { action: "kpz-launch-app" },
+        "kpz-launch-app",
+        "",
+        10000,
+      );
+      if (launchResp.launched !== true) {
+        const msg =
+          typeof launchResp.error === "string" && launchResp.error
+            ? launchResp.error
+            : "Failed to launch KeePassZ";
+        throw new Error(msg);
+      }
+
+      const nonceB64 = toBase64(randomNonce());
+      const expectedNonce = incrementNonce(nonceB64);
+      const resp = await this.sendRaw(
+        {
+          action: "change-public-keys",
+          publicKey: toBase64(this.keyPair.publicKey),
+          nonce: nonceB64,
+          clientID: this.clientId,
+        },
+        "change-public-keys",
+        expectedNonce,
+        5000,
+      );
+      const pk = typeof resp.publicKey === "string" ? resp.publicKey : "";
+      if (!pk) throw new Error("Missing server public key");
+      this.serverPublicKey = fromBase64(pk);
+      this.lastError = undefined;
+    })();
+
+    try {
+      await this.connecting;
+    } catch (e) {
+      this.resetSession(e instanceof Error ? e.message : String(e));
+      throw e;
     } finally {
       this.connecting = null;
     }
@@ -443,10 +499,9 @@ export class NativeClient {
     };
   }
 
-  async deleteEntry(uuid: string): Promise<boolean> {
+  async openEntry(uuid: string): Promise<void> {
     await this.ensureAssociated();
-    const resp = await this.sendEncrypted("delete-entry", { uuid }, { timeoutMs: 120000 });
-    return resp.success === "true";
+    await this.sendEncrypted("kpz-open-entry", { uuid });
   }
 
   async generatePassword(opts: GeneratorOptions): Promise<string> {
@@ -459,13 +514,6 @@ export class NativeClient {
       // Fall back to local CSPRNG generator when disconnected/locked.
     }
     return fallbackGeneratePassword(opts);
-  }
-
-  async getGroups(): Promise<GroupNode[]> {
-    await this.ensureAssociated();
-    const resp = await this.sendEncrypted("get-database-groups");
-    const groupsObj = resp.groups as { groups?: GroupNode[] } | undefined;
-    return Array.isArray(groupsObj?.groups) ? groupsObj.groups : [];
   }
 
   async getIcons(iconIds: string[], customIconUuids: string[]): Promise<IconBundle> {

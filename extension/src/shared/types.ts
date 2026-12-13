@@ -180,6 +180,7 @@ export interface PendingCredentialSave {
   password: string;
   existingUuid?: string;
   existingTitle?: string;
+  existingEntries?: Array<{ uuid: string; title: string; username: string }>;
   createdAt: number;
 }
 

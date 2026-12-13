@@ -40,15 +40,6 @@ export function IconSearch(p: IconProps) {
   );
 }
 
-export function IconPlus(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="M12 5v14" />
-      <path d="M5 12h14" />
-    </Svg>
-  );
-}
-
 export function IconKey(p: IconProps) {
   return (
     <Svg {...p}>
@@ -131,34 +122,6 @@ export function IconCheck(p: IconProps) {
     <Svg {...p}>
       <path d="m5 12.5 4.5 4.5L19 7.5" />
     </Svg>
-  );
-}
-
-export function IconPencil(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-    </Svg>
-  );
-}
-
-export function IconStar(p: IconProps & { filled?: boolean }) {
-  return (
-    <svg
-      width={p.size ?? 15}
-      height={p.size ?? 15}
-      viewBox="0 0 24 24"
-      fill={p.filled ? "currentColor" : "none"}
-      stroke="currentColor"
-      stroke-width={p.strokeWidth ?? 1.8}
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      class={p.class}
-      style={{ flexShrink: 0, display: "block" }}
-      aria-hidden="true"
-    >
-      <polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2" />
-    </svg>
   );
 }
 
@@ -258,16 +221,6 @@ export function IconX(p: IconProps) {
     <Svg {...p}>
       <path d="M18 6 6 18" />
       <path d="m6 6 12 12" />
-    </Svg>
-  );
-}
-
-export function IconTrash(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="M3 6h18" />
-      <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
-      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
     </Svg>
   );
 }

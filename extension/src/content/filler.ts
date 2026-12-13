@@ -70,8 +70,13 @@ export function fillFormCredentials(
     setInputValueSafely(form.usernameField, creds.username);
     filled = true;
   }
-  if (form.passwordField && creds.password) {
-    setInputValueSafely(form.passwordField, creds.password);
+  const pwField =
+    form.passwordField ??
+    (form.intent !== "change-password" && !form.confirmPasswordField
+      ? form.newPasswordField
+      : undefined);
+  if (pwField && creds.password) {
+    setInputValueSafely(pwField, creds.password);
     filled = true;
   }
   return filled;

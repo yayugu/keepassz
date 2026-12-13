@@ -400,28 +400,6 @@ button {
   color: var(--kpz-text);
 }
 
-.kpz-new-btn {
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: none;
-  background: var(--kpz-accent);
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  transition: background 0.12s;
-}
-.kpz-new-btn:hover {
-  background: var(--kpz-accent-hover);
-}
-.kpz-new-btn:active {
-  background: var(--kpz-accent-active);
-}
-
 .kpz-banner {
   display: flex;
   align-items: center;

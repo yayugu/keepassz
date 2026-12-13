@@ -272,6 +272,7 @@ impl VaultWorkspace {
                     "generate-password",
                     "get-icons",
                     "request-unlock",
+                    "open-entry",
                     "passkey-attach"
                 ],
             }))),
@@ -300,6 +301,14 @@ impl VaultWorkspace {
                         self.record_browser_usage([uuid], cx);
                     }
                     Ok(HostReply::Json(entry))
+                }
+                Err(_) => Err(ErrorCode::NoValidUuidProvided),
+            },
+            HostRequest::KpzOpenEntry { uuid } => match self.unlocked.vault.get_entry(uuid) {
+                Ok(_) => {
+                    self.focus_entry_in_list(uuid, None, cx);
+                    cx.emit(WorkspaceEvent::OpenEntry(uuid));
+                    Ok(HostReply::Ok)
                 }
                 Err(_) => Err(ErrorCode::NoValidUuidProvided),
             },

@@ -1546,6 +1546,7 @@ impl KeePassZApp {
                             "generate-password",
                             "get-icons",
                             "request-unlock",
+                            "open-entry",
                             "passkey-attach"
                         ],
                     }),
@@ -1840,6 +1841,29 @@ impl KeePassZApp {
                         });
                     });
                 }
+            }
+            WorkspaceEvent::OpenEntry(uuid) => {
+                let uuid = *uuid;
+                this.cancel_browser_unlock_auto_hide(cx);
+                let app = cx.entity().clone();
+                let ws = ws.clone();
+                cx.defer(move |cx| {
+                    show_or_activate_window(&app, cx);
+                    if let Some(win) = &app.read(cx).active_window {
+                        let handle = win.handle;
+                        let root = win.root.clone();
+                        let _ = handle.update(cx, |_, window, cx| {
+                            root.update(cx, |r, cx| {
+                                r.settings = None;
+                                r._settings_sub = None;
+                                cx.notify();
+                            });
+                            ws.update(cx, |w, cx| {
+                                w.focus_entry_in_list(uuid, Some(window), cx);
+                            });
+                        });
+                    }
+                });
             }
         });
 

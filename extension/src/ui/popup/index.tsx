@@ -16,7 +16,6 @@ import {
   type EntrySummary,
   type ExtensionSettings,
   type GeneratorOptions,
-  type GroupNode,
   type IconBundle,
   type PopupTransientState,
 } from "../../shared/types";
@@ -31,18 +30,13 @@ import {
   IconFingerprint,
   IconKey,
   IconLock,
-  IconPencil,
-  IconPlus,
   IconPopout,
   IconSearch,
   IconSettings,
-  IconStar,
-  IconTrash,
   IconUnlock,
   IconX,
   KpzLogoMark,
 } from "../components/Icons";
-import { EntryForm } from "./EntryForm";
 import { GeneratorDrawer } from "./GeneratorDrawer";
 
 const urlParams = new URLSearchParams(window.location.search);
@@ -72,19 +66,16 @@ function PopupApp() {
 
   const [tabId, setTabId] = useState<number | null>(popoutSourceTabId);
   const [tabUrl, setTabUrl] = useState("");
-  const [tabTitle, setTabTitle] = useState("");
   const [pageHasForm, setPageHasForm] = useState(false);
 
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("suggested");
   const [entries, setEntries] = useState<EntrySummary[]>([]);
   const [icons, setIcons] = useState<IconBundle>({ builtin: {}, custom: {} });
-  const [groups, setGroups] = useState<GroupNode[]>([]);
 
   const [selectedUuid, setSelectedUuid] = useState<string | null>(null);
   const [detail, setDetail] = useState<EntryDetail | null>(null);
   const [revealedPassword, setRevealedPassword] = useState<string | null>(null);
-  const [editMode, setEditMode] = useState<"none" | "new" | "edit">("none");
 
   const [generatorOpen, setGeneratorOpen] = useState(false);
   const [genOptions, setGenOptions] = useState<GeneratorOptions>(DEFAULT_GENERATOR_OPTIONS);
@@ -151,7 +142,6 @@ function PopupApp() {
       const curUrl = activeTab?.url ?? "";
       setTabId(curTabId);
       setTabUrl(curUrl);
-      setTabTitle(activeTab?.title ?? "");
 
       if (curTabId && /^https?:\/\//.test(curUrl)) {
         chrome.tabs
@@ -196,10 +186,6 @@ function PopupApp() {
         status.capabilities.associated
       ) {
         await loadEntries(initQuery, initFilter, curUrl, tr?.selectedUuid ?? null);
-        const grpRes = await sendBg<{ groups: GroupNode[] }>({ type: "get-groups" }).catch(() => ({
-          groups: [],
-        }));
-        setGroups(grpRes.groups);
       }
     } finally {
       setLoading(false);
@@ -271,7 +257,6 @@ function PopupApp() {
   // Keyboard navigation
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (editMode !== "none") return;
       if (ev.key === "Escape") {
         if (generatorOpen) {
           ev.preventDefault();
@@ -305,7 +290,7 @@ function PopupApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [entries, selectedUuid, generatorOpen, query, filter, tabUrl, editMode]);
+  }, [entries, selectedUuid, generatorOpen, query, filter, tabUrl]);
 
   const copyText = async (text: string, label = "Copied") => {
     try {
@@ -351,6 +336,19 @@ function PopupApp() {
     if (!tabId) return;
     await chrome.tabs.sendMessage(tabId, { type: "kpz-fill-generated", password: pw }).catch(() => {});
     if (!isPopout) window.close();
+  };
+
+  const handleLaunchAndReconnect = async () => {
+    setBusyAction(true);
+    try {
+      const res = await sendBg<{ ok: boolean; error?: string }>({ type: "launch-and-connect" });
+      if (res.error) flashToast(res.error);
+      await refreshStatusAndLoad();
+    } catch (e) {
+      flashToast(e instanceof Error ? e.message : "Failed to launch KeePassZ");
+    } finally {
+      setBusyAction(false);
+    }
   };
 
   const handleAssociate = async () => {
@@ -442,16 +440,18 @@ function PopupApp() {
           <KpzLogoMark size={44} />
           <div style={{ fontWeight: 600, fontSize: "15.5px" }}>KeePassZ Desktop Not Connected</div>
           <div style={{ fontSize: "12.5px", color: "var(--kpz-text-muted)", maxWidth: "380px" }}>
-            Open KeePassZ desktop and verify Browser Integration is enabled in Settings → Browser.
+            Launch KeePassZ desktop or verify Browser Integration is enabled in Settings → Browser.
           </div>
           <button
             type="button"
             class="kpz-btn kpz-btn-primary"
-            onClick={() => void refreshStatusAndLoad()}
+            disabled={busyAction}
+            onClick={() => void handleLaunchAndReconnect()}
           >
-            Reconnect
+            {busyAction ? "Launching KeePassZ…" : "Launch & Reconnect"}
           </button>
         </div>
+        {toast && <div class="kpz-mini-toast">{toast}</div>}
       </div>
     );
   }
@@ -535,7 +535,6 @@ function PopupApp() {
         type="button"
         class={`kpz-entry-row ${isSel ? "selected" : ""}`}
         onClick={() => {
-          setEditMode("none");
           setSelectedUuid(entry.uuid);
           saveTransient({ selectedUuid: entry.uuid });
         }}
@@ -624,19 +623,6 @@ function PopupApp() {
             </button>
           )}
         </div>
-
-        <button
-          type="button"
-          class="kpz-new-btn"
-          title="Add new item"
-          onClick={() => {
-            setGeneratorOpen(false);
-            setEditMode("new");
-          }}
-        >
-          <IconPlus size={14} strokeWidth={2.2} />
-          <span>New</span>
-        </button>
 
         <button
           type="button"
@@ -818,32 +804,7 @@ function PopupApp() {
 
         {/* Right Detail Pane — mirrors KeePassZ Desktop Detail View */}
         <div class="kpz-right-pane">
-          {editMode === "new" ? (
-            <EntryForm
-              defaultTitle={tabTitle || host}
-              defaultUrl={tabUrl && /^https?:\/\//.test(tabUrl) ? tabUrl : ""}
-              groups={groups}
-              onSaved={async (uuid) => {
-                setEditMode("none");
-                await loadEntries(query, filter, tabUrl, uuid);
-                flashToast("Item saved");
-              }}
-              onCancel={() => setEditMode("none")}
-            />
-          ) : editMode === "edit" && detail ? (
-            <EntryForm
-              initial={detail}
-              defaultTitle={detail.title}
-              defaultUrl={detail.url}
-              groups={groups}
-              onSaved={async (uuid) => {
-                setEditMode("none");
-                await loadEntries(query, filter, tabUrl, uuid);
-                flashToast("Item updated");
-              }}
-              onCancel={() => setEditMode("none")}
-            />
-          ) : detail ? (
+          {detail ? (
             <>
               {/* Header: Squircle Badge + Title */}
               <div class="kpz-detail-header">
@@ -861,7 +822,7 @@ function PopupApp() {
                 </div>
               </div>
 
-              {/* Action Toolbar: Primary Autofill + Quiet Desktop Icon Actions */}
+              {/* Action Toolbar: Primary Autofill + Open in KeePassZ */}
               <div class="kpz-detail-toolbar">
                 {tabId && /^https?:\/\//.test(tabUrl) ? (
                   <button
@@ -876,70 +837,19 @@ function PopupApp() {
                 ) : (
                   <span />
                 )}
-                <div style={{ display: "flex", alignItems: "center", gap: "2px" }}>
-                  <button
-                    type="button"
-                    class="kpz-icon-btn"
-                    title="Edit item"
-                    onClick={async () => {
-                      const full = await sendBg<{ entry: EntryDetail }>({
-                        type: "get-entry",
-                        uuid: detail.uuid,
-                        includeSecret: true,
-                      });
-                      if (full.entry) setDetail(full.entry);
-                      setEditMode("edit");
-                    }}
-                  >
-                    <IconPencil size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    class="kpz-icon-btn"
-                    title={detail.favorite ? "Favorited" : "Not favorited"}
-                    style={{ color: detail.favorite ? "var(--kpz-warning)" : undefined }}
-                    onClick={async () => {
-                      const full = await sendBg<{ entry: EntryDetail }>({
-                        type: "get-entry",
-                        uuid: detail.uuid,
-                        includeSecret: true,
-                      });
-                      if (!full.entry) return;
-                      await sendBg({
-                        type: "save-entry",
-                        uuid: full.entry.uuid,
-                        title: full.entry.title,
-                        username: full.entry.username,
-                        password: full.entry.password ?? "",
-                        url: full.entry.url,
-                        notes: full.entry.notes,
-                        groupUuid: full.entry.groupUuid,
-                        favorite: !full.entry.favorite,
-                      });
-                      setDetail({ ...full.entry, favorite: !full.entry.favorite });
-                      await loadEntries(query, filter, tabUrl, detail.uuid);
-                    }}
-                  >
-                    <IconStar size={15} filled={detail.favorite} />
-                  </button>
-                  <button
-                    type="button"
-                    class="kpz-icon-btn"
-                    title="Move to Trash"
-                    onClick={async () => {
-                      const res = await sendBg<{ ok: boolean }>({
-                        type: "delete-entry",
-                        uuid: detail.uuid,
-                      });
-                      if (res.ok) {
-                        await loadEntries(query, filter, tabUrl);
-                        flashToast("Moved to Trash");
-                      }
-                    }}
-                  >
-                    <IconTrash size={14} />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  class="kpz-btn"
+                  style={{ padding: "5px 10px" }}
+                  title="Open in KeePassZ"
+                  onClick={async () => {
+                    await sendBg({ type: "open-entry", uuid: detail.uuid });
+                    if (!isPopout) window.close();
+                  }}
+                >
+                  <IconPopout size={13} />
+                  <span>Open in App</span>
+                </button>
               </div>
 
               {/* Grouped Primary Credentials Card (matches KeePassZ desktop grouped_card) */}

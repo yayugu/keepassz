@@ -107,6 +107,7 @@ pub enum WorkspaceEvent {
     SortChanged(SortField),
     SidebarCollapsedChanged(SidebarCollapsed),
     MasterPasswordChanged(Result<(), String>),
+    OpenEntry(Uuid),
 }
 
 /// Why a cloud sync runs. Only user-visible triggers report their outcome with a toast;
@@ -2166,6 +2167,54 @@ impl VaultWorkspace {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn focus_entry_in_list(
+        &mut self,
+        uuid: Uuid,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let in_trash = self
+            .unlocked
+            .vault
+            .get_entry(uuid)
+            .is_ok_and(|d| d.in_trash);
+        self.note_activity();
+        self.editor = None;
+        self.show_generator = false;
+        self.attachment_preview = None;
+        self.show_menu = false;
+        self.show_sort_menu = false;
+        self.show_item_menu = false;
+        self.sidebar_menu = None;
+        if in_trash {
+            self.filter = SidebarFilter::Trash;
+            self.query.clear();
+        } else if !self.cached_items.iter().any(|e| e.id == uuid) {
+            self.filter = SidebarFilter::All;
+            self.query.clear();
+        }
+        self.refresh_items_cache();
+        self.selected_id = Some(uuid);
+        self.reveal_password = false;
+        self.revealed_custom_fields.clear();
+        self.timestamps_expanded = false;
+        if let Some(window) = window {
+            if self.query.is_empty() {
+                let placeholder = self.search_placeholder_for_current_scope();
+                self.search_placeholder = placeholder.clone();
+                self.search_input.update(cx, |s, cx| {
+                    s.set_value("", window, cx);
+                    s.set_placeholder(placeholder, window, cx);
+                });
+            }
+            if let Some(idx) = self.cached_items.iter().position(|e| e.id == uuid) {
+                self.list_scroll_handle
+                    .scroll_to_item(idx, ScrollStrategy::Nearest);
+            }
+        }
+        cx.notify();
     }
 
     #[cfg(debug_assertions)]

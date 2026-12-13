@@ -97,6 +97,7 @@ export function getLabelTextForInput(input: HTMLInputElement): string {
 
 export function getContainerContextText(container: Element): {
   headings: string;
+  firstHeading: string;
   buttons: string;
 } {
   const headings: string[] = [];
@@ -125,6 +126,7 @@ export function getContainerContextText(container: Element): {
 
   return {
     headings: headings.join(" ").toLowerCase(),
+    firstHeading: (headings[0] ?? "").toLowerCase(),
     buttons: buttons.join(" ").toLowerCase(),
   };
 }

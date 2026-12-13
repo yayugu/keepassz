@@ -199,6 +199,10 @@ pub enum HostRequest {
         uuid: Uuid,
         include_secret: bool,
     },
+    /// KeePassZ extension (`kpz-open-entry`): select and show an entry in the desktop app.
+    KpzOpenEntry {
+        uuid: Uuid,
+    },
     /// KeePassZ extension (`kpz-save-entry`): create or update an entry.
     KpzSaveEntry {
         uuid: Option<Uuid>,
@@ -714,6 +718,16 @@ impl Session {
                 })? {
                     HostReply::Json(entry) => {
                         Ok(params(vec![("entry", entry), ("hash", json!(hash))]))
+                    }
+                    other => Err(unexpected(other)),
+                }
+            }
+            "kpz-open-entry" => {
+                self.require_associated()?;
+                let uuid = uuid_field(inner, "uuid")?.ok_or(ErrorCode::NoValidUuidProvided)?;
+                match call(HostRequest::KpzOpenEntry { uuid })? {
+                    HostReply::Ok => {
+                        Ok(params(vec![("opened", json!(true)), ("hash", json!(hash))]))
                     }
                     other => Err(unexpected(other)),
                 }

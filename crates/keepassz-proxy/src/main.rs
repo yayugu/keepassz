@@ -6,12 +6,13 @@
 //! `database-locked`/`database-unlocked` broadcasts) back. All protocol logic, encryption,
 //! and user prompts live in the app; this binary is a dependency-free byte pump.
 //!
-//! Exits non-zero immediately when KeePassZ is not running, so the extension shows
-//! "not connected" and retries on its own schedule.
+//! Exits non-zero immediately when KeePassZ is not running unless the first frame from the
+//! extension explicitly asks to launch the app (`kpz-launch-app`).
 
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
 /// Must match `keepassz_core::browser::server::{SOCKET_NAME, socket_path}`.
 const SOCKET_NAME: &str = "org.keepassz.KeePassZ.BrowserServer";
@@ -103,6 +104,61 @@ fn json_escape(s: &str) -> String {
     }
     out
 }
+
+fn is_launch_app_frame(body: &[u8]) -> bool {
+    let Ok(s) = std::str::from_utf8(body) else {
+        return false;
+    };
+    let compact: String = s.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    compact.contains("\"action\":\"kpz-launch-app\"")
+}
+
+fn app_binary_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let name = if cfg!(windows) {
+        "keepassz.exe"
+    } else {
+        "keepassz"
+    };
+    let candidate = exe.parent()?.join(name);
+    candidate.is_file().then_some(candidate)
+}
+
+fn spawn_keepassz_detached() -> io::Result<()> {
+    let bin = app_binary_path().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "KeePassZ executable not found next to keepassz-proxy",
+        )
+    })?;
+    let mut cmd = Command::new(bin);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    cmd.spawn().map(|_| ())
+}
+
+fn send_launch_reply(launched: bool, error: Option<&str>) {
+    let msg = match error {
+        Some(err) => format!(
+            "{{\"action\":\"kpz-launch-app\",\"launched\":{launched},\"error\":\"{}\"}}",
+            json_escape(err)
+        ),
+        None => format!("{{\"action\":\"kpz-launch-app\",\"launched\":{launched}}}"),
+    };
+    let mut out = io::stdout().lock();
+    let _ = write_frame(&mut out, msg.as_bytes());
+}
+
+const LAUNCH_WAIT_TIMEOUT: Duration = Duration::from_secs(6);
+const LAUNCH_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Map a process name to a friendly browser label.
 fn browser_label(comm: &str) -> Option<&'static str> {
@@ -279,20 +335,49 @@ mod mac_proc {
 }
 
 #[cfg(unix)]
-fn run() -> ExitCode {
+fn connect_unix_with_optional_launch(
+    path: &std::path::Path,
+) -> Result<(std::os::unix::net::UnixStream, Option<Vec<u8>>), ExitCode> {
     use std::os::unix::net::UnixStream;
 
+    if let Ok(s) = UnixStream::connect(path) {
+        return Ok((s, None));
+    }
+    let mut input = io::stdin().lock();
+    let Ok(Some(first_frame)) = read_frame(&mut input) else {
+        return Err(ExitCode::from(1));
+    };
+    if !is_launch_app_frame(&first_frame) {
+        eprintln!(
+            "keepassz-proxy: KeePassZ is not running or browser integration is disabled ({})",
+            path.display()
+        );
+        return Err(ExitCode::from(1));
+    }
+    if let Err(err) = spawn_keepassz_detached() {
+        send_launch_reply(false, Some(&err.to_string()));
+        return Err(ExitCode::from(1));
+    }
+    let deadline = Instant::now() + LAUNCH_WAIT_TIMEOUT;
+    loop {
+        if let Ok(s) = UnixStream::connect(path) {
+            return Ok((s, Some(first_frame)));
+        }
+        if Instant::now() >= deadline {
+            send_launch_reply(false, Some("Timed out waiting for KeePassZ browser server"));
+            return Err(ExitCode::from(1));
+        }
+        std::thread::sleep(LAUNCH_POLL_INTERVAL);
+    }
+}
+
+#[cfg(unix)]
+fn run() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let path = socket_path();
-    let mut stream = match UnixStream::connect(&path) {
-        Ok(s) => s,
-        Err(err) => {
-            eprintln!(
-                "keepassz-proxy: KeePassZ is not running or browser integration is disabled ({}: {err})",
-                path.display()
-            );
-            return ExitCode::from(1);
-        }
+    let (mut stream, consumed_launch) = match connect_unix_with_optional_launch(&path) {
+        Ok(pair) => pair,
+        Err(code) => return code,
     };
 
     let hello = format!(
@@ -302,6 +387,9 @@ fn run() -> ExitCode {
     );
     if write_frame(&mut stream, hello.as_bytes()).is_err() {
         return ExitCode::from(1);
+    }
+    if consumed_launch.is_some() {
+        send_launch_reply(true, None);
     }
 
     // App → browser
@@ -323,6 +411,10 @@ fn run() -> ExitCode {
     // Browser → app
     let mut input = io::stdin().lock();
     while let Ok(Some(body)) = read_frame(&mut input) {
+        if consumed_launch.is_none() && is_launch_app_frame(&body) {
+            send_launch_reply(true, None);
+            continue;
+        }
         if write_frame(&mut stream, &body).is_err() {
             break;
         }
@@ -665,19 +757,49 @@ mod win_pipe {
 }
 
 #[cfg(windows)]
+fn connect_windows_with_optional_launch(
+    path: &std::path::Path,
+) -> Result<(win_pipe::PipeReader, win_pipe::PipeWriter, bool), ExitCode> {
+    if let Ok(pair) = win_pipe::connect(path) {
+        return Ok((pair.0, pair.1, false));
+    }
+    let mut input = io::stdin().lock();
+    let Ok(Some(first_frame)) = read_frame(&mut input) else {
+        return Err(ExitCode::from(1));
+    };
+    if !is_launch_app_frame(&first_frame) {
+        eprintln!(
+            "keepassz-proxy: KeePassZ is not running or browser integration is disabled ({})",
+            path.display()
+        );
+        return Err(ExitCode::from(1));
+    }
+    if let Err(err) = spawn_keepassz_detached() {
+        send_launch_reply(false, Some(&err.to_string()));
+        return Err(ExitCode::from(1));
+    }
+    let deadline = Instant::now() + LAUNCH_WAIT_TIMEOUT;
+    loop {
+        if let Ok(pair) = win_pipe::connect(path) {
+            return Ok((pair.0, pair.1, true));
+        }
+        if Instant::now() >= deadline {
+            send_launch_reply(false, Some("Timed out waiting for KeePassZ browser server"));
+            return Err(ExitCode::from(1));
+        }
+        std::thread::sleep(LAUNCH_POLL_INTERVAL);
+    }
+}
+
+#[cfg(windows)]
 fn run() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let path = socket_path();
-    let (mut from_app, mut to_app) = match win_pipe::connect(&path) {
-        Ok(pair) => pair,
-        Err(err) => {
-            eprintln!(
-                "keepassz-proxy: KeePassZ is not running or browser integration is disabled ({}: {err})",
-                path.display()
-            );
-            return ExitCode::from(1);
-        }
-    };
+    let (mut from_app, mut to_app, consumed_launch) =
+        match connect_windows_with_optional_launch(&path) {
+            Ok(res) => res,
+            Err(code) => return code,
+        };
 
     let hello = format!(
         "{{\"action\":\"keepassz-proxy-hello\",\"browser\":\"{}\",\"proxyVersion\":\"{}\"}}",
@@ -686,6 +808,9 @@ fn run() -> ExitCode {
     );
     if write_frame(&mut to_app, hello.as_bytes()).is_err() {
         return ExitCode::from(1);
+    }
+    if consumed_launch {
+        send_launch_reply(true, None);
     }
 
     // App → browser
@@ -713,6 +838,10 @@ fn run() -> ExitCode {
     loop {
         match read_frame(&mut input) {
             Ok(Some(body)) => {
+                if !consumed_launch && is_launch_app_frame(&body) {
+                    send_launch_reply(true, None);
+                    continue;
+                }
                 if let Err(err) = write_frame(&mut to_app, &body) {
                     eprintln!("keepassz-proxy: pipe write error: {err}");
                     break;
@@ -762,6 +891,13 @@ mod tests {
         assert_eq!(browser_label("Brave Browser"), Some("Brave"));
         assert_eq!(browser_label("python3"), None);
         assert_eq!(json_escape("a\"b\\c"), "a\\\"b\\\\c");
+    }
+
+    #[test]
+    fn detects_launch_app_frame() {
+        assert!(is_launch_app_frame(br#"{"action":"kpz-launch-app"}"#));
+        assert!(is_launch_app_frame(br#"{ "action" : "kpz-launch-app" }"#));
+        assert!(!is_launch_app_frame(br#"{"action":"change-public-keys"}"#));
     }
 
     #[cfg(target_os = "macos")]

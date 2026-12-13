@@ -375,6 +375,17 @@ import { SubmitWatcher } from "./submit-watcher";
       }
       return;
     }
+    if (action === "launch-app") {
+      const res = await sendBg<{ ok?: boolean; error?: string }>({ type: "launch-and-connect" }).catch(
+        (err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }),
+      );
+      if (res.ok && activeInput && activeForm && activeField) {
+        await openInlineMenu(activeInput, activeForm, activeField);
+      } else {
+        menuOverlay?.post({ type: "kpz-launch-failed", error: res.error ?? "Failed to launch KeePassZ" });
+      }
+      return;
+    }
     if (action === "exclude-host") {
       const res = await sendBg<{ host: string; settings: ExtensionSettings }>({
         type: "exclude-host",
@@ -769,7 +780,13 @@ import { SubmitWatcher } from "./submit-watcher";
     if (m.type === "kpz-vault-event") {
       if (m.event === "locked") {
         hideMenu();
-      } else if (m.event === "unlocked" && menuOpen && activeInput && activeForm && activeField) {
+      } else if (
+        (m.event === "unlocked" || m.event === "connected") &&
+        menuOpen &&
+        activeInput &&
+        activeForm &&
+        activeField
+      ) {
         void openInlineMenu(activeInput, activeForm, activeField);
       }
       return false;

@@ -227,6 +227,19 @@ async function handleMessage(
       return { ok: true, association: assoc };
     }
 
+    case "launch-and-connect": {
+      await client.launchAndConnect();
+      const capabilities = await client.getCapabilities();
+      await refreshActiveBadge();
+      if (capabilities.connected) {
+        void broadcastToTabs({
+          type: "kpz-vault-event",
+          event: capabilities.vaultUnlocked ? "unlocked" : "connected",
+        });
+      }
+      return { ok: capabilities.connected, capabilities };
+    }
+
     case "request-unlock": {
       const unlocked = await client.requestUnlock();
       await refreshActiveBadge();
@@ -387,10 +400,9 @@ async function handleMessage(
       return res;
     }
 
-    case "delete-entry": {
-      const ok = await client.deleteEntry(String(msg.uuid ?? ""));
-      await refreshActiveBadge();
-      return { ok };
+    case "open-entry": {
+      await client.openEntry(String(msg.uuid ?? ""));
+      return { ok: true };
     }
 
     case "generate-password": {
@@ -399,17 +411,16 @@ async function handleMessage(
       return { password };
     }
 
-    case "get-groups": {
-      const groups = await client.getGroups();
-      return { groups };
-    }
-
     case "queue-credential-save": {
       const settings = await loadSettings();
       if (!settings.enableSavePrompt) return { show: false };
       const url = String(msg.url ?? sender.url ?? "");
       if (isUrlExcluded(settings, url).excluded) return { show: false };
-      const username = String(msg.username ?? "").trim();
+      const mem = tabId >= 0 ? multiStepByTab.get(tabId) : undefined;
+      const memValid =
+        mem && Date.now() - mem.timestamp < MULTISTEP_TTL_MS && mem.host === normalizeHost(url);
+      const rawUsername = String(msg.username ?? "").trim();
+      const username = rawUsername || (memValid ? mem.username.trim() : "");
       const password = String(msg.password ?? "");
       if (!password) return { show: false };
 
@@ -420,11 +431,12 @@ async function handleMessage(
 
       // Check existing entries on this URL to distinguish New vs Update vs Unchanged.
       const existing = await client.getLogins(url).catch(() => []);
-      const exactMatch = existing.find(
-        (e) =>
-          (username && e.login.toLowerCase() === username.toLowerCase()) ||
-          (!username && existing.length === 1),
-      );
+      const exactMatch =
+        existing.find(
+          (e) =>
+            (username && e.login.toLowerCase() === username.toLowerCase()) ||
+            (!username && existing.length === 1),
+        ) ?? (memValid ? existing.find((e) => e.uuid === mem.entryUuid) : undefined);
       if (exactMatch && exactMatch.password === password) {
         return { show: false };
       }
@@ -438,6 +450,11 @@ async function handleMessage(
         password,
         existingUuid: exactMatch?.uuid,
         existingTitle: exactMatch?.name,
+        existingEntries: existing.map((e) => ({
+          uuid: e.uuid,
+          title: e.name,
+          username: e.login,
+        })),
         createdAt: Date.now(),
       };
       if (tabId >= 0) pendingSaveByTab.set(tabId, pending);

@@ -223,4 +223,65 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].usernameField?.id).toBe("weird_a");
     expect(forms[0].passwordField?.id).toBe("weird_b");
   });
+
+  it("classifies login form as login-standard even when secondary signup section/button shares the form (eki-net pattern)", () => {
+    const doc = mount(`
+      <form id="FrmMain" method="post" action="Login">
+        <h1>ログイン</h1>
+        <label for="TxtUserID">えきねっとユーザーID</label>
+        <input type="text" id="TxtUserID" name="TxtUserID" />
+        <label for="TxtPassword">えきねっとのパスワード</label>
+        <input type="password" id="TxtPassword" name="TxtPassword" />
+        <button type="button" id="BtnEkinetLogin">ログイン</button>
+        <h3>JRE IDをお持ちの方</h3>
+        <button type="button" id="BtnJREIDLoginNavigate">JRE ID ログイン</button>
+        <h3>えきねっとのご利用が初めての方</h3>
+        <button type="button" id="BtnNewRegist">新規会員登録</button>
+      </form>
+    `);
+    const forms = detectForms(doc, { host: "www.eki-net.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("login-standard");
+    expect(forms[0].usernameField?.id).toBe("TxtUserID");
+    expect(forms[0].passwordField?.id).toBe("TxtPassword");
+    expect(forms[0].newPasswordField).toBeUndefined();
+    const pwClassified = forms[0].fields.find((f) => f.element.id === "TxtPassword");
+    expect(pwClassified?.kind).toBe("current-password");
+
+    expect(
+      fillFormCredentials(forms[0], { username: "taro", password: "secret-password" }),
+    ).toBe(true);
+    expect((doc.getElementById("TxtUserID") as HTMLInputElement).value).toBe("taro");
+    expect((doc.getElementById("TxtPassword") as HTMLInputElement).value).toBe("secret-password");
+  });
+
+  it("treats single-password login form with anti-autofill autocomplete=new-password as login", () => {
+    const doc = mount(`
+      <form>
+        <h2>Sign in</h2>
+        <input id="u" type="text" name="user" />
+        <input id="p" type="password" autocomplete="new-password" />
+        <button type="submit">Log in</button>
+      </form>
+    `);
+    const forms = detectForms(doc, { host: "example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("login-standard");
+    expect(forms[0].passwordField?.id).toBe("p");
+  });
+
+  it("still classifies single-password signup form as signup", () => {
+    const doc = mount(`
+      <form>
+        <h2>新規会員登録</h2>
+        <input id="em" type="email" />
+        <input id="pw" type="password" />
+        <button type="submit">次へ</button>
+      </form>
+    `);
+    const forms = detectForms(doc, { host: "signup.example.jp" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("signup");
+    expect(forms[0].newPasswordField?.id).toBe("pw");
+  });
 });

@@ -20,6 +20,7 @@ function ToastApp() {
   const [title, setTitle] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [targetUuid, setTargetUuid] = useState("");
   const [showPw, setShowPw] = useState(false);
 
   const [pkRpName, setPkRpName] = useState("");
@@ -73,6 +74,7 @@ function ToastApp() {
         } else if (k === "save-credential" && d.pending) {
           const p = d.pending as PendingCredentialSave;
           setPending(p);
+          setTargetUuid(p.existingUuid ?? "");
           setTitle(p.existingTitle || p.title);
           setUsername(p.username);
           setPassword(p.password);
@@ -136,7 +138,8 @@ function ToastApp() {
   }
 
   if (kind === "save-credential" && pending) {
-    const isUpdate = Boolean(pending.existingUuid);
+    const existingList = pending.existingEntries ?? [];
+    const isUpdate = Boolean(targetUuid);
     return (
       <div ref={cardRef} class="kpz-toast-card">
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
@@ -155,6 +158,28 @@ function ToastApp() {
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+          {existingList.length > 0 && (
+            <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+              <span class="kpz-field-label">Save destination</span>
+              <select
+                class="kpz-select"
+                value={targetUuid}
+                onChange={(e) => {
+                  const next = (e.target as HTMLSelectElement).value;
+                  setTargetUuid(next);
+                  const picked = existingList.find((x) => x.uuid === next);
+                  setTitle(picked ? picked.title : pending.title);
+                }}
+              >
+                <option value="">Save as new login</option>
+                {existingList.map((entry) => (
+                  <option key={entry.uuid} value={entry.uuid}>
+                    Update: {entry.title} ({entry.username || "no user"})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <input
             type="text"
             class="kpz-input"
@@ -197,7 +222,7 @@ function ToastApp() {
             onClick={() =>
               postParent({
                 action: "save-entry",
-                uuid: pending.existingUuid,
+                uuid: targetUuid || undefined,
                 title,
                 username,
                 password,
@@ -207,23 +232,6 @@ function ToastApp() {
           >
             {isUpdate ? "Update" : "Save"}
           </button>
-          {isUpdate && (
-            <button
-              type="button"
-              class="kpz-btn"
-              onClick={() =>
-                postParent({
-                  action: "save-entry",
-                  title,
-                  username,
-                  password,
-                  url: pending.url,
-                })
-              }
-            >
-              Save as New
-            </button>
-          )}
           <button
             type="button"
             class="kpz-btn kpz-btn-ghost"

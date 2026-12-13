@@ -64,6 +64,9 @@ const CURRENT_PW_RE =
 const OTP_RE =
   /\b(otp|totp|2fa|mfa|two[-_ ]?factor|auth[-_ ]?code|verif(y|ication)[-_ ]?code|one[-_ ]?time|security[-_ ]?code|passcode|token|pin[-_ ]?code)\b|ワンタイム|認証コード|確認コード|二段階|2段階|セキュリティコード/i;
 
+const STRONG_LOGIN_CONTEXT_RE =
+  /\b(sign[-_ ]?in|log[-_ ]?in|signin|login|authenticate)\b|ログイン|サインイン/i;
+
 const LOGIN_CONTEXT_RE =
   /\b(sign[-_ ]?in|log[-_ ]?in|signin|login|authenticate|continue|next)\b|ログイン|サインイン|次へ/i;
 
@@ -203,6 +206,43 @@ function findSubmitElement(container: Element): HTMLElement | undefined {
     const text = b.textContent?.trim() ?? "";
     return LOGIN_CONTEXT_RE.test(text) || SIGNUP_CONTEXT_RE.test(text) || CHANGE_PW_CONTEXT_RE.test(text);
   });
+}
+
+function elementActionText(el?: HTMLElement): string {
+  if (!el) return "";
+  return (el instanceof HTMLInputElement ? el.value : el.textContent)?.trim().toLowerCase() ?? "";
+}
+
+/**
+ * Determine whether a single-password-field form is a signup form rather than a login form.
+ * Login pages (especially in JP) often include a secondary "Create account / 新規会員登録"
+ * button or section inside the same <form>; primary submit / heading login cues must win
+ * unless the password input itself explicitly asks for a new password.
+ */
+function isSinglePasswordSignup(
+  single: ClassifiedField,
+  ctx: { headings: string; firstHeading: string; buttons: string },
+  submitElement?: HTMLElement,
+): boolean {
+  const sig = fieldSignalsText(single.element);
+  if (NEW_PW_RE.test(sig)) return true;
+
+  const submitText = elementActionText(submitElement);
+  const hasStrongLoginSubmit = STRONG_LOGIN_CONTEXT_RE.test(submitText);
+  const hasSignupSubmit = SIGNUP_CONTEXT_RE.test(submitText);
+  const hasStrongLoginHeading = STRONG_LOGIN_CONTEXT_RE.test(ctx.firstHeading);
+  const hasSignupHeading = SIGNUP_CONTEXT_RE.test(ctx.firstHeading);
+
+  // Explicit login submit or primary heading beats secondary signup links/buttons in the same form.
+  if ((hasStrongLoginSubmit && !hasSignupSubmit) || (hasStrongLoginHeading && !hasSignupHeading)) {
+    return false;
+  }
+
+  if (single.kind === "new-password") return true;
+  if (hasSignupSubmit || hasSignupHeading) return true;
+
+  const combinedCtx = `${ctx.headings} ${ctx.buttons}`;
+  return SIGNUP_CONTEXT_RE.test(combinedCtx) && !STRONG_LOGIN_CONTEXT_RE.test(combinedCtx);
 }
 
 function resolveBySelector(
@@ -375,15 +415,13 @@ export function detectForms(
       }
     } else if (pwFields.length === 1) {
       const single = pwFields[0];
-      if (single.kind === "new-password" || SIGNUP_CONTEXT_RE.test(combinedCtx)) {
+      if (isSinglePasswordSignup(single, ctx, submitElement)) {
         intent = "signup";
         single.kind = "new-password";
         newPasswordField = single.element;
-      } else if (userField) {
-        intent = "login-standard";
-        passwordField = single.element;
       } else {
-        intent = "login-multistep-pw";
+        single.kind = "current-password";
+        intent = userField ? "login-standard" : "login-multistep-pw";
         passwordField = single.element;
       }
     } else if (otpSingle) {

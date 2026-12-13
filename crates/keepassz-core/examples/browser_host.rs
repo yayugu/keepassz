@@ -155,6 +155,10 @@ impl BrowserHost for Headless {
                 .browser_kpz_get_entry(uuid, include_secret)
                 .map(HostReply::Json)
                 .map_err(|_| ErrorCode::NoValidUuidProvided),
+            HostRequest::KpzOpenEntry { uuid } => v
+                .get_entry(uuid)
+                .map(|_| HostReply::Ok)
+                .map_err(|_| ErrorCode::NoValidUuidProvided),
             HostRequest::KpzSaveEntry {
                 uuid,
                 title,
