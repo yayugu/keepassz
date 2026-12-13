@@ -516,9 +516,10 @@ export class NativeClient {
       const c = (resp.custom ?? {}) as Record<string, string>;
       Object.assign(this.iconCache.builtin, b);
       Object.assign(this.iconCache.custom, c);
+      if (resp.customTile) this.iconCache.customTile = resp.customTile as IconBundle["customTile"];
     }
 
-    const out: IconBundle = { builtin: {}, custom: {} };
+    const out: IconBundle = { builtin: {}, custom: {}, customTile: this.iconCache.customTile };
     for (const id of iconIds) {
       if (this.iconCache.builtin[id]) out.builtin[id] = this.iconCache.builtin[id];
     }

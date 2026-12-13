@@ -25,6 +25,7 @@ export interface EntrySummary {
   favorite: boolean;
   hasTotp: boolean;
   hasPasskey: boolean;
+  attachmentCount?: number;
   iconId: string | null;
   customIconUuid: string | null;
   matchedForUrl: boolean;
@@ -48,11 +49,14 @@ export interface CustomField {
   protected: boolean;
 }
 
+export type PasswordStrength = "Empty" | "Weak" | "Fair" | "Good" | "Strong" | "Fantastic";
+
 export interface EntryDetail {
   uuid: string;
   title: string;
   username: string;
   hasPassword: boolean;
+  passwordStrength?: PasswordStrength;
   password: string | null;
   url: string;
   additionalUrls: string[];
@@ -67,9 +71,18 @@ export interface EntryDetail {
   customIconUuid: string | null;
 }
 
-export interface BuiltinIconAsset {
+export type BorderRgba = [number, number, number, number];
+
+export interface IconTile {
   lightBg: string;
   darkBg: string;
+  // Older native hosts omit these. An explicit null means a borderless tile.
+  lightBorder?: BorderRgba | null;
+  darkBorder?: BorderRgba | null;
+  selectedBorder?: BorderRgba | null;
+}
+
+export interface BuiltinIconAsset extends IconTile {
   svg: string;
   darkSvg: string | null;
 }
@@ -77,6 +90,7 @@ export interface BuiltinIconAsset {
 export interface IconBundle {
   builtin: Record<string, BuiltinIconAsset>;
   custom: Record<string, string>;
+  customTile?: IconTile;
 }
 
 export interface CustomFieldMapping {

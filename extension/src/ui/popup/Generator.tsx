@@ -4,6 +4,7 @@ import type { GeneratorOptions } from "../../shared/types";
 import { ToggleSwitch } from "../components/Controls";
 import { PasswordPreview } from "../components/Entry";
 import { IconCopy, IconFillArrow, IconX } from "../components/Icons";
+import { estimateStrength, strengthStyle } from "./presentation";
 
 interface Props {
   options: GeneratorOptions;
@@ -12,21 +13,6 @@ interface Props {
   onCopy: (password: string) => void;
   onAutofill?: (password: string) => void;
   onClose: () => void;
-}
-
-function estimateStrength(pw: string) {
-  let pool = 0;
-  if (/[a-z]/.test(pw)) pool += 26;
-  if (/[A-Z]/.test(pw)) pool += 26;
-  if (/[0-9]/.test(pw)) pool += 10;
-  if (/[^a-zA-Z0-9]/.test(pw)) pool += 32;
-  const bits = pw.length * Math.log2(Math.max(2, pool));
-  if (!pw) return { label: "Empty", ratio: 0, color: "transparent" };
-  if (bits < 36) return { label: "Weak", ratio: 24, color: "var(--kpz-danger)" };
-  if (bits < 55) return { label: "Fair", ratio: 46, color: "#ed8020" };
-  if (bits < 75) return { label: "Good", ratio: 68, color: "#88be2d" };
-  if (bits < 100) return { label: "Strong", ratio: 86, color: "#22b452" };
-  return { label: "Fantastic", ratio: 100, color: "#16bb51" };
 }
 
 const charsets = [
@@ -42,7 +28,8 @@ export function Generator({ options, history, onChange, onCopy, onAutofill, onCl
   const [failed, setFailed] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const password = history[0] ?? "";
-  const strength = estimateStrength(password);
+  const rating = estimateStrength(password);
+  const strength = strengthStyle[rating];
   const phrase = options.mode === "passphrase";
   const value = phrase ? options.words : options.length;
   const min = phrase ? 3 : 8;
@@ -79,8 +66,8 @@ export function Generator({ options, history, onChange, onCopy, onAutofill, onCl
           <button class="kpz-icon-btn" onClick={onClose} title="Close" autoFocus><IconX /></button>
         </header>
         <PasswordPreview value={password} onRefresh={() => void regenerate()} />
-        <div class="kpz-track" title={`Strength: ${strength.label}`} role="meter" aria-label="Strength"
-          aria-valuenow={strength.ratio} aria-valuetext={strength.label}>
+        <div class="kpz-track" title={`Strength: ${rating}`} role="meter" aria-label="Strength"
+          aria-valuenow={strength.ratio} aria-valuetext={rating}>
           <span style={{ width: `${strength.ratio}%`, background: strength.color }} />
         </div>
         {failed && <p role="alert">Couldn’t generate a password. Try again.</p>}

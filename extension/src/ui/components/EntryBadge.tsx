@@ -1,4 +1,4 @@
-import type { IconBundle } from "../../shared/types";
+import type { BorderRgba, IconBundle, IconTile } from "../../shared/types";
 
 interface Props {
   title: string;
@@ -86,6 +86,41 @@ function extractInitials(title: string): string {
   return out;
 }
 
+// entry_icon.rs::emit_apple_squircle: three cubic segments per corner. Use the
+// same outline for clipping the whole tile and stroking its 1px inner edge.
+const outlines = new Map<number, string>();
+function squircle(size: number): string {
+  const cached = outlines.get(size);
+  if (cached) return cached;
+  const radius = size * 0.235;
+  const extent = 1.52866483;
+  const corners = [
+    (u: number, v: number) => [size - u, v],
+    (u: number, v: number) => [size - v, size - u],
+    (u: number, v: number) => [u, size - v],
+    (u: number, v: number) => [v, u],
+  ];
+  const path = corners.map((map, index) => {
+    const p = (u: number, v: number) => map(u * radius, v * radius).join(" ");
+    return `${index ? "L" : "M"}${p(extent, 0)}` +
+      `C${p(1.08849323, 0)} ${p(0.86840689, 0)} ${p(0.66993427, 0.065496)}` +
+      `C${p(0.38409606, 0.15982266)} ${p(0.15982266, 0.38409606)} ${p(0.065496, 0.66993427)}` +
+      `C${p(0, 0.86840689)} ${p(0, 1.08849323)} ${p(0, extent)}`;
+  }).join("") + "Z";
+  outlines.set(size, path);
+  return path;
+}
+
+function tileBorder(tile: IconTile | undefined, dark: boolean, selected: boolean): BorderRgba | null {
+  const border = selected ? tile?.selectedBorder : dark ? tile?.darkBorder : tile?.lightBorder;
+  if (border !== undefined) return border;
+  // Older hosts have no border metadata. Keep white tiles visible without
+  // guessing brand categories from a palette that can change independently.
+  if (selected) return [255, 255, 255, 71];
+  if (dark) return [255, 255, 255, 36];
+  return !tile || tile.lightBg === "#ffffff" ? [17, 24, 44, 26] : null;
+}
+
 export function EntryBadge({
   title,
   iconId,
@@ -95,32 +130,25 @@ export function EntryBadge({
   selected = false,
   size = 28,
 }: Props) {
-  const radius = Math.round(size * 0.24);
-  const style = {
-    width: `${size}px`,
-    height: `${size}px`,
-    borderRadius: `${radius}px`,
-    fontSize: `${Math.round(size * 0.4)}px`,
-  };
-
-  if (customIconUuid && icons?.custom[customIconUuid]) {
+  const path = squircle(size);
+  const style = { width: size, height: size, clipPath: `path("${path}")` };
+  const custom = customIconUuid && icons?.custom[customIconUuid];
+  const asset = !custom && iconId ? icons?.builtin[iconId] : undefined;
+  if (custom || asset) {
+    const tile = custom ? icons?.customTile : asset;
+    const background = dark ? tile?.darkBg ?? "#2c2f38" : tile?.lightBg ?? "#ffffff";
+    const svg = dark && asset?.darkSvg ? asset.darkSvg : asset?.svg;
+    const src = custom || `data:image/svg+xml,${encodeURIComponent(svg ?? "")}`;
+    const border = tileBorder(tile, dark, selected);
     return (
-      <span class="kpz-badge" style={{ ...style, background: dark ? "#2c2f38" : "#ffffff" }}>
-        <img src={icons.custom[customIconUuid]} alt="" />
+      <span class="kpz-badge" style={{ ...style, background }}>
+        <img src={src} alt="" />
+        {border && (
+          <svg aria-hidden="true" viewBox={`0 0 ${size} ${size}`} fill="none">
+            <path d={path} stroke={`rgb(${border[0]} ${border[1]} ${border[2]} / ${border[3] / 255})`} stroke-width="2" />
+          </svg>
+        )}
       </span>
-    );
-  }
-
-  if (iconId && icons?.builtin[iconId]) {
-    const asset = icons.builtin[iconId];
-    const bg = dark ? asset.darkBg : asset.lightBg;
-    const svg = dark && asset.darkSvg ? asset.darkSvg : asset.svg;
-    return (
-      <span
-        class="kpz-badge"
-        style={{ ...style, background: bg }}
-        dangerouslySetInnerHTML={{ __html: svg }}
-      />
     );
   }
 

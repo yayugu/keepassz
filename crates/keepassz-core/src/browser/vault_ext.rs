@@ -701,6 +701,7 @@ impl Vault {
                     "favorite": s.favorite,
                     "hasTotp": s.has_totp,
                     "hasPasskey": s.has_passkey,
+                    "attachmentCount": s.attachment_count,
                     "iconId": icon_id,
                     "customIconUuid": custom_icon_uuid,
                     "matchedForUrl": matched_set.contains(&s.id),
@@ -762,6 +763,7 @@ impl Vault {
             "title": d.title,
             "username": d.username,
             "hasPassword": !d.password.expose_secret().is_empty(),
+            "passwordStrength": crate::estimate_strength(d.password.expose_secret()).label(),
             "password": password,
             "url": d.url,
             "additionalUrls": d.additional_urls,
@@ -1518,6 +1520,8 @@ mod tests {
         assert_eq!(arr[0]["title"], "GitHub");
         assert_eq!(arr[0]["matchedForUrl"], true);
         assert!(arr[0].get("password").is_none());
+        assert!(arr[0].get("passwordStrength").is_none());
+        assert_eq!(arr[0]["attachmentCount"], 0);
 
         // Get entry hides password unless include_secret = true.
         let safe = v.browser_kpz_get_entry(ids[0], false).unwrap();
@@ -1525,6 +1529,10 @@ mod tests {
         assert_eq!(safe["hasPassword"], true);
         let full = v.browser_kpz_get_entry(ids[0], true).unwrap();
         assert_eq!(full["password"], "gh-secret");
+        assert_eq!(
+            safe["passwordStrength"],
+            crate::estimate_strength(full["password"].as_str().unwrap()).label()
+        );
 
         // Save creates and updates cleanly without dropping fields.
         let new_id = v

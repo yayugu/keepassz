@@ -14,6 +14,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "lucide-preact": "^1.91.0",
     "preact": "^10.26.4",
     "tweetnacl": "^1.0.3"
   },

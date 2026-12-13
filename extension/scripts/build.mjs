@@ -151,6 +151,7 @@ async function buildTarget(target, watch) {
   copyDir(path.join(root, "public"), outdir);
   // Package the desktop typefaces and their licenses, without a network dependency.
   copyDir(path.join(root, "../crates/keepassz/assets/fonts"), path.join(outdir, "fonts"));
+  fs.copyFileSync(path.join(root, "node_modules/lucide-preact/LICENSE"), path.join(outdir, "LICENSE-Lucide.txt"));
   const styles = ["controls.css", "theme.css"].map((name) =>
     fs.readFileSync(path.join(root, "src/ui", name), "utf8"),
   );

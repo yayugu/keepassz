@@ -66,7 +66,7 @@ export function subscribeEffectiveTheme(
 export function formatPasswordColored(pw: string): Array<{ ch: string; cls: string }> {
   return Array.from(pw).map((ch) => {
     if (ch >= "0" && ch <= "9") return { ch, cls: "kpz-ch-digit" };
-    if ((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z")) return { ch, cls: "kpz-ch-alpha" };
+    if (/[\p{L}\p{N}\s]/u.test(ch)) return { ch, cls: "kpz-ch-alpha" };
     return { ch, cls: "kpz-ch-symbol" };
   });
 }

@@ -5,6 +5,7 @@
     "": {
       "name": "keepassz-browser",
       "dependencies": {
+        "lucide-preact": "^1.91.0",
         "preact": "^10.26.4",
         "tweetnacl": "^1.0.3",
       },
@@ -215,6 +216,8 @@
     "loupe": ["loupe@3.2.1", "", {}, "sha512-CdzqowRJCeLU72bHvWqwRBBlLcMEtIvGrlvef74kMnV2AolS9Y8xUv1I0U/MNAWMhBlKIoyuEgoJ0t/bbwHbLQ=="],
 
     "lru-cache": ["lru-cache@10.4.3", "", {}, "sha512-JNAzZcXrCt42VGLuYz0zfAzDfAvJWW6AfYlDBQyDV5DClI2m5sAmK+OIO7s59XfsRsWHp02jAJrRadPRGTt6SQ=="],
+
+    "lucide-preact": ["lucide-preact@1.91.0", "", { "peerDependencies": { "preact": "^10.27.2 || ^11.0.0-0" } }, "sha512-MxaP8EqouRmLlru73nmWPdYYOm+dS1AsRTnXwA7y5GE+OZczUx8yHiIPkbz240CoK0HH/qcdyvNKb21GPeOTvw=="],
 
     "magic-string": ["magic-string@0.30.21", "", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.5" } }, "sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ=="],
 

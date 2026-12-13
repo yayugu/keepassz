@@ -7,7 +7,7 @@ import {
 } from "../../shared/default-pm";
 import { DEFAULT_SETTINGS, POPUP_ZOOM_STEPS, type ExtensionSettings } from "../../shared/types";
 import { Segments, ToggleSwitch } from "../components/Controls";
-import { KpzLogoMark } from "../components/Icons";
+import { IconMinus, IconPlus, KpzLogoMark } from "../components/Icons";
 
 function defaultPmDescription(status: DefaultPmStatus): string {
   switch (status.state) {
@@ -123,13 +123,13 @@ function OptionsApp() {
         <Row title="Popup zoom" description="On websites, suggestions and save prompts follow page zoom.">
           <div class="kpz-zoom" role="group" aria-label="Popup zoom">
             {settings.popupZoom !== DEFAULT_SETTINGS.popupZoom && (
-              <button class="kpz-btn kpz-compact" onClick={() => update({ popupZoom: DEFAULT_SETTINGS.popupZoom })}>Reset</button>
+              <button class="kpz-btn kpz-btn-ghost kpz-compact" onClick={() => update({ popupZoom: DEFAULT_SETTINGS.popupZoom })}>Reset</button>
             )}
-            <button class="kpz-icon-btn" disabled={zoomIndex <= 0} title="Zoom out"
-              onClick={() => update({ popupZoom: POPUP_ZOOM_STEPS[zoomIndex - 1] })}>−</button>
+            <button class="kpz-btn kpz-compact" disabled={zoomIndex <= 0} title="Zoom out"
+              onClick={() => update({ popupZoom: POPUP_ZOOM_STEPS[zoomIndex - 1] })}><IconMinus size={14} /></button>
             <output class="kpz-tabular">{settings.popupZoom}%</output>
-            <button class="kpz-icon-btn" disabled={zoomIndex >= POPUP_ZOOM_STEPS.length - 1} title="Zoom in"
-              onClick={() => update({ popupZoom: POPUP_ZOOM_STEPS[zoomIndex + 1] })}>+</button>
+            <button class="kpz-btn kpz-compact" disabled={zoomIndex >= POPUP_ZOOM_STEPS.length - 1} title="Zoom in"
+              onClick={() => update({ popupZoom: POPUP_ZOOM_STEPS[zoomIndex + 1] })}><IconPlus size={14} /></button>
           </div>
         </Row>
       </Group>

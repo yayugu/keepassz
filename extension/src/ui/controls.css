@@ -22,8 +22,11 @@
   --kpz-accent-soft: rgb(24 143 126 / 12%);
   --kpz-detail-label: #1f7a6e;
   --kpz-link: #188f7e;
-  --kpz-row-hover: #edf7f5;
-  --kpz-row-active: #d7eeea;
+  --kpz-row-hover: color-mix(in srgb, hsl(171 55% 44%) 8%, var(--kpz-bg));
+  --kpz-row-active: color-mix(in srgb, hsl(171 62% 44%) 19%, var(--kpz-row-hover));
+  --kpz-action: var(--kpz-accent);
+  --kpz-action-hover: hsl(171 58% 44% / 10%);
+  --kpz-action-divider: hsl(171 35% 50% / 18%);
   --kpz-danger: #dc2626;
   --kpz-ch-digit: #0b66c3;
   --kpz-ch-symbol: #c4511a;
@@ -53,8 +56,11 @@
   --kpz-accent-soft: rgb(39 185 165 / 20%);
   --kpz-detail-label: #5ec2b3;
   --kpz-link: #4fd1be;
-  --kpz-row-hover: #213434;
-  --kpz-row-active: #254b49;
+  --kpz-row-hover: color-mix(in srgb, hsl(171 55% 44%) 14%, var(--kpz-bg));
+  --kpz-row-active: color-mix(in srgb, hsl(171 62% 44%) 28%, var(--kpz-row-hover));
+  --kpz-action: var(--kpz-detail-label);
+  --kpz-action-hover: hsl(171 58% 44% / 15%);
+  --kpz-action-divider: hsl(171 35% 50% / 22%);
   --kpz-danger: #ff7575;
   --kpz-ch-digit: #66b8ff;
   --kpz-ch-symbol: #f29b68;

@@ -367,11 +367,14 @@ impl VaultWorkspace {
                 icon_ids,
                 custom_icon_uuids,
             } => {
+                use crate::entry_icon::{custom_border_rgba, custom_tile_bg_hex};
+
                 let mut builtin = Map::new();
                 for id in icon_ids {
                     if let Some(spec) = crate::entry_icon::find_entry_icon(&id) {
-                        let (light_bg, _) = spec.tile_hex_and_border_rgba(false, false);
-                        let (dark_bg, _) = spec.tile_hex_and_border_rgba(true, false);
+                        let (light_bg, light_border) = spec.tile_hex_and_border_rgba(false, false);
+                        let (dark_bg, dark_border) = spec.tile_hex_and_border_rgba(true, false);
+                        let (_, selected_border) = spec.tile_hex_and_border_rgba(false, true);
                         let svg = String::from_utf8_lossy(spec.svg_bytes).into_owned();
                         let dark_svg = spec
                             .dark_svg_bytes
@@ -381,6 +384,9 @@ impl VaultWorkspace {
                             json!({
                                 "lightBg": format!("#{light_bg:06x}"),
                                 "darkBg": format!("#{dark_bg:06x}"),
+                                "lightBorder": light_border,
+                                "darkBorder": dark_border,
+                                "selectedBorder": selected_border,
                                 "svg": svg,
                                 "darkSvg": dark_svg,
                             }),
@@ -390,16 +396,28 @@ impl VaultWorkspace {
                 let mut custom = Map::new();
                 for uuid in custom_icon_uuids {
                     if let Some(bytes) = self.unlocked.vault.custom_icon_bytes(uuid) {
+                        let mime = if crate::entry_icon::is_svg_bytes(&bytes) {
+                            "image/svg+xml"
+                        } else {
+                            "image/png"
+                        };
                         let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
                         custom.insert(
                             uuid.simple().to_string(),
-                            json!(format!("data:image/png;base64,{b64}")),
+                            json!(format!("data:{mime};base64,{b64}")),
                         );
                     }
                 }
                 Ok(HostReply::Json(json!({
                     "builtin": builtin,
                     "custom": custom,
+                    "customTile": {
+                        "lightBg": format!("#{:06x}", custom_tile_bg_hex(false)),
+                        "darkBg": format!("#{:06x}", custom_tile_bg_hex(true)),
+                        "lightBorder": custom_border_rgba(false, false),
+                        "darkBorder": custom_border_rgba(true, false),
+                        "selectedBorder": custom_border_rgba(false, true),
+                    },
                 })))
             }
         })

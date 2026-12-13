@@ -3073,7 +3073,7 @@ fn builtin_render_image(
     Some(rendered)
 }
 
-fn custom_border_rgba(dark: bool, selected: bool) -> [u8; 4] {
+pub(crate) fn custom_border_rgba(dark: bool, selected: bool) -> [u8; 4] {
     if selected {
         [255, 255, 255, 71]
     } else if dark {
@@ -3265,7 +3265,7 @@ pub fn render_entry_icon(
     }
 }
 
-fn is_svg_bytes(bytes: &[u8]) -> bool {
+pub(crate) fn is_svg_bytes(bytes: &[u8]) -> bool {
     let Ok(head) = std::str::from_utf8(&bytes[..bytes.len().min(256)]) else {
         return false;
     };

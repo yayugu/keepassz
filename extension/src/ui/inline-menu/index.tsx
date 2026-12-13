@@ -69,6 +69,7 @@ function InlineMenuApp() {
         icons: {
           builtin: { ...prev.icons.builtin, ...icons.builtin },
           custom: { ...prev.icons.custom, ...icons.custom },
+          customTile: icons.customTile ?? prev.icons.customTile,
         },
       });
     }

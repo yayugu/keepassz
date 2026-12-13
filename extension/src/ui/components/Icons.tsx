@@ -1,218 +1,37 @@
-import type { JSX } from "preact";
+import {
+  ArrowRight, Ban, Clock, Copy, Crosshair, ExternalLink, Eye, EyeOff, FingerprintPattern,
+  Key, Lock, LockOpen, Minus, Paperclip, Plus, RefreshCw, Search, Settings, SlidersVertical, Star, X,
+  type LucideIcon,
+} from "lucide-preact";
 
-interface IconProps {
-  size?: number;
-  class?: string;
-  strokeWidth?: number;
+// Match gpui-kit's Lucide glyphs, including the 2-unit stroke at a 24-unit viewBox.
+function icon(Glyph: LucideIcon, filled = false) {
+  return function ChromeIcon({ size = 15 }: { size?: number }) {
+    return <Glyph size={size} aria-hidden="true" fill={filled ? "currentColor" : "none"} />;
+  };
 }
 
-function Svg({
-  size = 15,
-  strokeWidth = 1.8,
-  class: cls,
-  children,
-}: IconProps & { children: JSX.Element | JSX.Element[] }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      stroke-width={strokeWidth}
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      class={cls}
-      style={{ flexShrink: 0, display: "block" }}
-      aria-hidden="true"
-    >
-      {children}
-    </svg>
-  );
-}
-
-export function IconSearch(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <circle cx="11" cy="11" r="7.5" />
-      <path d="m20 20-3.8-3.8" />
-    </Svg>
-  );
-}
-
-export function IconKey(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <circle cx="7.5" cy="15.5" r="4.5" />
-      <path d="m11 12 8.5-8.5" />
-      <path d="m16 7 2.5 2.5" />
-      <path d="m18.5 4.5 2 2" />
-    </Svg>
-  );
-}
-
-export function IconPopout(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="M15 3h6v6" />
-      <path d="M10 14 21 3" />
-      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-    </Svg>
-  );
-}
-
-export function IconSettings(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z" />
-    </Svg>
-  );
-}
-
-export function IconLock(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <rect x="4" y="11" width="16" height="10" rx="2" />
-      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
-    </Svg>
-  );
-}
-
-export function IconUnlock(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <rect x="4" y="11" width="16" height="10" rx="2" />
-      <path d="M8 11V7a4 4 0 0 1 7.6-1.7" />
-    </Svg>
-  );
-}
-
-export function IconEye(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="M2.2 12s3.5-6.5 9.8-6.5S21.8 12 21.8 12s-3.5 6.5-9.8 6.5S2.2 12 2.2 12Z" />
-      <circle cx="12" cy="12" r="3" />
-    </Svg>
-  );
-}
-
-export function IconEyeOff(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="M9.9 4.2A10.9 10.9 0 0 1 12 4c6.3 0 9.8 8 9.8 8a17.6 17.6 0 0 1-3.3 4.5" />
-      <path d="M6.6 6.6A17.7 17.7 0 0 0 2.2 12s3.5 8 9.8 8a10.4 10.4 0 0 0 5.4-1.5" />
-      <path d="M14.1 14.1a3 3 0 0 1-4.2-4.2" />
-      <path d="m2 2 20 20" />
-    </Svg>
-  );
-}
-
-export function IconCopy(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <rect x="9" y="9" width="12" height="12" rx="2" />
-      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-    </Svg>
-  );
-}
-
-export function IconRefresh(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="M21 12a9 9 0 1 1-2.6-6.4L21 8" />
-      <path d="M21 3v5h-5" />
-    </Svg>
-  );
-}
-
-export function IconBan(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <circle cx="12" cy="12" r="9" />
-      <path d="m5.6 5.6 12.8 12.8" />
-    </Svg>
-  );
-}
-
-export function IconCrosshair(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <circle cx="12" cy="12" r="7.5" />
-      <path d="M12 2v4" />
-      <path d="M12 18v4" />
-      <path d="M2 12h4" />
-      <path d="M18 12h4" />
-    </Svg>
-  );
-}
-
-export function IconSliders(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="M4 21v-7" />
-      <path d="M4 10V3" />
-      <path d="M12 21v-9" />
-      <path d="M12 8V3" />
-      <path d="M20 21v-5" />
-      <path d="M20 12V3" />
-      <path d="M2 14h4" />
-      <path d="M10 8h4" />
-      <path d="M18 16h4" />
-    </Svg>
-  );
-}
-
-export function IconFingerprint(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4" />
-      <path d="M14 13.12c0 2.38 0 6.38-1 8.88" />
-      <path d="M17.29 21.02c.12-.6.43-2.3.5-3.02" />
-      <path d="M2 12a10 10 0 0 1 18-6" />
-      <path d="M2 16h.01" />
-      <path d="M21.8 16c.2-2 .131-5.354 0-6" />
-      <path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2" />
-      <path d="M8.65 22c.21-.66.45-1.32.57-2" />
-      <path d="M9 6.8a6 6 0 0 1 9 5.2v2" />
-    </Svg>
-  );
-}
-
-export function IconClock(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <circle cx="12" cy="12" r="9" />
-      <path d="M12 7v5l3 2" />
-    </Svg>
-  );
-}
-
-export function IconX(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="M18 6 6 18" />
-      <path d="m6 6 12 12" />
-    </Svg>
-  );
-}
-
-export function IconFillArrow(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path d="M5 12h14" />
-      <path d="m13 6 6 6-6 6" />
-    </Svg>
-  );
-}
-
-export function IconStar(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path fill="currentColor" d="m12 2 3.1 6.5 7 .95-5.1 5 .99 7.05L12 18l-6 3.5 1-7.05-5.1-5 7-.95Z" />
-    </Svg>
-  );
-}
+export const IconMinus = icon(Minus);
+export const IconPlus = icon(Plus);
+export const IconSearch = icon(Search);
+export const IconKey = icon(Key);
+export const IconPopout = icon(ExternalLink);
+export const IconSettings = icon(Settings);
+export const IconLock = icon(Lock);
+export const IconUnlock = icon(LockOpen);
+export const IconEye = icon(Eye);
+export const IconEyeOff = icon(EyeOff);
+export const IconCopy = icon(Copy);
+export const IconRefresh = icon(RefreshCw);
+export const IconBan = icon(Ban);
+export const IconCrosshair = icon(Crosshair);
+export const IconSliders = icon(SlidersVertical);
+export const IconFingerprint = icon(FingerprintPattern);
+export const IconClock = icon(Clock);
+export const IconPaperclip = icon(Paperclip);
+export const IconX = icon(X);
+export const IconFillArrow = icon(ArrowRight);
+export const IconStar = icon(Star, true);
 
 export function KpzLogoMark({ size = 18 }: { size?: number }) {
   return <span aria-hidden="true" class="kpz-logo" style={{ width: size, height: size }} />;
