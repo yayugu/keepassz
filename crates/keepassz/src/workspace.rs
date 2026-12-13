@@ -4287,7 +4287,7 @@ impl VaultWorkspace {
         let passkeys_row = show_passkeys.then(|| {
             self.sidebar_row(
                 "nav-passkeys",
-                IconName::FingerprintPattern,
+                IconName::UserRoundKey,
                 &ts("workspace.sidebar.passkeys"),
                 snap.passkeys_count,
                 self.filter == SidebarFilter::Passkeys,
@@ -8225,7 +8225,7 @@ impl VaultWorkspace {
                                                     .bg(hsla(0.475, 0.62, 0.45, 0.14))
                                                     .text_color(label_color)
                                                     .child(
-                                                        Icon::new(IconName::FingerprintPattern)
+                                                        Icon::new(IconName::UserRoundKey)
                                                             .size_4(),
                                                     ),
                                             )
@@ -9367,7 +9367,7 @@ impl VaultWorkspace {
         let m_remove_passkey = has_passkey.then(|| {
             self.menu_item(
                 "imenu-remove-passkey",
-                IconName::FingerprintPattern,
+                IconName::UserRoundKey,
                 &ts("workspace.detail.remove_passkey"),
                 None,
                 move |this, _, cx| {

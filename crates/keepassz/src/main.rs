@@ -113,6 +113,7 @@ gpui_kit::assets::icon_assets!(
         Trash,
         Unlink,
         User,
+        UserRoundKey,
         Wifi,
         X,
     ]

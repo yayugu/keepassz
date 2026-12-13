@@ -1,7 +1,7 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { EntrySummary, PendingCredentialSave } from "../../shared/types";
-import { IconEye, IconEyeOff, IconFingerprint, IconX, KpzLogoMark } from "../components/Icons";
+import { IconEye, IconEyeOff, IconPasskey, IconX, KpzLogoMark } from "../components/Icons";
 import { postParent, useOverlay } from "../overlay";
 
 type Toast =
@@ -94,7 +94,7 @@ function Passkey({ rpName, rpId, username, existingEntries = [] }: Extract<Toast
     <div class="kpz-toast-card">
       <header class="kpz-heading"><KpzLogoMark size={21} /> Save passkey to KeePassZ? <Close action="passkey-fallback" /></header>
       <div class="kpz-passkey">
-        <span class="kpz-passkey-icon"><IconFingerprint size={17} /></span>
+        <span class="kpz-passkey-icon"><IconPasskey size={17} /></span>
         <div>
           <strong>{rpName}</strong>
           <div class="kpz-caption">{rpId}</div>

@@ -1,6 +1,6 @@
 import {
-  ArrowRight, Ban, Clock, Copy, Crosshair, ExternalLink, Eye, EyeOff, FingerprintPattern,
-  LockOpen, Minus, Paperclip, Plus, RefreshCw, Search, Settings, SlidersVertical, Sparkles, Star, X,
+  ArrowRight, Ban, Clock, Copy, Crosshair, ExternalLink, Eye, EyeOff,
+  LockOpen, Minus, Paperclip, Plus, RefreshCw, Search, Settings, SlidersVertical, Sparkles, Star, UserRoundKey, X,
   type LucideIcon,
 } from "lucide-preact";
 
@@ -25,7 +25,7 @@ export const IconRefresh = icon(RefreshCw);
 export const IconBan = icon(Ban);
 export const IconCrosshair = icon(Crosshair);
 export const IconSliders = icon(SlidersVertical);
-export const IconFingerprint = icon(FingerprintPattern);
+export const IconPasskey = icon(UserRoundKey);
 export const IconClock = icon(Clock);
 export const IconPaperclip = icon(Paperclip);
 export const IconX = icon(X);

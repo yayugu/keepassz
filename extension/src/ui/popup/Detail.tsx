@@ -4,7 +4,7 @@ import { sendBg } from "../../shared/browser-api";
 import type { EntryDetail, IconBundle } from "../../shared/types";
 import { EntryBadge } from "../components/EntryBadge";
 import { Countdown, Password } from "../components/Entry";
-import { IconCopy, IconEye, IconEyeOff, IconFingerprint, IconPopout } from "../components/Icons";
+import { IconCopy, IconEye, IconEyeOff, IconPasskey, IconPopout } from "../components/Icons";
 import { fieldTypography, strengthStyle } from "./presentation";
 
 // The primary action floats over the value. A separate button keeps secondary
@@ -197,7 +197,7 @@ export function Detail({ uuid, icons, dark, onFill, copy }: {
       )}
       {passkey && (
         <div class="kpz-passkey">
-          <span class="kpz-passkey-icon"><IconFingerprint size={16} /></span>
+          <span class="kpz-passkey-icon"><IconPasskey size={16} /></span>
           <div class="kpz-grow">
             <span class="kpz-field-label">Passkey</span>
             <span class="kpz-ellipsis">{passkey.username || "Passkey"}</span>

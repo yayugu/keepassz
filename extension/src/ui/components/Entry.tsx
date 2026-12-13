@@ -1,7 +1,7 @@
 import type { EntrySummary, IconBundle } from "../../shared/types";
 import { formatPasswordColored } from "../../shared/browser-api";
 import { EntryBadge } from "./EntryBadge";
-import { IconClock, IconFingerprint, IconPaperclip, IconRefresh, IconStar } from "./Icons";
+import { IconClock, IconPasskey, IconPaperclip, IconRefresh, IconStar } from "./Icons";
 
 export function EntryRow({ entry, icons, dark, selected, onSelect, onFill, quickFill }: {
   entry: EntrySummary;
@@ -27,7 +27,7 @@ export function EntryRow({ entry, icons, dark, selected, onSelect, onFill, quick
             <span class="kpz-ellipsis">{entry.title}</span>
             {!!entry.attachmentCount && <span title="Attachments"><IconPaperclip size={12} /></span>}
             {entry.hasTotp && <span title="One-time password"><IconClock size={12} /></span>}
-            {!onSelect && entry.hasPasskey && <span title="Passkey"><IconFingerprint size={12} /></span>}
+            {!onSelect && entry.hasPasskey && <span title="Passkey"><IconPasskey size={12} /></span>}
             {entry.favorite && <span class="kpz-favorite" title="Favorite"><IconStar size={12} /></span>}
           </span>
           {subtitle && <span class="kpz-entry-sub kpz-ellipsis">{subtitle}</span>}

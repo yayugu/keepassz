@@ -441,7 +441,7 @@ impl Render for BrowserPromptView {
                     let selected = self.selected;
                     body = body
                         .child(Self::header(
-                            IconName::FingerprintPattern,
+                            IconName::UserRoundKey,
                             0.42,
                             rust_i18n::t!(
                                 "browser_prompt.choose_passkey_title",
