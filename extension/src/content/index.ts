@@ -1,0 +1,839 @@
+import { sendBg } from "../shared/browser-api";
+import { isUrlExcluded, normalizeHost } from "../shared/storage";
+import {
+  DEFAULT_GENERATOR_OPTIONS,
+  DEFAULT_SETTINGS,
+  type Capabilities,
+  type EntrySummary,
+  type ExtensionSettings,
+  type IconBundle,
+  type PendingCredentialSave,
+} from "../shared/types";
+import { CustomFieldPicker } from "./custom-picker";
+import {
+  detectForms,
+  findFormForInput,
+  type ClassifiedField,
+  type DetectedForm,
+} from "./detector/classifier";
+import { computeFieldSelector } from "./detector/dom";
+import { fillFormCredentials, fillNewPassword } from "./filler";
+import { IframeOverlay } from "./overlay-host";
+import { SubmitWatcher } from "./submit-watcher";
+
+(() => {
+  if ((window as unknown as Record<string, unknown>).__kpzContentInstalled) return;
+  (window as unknown as Record<string, unknown>).__kpzContentInstalled = true;
+
+  let settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
+  let sessionHidden = false;
+  let forms: DetectedForm[] = [];
+  let activeInput: HTMLInputElement | null = null;
+  let activeForm: DetectedForm | null = null;
+  let activeField: ClassifiedField | null = null;
+
+  let buttonOverlay: IframeOverlay | null = null;
+  let menuOverlay: IframeOverlay | null = null;
+  let toastOverlay: IframeOverlay | null = null;
+  let customPicker: CustomFieldPicker | null = null;
+  let menuOpen = false;
+  let rescanTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function isExcludedHere(): boolean {
+    if (sessionHidden) return true;
+    if (settings.inlineIconMode === "off") return true;
+    return isUrlExcluded(settings, window.location.href).excluded;
+  }
+
+  function currentHost(): string {
+    return window.location.hostname.toLowerCase();
+  }
+
+  function rescan(): void {
+    const host = currentHost();
+    forms = detectForms(document, {
+      host,
+      ignoredFields: settings.ignoredFields,
+      customMapping: settings.customFields[host],
+    });
+    if (activeInput && !activeInput.isConnected) {
+      hideInlineUi();
+    } else if (activeInput && buttonOverlay?.isVisible()) {
+      repositionOverlays();
+    }
+  }
+
+  function scheduleRescan(): void {
+    if (rescanTimer) clearTimeout(rescanTimer);
+    rescanTimer = setTimeout(rescan, 80);
+  }
+
+  function hideMenu(): void {
+    menuOpen = false;
+    menuOverlay?.hide();
+  }
+
+  function hideInlineUi(): void {
+    hideMenu();
+    buttonOverlay?.hide();
+    activeInput = null;
+    activeForm = null;
+    activeField = null;
+  }
+
+  function ensureButtonOverlay(): IframeOverlay {
+    if (buttonOverlay) return buttonOverlay;
+    buttonOverlay = new IframeOverlay("inline-button.html", (data) => {
+      if (data.type === "kpz-button-click") {
+        if (menuOpen) {
+          hideMenu();
+        } else if (activeInput && activeForm && activeField) {
+          void openInlineMenu(activeInput, activeForm, activeField);
+        }
+      }
+    });
+    return buttonOverlay;
+  }
+
+  function ensureMenuOverlay(): IframeOverlay {
+    if (menuOverlay) return menuOverlay;
+    menuOverlay = new IframeOverlay("inline-menu.html", (data) => {
+      void handleMenuAction(data);
+    });
+    return menuOverlay;
+  }
+
+  function ensureToastOverlay(): IframeOverlay {
+    if (toastOverlay) return toastOverlay;
+    toastOverlay = new IframeOverlay("toast.html", (data) => {
+      void handleToastAction(data);
+    });
+    return toastOverlay;
+  }
+
+  function repositionOverlays(): void {
+    if (!activeInput || !activeInput.isConnected) {
+      hideInlineUi();
+      return;
+    }
+    const r = activeInput.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0 || r.bottom < 0 || r.top > window.innerHeight) {
+      buttonOverlay?.hide();
+      menuOverlay?.hide();
+      return;
+    }
+
+    // Place 28x24 button inside right edge of input
+    const btnW = 30;
+    const btnH = 24;
+    const btnLeft = Math.max(r.left + 4, r.right - btnW - 6);
+    const btnTop = r.top + (r.height - btnH) / 2;
+    ensureButtonOverlay().showAt({
+      left: btnLeft,
+      top: btnTop,
+      width: btnW,
+      height: btnH,
+    });
+
+    if (menuOpen && menuOverlay) {
+      const menuW = Math.min(340, Math.max(300, Math.round(r.width)));
+      const approxH = 310;
+      const spaceBelow = window.innerHeight - r.bottom - 8;
+      const top =
+        spaceBelow >= 200 || spaceBelow >= r.top
+          ? r.bottom + 4
+          : Math.max(8, r.top - approxH - 4);
+      const left = Math.min(Math.max(8, r.left), window.innerWidth - menuW - 8);
+      menuOverlay.showAt({
+        left,
+        top,
+        width: menuW,
+        height: approxH,
+      });
+    }
+  }
+
+  async function showInlineButtonFor(
+    input: HTMLInputElement,
+    form: DetectedForm,
+    field: ClassifiedField,
+  ): Promise<void> {
+    if (isExcludedHere()) return;
+    activeInput = input;
+    activeForm = form;
+    activeField = field;
+
+    const btn = ensureButtonOverlay();
+    repositionOverlays();
+
+    const kind =
+      field.kind === "new-password" || field.kind === "confirm-password"
+        ? "generate"
+        : field.kind === "otp-single" || field.kind === "otp-digit"
+          ? "totp"
+          : "login";
+
+    btn.post({
+      type: "kpz-button-state",
+      kind,
+      theme: settings.theme,
+    });
+
+    if (settings.autoOpenInlineOnFocus) {
+      await openInlineMenu(input, form, field);
+    }
+  }
+
+  async function openInlineMenu(
+    input: HTMLInputElement,
+    form: DetectedForm,
+    field: ClassifiedField,
+  ): Promise<void> {
+    if (isExcludedHere()) return;
+    activeInput = input;
+    activeForm = form;
+    activeField = field;
+    menuOpen = true;
+
+    const menu = ensureMenuOverlay();
+    repositionOverlays();
+
+    const mode =
+      field.kind === "new-password" || field.kind === "confirm-password"
+        ? "generate"
+        : field.kind === "otp-single" || field.kind === "otp-digit"
+          ? "totp"
+          : "login";
+
+    // Fetch live candidates & optional generated password
+    const [candRes, genRes] = await Promise.all([
+      sendBg<{
+        excluded?: boolean;
+        capabilities?: Capabilities;
+        entries: EntrySummary[];
+        icons: IconBundle;
+      }>({
+        type: "get-inline-candidates",
+        url: window.location.href,
+      }).catch(() => ({
+        excluded: false,
+        capabilities: undefined,
+        entries: [] as EntrySummary[],
+        icons: { builtin: {}, custom: {} } as IconBundle,
+      })),
+      mode === "generate"
+        ? sendBg<{ password: string }>({
+            type: "generate-password",
+            options: DEFAULT_GENERATOR_OPTIONS,
+          }).catch(() => ({ password: "" }))
+        : Promise.resolve({ password: "" }),
+    ]);
+
+    if (candRes.excluded) {
+      hideInlineUi();
+      return;
+    }
+
+    // If TOTP mode, resolve live TOTP code for top matching entry with TOTP
+    let totpInfo: {
+      entryUuid: string;
+      title: string;
+      username: string;
+      code: string;
+      remainingSecs: number;
+      periodSecs: number;
+    } | null = null;
+    if (mode === "totp") {
+      const totpCandidate = candRes.entries.find((e) => e.hasTotp);
+      if (totpCandidate) {
+        try {
+          const detailRes = await sendBg<{
+            entry: {
+              uuid: string;
+              title: string;
+              username: string;
+              totp: { code: string; remainingSecs: number; periodSecs: number } | null;
+            };
+          }>({
+            type: "get-entry",
+            uuid: totpCandidate.uuid,
+            includeSecret: false,
+          });
+          if (detailRes.entry?.totp) {
+            totpInfo = {
+              entryUuid: detailRes.entry.uuid,
+              title: detailRes.entry.title,
+              username: detailRes.entry.username,
+              code: detailRes.entry.totp.code,
+              remainingSecs: detailRes.entry.totp.remainingSecs,
+              periodSecs: detailRes.entry.totp.periodSecs,
+            };
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    menu.post({
+      type: "kpz-menu-data",
+      mode,
+      url: window.location.href,
+      host: currentHost(),
+      fieldSelector: field.selector,
+      theme: settings.theme,
+      desktopTheme: candRes.capabilities?.theme,
+      capabilities: candRes.capabilities,
+      entries: candRes.entries,
+      icons: candRes.icons,
+      generatedPassword: genRes.password,
+      totpInfo,
+    });
+  }
+
+  async function handleMenuAction(data: Record<string, unknown>): Promise<void> {
+    const action = String(data.action ?? "");
+    if (action === "close") {
+      hideMenu();
+      return;
+    }
+    if (action === "fill-entry" && typeof data.uuid === "string") {
+      try {
+        const res = await sendBg<{
+          entry: {
+            uuid: string;
+            username: string;
+            password: string | null;
+            totp: { code: string } | null;
+          };
+        }>({
+          type: "get-entry",
+          uuid: data.uuid,
+          includeSecret: true,
+        });
+        if (activeForm && res.entry) {
+          fillFormCredentials(activeForm, {
+            username: res.entry.username,
+            password: res.entry.password ?? "",
+            totp: res.entry.totp?.code ?? "",
+          });
+          void sendBg({
+            type: "record-multistep",
+            entryUuid: res.entry.uuid,
+            username: res.entry.username,
+            url: window.location.href,
+          });
+        }
+      } finally {
+        hideMenu();
+      }
+      return;
+    }
+    if (action === "fill-generated" && typeof data.password === "string") {
+      if (activeForm) {
+        fillNewPassword(activeForm, data.password);
+      } else if (activeInput) {
+        activeInput.value = data.password;
+      }
+      hideMenu();
+      return;
+    }
+    if (action === "fill-totp" && typeof data.code === "string") {
+      if (activeForm) {
+        fillFormCredentials(activeForm, { totp: data.code });
+      }
+      hideMenu();
+      return;
+    }
+    if (action === "reroll-password") {
+      const res = await sendBg<{ password: string }>({
+        type: "generate-password",
+        options: DEFAULT_GENERATOR_OPTIONS,
+      });
+      menuOverlay?.post({ type: "kpz-generated-update", password: res.password });
+      return;
+    }
+    if (action === "search-all" && typeof data.query === "string") {
+      const res = await sendBg<{ entries: EntrySummary[]; icons: IconBundle }>({
+        type: "search-entries",
+        query: data.query,
+        filter: "all",
+        url: window.location.href,
+        limit: 12,
+      });
+      menuOverlay?.post({
+        type: "kpz-search-results",
+        entries: res.entries,
+        icons: res.icons,
+      });
+      return;
+    }
+    if (action === "request-unlock") {
+      const res = await sendBg<{ unlocked: boolean }>({ type: "request-unlock" });
+      if (res.unlocked && activeInput && activeForm && activeField) {
+        await openInlineMenu(activeInput, activeForm, activeField);
+      }
+      return;
+    }
+    if (action === "exclude-host") {
+      const res = await sendBg<{ host: string; settings: ExtensionSettings }>({
+        type: "exclude-host",
+        url: window.location.href,
+      });
+      if (res.settings) settings = res.settings;
+      hideInlineUi();
+      showUndoHideToast("host", res.host || currentHost());
+      return;
+    }
+    if (action === "exclude-path") {
+      const res = await sendBg<{ settings: ExtensionSettings }>({
+        type: "exclude-path",
+        url: window.location.href,
+      });
+      if (res.settings) settings = res.settings;
+      hideInlineUi();
+      showUndoHideToast("path", `${currentHost()}${window.location.pathname}`);
+      return;
+    }
+    if (action === "exclude-field" && typeof data.selector === "string") {
+      const res = await sendBg<{ settings: ExtensionSettings }>({
+        type: "exclude-field",
+        url: window.location.href,
+        selector: data.selector,
+      });
+      if (res.settings) settings = res.settings;
+      hideInlineUi();
+      rescan();
+      showUndoHideToast("field", data.selector);
+      return;
+    }
+    if (action === "hide-session") {
+      sessionHidden = true;
+      await sendBg({ type: "hide-session" });
+      hideInlineUi();
+      return;
+    }
+    if (action === "start-custom-picker") {
+      hideInlineUi();
+      startCustomPicker();
+      return;
+    }
+    if (action === "open-options") {
+      hideMenu();
+      await sendBg({ type: "open-options" }).catch(() => {});
+      return;
+    }
+  }
+
+  function showUndoHideToast(reason: "host" | "path" | "field", rule: string): void {
+    const t = ensureToastOverlay();
+    t.showTopRight(340, 88);
+    t.post({
+      type: "kpz-toast-show",
+      kind: "undo-hide",
+      reason,
+      rule,
+      host: currentHost(),
+      url: window.location.href,
+      theme: settings.theme,
+    });
+  }
+
+  function showSaveToast(pending: PendingCredentialSave): void {
+    const t = ensureToastOverlay();
+    t.showTopRight(356, 300);
+    t.post({
+      type: "kpz-toast-show",
+      kind: "save-credential",
+      pending,
+      theme: settings.theme,
+    });
+  }
+
+  // Active passkey registration resolver when waiting for user confirmation in toast
+  let passkeyToastResolver:
+    | ((choice: { action: "save" | "fallback"; targetEntryUuid?: string }) => void)
+    | null = null;
+
+  async function handleToastAction(data: Record<string, unknown>): Promise<void> {
+    const action = String(data.action ?? "");
+    if (action === "close") {
+      toastOverlay?.hide();
+      if (passkeyToastResolver) {
+        const r = passkeyToastResolver;
+        passkeyToastResolver = null;
+        r({ action: "fallback" });
+      }
+      return;
+    }
+    if (action === "undo-hide") {
+      const res = await sendBg<{ settings: ExtensionSettings }>({
+        type: "restore-exclusion",
+        reason: data.reason,
+        rule: data.rule,
+        host: currentHost(),
+        selector: data.rule,
+        url: window.location.href,
+      });
+      if (res.settings) settings = res.settings;
+      sessionHidden = false;
+      toastOverlay?.hide();
+      rescan();
+      return;
+    }
+    if (action === "save-entry") {
+      await sendBg({
+        type: "save-entry",
+        uuid: data.uuid,
+        title: data.title,
+        username: data.username,
+        password: data.password,
+        url: data.url,
+        groupUuid: data.groupUuid,
+      });
+      toastOverlay?.hide();
+      return;
+    }
+    if (action === "never-site") {
+      const res = await sendBg<{ settings: ExtensionSettings }>({
+        type: "exclude-host",
+        url: window.location.href,
+      });
+      if (res.settings) settings = res.settings;
+      await sendBg({ type: "dismiss-pending-save" });
+      toastOverlay?.hide();
+      hideInlineUi();
+      return;
+    }
+    if (action === "dismiss-save") {
+      await sendBg({ type: "dismiss-pending-save" });
+      toastOverlay?.hide();
+      return;
+    }
+    if (action === "passkey-confirm" && passkeyToastResolver) {
+      const r = passkeyToastResolver;
+      passkeyToastResolver = null;
+      toastOverlay?.hide();
+      r({
+        action: "save",
+        targetEntryUuid:
+          typeof data.targetEntryUuid === "string" && data.targetEntryUuid
+            ? data.targetEntryUuid
+            : undefined,
+      });
+      return;
+    }
+    if (action === "passkey-fallback" && passkeyToastResolver) {
+      const r = passkeyToastResolver;
+      passkeyToastResolver = null;
+      toastOverlay?.hide();
+      r({ action: "fallback" });
+      return;
+    }
+  }
+
+  function startCustomPicker(): void {
+    customPicker?.stop();
+    customPicker = new CustomFieldPicker(async (mapping) => {
+      customPicker = null;
+      if (mapping) {
+        const res = await sendBg<{ settings: ExtensionSettings }>({
+          type: "save-custom-fields",
+          mapping,
+        });
+        if (res.settings) settings = res.settings;
+        rescan();
+      }
+    });
+    customPicker.start();
+  }
+
+  // Event listeners
+  document.addEventListener(
+    "focusin",
+    (ev) => {
+      const path = ev.composedPath?.() ?? [ev.target];
+      const target = path[0];
+      if (!(target instanceof HTMLInputElement)) return;
+      if (isExcludedHere()) return;
+
+      rescan();
+      const hit = findFormForInput(forms, target);
+      if (!hit) {
+        // Also check if user focused a field not in our current form list -> hide previous menu
+        if (activeInput && activeInput !== target) {
+          hideInlineUi();
+        }
+        return;
+      }
+      void showInlineButtonFor(target, hit.form, hit.field);
+    },
+    true,
+  );
+
+  document.addEventListener(
+    "mousedown",
+    (ev) => {
+      const t = ev.target as Node | null;
+      if (!t) return;
+      if (activeInput && (t === activeInput || activeInput.contains(t))) return;
+      if (buttonOverlay?.host.contains(t) || menuOverlay?.host.contains(t)) return;
+      if (menuOpen) hideMenu();
+    },
+    true,
+  );
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && menuOpen) {
+      hideMenu();
+    }
+  });
+
+  window.addEventListener("scroll", () => repositionOverlays(), true);
+  window.addEventListener("resize", () => repositionOverlays());
+
+  // Re-promote overlays whenever host page opens a <dialog>.showModal()
+  document.addEventListener("kpz:top-layer-changed", () => {
+    buttonOverlay?.promote();
+    menuOverlay?.promote();
+    toastOverlay?.promote();
+  });
+
+  document.addEventListener("kpz:closed-shadow-created", () => scheduleRescan());
+
+  // MAIN-world WebAuthn (Passkey) bridge
+  document.addEventListener("kpz:passkey-request", (ev) => {
+    const detail = (ev as CustomEvent).detail as {
+      reqId: string;
+      kind: "create" | "get";
+      origin: string;
+      publicKey: Record<string, unknown>;
+    };
+    if (!detail?.reqId) return;
+
+    const reply = (payload: Record<string, unknown>) => {
+      // Serialize as JSON string so Firefox Xray wrappers do not hide detail properties from MAIN world.
+      document.dispatchEvent(
+        new CustomEvent("kpz:passkey-response", {
+          detail: JSON.stringify({ reqId: detail.reqId, ...payload }),
+        }),
+      );
+    };
+
+    void (async () => {
+      if (!settings.enablePasskeys) {
+        reply({ fallback: true });
+        return;
+      }
+      try {
+        if (detail.kind === "create") {
+          const cand = await sendBg<{
+            capabilities?: Capabilities;
+            entries: EntrySummary[];
+          }>({
+            type: "passkey-candidates",
+            origin: detail.origin,
+          });
+          if (!cand.capabilities?.connected || !cand.capabilities?.associated) {
+            reply({ fallback: true });
+            return;
+          }
+          // Show sleek right-top card allowing attach-to-existing or save-as-new (Bitwarden-style!)
+          const rp = (detail.publicKey.rp as { id?: string; name?: string } | undefined) ?? {};
+          const user = (detail.publicKey.user as { name?: string; displayName?: string } | undefined) ?? {};
+          const choice = await new Promise<{ action: "save" | "fallback"; targetEntryUuid?: string }>(
+            (resolve) => {
+              passkeyToastResolver = resolve;
+              const t = ensureToastOverlay();
+              t.showTopRight(356, 260);
+              t.post({
+                type: "kpz-toast-show",
+                kind: "passkey-register",
+                rpId: rp.id || window.location.hostname,
+                rpName: rp.name || window.location.hostname,
+                username: user.name || user.displayName || "",
+                existingEntries: cand.entries,
+                theme: settings.theme,
+              });
+            },
+          );
+          if (choice.action === "fallback") {
+            reply({ fallback: true });
+            return;
+          }
+          const res = await sendBg<{ fallback?: boolean; response?: Record<string, unknown> }>({
+            type: "passkey-register",
+            publicKey: detail.publicKey,
+            origin: detail.origin,
+            targetEntryUuid: choice.targetEntryUuid,
+          });
+          reply(res.fallback ? { fallback: true } : { response: res.response });
+        } else {
+          const res = await sendBg<{ fallback?: boolean; response?: Record<string, unknown> }>({
+            type: "passkey-get",
+            publicKey: detail.publicKey,
+            origin: detail.origin,
+          });
+          reply(res.fallback ? { fallback: true } : { response: res.response });
+        }
+      } catch {
+        reply({ fallback: true });
+      }
+    })();
+  });
+
+  // Messages from background / popup
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (!msg || typeof msg !== "object") return false;
+    const m = msg as Record<string, unknown>;
+
+    if (m.type === "kpz-perform-fill" && m.entry && typeof m.entry === "object") {
+      rescan();
+      const targetForm = activeForm ?? forms[0];
+      const entry = m.entry as { username?: string; password?: string; totp?: string };
+      if (targetForm) {
+        const ok = fillFormCredentials(targetForm, entry);
+        sendResponse({ ok });
+      } else if (document.activeElement instanceof HTMLInputElement && entry.password) {
+        document.activeElement.value = entry.password;
+        sendResponse({ ok: true });
+      } else {
+        sendResponse({ ok: false });
+      }
+      return false;
+    }
+
+    if (m.type === "kpz-fill-generated" && typeof m.password === "string") {
+      rescan();
+      const targetForm = activeForm ?? forms.find((f) => f.newPasswordField || f.passwordField) ?? forms[0];
+      if (targetForm) {
+        fillNewPassword(targetForm, m.password);
+        sendResponse({ ok: true });
+      } else {
+        sendResponse({ ok: false });
+      }
+      return false;
+    }
+
+    if (m.type === "kpz-command-autofill") {
+      rescan();
+      const targetForm = activeForm ?? forms[0];
+      if (!targetForm) return false;
+      void (async () => {
+        const cand = await sendBg<{ entries: EntrySummary[] }>({
+          type: "get-inline-candidates",
+          url: window.location.href,
+        });
+        if (cand.entries.length === 1) {
+          const d = await sendBg<{
+            entry: { username: string; password: string | null; totp: { code: string } | null };
+          }>({
+            type: "get-entry",
+            uuid: cand.entries[0].uuid,
+            includeSecret: true,
+          });
+          fillFormCredentials(targetForm, {
+            username: d.entry.username,
+            password: d.entry.password ?? "",
+            totp: d.entry.totp?.code ?? "",
+          });
+        } else if (targetForm.usernameField || targetForm.passwordField) {
+          const anchor = (targetForm.usernameField ?? targetForm.passwordField)!;
+          const field = targetForm.fields.find((f) => f.element === anchor) ?? {
+            element: anchor,
+            kind: "username" as const,
+            confidence: 1,
+            selector: computeFieldSelector(anchor),
+          };
+          await openInlineMenu(anchor, targetForm, field);
+        }
+      })();
+      return false;
+    }
+
+    if (m.type === "kpz-settings-updated" && m.settings) {
+      settings = m.settings as ExtensionSettings;
+      if (isExcludedHere()) {
+        hideInlineUi();
+      }
+      rescan();
+      return false;
+    }
+
+    if (m.type === "kpz-session-hidden") {
+      sessionHidden = true;
+      hideInlineUi();
+      return false;
+    }
+
+    if (m.type === "kpz-vault-event") {
+      if (m.event === "locked") {
+        hideMenu();
+      } else if (m.event === "unlocked" && menuOpen && activeInput && activeForm && activeField) {
+        void openInlineMenu(activeInput, activeForm, activeField);
+      }
+      return false;
+    }
+
+    if (m.type === "kpz-show-save-toast" && m.pending) {
+      showSaveToast(m.pending as PendingCredentialSave);
+      return false;
+    }
+
+    if (m.type === "kpz-start-custom-picker") {
+      startCustomPicker();
+      return false;
+    }
+
+    if (m.type === "kpz-page-form-info") {
+      rescan();
+      sendResponse({
+        hasForm: forms.length > 0,
+        host: normalizeHost(window.location.href),
+        intent: forms[0]?.intent ?? null,
+      });
+      return false;
+    }
+
+    return false;
+  });
+
+  // Watch form submissions for Save / Update credential card
+  const submitWatcher = new SubmitWatcher(
+    () => forms,
+    async (creds) => {
+      if (isExcludedHere()) return;
+      try {
+        const res = await sendBg<{ show: boolean; pending?: PendingCredentialSave }>({
+          type: "queue-credential-save",
+          ...creds,
+        });
+        if (res.show && res.pending) {
+          showSaveToast(res.pending);
+        }
+      } catch {
+        // ignore
+      }
+    },
+  );
+  submitWatcher.start();
+
+  // Observe dynamic SPA DOM updates
+  const mo = new MutationObserver(() => scheduleRescan());
+  mo.observe(document.documentElement, { childList: true, subtree: true });
+
+  // Bootstrap initial settings
+  void (async () => {
+    try {
+      const res = await sendBg<{ settings: ExtensionSettings; sessionHidden: boolean }>({
+        type: "get-status",
+        url: window.location.href,
+      });
+      if (res.settings) settings = res.settings;
+      sessionHidden = Boolean(res.sessionHidden);
+    } catch {
+      // ignore on restricted pages
+    }
+    rescan();
+  })();
+})();

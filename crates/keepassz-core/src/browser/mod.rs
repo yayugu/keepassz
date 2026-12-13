@@ -23,7 +23,7 @@ mod vault_ext;
 pub use install::{
     BrowserSlot, BrowserSlotState, ManifestStatus, ManifestSyncPolicy, SupportedBrowser,
 };
-pub use protocol::{COMPAT_VERSION, ErrorCode};
+pub use protocol::{COMPAT_VERSION, ErrorCode, KPZ_NATIVE_HOST_NAME, KPZ_PROTOCOL_VERSION};
 #[cfg(any(unix, windows))]
 pub use server::BrowserServer;
 pub use server::{

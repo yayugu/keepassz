@@ -16,6 +16,10 @@ AGENTS.md
 data/macos/Signing.local.env
 data/macos/*.provisionprofile
 
+# Browser extension build output
+extension/node_modules/
+extension/dist/
+
 # Cloudflare CLI build output
 .cloudflare/
 

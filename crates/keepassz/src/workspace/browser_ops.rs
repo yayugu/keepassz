@@ -6,12 +6,15 @@
 //! for passkeys, an account chooser when several match and user verification (OS
 //! authentication or master password) when the site requires it.
 
+use base64::Engine as _;
 use gpui_kit::Context;
+use gpui_kit::component::ActiveTheme as _;
 use keepassz_core::browser::{
     BrowserAssociation, BrowserPasskeyOutcome, CallContext, ErrorCode, HostReply, HostRequest,
-    HostResult, LoginQuery, LoginUpdateCheck, matching::url_host,
+    HostResult, KPZ_PROTOCOL_VERSION, LoginQuery, LoginUpdateCheck, matching::url_host,
 };
-use keepassz_core::{PasswordOptions, generate_password};
+use keepassz_core::{PasswordOptions, Vault, generate_password};
+use serde_json::{Map, json};
 use uuid::Uuid;
 
 use super::{VaultWorkspace, WorkspaceEvent};
@@ -190,6 +193,7 @@ impl VaultWorkspace {
                 origin,
                 related_origins,
                 group_name,
+                target_entry_uuid,
                 ..
             } => {
                 self.note_activity();
@@ -209,6 +213,7 @@ impl VaultWorkspace {
                             origin,
                             related_origins,
                             group_name,
+                            target_entry_uuid,
                         },
                         rp_id: plan.rp_id,
                         chosen: None,
@@ -254,6 +259,142 @@ impl VaultWorkspace {
                 }
                 return self.browser_passkey_continue(pending, false, cx);
             }
+            HostRequest::KpzCapabilities => Ok(HostReply::Json(json!({
+                "kpzProtocolVersion": KPZ_PROTOCOL_VERSION,
+                "appVersion": env!("CARGO_PKG_VERSION"),
+                "vaultUnlocked": true,
+                "vaultName": self.unlocked.vault.name(),
+                "theme": if cx.theme().is_dark() { "dark" } else { "light" },
+                "features": [
+                    "search-entries",
+                    "get-entry",
+                    "save-entry",
+                    "generate-password",
+                    "get-icons",
+                    "request-unlock",
+                    "passkey-attach"
+                ],
+            }))),
+            HostRequest::KpzSearchEntries {
+                query,
+                filter,
+                url,
+                keys,
+                limit,
+                offset,
+            } => Ok(HostReply::Json(
+                self.unlocked
+                    .vault
+                    .browser_kpz_search_entries(&query, &filter, &url, &keys, limit, offset),
+            )),
+            HostRequest::KpzGetEntry {
+                uuid,
+                include_secret,
+            } => match self
+                .unlocked
+                .vault
+                .browser_kpz_get_entry(uuid, include_secret)
+            {
+                Ok(entry) => {
+                    if include_secret {
+                        self.record_browser_usage([uuid], cx);
+                    }
+                    Ok(HostReply::Json(entry))
+                }
+                Err(_) => Err(ErrorCode::NoValidUuidProvided),
+            },
+            HostRequest::KpzSaveEntry {
+                uuid,
+                title,
+                username,
+                password,
+                url,
+                additional_urls,
+                notes,
+                group_uuid,
+                favorite,
+            } => {
+                let is_update = uuid.is_some();
+                match self.unlocked.vault.browser_kpz_save_entry(
+                    uuid,
+                    &title,
+                    &username,
+                    &password,
+                    &url,
+                    additional_urls,
+                    &notes,
+                    group_uuid,
+                    favorite,
+                ) {
+                    Ok(id) => {
+                        self.selected_id = Some(id);
+                        let toast = if is_update {
+                            rust_i18n::t!("workspace.toast.updated_item", title = title)
+                                .into_owned()
+                        } else {
+                            rust_i18n::t!("workspace.toast.saved_login", host = url_host(&url))
+                                .into_owned()
+                        };
+                        self.persist_vault(Some(toast), cx);
+                        Ok(HostReply::Json(json!({
+                            "uuid": id.simple().to_string(),
+                            "saved": true,
+                        })))
+                    }
+                    Err(_) => Err(ErrorCode::UnknownError),
+                }
+            }
+            HostRequest::KpzGeneratePassword {
+                mode,
+                length,
+                upper,
+                lower,
+                digits,
+                symbols,
+                words,
+                separator,
+            } => Ok(HostReply::Password(Vault::browser_kpz_generate_password(
+                &mode, length, upper, lower, digits, symbols, words, &separator,
+            ))),
+            HostRequest::KpzGetIcons {
+                icon_ids,
+                custom_icon_uuids,
+            } => {
+                let mut builtin = Map::new();
+                for id in icon_ids {
+                    if let Some(spec) = crate::entry_icon::find_entry_icon(&id) {
+                        let (light_bg, _) = spec.tile_hex_and_border_rgba(false, false);
+                        let (dark_bg, _) = spec.tile_hex_and_border_rgba(true, false);
+                        let svg = String::from_utf8_lossy(spec.svg_bytes).into_owned();
+                        let dark_svg = spec
+                            .dark_svg_bytes
+                            .map(|b| String::from_utf8_lossy(b).into_owned());
+                        builtin.insert(
+                            id,
+                            json!({
+                                "lightBg": format!("#{light_bg:06x}"),
+                                "darkBg": format!("#{dark_bg:06x}"),
+                                "svg": svg,
+                                "darkSvg": dark_svg,
+                            }),
+                        );
+                    }
+                }
+                let mut custom = Map::new();
+                for uuid in custom_icon_uuids {
+                    if let Some(bytes) = self.unlocked.vault.custom_icon_bytes(uuid) {
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                        custom.insert(
+                            uuid.simple().to_string(),
+                            json!(format!("data:image/png;base64,{b64}")),
+                        );
+                    }
+                }
+                Ok(HostReply::Json(json!({
+                    "builtin": builtin,
+                    "custom": custom,
+                })))
+            }
         })
     }
 
@@ -286,11 +427,13 @@ impl VaultWorkspace {
                 origin,
                 related_origins,
                 group_name,
-            } => vault.browser_passkey_register(
+                target_entry_uuid,
+            } => vault.browser_passkey_register_with_target(
                 public_key,
                 origin,
                 related_origins,
                 group_name,
+                *target_entry_uuid,
                 verified,
             ),
             PasskeyOp::Get {

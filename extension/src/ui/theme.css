@@ -1,0 +1,1013 @@
+/*
+ * KeePassZ Design System Tokens — mirrored directly from crates/keepassz/src/theme.rs,
+ * ui_helpers.rs, detail_row.rs, and generator.rs so the browser extension looks and
+ * feels unmistakably like the KeePassZ desktop app in both Dark and Light themes.
+ */
+
+:root,
+:root[data-theme="dark"] {
+  --kpz-bg: #1e1f22;
+  --kpz-sidebar: #17181b;
+  --kpz-surface: #1e1f22;
+  --kpz-card: #26282e;
+  --kpz-card-hover: #2f3139;
+  --kpz-popover: #25272d;
+  --kpz-input-bg: #2a2c33;
+  --kpz-list-hover: #272930;
+  --kpz-seg-track: #1b1c20;
+  --kpz-seg-active: #32353f;
+
+  --kpz-border: #343740;
+  --kpz-sidebar-border: #2a2c34;
+  --kpz-border-strong: #3d414c;
+
+  --kpz-text: #f0f2f5;
+  --kpz-text-muted: #9499a6;
+  --kpz-text-subtle: #787d8a;
+
+  /* Calm teal accent harmonized with the KeePassZ padlock (#34B5A2) */
+  --kpz-accent: #229e8d;
+  --kpz-accent-hover: #2ab3a0;
+  --kpz-accent-active: #1c8476;
+  --kpz-ring: #34b5a2;
+  --kpz-accent-soft: rgba(39, 185, 165, 0.20);
+  --kpz-accent-tint: rgba(39, 185, 165, 0.24);
+  --kpz-accent-tint-hover: rgba(39, 185, 165, 0.32);
+
+  /* Detail pane field labels & interactive row surfaces (detail_row.rs) */
+  --kpz-detail-label: #5ec2b3;
+  --kpz-link: #4fd1be;
+  --kpz-link-hover: #7be2d3;
+  --kpz-row-hover: #213434;
+  --kpz-row-active: #254b49;
+  --kpz-row-divider: rgba(83, 172, 160, 0.22);
+
+  --kpz-success: #22c55e;
+  --kpz-warning: #f59e0b;
+  --kpz-danger: #ef4444;
+  --kpz-danger-soft: rgba(239, 68, 68, 0.16);
+
+  /* Password syntax highlights (ui_helpers.rs::password_highlights) */
+  --kpz-ch-digit: #66b8ff;
+  --kpz-ch-symbol: #f29b68;
+
+  --kpz-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+:root[data-theme="light"] {
+  --kpz-bg: #ffffff;
+  --kpz-sidebar: #f4f5f7;
+  --kpz-surface: #ffffff;
+  --kpz-card: #f8f9fb;
+  --kpz-card-hover: #edf0f5;
+  --kpz-popover: #ffffff;
+  --kpz-input-bg: #ffffff;
+  --kpz-list-hover: #f3f5f9;
+  --kpz-seg-track: #edeff3;
+  --kpz-seg-active: #ffffff;
+
+  --kpz-border: #e1e4ea;
+  --kpz-sidebar-border: #e1e4ea;
+  --kpz-border-strong: #d5dae2;
+
+  --kpz-text: #111827;
+  --kpz-text-muted: #64748b;
+  --kpz-text-subtle: #8391a5;
+
+  /* Deep teal for legible white button text on Light surfaces */
+  --kpz-accent: #188f7e;
+  --kpz-accent-hover: #147a6c;
+  --kpz-accent-active: #10665a;
+  --kpz-ring: #188f7e;
+  --kpz-accent-soft: rgba(24, 143, 126, 0.12);
+  --kpz-accent-tint: rgba(24, 143, 126, 0.12);
+  --kpz-accent-tint-hover: rgba(24, 143, 126, 0.18);
+
+  --kpz-detail-label: #1f7a6e;
+  --kpz-link: #188f7e;
+  --kpz-link-hover: #147a6c;
+  --kpz-row-hover: #edf7f5;
+  --kpz-row-active: #d7eeea;
+  --kpz-row-divider: rgba(24, 143, 126, 0.18);
+
+  --kpz-success: #16a34a;
+  --kpz-warning: #d97706;
+  --kpz-danger: #dc2626;
+  --kpz-danger-soft: rgba(220, 38, 38, 0.12);
+
+  --kpz-ch-digit: #0b66c3;
+  --kpz-ch-symbol: #c4511a;
+
+  --kpz-shadow: 0 10px 28px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK JP", "Noto Sans JP", sans-serif;
+  font-size: 13px;
+  line-height: 1.42;
+  color: var(--kpz-text);
+  background: transparent;
+  -webkit-font-smoothing: antialiased;
+}
+
+body.kpz-popup-body {
+  width: 600px;
+  height: 448px;
+  background: var(--kpz-bg);
+  overflow: hidden;
+}
+
+body.kpz-options-body {
+  min-height: 100vh;
+  background: var(--kpz-bg);
+}
+
+body.kpz-iframe-body {
+  background: transparent;
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+/* Scrollbars matching theme.rs */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(166, 166, 166, 0.28);
+  border-radius: 99px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(166, 166, 166, 0.45);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Typography helpers */
+.kpz-mono {
+  font-family: "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 400;
+}
+.kpz-disambig {
+  font-feature-settings: "ss02" 1;
+}
+.kpz-tabular {
+  font-feature-settings: "tnum" 1, "zero" 1, "ss02" 1;
+}
+.kpz-ch-digit {
+  color: var(--kpz-ch-digit);
+}
+.kpz-ch-symbol {
+  color: var(--kpz-ch-symbol);
+}
+
+/* Shared button styles (mirroring KeePassZ desktop buttons) */
+.kpz-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--kpz-border);
+  background: var(--kpz-card);
+  color: var(--kpz-text);
+  font-weight: 500;
+  font-size: 12.5px;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.kpz-btn:hover {
+  background: var(--kpz-card-hover);
+}
+.kpz-btn:active {
+  opacity: 0.92;
+}
+.kpz-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.kpz-btn-primary {
+  background: var(--kpz-accent);
+  border-color: transparent;
+  color: #ffffff;
+  font-weight: 600;
+}
+.kpz-btn-primary:hover {
+  background: var(--kpz-accent-hover);
+}
+.kpz-btn-primary:active {
+  background: var(--kpz-accent-active);
+}
+.kpz-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--kpz-text-muted);
+}
+.kpz-btn-ghost:hover {
+  background: var(--kpz-card-hover);
+  color: var(--kpz-text);
+}
+.kpz-btn-danger {
+  background: var(--kpz-danger-soft);
+  border-color: transparent;
+  color: var(--kpz-danger);
+}
+.kpz-btn-danger:hover {
+  background: var(--kpz-danger);
+  color: #ffffff;
+}
+
+.kpz-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--kpz-text-muted);
+  transition: background 0.12s, color 0.12s;
+}
+.kpz-icon-btn:hover {
+  background: var(--kpz-card-hover);
+  color: var(--kpz-text);
+}
+.kpz-icon-btn.active {
+  background: var(--kpz-accent-soft);
+  color: var(--kpz-detail-label);
+}
+
+/* Inputs */
+.kpz-input,
+.kpz-select,
+.kpz-textarea {
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--kpz-border);
+  background: var(--kpz-input-bg);
+  color: var(--kpz-text);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.kpz-input:focus,
+.kpz-select:focus,
+.kpz-textarea:focus {
+  border-color: var(--kpz-ring);
+  box-shadow: 0 0 0 2px var(--kpz-accent-soft);
+}
+.kpz-input::placeholder,
+.kpz-textarea::placeholder {
+  color: var(--kpz-text-muted);
+}
+
+/* Badges & Entry Icons */
+.kpz-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  font-weight: 600;
+  user-select: none;
+}
+.kpz-badge img,
+.kpz-badge svg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.kpz-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--kpz-card);
+  color: var(--kpz-text-muted);
+}
+.kpz-pill-accent {
+  background: var(--kpz-accent-soft);
+  color: var(--kpz-detail-label);
+}
+
+/* =========================================================
+   Popup 2-Pane Layout (600 x 448) — mirrors KeePassZ Desktop
+   ========================================================= */
+.kpz-popup-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100vh;
+  background: var(--kpz-bg);
+  overflow: hidden;
+  position: relative;
+}
+
+/* Topbar mirrors KeePassZ desktop's search + "+ New Item" header */
+.kpz-topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--kpz-sidebar-border);
+  background: var(--kpz-sidebar);
+  flex-shrink: 0;
+}
+
+.kpz-brand-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+  color: var(--kpz-text);
+  flex-shrink: 0;
+}
+
+.kpz-search-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.kpz-search-icon {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--kpz-text-muted);
+  pointer-events: none;
+  display: flex;
+}
+.kpz-search-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 26px 0 30px;
+  border-radius: 7px;
+  border: 1px solid var(--kpz-border);
+  background: var(--kpz-input-bg);
+  color: var(--kpz-text);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.kpz-search-input:focus {
+  border-color: var(--kpz-ring);
+  box-shadow: 0 0 0 2px var(--kpz-accent-soft);
+}
+.kpz-search-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--kpz-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.kpz-search-clear:hover {
+  background: var(--kpz-card-hover);
+  color: var(--kpz-text);
+}
+
+.kpz-new-btn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: none;
+  background: var(--kpz-accent);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  transition: background 0.12s;
+}
+.kpz-new-btn:hover {
+  background: var(--kpz-accent-hover);
+}
+.kpz-new-btn:active {
+  background: var(--kpz-accent-active);
+}
+
+.kpz-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--kpz-accent-soft);
+  border-bottom: 1px solid var(--kpz-border);
+  font-size: 11.5px;
+  color: var(--kpz-text);
+  flex-shrink: 0;
+}
+
+.kpz-panes {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Left entry list column — mirrors KeePassZ middle column */
+.kpz-left-pane {
+  width: 244px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--kpz-sidebar-border);
+  background: var(--kpz-bg);
+  min-height: 0;
+}
+
+.kpz-filter-bar {
+  display: flex;
+  gap: 2px;
+  padding: 6px 8px 4px;
+  flex-shrink: 0;
+}
+.kpz-filter-tab {
+  flex: 1;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--kpz-text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background 0.12s, color 0.12s;
+}
+.kpz-filter-tab:hover {
+  background: var(--kpz-list-hover);
+  color: var(--kpz-text);
+}
+.kpz-filter-tab.active {
+  background: var(--kpz-card);
+  color: var(--kpz-text);
+  font-weight: 600;
+}
+
+.kpz-list-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 8px 8px;
+}
+
+.kpz-section-label {
+  padding: 6px 8px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--kpz-text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* Entry row — selected row is solid KeePassZ teal with white text */
+.kpz-entry-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  position: relative;
+  transition: background 0.1s;
+  margin-bottom: 2px;
+}
+.kpz-entry-row:hover {
+  background: var(--kpz-list-hover);
+}
+.kpz-entry-row.selected {
+  background: var(--kpz-accent);
+  color: #ffffff;
+}
+.kpz-entry-row.selected .kpz-entry-title {
+  color: #ffffff;
+}
+.kpz-entry-row.selected .kpz-entry-sub {
+  color: rgba(255, 255, 255, 0.82);
+}
+.kpz-entry-row.selected .kpz-entry-meta-icon {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.kpz-entry-meta {
+  flex: 1;
+  min-width: 0;
+}
+.kpz-entry-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--kpz-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kpz-entry-sub {
+  font-size: 11px;
+  color: var(--kpz-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kpz-entry-meta-icon {
+  color: var(--kpz-text-muted);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.kpz-row-fill-btn {
+  opacity: 0;
+  padding: 3px 7px;
+  border-radius: 5px;
+  border: none;
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+  transition: opacity 0.1s, background 0.1s;
+}
+.kpz-entry-row:not(.selected) .kpz-row-fill-btn {
+  background: var(--kpz-accent);
+  color: #ffffff;
+}
+.kpz-entry-row:hover .kpz-row-fill-btn {
+  opacity: 1;
+}
+.kpz-entry-row.selected .kpz-row-fill-btn:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+.kpz-left-footer {
+  padding: 6px 10px;
+  border-top: 1px solid var(--kpz-sidebar-border);
+  background: var(--kpz-sidebar);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--kpz-text-muted);
+}
+
+/* Right Detail Pane — mirrors KeePassZ desktop detail view */
+.kpz-right-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--kpz-bg);
+  overflow-y: auto;
+  padding: 14px 16px;
+  position: relative;
+}
+
+.kpz-detail-header {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-bottom: 10px;
+}
+.kpz-detail-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--kpz-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: -0.01em;
+}
+.kpz-detail-sub {
+  font-size: 11.5px;
+  color: var(--kpz-text-muted);
+}
+
+.kpz-detail-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+/* Grouped Field Card (detail_row.rs style) */
+.kpz-field-card {
+  border: 1px solid var(--kpz-border);
+  border-radius: 12px;
+  background: transparent;
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+.kpz-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--kpz-border);
+  transition: background 0.1s;
+  cursor: pointer;
+  position: relative;
+}
+.kpz-field-row:last-child {
+  border-bottom: none;
+}
+.kpz-field-row:hover {
+  background: var(--kpz-row-hover);
+}
+.kpz-field-row:active {
+  background: var(--kpz-row-active);
+}
+.kpz-field-row.static {
+  cursor: default;
+}
+.kpz-field-row.static:hover,
+.kpz-field-row.static:active {
+  background: transparent;
+}
+
+.kpz-field-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--kpz-detail-label);
+  margin-bottom: 1px;
+}
+.kpz-field-value {
+  font-size: 13px;
+  color: var(--kpz-text);
+  word-break: break-all;
+}
+.kpz-field-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.kpz-copy-hint {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--kpz-detail-label);
+  opacity: 0;
+  transition: opacity 0.1s;
+  padding: 2px 4px;
+}
+.kpz-field-row:hover .kpz-copy-hint,
+.kpz-copy-hint.visible {
+  opacity: 1;
+}
+
+.kpz-url-scheme {
+  color: var(--kpz-text-muted);
+}
+.kpz-url-host {
+  color: var(--kpz-link);
+}
+.kpz-field-row:hover .kpz-url-host {
+  text-decoration: underline;
+}
+
+/* Passkey row inside detail pane (matches KeePassZ desktop) */
+.kpz-passkey-icon-box {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--kpz-accent-soft);
+  color: var(--kpz-detail-label);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* Generator Slide-over Drawer (mirrors crates/keepassz/src/generator.rs) */
+.kpz-drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.42);
+  display: flex;
+  justify-content: flex-end;
+  z-index: 20;
+}
+.kpz-drawer {
+  width: 356px;
+  max-width: 100%;
+  height: 100%;
+  background: var(--kpz-popover);
+  border-left: 1px solid var(--kpz-border);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  overflow-y: auto;
+}
+.kpz-gen-preview {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--kpz-border);
+  background: var(--kpz-bg);
+  font-size: 14px;
+  word-break: break-all;
+  min-height: 46px;
+  display: flex;
+  align-items: center;
+}
+.kpz-strength-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 99px;
+  background: var(--kpz-border);
+  overflow: hidden;
+}
+.kpz-strength-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.16s ease, background 0.16s ease;
+}
+
+/* Neutral recessed segmented control (ui_helpers.rs::segmented_track) */
+.kpz-seg-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--kpz-seg-track);
+}
+.kpz-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--kpz-text-muted);
+  border-radius: 6px;
+  padding: 5px 6px;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background 0.12s, color 0.12s;
+}
+.kpz-seg-btn:hover {
+  color: var(--kpz-text);
+}
+.kpz-seg-btn.active {
+  background: var(--kpz-seg-active);
+  color: var(--kpz-text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+/* GNOME Secrets / KeePassZ 4-way charset segmented bar (generator.rs) */
+.kpz-charset-bar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  border-radius: 8px;
+  border: 1px solid var(--kpz-border);
+  overflow: hidden;
+  background: var(--kpz-bg);
+}
+.kpz-charset-seg {
+  height: 30px;
+  border: none;
+  border-right: 1px solid var(--kpz-border);
+  background: transparent;
+  color: var(--kpz-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background 0.12s, color 0.12s;
+}
+.kpz-charset-seg:last-child {
+  border-right: none;
+}
+.kpz-charset-seg:hover {
+  background: var(--kpz-list-hover);
+  color: var(--kpz-text);
+}
+.kpz-charset-seg.on {
+  background: var(--kpz-accent-tint);
+  color: var(--kpz-detail-label);
+  font-weight: 600;
+}
+.kpz-charset-seg.on:hover {
+  background: var(--kpz-accent-tint-hover);
+}
+:root[data-theme="light"] .kpz-charset-seg.on {
+  box-shadow: inset 0 0 0 1px var(--kpz-accent);
+}
+
+.kpz-range {
+  width: 100%;
+  accent-color: var(--kpz-accent);
+  cursor: pointer;
+}
+
+/* Status / Onboarding Center View */
+.kpz-center-view {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 24px 36px;
+  gap: 12px;
+}
+
+/* =========================================================
+   Inline Menu Card (iframe overlay) — KeePassZ Popover style
+   ========================================================= */
+.kpz-inline-card {
+  width: 100%;
+  background: var(--kpz-popover);
+  border: 1px solid var(--kpz-border);
+  border-radius: 11px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.kpz-inline-list {
+  max-height: 204px;
+  overflow-y: auto;
+  padding: 5px;
+}
+.kpz-inline-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  transition: background 0.1s;
+}
+.kpz-inline-item:hover,
+.kpz-inline-item.focused {
+  background: var(--kpz-row-hover);
+}
+
+.kpz-inline-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-top: 1px solid var(--kpz-sidebar-border);
+  background: var(--kpz-sidebar);
+  font-size: 11px;
+  color: var(--kpz-text-muted);
+}
+
+.kpz-kbd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--kpz-border);
+  background: var(--kpz-card);
+  color: var(--kpz-text-muted);
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.kpz-quick-menu {
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kpz-quick-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--kpz-text);
+  font-size: 12.5px;
+  text-align: left;
+  transition: background 0.1s;
+}
+.kpz-quick-item:hover {
+  background: var(--kpz-card-hover);
+}
+.kpz-quick-item.primary-hide {
+  color: var(--kpz-warning);
+  font-weight: 600;
+}
+
+/* =========================================================
+   Right-top Floating Toast Cards (Save / Update / Passkey / Undo)
+   ========================================================= */
+.kpz-toast-card {
+  width: 100%;
+  background: var(--kpz-popover);
+  border: 1px solid var(--kpz-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* =========================================================
+   Options Page — mirrors KeePassZ Settings view
+   ========================================================= */
+.kpz-options-shell {
+  max-width: 740px;
+  margin: 0 auto;
+  padding: 28px 24px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.kpz-options-card {
+  background: var(--kpz-card);
+  border: 1px solid var(--kpz-border);
+  border-radius: 12px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.kpz-options-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--kpz-border);
+}
+.kpz-options-row:last-child {
+  border-bottom: none;
+}
+.kpz-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.kpz-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  background: var(--kpz-bg);
+  border: 1px solid var(--kpz-border);
+  font-size: 12px;
+}
+
+.kpz-mini-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--kpz-popover);
+  border: 1px solid var(--kpz-border);
+  color: var(--kpz-text);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: var(--kpz-shadow);
+  z-index: 30;
+  pointer-events: none;
+}

@@ -11,10 +11,11 @@ use std::sync::{Arc, Mutex};
 
 use keepassz_core::browser::{
     BrowserHost, BrowserServer, CallContext, ErrorCode, HostReply, HostRequest, HostResult,
-    LoginQuery, LoginUpdateCheck, socket_path,
+    KPZ_PROTOCOL_VERSION, LoginQuery, LoginUpdateCheck, socket_path,
 };
 use keepassz_core::{PasswordOptions, Vault, generate_password};
 use secrecy::SecretString;
+use serde_json::json;
 
 struct Headless {
     vault: Mutex<Vault>,
@@ -98,14 +99,16 @@ impl BrowserHost for Headless {
                 origin,
                 related_origins,
                 group_name,
+                target_entry_uuid,
                 ..
             } => Ok(HostReply::Passkey(
                 // No UI here: treat the operator as verified (`userVerification: "required"`).
-                v.browser_passkey_register(
+                v.browser_passkey_register_with_target(
                     &public_key,
                     &origin,
                     &related_origins,
                     &group_name,
+                    target_entry_uuid,
                     true,
                 )
                 .response(),
@@ -119,6 +122,81 @@ impl BrowserHost for Headless {
                 v.browser_passkey_get(&public_key, &origin, &related_origins, &keys, None, true)
                     .response(),
             )),
+            HostRequest::KpzCapabilities => Ok(HostReply::Json(json!({
+                "kpzProtocolVersion": KPZ_PROTOCOL_VERSION,
+                "appVersion": env!("CARGO_PKG_VERSION"),
+                "vaultUnlocked": true,
+                "vaultName": v.name(),
+                "theme": "dark",
+                "features": [
+                    "search-entries",
+                    "get-entry",
+                    "save-entry",
+                    "generate-password",
+                    "get-icons",
+                    "request-unlock",
+                    "passkey-attach"
+                ],
+            }))),
+            HostRequest::KpzSearchEntries {
+                query,
+                filter,
+                url,
+                keys,
+                limit,
+                offset,
+            } => Ok(HostReply::Json(v.browser_kpz_search_entries(
+                &query, &filter, &url, &keys, limit, offset,
+            ))),
+            HostRequest::KpzGetEntry {
+                uuid,
+                include_secret,
+            } => v
+                .browser_kpz_get_entry(uuid, include_secret)
+                .map(HostReply::Json)
+                .map_err(|_| ErrorCode::NoValidUuidProvided),
+            HostRequest::KpzSaveEntry {
+                uuid,
+                title,
+                username,
+                password,
+                url,
+                additional_urls,
+                notes,
+                group_uuid,
+                favorite,
+            } => v
+                .browser_kpz_save_entry(
+                    uuid,
+                    &title,
+                    &username,
+                    &password,
+                    &url,
+                    additional_urls,
+                    &notes,
+                    group_uuid,
+                    favorite,
+                )
+                .map(|id| {
+                    HostReply::Json(json!({ "uuid": id.simple().to_string(), "saved": true }))
+                })
+                .map_err(|_| ErrorCode::UnknownError),
+            HostRequest::KpzGeneratePassword {
+                mode,
+                length,
+                upper,
+                lower,
+                digits,
+                symbols,
+                words,
+                separator,
+            } => Ok(HostReply::Password(Vault::browser_kpz_generate_password(
+                &mode, length, upper, lower, digits, symbols, words, &separator,
+            ))),
+            HostRequest::KpzGetIcons { .. } => Ok(HostReply::Json(json!({
+                "builtin": {},
+                "custom": {},
+            }))),
         }
     }
 }

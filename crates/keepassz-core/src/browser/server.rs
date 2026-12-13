@@ -172,6 +172,8 @@ pub enum HostRequest {
         related_origins: Vec<String>,
         /// Extension's default passkey group (may be empty).
         group_name: String,
+        /// Optional existing entry UUID to attach the new passkey to (KeePassZ extension).
+        target_entry_uuid: Option<Uuid>,
         keys: Vec<(String, String)>,
     },
     /// `navigator.credentials.get()`.
@@ -180,6 +182,50 @@ pub enum HostRequest {
         origin: String,
         related_origins: Vec<String>,
         keys: Vec<(String, String)>,
+    },
+    /// KeePassZ extension (`kpz-capabilities`): server capabilities, unlock status, and theme.
+    KpzCapabilities,
+    /// KeePassZ extension (`kpz-search-entries`): search/filter active entries without secrets.
+    KpzSearchEntries {
+        query: String,
+        filter: String,
+        url: String,
+        keys: Vec<(String, String)>,
+        limit: usize,
+        offset: usize,
+    },
+    /// KeePassZ extension (`kpz-get-entry`): single entry detail for right pane.
+    KpzGetEntry {
+        uuid: Uuid,
+        include_secret: bool,
+    },
+    /// KeePassZ extension (`kpz-save-entry`): create or update an entry.
+    KpzSaveEntry {
+        uuid: Option<Uuid>,
+        title: String,
+        username: String,
+        password: String,
+        url: String,
+        additional_urls: Vec<String>,
+        notes: String,
+        group_uuid: Option<Uuid>,
+        favorite: Option<bool>,
+    },
+    /// KeePassZ extension (`kpz-generate-password`): parameterized generator.
+    KpzGeneratePassword {
+        mode: String,
+        length: usize,
+        upper: bool,
+        lower: bool,
+        digits: bool,
+        symbols: bool,
+        words: usize,
+        separator: String,
+    },
+    /// KeePassZ extension (`kpz-get-icons`): local built-in brand SVGs and KDBX4 custom PNGs.
+    KpzGetIcons {
+        icon_ids: Vec<String>,
+        custom_icon_uuids: Vec<Uuid>,
     },
 }
 
@@ -203,6 +249,8 @@ pub enum HostReply {
     Deleted(bool),
     /// `PublicKeyCredential` JSON, or `{"errorCode": n}` on a passkey error.
     Passkey(Value),
+    /// Arbitrary JSON object merged into the encrypted success payload (`kpz-*` actions).
+    Json(Value),
 }
 
 pub type HostResult = Result<HostReply, ErrorCode>;
@@ -359,19 +407,34 @@ impl Session {
                 _ => return error_reply(action, ErrorCode::ClientPublicKeyNotReceived),
             }
         };
-        let explicit_unlock_action =
-            matches!(action, "passkeys-get" | "passkeys-register" | "associate");
+        let explicit_unlock_action = matches!(
+            action,
+            "passkeys-get"
+                | "passkeys-register"
+                | "kpz-passkey-register"
+                | "kpz-request-unlock"
+                | "associate"
+        );
         let ctx = CallContext {
             trigger_unlock: str_field(msg, "triggerUnlock") == "true" || explicit_unlock_action,
             client: self.client(),
             connection_id: self.id,
         };
 
-        // Every action below needs an unlocked database (KeePassXC `isDatabaseOpened`).
-        let hash = match host.call(HostRequest::DatabaseHash, &ctx) {
-            Ok(HostReply::Hash(h)) if !h.is_empty() => h,
-            Ok(_) => return error_reply(action, ErrorCode::DatabaseHashNotReceived),
-            Err(code) => return error_reply(action, code),
+        // `kpz-capabilities` is allowed even while the database is locked so the extension can
+        // inspect connection state, lock status, and desktop theme without popping up unlock.
+        let hash = if action == "kpz-capabilities" {
+            match host.call(HostRequest::DatabaseHash, &ctx) {
+                Ok(HostReply::Hash(h)) => h,
+                _ => String::new(),
+            }
+        } else {
+            // Every action below needs an unlocked database (KeePassXC `isDatabaseOpened`).
+            match host.call(HostRequest::DatabaseHash, &ctx) {
+                Ok(HostReply::Hash(h)) if !h.is_empty() => h,
+                Ok(_) => return error_reply(action, ErrorCode::DatabaseHashNotReceived),
+                Err(code) => return error_reply(action, code),
+            }
         };
 
         let nonce = str_field(msg, "nonce");
@@ -561,7 +624,7 @@ impl Session {
                 }
             }
             "get-database-entries" => Err(ErrorCode::AccessToAllEntriesDenied),
-            "passkeys-get" | "passkeys-register" => {
+            "passkeys-get" | "passkeys-register" | "kpz-passkey-register" => {
                 self.require_associated()?;
                 let public_key = inner.get("publicKey").cloned().unwrap_or(Value::Null);
                 let origin = str_field(inner, "origin").to_string();
@@ -583,16 +646,175 @@ impl Session {
                         keys,
                     }
                 } else {
+                    let target_entry_uuid = uuid_field(inner, "targetEntryUuid").unwrap_or(None);
                     HostRequest::PasskeyRegister {
                         public_key,
                         origin,
                         related_origins,
                         group_name: str_field(inner, "groupName").to_string(),
+                        target_entry_uuid,
                         keys,
                     }
                 };
                 match call(request)? {
                     HostReply::Passkey(response) => Ok(params(vec![("response", response)])),
+                    other => Err(unexpected(other)),
+                }
+            }
+            "kpz-capabilities" => match call(HostRequest::KpzCapabilities)? {
+                HostReply::Json(Value::Object(mut map)) => {
+                    if !hash.is_empty() {
+                        map.entry("hash".to_string()).or_insert_with(|| json!(hash));
+                    }
+                    Ok(map)
+                }
+                HostReply::Json(v) => Ok(params(vec![("data", v)])),
+                other => Err(unexpected(other)),
+            },
+            "kpz-request-unlock" => {
+                // DatabaseHash already waited for unlock because trigger_unlock=true.
+                Ok(params(vec![
+                    ("hash", json!(hash)),
+                    ("unlocked", json!(true)),
+                ]))
+            }
+            "kpz-search-entries" => {
+                self.require_associated()?;
+                let query = str_field(inner, "query").to_string();
+                let filter = str_field(inner, "filter").to_string();
+                let url = str_field(inner, "url").to_string();
+                let keys = connection_keys(inner);
+                let limit = inner.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+                let offset = inner.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                match call(HostRequest::KpzSearchEntries {
+                    query,
+                    filter,
+                    url,
+                    keys,
+                    limit,
+                    offset,
+                })? {
+                    HostReply::Json(Value::Object(mut map)) => {
+                        map.insert("hash".into(), json!(hash));
+                        Ok(map)
+                    }
+                    other => Err(unexpected(other)),
+                }
+            }
+            "kpz-get-entry" => {
+                self.require_associated()?;
+                let uuid = uuid_field(inner, "uuid")?.ok_or(ErrorCode::NoValidUuidProvided)?;
+                let include_secret = inner
+                    .get("includeSecret")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                match call(HostRequest::KpzGetEntry {
+                    uuid,
+                    include_secret,
+                })? {
+                    HostReply::Json(entry) => {
+                        Ok(params(vec![("entry", entry), ("hash", json!(hash))]))
+                    }
+                    other => Err(unexpected(other)),
+                }
+            }
+            "kpz-save-entry" => {
+                self.require_associated()?;
+                let title = str_field(inner, "title").to_string();
+                let username = str_field(inner, "username").to_string();
+                let password = str_field(inner, "password").to_string();
+                if contains_placeholder(&username) || contains_placeholder(&password) {
+                    return Err(ErrorCode::CannotUseReferences);
+                }
+                let url = str_field(inner, "url").to_string();
+                let additional_urls = inner
+                    .get("additionalUrls")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let notes = str_field(inner, "notes").to_string();
+                let uuid = uuid_field(inner, "uuid")?;
+                let group_uuid = uuid_field(inner, "groupUuid").unwrap_or(None);
+                let favorite = inner.get("favorite").and_then(Value::as_bool);
+                match call(HostRequest::KpzSaveEntry {
+                    uuid,
+                    title,
+                    username,
+                    password,
+                    url,
+                    additional_urls,
+                    notes,
+                    group_uuid,
+                    favorite,
+                })? {
+                    HostReply::Json(Value::Object(mut map)) => {
+                        map.insert("hash".into(), json!(hash));
+                        Ok(map)
+                    }
+                    other => Err(unexpected(other)),
+                }
+            }
+            "kpz-generate-password" => {
+                let mode = str_field(inner, "mode").to_string();
+                let length = inner.get("length").and_then(Value::as_u64).unwrap_or(20) as usize;
+                let upper = inner.get("upper").and_then(Value::as_bool).unwrap_or(true);
+                let lower = inner.get("lower").and_then(Value::as_bool).unwrap_or(true);
+                let digits = inner.get("digits").and_then(Value::as_bool).unwrap_or(true);
+                let symbols = inner
+                    .get("symbols")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let words = inner.get("words").and_then(Value::as_u64).unwrap_or(5) as usize;
+                let separator = inner
+                    .get("separator")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-")
+                    .to_string();
+                match call(HostRequest::KpzGeneratePassword {
+                    mode,
+                    length,
+                    upper,
+                    lower,
+                    digits,
+                    symbols,
+                    words,
+                    separator,
+                })? {
+                    HostReply::Password(pw) => Ok(params(vec![("password", json!(pw))])),
+                    other => Err(unexpected(other)),
+                }
+            }
+            "kpz-get-icons" => {
+                self.require_associated()?;
+                let icon_ids = inner
+                    .get("iconIds")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .take(64)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let custom_icon_uuids = inner
+                    .get("customIconUuids")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().and_then(|s| Uuid::parse_str(s).ok()))
+                            .take(32)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                match call(HostRequest::KpzGetIcons {
+                    icon_ids,
+                    custom_icon_uuids,
+                })? {
+                    HostReply::Json(Value::Object(map)) => Ok(map),
                     other => Err(unexpected(other)),
                 }
             }

@@ -1528,6 +1528,30 @@ impl KeePassZApp {
 
     fn on_browser_call(&mut self, call: BrowserCall, cx: &mut Context<Self>) {
         let Some(ws) = self.workspace.clone() else {
+            if matches!(
+                call.request,
+                keepassz_core::browser::HostRequest::KpzCapabilities
+            ) {
+                let _ = call.reply.send(Ok(keepassz_core::browser::HostReply::Json(
+                    serde_json::json!({
+                        "kpzProtocolVersion": keepassz_core::browser::KPZ_PROTOCOL_VERSION,
+                        "appVersion": env!("CARGO_PKG_VERSION"),
+                        "vaultUnlocked": false,
+                        "vaultName": "",
+                        "theme": if cx.theme().is_dark() { "dark" } else { "light" },
+                        "features": [
+                            "search-entries",
+                            "get-entry",
+                            "save-entry",
+                            "generate-password",
+                            "get-icons",
+                            "request-unlock",
+                            "passkey-attach"
+                        ],
+                    }),
+                )));
+                return;
+            }
             if !call.ctx.trigger_unlock {
                 let _ = call.reply.send(Err(ErrorCode::DatabaseNotOpened));
                 return;

@@ -1,0 +1,229 @@
+import * as esbuild from "esbuild";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(__dirname, "..");
+
+const CHROME_DEV_KEY =
+  "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmmHElusDQufDEUNPudpCsGnKqByHTlpl2j8v3W7XNL8hW1lQnu5N2kYb3i94697HKRfNvHlMVS7uB1cfaB88qNkmE4FBooTUHncd5ehIZUVNDl2v461lctRtpGgwt1SDj8buWVCvO4AyE31+kJYZG6D65YMcNJ0goTwDshPNF/a7LbUgrGJy6hICzEWDpbBeABnfv++xmRJfbvB1Vf8psTKONH0XL3ONfun1ippRBO029SVmvqPJqW1egOusOCX9fO8qktLuWwX+7Mst6XAgh1vZGT0touDEqWBP0hv1fYzLHb4D4kTtHITlh9BtThJ4BFvLTtQHYFcweBxEBEeHMQIDAQAB";
+
+const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+
+function makeManifest(target) {
+  const base = {
+    manifest_version: 3,
+    name: "KeePassZ Browser",
+    version: pkg.version,
+    description:
+      "Fast, private local KDBX4 autofill, passkeys, and two-pane vault access powered by KeePassZ.",
+    icons: {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png",
+    },
+    action: {
+      default_title: "KeePassZ",
+      default_popup: "popup.html",
+      default_icon: {
+        "16": "icons/icon-16.png",
+        "32": "icons/icon-32.png",
+      },
+    },
+    options_ui: {
+      page: "options.html",
+      open_in_tab: true,
+    },
+    permissions: [
+      "storage",
+      "tabs",
+      "activeTab",
+      "scripting",
+      "webNavigation",
+      "contextMenus",
+      "nativeMessaging",
+      "alarms",
+    ],
+    optional_permissions: ["privacy", "clipboardWrite"],
+    host_permissions: ["http://*/*", "https://*/*"],
+    content_scripts: [
+      {
+        matches: ["http://*/*", "https://*/*"],
+        js: ["main-world.js"],
+        run_at: "document_start",
+        all_frames: true,
+        world: "MAIN",
+      },
+      {
+        matches: ["http://*/*", "https://*/*"],
+        js: ["content.js"],
+        run_at: "document_idle",
+        all_frames: true,
+      },
+    ],
+    web_accessible_resources: [
+      {
+        resources: [
+          "inline-button.html",
+          "inline-button.js",
+          "inline-menu.html",
+          "inline-menu.js",
+          "toast.html",
+          "toast.js",
+          "theme.css",
+          "icons/*",
+        ],
+        matches: ["http://*/*", "https://*/*"],
+      },
+    ],
+    commands: {
+      _execute_action: {
+        suggested_key: {
+          default: "Ctrl+Shift+L",
+          mac: "Command+Shift+L",
+        },
+        description: "Open KeePassZ popup",
+      },
+      autofill: {
+        suggested_key: {
+          default: "Alt+Shift+U",
+          mac: "Alt+Shift+U",
+        },
+        description: "Autofill credentials on current page",
+      },
+      lock_vault: {
+        description: "Lock KeePassZ database",
+      },
+    },
+  };
+
+  if (target === "firefox") {
+    base.background = {
+      scripts: ["background.js"],
+    };
+    base.browser_specific_settings = {
+      gecko: {
+        id: "keepassz-browser@keepassz.org",
+        strict_min_version: "128.0",
+      },
+    };
+  } else {
+    base.key = CHROME_DEV_KEY;
+    base.background = {
+      service_worker: "background.js",
+    };
+  }
+  return base;
+}
+
+function htmlPage(title, scriptName, bodyClass = "") {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${title}</title>
+  <link rel="stylesheet" href="theme.css" />
+</head>
+<body class="${bodyClass}">
+  <div id="root"></div>
+  <script src="${scriptName}"></script>
+</body>
+</html>
+`;
+}
+
+function copyDir(src, dst) {
+  if (!fs.existsSync(src)) return;
+  fs.mkdirSync(dst, { recursive: true });
+  for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, ent.name);
+    const d = path.join(dst, ent.name);
+    if (ent.isDirectory()) copyDir(s, d);
+    else fs.copyFileSync(s, d);
+  }
+}
+
+async function buildTarget(target, watch) {
+  const outdir = path.join(root, "dist", target);
+  fs.rmSync(outdir, { recursive: true, force: true });
+  fs.mkdirSync(outdir, { recursive: true });
+
+  // Static assets, CSS, HTML pages, manifest
+  copyDir(path.join(root, "public"), outdir);
+  fs.copyFileSync(path.join(root, "src/ui/theme.css"), path.join(outdir, "theme.css"));
+  fs.writeFileSync(
+    path.join(outdir, "popup.html"),
+    htmlPage("KeePassZ", "popup.js", "kpz-popup-body"),
+  );
+  fs.writeFileSync(
+    path.join(outdir, "options.html"),
+    htmlPage("KeePassZ Settings", "options.js", "kpz-options-body"),
+  );
+  fs.writeFileSync(
+    path.join(outdir, "inline-button.html"),
+    htmlPage("KeePassZ Button", "inline-button.js", "kpz-iframe-body"),
+  );
+  fs.writeFileSync(
+    path.join(outdir, "inline-menu.html"),
+    htmlPage("KeePassZ Autofill", "inline-menu.js", "kpz-iframe-body"),
+  );
+  fs.writeFileSync(
+    path.join(outdir, "toast.html"),
+    htmlPage("KeePassZ Notification", "toast.js", "kpz-iframe-body"),
+  );
+  fs.writeFileSync(
+    path.join(outdir, "manifest.json"),
+    JSON.stringify(makeManifest(target), null, 2) + "\n",
+  );
+
+  const entryPoints = {
+    background: path.join(root, "src/background/index.ts"),
+    content: path.join(root, "src/content/index.ts"),
+    "main-world": path.join(root, "src/main-world/index.ts"),
+    popup: path.join(root, "src/ui/popup/index.tsx"),
+    options: path.join(root, "src/ui/options/index.tsx"),
+    "inline-button": path.join(root, "src/ui/inline-button/index.tsx"),
+    "inline-menu": path.join(root, "src/ui/inline-menu/index.tsx"),
+    toast: path.join(root, "src/ui/toast/index.tsx"),
+  };
+
+  const ctx = await esbuild.context({
+    entryPoints,
+    outdir,
+    bundle: true,
+    format: "iife",
+    target: ["chrome120", "firefox128"],
+    jsx: "automatic",
+    jsxImportSource: "preact",
+    minify: !watch,
+    sourcemap: watch ? "inline" : false,
+    define: {
+      __KPZ_TARGET__: JSON.stringify(target),
+      __KPZ_VERSION__: JSON.stringify(pkg.version),
+    },
+    logLevel: "info",
+  });
+
+  if (watch) {
+    await ctx.watch();
+    console.log(`[${target}] watching...`);
+  } else {
+    await ctx.rebuild();
+    await ctx.dispose();
+    const totalBytes = fs
+      .readdirSync(outdir)
+      .filter((f) => fs.statSync(path.join(outdir, f)).isFile())
+      .reduce((sum, f) => sum + fs.statSync(path.join(outdir, f)).size, 0);
+    console.log(`[${target}] built -> ${outdir} (${(totalBytes / 1024).toFixed(1)} KB)`);
+  }
+}
+
+const args = process.argv.slice(2);
+const watch = args.includes("--watch");
+const targets = args.filter((a) => a === "chrome" || a === "firefox");
+const toBuild = targets.length > 0 ? targets : ["chrome", "firefox"];
+
+await Promise.all(toBuild.map((t) => buildTarget(t, watch)));

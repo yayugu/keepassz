@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::protocol::{CHROME_EXTENSION_ORIGINS, FIREFOX_EXTENSION_ID, NATIVE_HOST_NAME};
+use super::protocol::{
+    CHROME_EXTENSION_ORIGINS, FIREFOX_EXTENSION_ID, KPZ_CHROME_EXTENSION_ORIGINS,
+    KPZ_FIREFOX_EXTENSION_ID, KPZ_NATIVE_HOST_NAME, NATIVE_HOST_NAME,
+};
 
 pub const PROXY_BINARY_NAME: &str = if cfg!(windows) {
     "keepassz-proxy.exe"
@@ -381,6 +384,13 @@ impl SupportedBrowser {
         )
     }
 
+    pub fn kpz_manifest_path(self) -> Option<PathBuf> {
+        Some(
+            self.manifest_dir()?
+                .join(format!("{KPZ_NATIVE_HOST_NAME}.json")),
+        )
+    }
+
     pub fn is_detected(self) -> bool {
         #[cfg(windows)]
         {
@@ -460,6 +470,21 @@ pub fn manifest_json(browser: SupportedBrowser, proxy_path: &Path) -> Value {
     v
 }
 
+pub fn kpz_manifest_json(browser: SupportedBrowser, proxy_path: &Path) -> Value {
+    let mut v = json!({
+        "name": KPZ_NATIVE_HOST_NAME,
+        "description": "KeePassZ Browser Extension (native messaging)",
+        "path": proxy_path.display().to_string(),
+        "type": "stdio",
+    });
+    if browser.is_firefox_family() {
+        v["allowed_extensions"] = json!([KPZ_FIREFOX_EXTENSION_ID]);
+    } else {
+        v["allowed_origins"] = json!(KPZ_CHROME_EXTENSION_ORIGINS);
+    }
+    v
+}
+
 fn manifest_proxy_path(path: &Path) -> Option<String> {
     let raw = fs::read_to_string(path).ok()?;
     let v: Value = serde_json::from_str(&raw).ok()?;
@@ -504,18 +529,22 @@ mod win_reg {
     }
 
     pub fn subkey_for(browser: SupportedBrowser) -> String {
+        subkey_for_host(browser, NATIVE_HOST_NAME)
+    }
+
+    pub fn subkey_for_host(browser: SupportedBrowser, host_name: &str) -> String {
         let base = match browser {
             SupportedBrowser::Chrome | SupportedBrowser::Brave | SupportedBrowser::Vivaldi => {
-                format!(r"Software\Google\Chrome\NativeMessagingHosts\{NATIVE_HOST_NAME}")
+                format!(r"Software\Google\Chrome\NativeMessagingHosts\{host_name}")
             }
             SupportedBrowser::Chromium => {
-                format!(r"Software\Chromium\NativeMessagingHosts\{NATIVE_HOST_NAME}")
+                format!(r"Software\Chromium\NativeMessagingHosts\{host_name}")
             }
             SupportedBrowser::Edge => {
-                format!(r"Software\Microsoft\Edge\NativeMessagingHosts\{NATIVE_HOST_NAME}")
+                format!(r"Software\Microsoft\Edge\NativeMessagingHosts\{host_name}")
             }
             SupportedBrowser::Firefox | SupportedBrowser::LibreWolf => {
-                format!(r"Software\Mozilla\NativeMessagingHosts\{NATIVE_HOST_NAME}")
+                format!(r"Software\Mozilla\NativeMessagingHosts\{host_name}")
             }
         };
         if let Ok(prefix) = std::env::var("KEEPASSZ_BROWSER_REG_PREFIX")
@@ -714,6 +743,7 @@ pub fn install(browser: SupportedBrowser, proxy_path: &Path) -> io::Result<PathB
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         fs::write(&path, body)?;
         win_reg::write_value(&subkey, "", &path.display().to_string())?;
+        let _ = install_kpz_host(browser, proxy_path);
         Ok(path)
     }
     #[cfg(not(windows))]
@@ -727,7 +757,50 @@ pub fn install(browser: SupportedBrowser, proxy_path: &Path) -> io::Result<PathB
         let body = serde_json::to_string_pretty(&manifest_json(browser, proxy_path))
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         fs::write(&path, body)?;
+        let _ = install_kpz_host(browser, proxy_path);
         Ok(path)
+    }
+}
+
+/// Install the dedicated `org.keepassz.keepassz_browser` manifest (never collides with KeePassXC).
+pub fn install_kpz_host(browser: SupportedBrowser, proxy_path: &Path) -> io::Result<PathBuf> {
+    let path = browser
+        .kpz_manifest_path()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "unsupported platform"))?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let body = serde_json::to_string_pretty(&kpz_manifest_json(browser, proxy_path))
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    fs::write(&path, body)?;
+    #[cfg(windows)]
+    {
+        let subkey = win_reg::subkey_for_host(browser, KPZ_NATIVE_HOST_NAME);
+        win_reg::write_value(&subkey, "", &path.display().to_string())?;
+    }
+    Ok(path)
+}
+
+/// Remove the dedicated `org.keepassz.keepassz_browser` manifest.
+pub fn uninstall_kpz_host(browser: SupportedBrowser) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let subkey = win_reg::subkey_for_host(browser, KPZ_NATIVE_HOST_NAME);
+        if let Some(manifest_file) = win_reg::read_value(&subkey, "") {
+            let _ = fs::remove_file(manifest_file);
+        }
+        let _ = win_reg::delete_key(&subkey);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let Some(path) = browser.kpz_manifest_path() else {
+            return Ok(());
+        };
+        if path.exists() {
+            fs::remove_file(&path)?;
+        }
+        Ok(())
     }
 }
 
@@ -789,6 +862,15 @@ pub fn sync_manifests(
         }
         let is_enabled = policy.enabled_slots.iter().any(|s| s == slot.id);
         let is_detected = slot.browsers.iter().any(|b| b.is_detected());
+        if is_enabled || is_detected {
+            let needs_kpz = slot
+                .primary
+                .kpz_manifest_path()
+                .is_none_or(|p| manifest_proxy_path(&p).as_deref() != Some(wanted.as_str()));
+            if needs_kpz {
+                let _ = install_kpz_host(slot.primary, proxy_path);
+            }
+        }
         let outcome = match manifest_status(slot.primary) {
             ManifestStatus::NotInstalled if is_enabled || is_detected => {
                 install(slot.primary, proxy_path).map(|_| EnsureOutcome::Installed)
@@ -828,10 +910,12 @@ pub fn uninstall(browser: SupportedBrowser) -> io::Result<()> {
                 win_reg::delete_key(&subkey)?;
             }
         }
+        let _ = uninstall_kpz_host(browser);
         Ok(())
     }
     #[cfg(not(windows))]
     {
+        let _ = uninstall_kpz_host(browser);
         let Some(path) = browser.manifest_path() else {
             return Ok(());
         };

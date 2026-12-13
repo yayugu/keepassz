@@ -99,6 +99,7 @@ pub enum PasskeyOp {
         origin: String,
         related_origins: Vec<String>,
         group_name: String,
+        target_entry_uuid: Option<Uuid>,
     },
     Get {
         public_key: Value,

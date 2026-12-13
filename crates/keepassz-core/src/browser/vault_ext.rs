@@ -7,17 +7,20 @@
 //!   per-entry `"KeePassXC-Browser Settings"` Allow/Deny custom data is preserved untouched.
 //! - Additional URLs: `KP2A_URL*` string fields; per-entry/per-group `Browser*` options.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::Utc;
 use keepass::db::{CustomDataItem, CustomDataValue, Database, EntryId, GroupId, GroupRef, fields};
+use secrecy::ExposeSecret as _;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::matching::{handle_url, sort_priority, url_host_with_port};
+use crate::entry_icon::EntryIcon;
 use crate::error::{Result, VaultError};
 use crate::passkey::{self, PasskeyError, PasskeyTarget};
+use crate::password::{PassphraseOptions, PasswordOptions, generate_passphrase, generate_password};
 use crate::vault::{EntryDraft, Vault, custom_data_item_text, custom_data_str};
 
 pub const BROWSER_KEY_PREFIX: &str = "KPXC_BROWSER_";
@@ -575,6 +578,324 @@ impl Vault {
             .map(|t| t.code)
             .unwrap_or_default()
     }
+
+    /// KeePassZ extension (`kpz-search-entries`): search/list active entries without exposing
+    /// passwords or TOTP secrets. Respects Archive, Trash, expiry, and `BrowserHideEntry`.
+    pub fn browser_kpz_search_entries(
+        &self,
+        query: &str,
+        filter: &str,
+        url: &str,
+        keys: &[(String, String)],
+        limit: usize,
+        offset: usize,
+    ) -> Value {
+        let matched_order: Vec<Uuid> = if !url.trim().is_empty() {
+            let found = self.browser_find_logins(&LoginQuery {
+                site_url: url.to_string(),
+                form_url: String::new(),
+                http_auth: false,
+                keys: keys.to_vec(),
+            });
+            if found.connected {
+                let ids: Vec<Uuid> = found.logins.iter().map(|c| c.id).collect();
+                self.browser_sort_logins(&ids, url, "")
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let matched_set: HashSet<Uuid> = matched_order.iter().copied().collect();
+        let matched_rank: HashMap<Uuid, usize> = matched_order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (*id, i))
+            .collect();
+
+        let q = query.trim().to_lowercase();
+        let filter_norm = filter.trim().to_lowercase();
+        let group_filter_uuid = filter_norm
+            .strip_prefix("group:")
+            .and_then(|s| Uuid::parse_str(s).ok());
+
+        let mut rows: Vec<_> = self
+            .search_entries("")
+            .into_iter()
+            .filter(|s| !s.in_trash && !s.in_archive)
+            .filter(|s| {
+                // Respect KeePassXC-compatible hide & expiry checks.
+                let Some(e) = self.db.entry(s.id.into()) else {
+                    return false;
+                };
+                if is_expired(&e) {
+                    return false;
+                }
+                if custom_flag(&e.custom_data, OPTION_HIDE_ENTRY) == Some(true) {
+                    return false;
+                }
+                true
+            })
+            .filter(|s| {
+                if !q.is_empty() {
+                    let hay = format!(
+                        "{} {} {} {} {}",
+                        s.title,
+                        s.username,
+                        s.url,
+                        s.group_name,
+                        s.tags.join(" ")
+                    )
+                    .to_lowercase();
+                    if !q.split_whitespace().all(|tok| hay.contains(tok)) {
+                        return false;
+                    }
+                }
+                match filter_norm.as_str() {
+                    "favorites" => s.favorite,
+                    "passkeys" => s.has_passkey,
+                    "totp" => s.has_totp,
+                    _ if group_filter_uuid.is_some() => Some(s.group_id) == group_filter_uuid,
+                    _ => true,
+                }
+            })
+            .collect();
+
+        rows.sort_by(|a, b| {
+            let am = matched_rank.get(&a.id).copied();
+            let bm = matched_rank.get(&b.id).copied();
+            match (am, bm) {
+                (Some(ra), Some(rb)) => ra.cmp(&rb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => {
+                    if filter_norm == "suggested" && q.is_empty() {
+                        b.last_access
+                            .cmp(&a.last_access)
+                            .then_with(|| b.usage_count.cmp(&a.usage_count))
+                            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                    } else {
+                        b.favorite
+                            .cmp(&a.favorite)
+                            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                    }
+                }
+            }
+        });
+
+        let total = rows.len();
+        let max_limit = limit.clamp(1, 200);
+        let page: Vec<Value> = rows
+            .into_iter()
+            .skip(offset)
+            .take(max_limit)
+            .map(|s| {
+                let (icon_id, custom_icon_uuid) = match &s.icon {
+                    EntryIcon::BuiltIn(id) => (Some(id.as_str()), None),
+                    EntryIcon::Custom(u) => (None, Some(u.simple().to_string())),
+                    EntryIcon::Placeholder => (None, None),
+                };
+                json!({
+                    "uuid": s.id.simple().to_string(),
+                    "title": s.title,
+                    "username": s.username,
+                    "subtitle": s.subtitle,
+                    "url": s.url,
+                    "groupName": s.group_name,
+                    "groupUuid": s.group_id.simple().to_string(),
+                    "favorite": s.favorite,
+                    "hasTotp": s.has_totp,
+                    "hasPasskey": s.has_passkey,
+                    "iconId": icon_id,
+                    "customIconUuid": custom_icon_uuid,
+                    "matchedForUrl": matched_set.contains(&s.id),
+                    "usageCount": s.usage_count,
+                })
+            })
+            .collect();
+
+        json!({
+            "entries": page,
+            "total": total,
+            "matchedCount": matched_set.len(),
+        })
+    }
+
+    /// KeePassZ extension (`kpz-get-entry`): full entry detail for the right pane.
+    /// Passwords and protected custom fields are returned only when `include_secret` is true.
+    pub fn browser_kpz_get_entry(&self, id: Uuid, include_secret: bool) -> Result<Value> {
+        let d = self.get_entry(id)?;
+        if d.in_trash || d.in_archive {
+            return Err(VaultError::EntryNotFound(id));
+        }
+        let (icon_id, custom_icon_uuid) = match &d.icon {
+            EntryIcon::BuiltIn(s) => (Some(s.as_str()), None),
+            EntryIcon::Custom(u) => (None, Some(u.simple().to_string())),
+            EntryIcon::Placeholder => (None, None),
+        };
+        let totp = d.totp.as_ref().map(|t| {
+            json!({
+                "code": t.code,
+                "formatted": t.formatted,
+                "remainingSecs": t.remaining_secs,
+                "periodSecs": t.period_secs,
+            })
+        });
+        let passkey = d.passkey.as_ref().map(|p| {
+            json!({
+                "rpId": p.rp_id,
+                "username": p.username,
+            })
+        });
+        let custom_fields: Vec<Value> = d
+            .custom_fields
+            .iter()
+            .map(|cf| {
+                json!({
+                    "name": cf.name,
+                    "value": if cf.protected && !include_secret { "" } else { cf.value.as_str() },
+                    "protected": cf.protected,
+                })
+            })
+            .collect();
+        let password = if include_secret {
+            Some(d.password.expose_secret())
+        } else {
+            None
+        };
+        Ok(json!({
+            "uuid": d.id.simple().to_string(),
+            "title": d.title,
+            "username": d.username,
+            "hasPassword": !d.password.expose_secret().is_empty(),
+            "password": password,
+            "url": d.url,
+            "additionalUrls": d.additional_urls,
+            "notes": d.notes,
+            "tags": d.tags,
+            "favorite": d.favorite,
+            "groupName": d.group_name,
+            "groupUuid": d.group_id.simple().to_string(),
+            "totp": totp,
+            "passkey": passkey,
+            "customFields": custom_fields,
+            "iconId": icon_id,
+            "customIconUuid": custom_icon_uuid,
+        }))
+    }
+
+    /// KeePassZ extension (`kpz-save-entry`): create or update an entry while preserving KDBX4
+    /// custom fields, TOTP, tags, attachments, and passkeys on update.
+    #[allow(clippy::too_many_arguments)]
+    pub fn browser_kpz_save_entry(
+        &mut self,
+        uuid: Option<Uuid>,
+        title: &str,
+        username: &str,
+        password: &str,
+        url: &str,
+        additional_urls: Vec<String>,
+        notes: &str,
+        group_uuid: Option<Uuid>,
+        favorite: Option<bool>,
+    ) -> Result<Uuid> {
+        if let Some(id) = uuid {
+            let existing = self.get_entry(id)?;
+            let draft = EntryDraft {
+                title: if title.trim().is_empty() {
+                    existing.title
+                } else {
+                    title.trim().to_string()
+                },
+                username: username.to_string(),
+                password: if password.is_empty() {
+                    existing.password.expose_secret().to_string()
+                } else {
+                    password.to_string()
+                },
+                url: if url.trim().is_empty() {
+                    existing.url
+                } else {
+                    url.trim().to_string()
+                },
+                additional_urls: if additional_urls.is_empty() {
+                    existing.additional_urls
+                } else {
+                    additional_urls
+                },
+                totp_uri: existing.totp_uri,
+                notes: notes.to_string(),
+                custom_fields: existing.custom_fields,
+                tags: existing.tags,
+                favorite: favorite.unwrap_or(existing.favorite),
+                group_id: group_uuid,
+                ..Default::default()
+            };
+            self.update_entry(id, draft)?;
+            Ok(id)
+        } else {
+            let effective_title = if title.trim().is_empty() {
+                let h = url_host_with_port(url);
+                if h.is_empty() { "Login".to_string() } else { h }
+            } else {
+                title.trim().to_string()
+            };
+            self.add_entry(EntryDraft {
+                title: effective_title,
+                username: username.to_string(),
+                password: password.to_string(),
+                url: url.trim().to_string(),
+                additional_urls,
+                notes: notes.to_string(),
+                favorite: favorite.unwrap_or(false),
+                group_id: group_uuid,
+                ..Default::default()
+            })
+        }
+    }
+
+    /// KeePassZ extension (`kpz-generate-password`): generate random password, passphrase, or PIN.
+    #[allow(clippy::too_many_arguments)]
+    pub fn browser_kpz_generate_password(
+        mode: &str,
+        length: usize,
+        upper: bool,
+        lower: bool,
+        digits: bool,
+        symbols: bool,
+        words: usize,
+        separator: &str,
+    ) -> String {
+        match mode {
+            "passphrase" => generate_passphrase(&PassphraseOptions {
+                word_count: words.clamp(3, 12),
+                separator: if separator.is_empty() {
+                    "-".to_string()
+                } else {
+                    separator.to_string()
+                },
+                capitalize: true,
+                include_number: digits,
+            }),
+            "pin" => {
+                let len = length.clamp(4, 16);
+                let mut out = String::with_capacity(len);
+                let mut buf = [0u8; 32];
+                let _ = getrandom::fill(&mut buf);
+                for i in 0..len {
+                    out.push((b'0' + (buf[i % buf.len()] % 10)) as char);
+                }
+                out
+            }
+            _ => generate_password(&PasswordOptions {
+                length: length.clamp(8, 128),
+                uppercase: upper,
+                lowercase: lower,
+                digits,
+                symbols,
+            }),
+        }
+    }
 }
 
 /// Result of a browser passkey operation.
@@ -693,15 +1014,35 @@ impl Vault {
     }
 
     /// `passkeys-register`: always allowed for an associated browser. Re-registering an account
-    /// replaces its passkey; otherwise it is attached to the matching login or a new entry
-    /// (in `group_name` when the extension specifies one). `verified`: the app verified the
-    /// user (required when the RP demands user verification).
+    /// replaces its passkey; otherwise it is attached to `target_entry_uuid` (if explicitly
+    /// chosen by the KeePassZ extension), the matching login, or a new entry (in `group_name`
+    /// when the extension specifies one). `verified`: the app verified the user (required when
+    /// the RP demands user verification).
     pub fn browser_passkey_register(
         &mut self,
         public_key: &Value,
         origin: &str,
         related_origins: &[String],
         group_name: &str,
+        verified: bool,
+    ) -> BrowserPasskeyOutcome {
+        self.browser_passkey_register_with_target(
+            public_key,
+            origin,
+            related_origins,
+            group_name,
+            None,
+            verified,
+        )
+    }
+
+    pub fn browser_passkey_register_with_target(
+        &mut self,
+        public_key: &Value,
+        origin: &str,
+        related_origins: &[String],
+        group_name: &str,
+        target_entry_uuid: Option<Uuid>,
         verified: bool,
     ) -> BrowserPasskeyOutcome {
         let mut req = match passkey::parse_creation_options(public_key, origin, related_origins) {
@@ -722,7 +1063,16 @@ impl Vault {
             Ok(r) => r,
             Err(e) => return BrowserPasskeyOutcome::Failed(e),
         };
-        let target = self.passkey_target(&req);
+        let target = match target_entry_uuid {
+            Some(uid)
+                if self
+                    .get_entry(uid)
+                    .is_ok_and(|d| !d.in_trash && !d.in_archive) =>
+            {
+                PasskeyTarget::Existing(uid)
+            }
+            _ => self.passkey_target(&req),
+        };
         let group = match (&target, group_name.trim()) {
             (PasskeyTarget::New, name) if !name.is_empty() => {
                 self.browser_create_group_path(name).ok().map(|(_, id)| id)
@@ -1161,5 +1511,89 @@ mod tests {
             .unwrap();
         assert_eq!(plan.accounts.len(), 1);
         assert_eq!(plan.accounts[0].username, "alice");
+    }
+
+    #[test]
+    fn kpz_search_get_save_and_generate_apis_work_and_hide_secrets_by_default() {
+        let (mut v, ids) = vault_with(&[
+            ("GitHub", "alice", "gh-secret", "https://github.com/login"),
+            (
+                "Mail",
+                "carol@example.com",
+                "mail-secret",
+                "https://mail.example.com",
+            ),
+        ]);
+        v.browser_store_association("kpz-ext", "KEY1");
+        let keys = vec![("kpz-ext".into(), "KEY1".into())];
+
+        // Search returns URL matches first and omits passwords.
+        let res =
+            v.browser_kpz_search_entries("", "suggested", "https://github.com/login", &keys, 50, 0);
+        let arr = res["entries"].as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["title"], "GitHub");
+        assert_eq!(arr[0]["matchedForUrl"], true);
+        assert!(arr[0].get("password").is_none());
+
+        // Get entry hides password unless include_secret = true.
+        let safe = v.browser_kpz_get_entry(ids[0], false).unwrap();
+        assert!(safe["password"].is_null());
+        assert_eq!(safe["hasPassword"], true);
+        let full = v.browser_kpz_get_entry(ids[0], true).unwrap();
+        assert_eq!(full["password"], "gh-secret");
+
+        // Save creates and updates cleanly without dropping fields.
+        let new_id = v
+            .browser_kpz_save_entry(
+                None,
+                "Example",
+                "neo",
+                "pw-1",
+                "https://example.org",
+                vec![],
+                "hello",
+                None,
+                Some(true),
+            )
+            .unwrap();
+        let created = v.browser_kpz_get_entry(new_id, true).unwrap();
+        assert_eq!(created["title"], "Example");
+        assert_eq!(created["favorite"], true);
+
+        v.browser_kpz_save_entry(
+            Some(new_id),
+            "Example Updated",
+            "neo",
+            "",
+            "https://example.org",
+            vec![],
+            "updated note",
+            None,
+            None,
+        )
+        .unwrap();
+        let updated = v.browser_kpz_get_entry(new_id, true).unwrap();
+        assert_eq!(updated["title"], "Example Updated");
+        assert_eq!(updated["password"], "pw-1"); // preserved when empty
+        assert_eq!(updated["favorite"], true);
+
+        // Generator supports random, passphrase, and pin.
+        let pw = Vault::browser_kpz_generate_password("random", 24, true, true, true, true, 5, "-");
+        assert_eq!(pw.len(), 24);
+        let pp = Vault::browser_kpz_generate_password(
+            "passphrase",
+            20,
+            true,
+            true,
+            false,
+            false,
+            4,
+            "-",
+        );
+        assert_eq!(pp.split('-').count(), 4);
+        let pin = Vault::browser_kpz_generate_password("pin", 6, false, false, true, false, 5, "-");
+        assert_eq!(pin.len(), 6);
+        assert!(pin.chars().all(|c| c.is_ascii_digit()));
     }
 }

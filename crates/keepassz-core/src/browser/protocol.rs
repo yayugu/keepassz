@@ -8,15 +8,27 @@ use serde_json::{Map, Value, json};
 /// opt-in inside the extension and we answer them with a cancellation.
 pub const COMPAT_VERSION: &str = "2.7.10";
 
-/// Native messaging host name the extension connects to (fixed by KeePassXC-Browser).
+/// Native messaging host name for KeePassXC-Browser compatibility.
 pub const NATIVE_HOST_NAME: &str = "org.keepassxc.keepassxc_browser";
 
-/// Extension IDs allowed to talk to the native host (Chrome Web Store + legacy, Firefox AMO).
+/// Dedicated native messaging host name for KeePassZ's own browser extension
+/// (coexists cleanly with KeePassXC without replacing its manifest).
+pub const KPZ_NATIVE_HOST_NAME: &str = "org.keepassz.keepassz_browser";
+
+/// Protocol version for KeePassZ-specific (`kpz-*`) browser extension commands.
+pub const KPZ_PROTOCOL_VERSION: u32 = 1;
+
+/// Extension IDs allowed to talk to the KeePassXC-compatible native host.
 pub const CHROME_EXTENSION_ORIGINS: [&str; 2] = [
     "chrome-extension://pdffhmdngciaglkoonimfcmckehcpafo/",
     "chrome-extension://oboonakemofpalcgghocfoadofidjkkk/",
 ];
 pub const FIREFOX_EXTENSION_ID: &str = "keepassxc-browser@keepassxc.org";
+
+/// Extension IDs allowed to talk to KeePassZ's dedicated native host (`org.keepassz.keepassz_browser`).
+pub const KPZ_CHROME_EXTENSION_ORIGINS: [&str; 1] =
+    ["chrome-extension://jmnmnjdnpnpckjmgepijpgffkobghkkc/"];
+pub const KPZ_FIREFOX_EXTENSION_ID: &str = "keepassz-browser@keepassz.org";
 
 /// Unsolicited broadcast actions.
 pub const ACTION_DATABASE_LOCKED: &str = "database-locked";
