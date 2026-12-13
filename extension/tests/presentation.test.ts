@@ -5,7 +5,7 @@ import type { EntrySummary, IconBundle } from "../src/shared/types";
 import { resolveToolbarActionState } from "../src/background/action-state";
 import { EntryBadge } from "../src/ui/components/EntryBadge";
 import { Detail } from "../src/ui/popup/Detail";
-import { estimateStrength, fieldTypography, groupPopupEntries } from "../src/ui/popup/presentation";
+import { fieldTypography, groupPopupEntries } from "../src/ui/popup/presentation";
 
 const root = document.createElement("div");
 afterEach(() => {
@@ -84,16 +84,6 @@ describe("entry presentation", () => {
     expect(field("Region", "A12")).toBe("kpz-disambig");
     expect(field("Region", "East")).toBe("");
     expect(field("Code", "", true)).toBe("");
-  });
-
-  it("accounts for short and repeated characters in generator previews", () => {
-    expect(estimateStrength("")).toBe("Empty");
-    expect(estimateStrength("Ab3#xyZ")).toBe("Weak");
-    expect(estimateStrength("a".repeat(16))).toBe("Weak");
-    expect(estimateStrength("abcdefgh")).toBe("Fair");
-    expect(estimateStrength("abcdefghijkl")).toBe("Good");
-    expect(estimateStrength("abcdefghijklmnop")).toBe("Strong");
-    expect(estimateStrength("abcdefghijklmnopQRST")).toBe("Fantastic");
   });
 
   it("groups entries into This Site, Favorites, and All Items without duplicating matched favorites", () => {

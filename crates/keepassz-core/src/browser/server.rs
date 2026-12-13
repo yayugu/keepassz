@@ -215,17 +215,6 @@ pub enum HostRequest {
         group_uuid: Option<Uuid>,
         favorite: Option<bool>,
     },
-    /// KeePassZ extension (`kpz-generate-password`): parameterized generator.
-    KpzGeneratePassword {
-        mode: String,
-        length: usize,
-        upper: bool,
-        lower: bool,
-        digits: bool,
-        symbols: bool,
-        words: usize,
-        separator: String,
-    },
     /// KeePassZ extension (`kpz-get-icons`): local built-in brand SVGs and KDBX4 custom PNGs.
     KpzGetIcons {
         icon_ids: Vec<String>,
@@ -769,36 +758,6 @@ impl Session {
                         map.insert("hash".into(), json!(hash));
                         Ok(map)
                     }
-                    other => Err(unexpected(other)),
-                }
-            }
-            "kpz-generate-password" => {
-                let mode = str_field(inner, "mode").to_string();
-                let length = inner.get("length").and_then(Value::as_u64).unwrap_or(20) as usize;
-                let upper = inner.get("upper").and_then(Value::as_bool).unwrap_or(true);
-                let lower = inner.get("lower").and_then(Value::as_bool).unwrap_or(true);
-                let digits = inner.get("digits").and_then(Value::as_bool).unwrap_or(true);
-                let symbols = inner
-                    .get("symbols")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let words = inner.get("words").and_then(Value::as_u64).unwrap_or(5) as usize;
-                let separator = inner
-                    .get("separator")
-                    .and_then(Value::as_str)
-                    .unwrap_or("-")
-                    .to_string();
-                match call(HostRequest::KpzGeneratePassword {
-                    mode,
-                    length,
-                    upper,
-                    lower,
-                    digits,
-                    symbols,
-                    words,
-                    separator,
-                })? {
-                    HostReply::Password(pw) => Ok(params(vec![("password", json!(pw))])),
                     other => Err(unexpected(other)),
                 }
             }

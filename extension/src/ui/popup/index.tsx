@@ -6,7 +6,10 @@ import {
 } from "../../shared/default-pm";
 import { loadSettings, normalizeHost } from "../../shared/storage";
 import {
-  DEFAULT_GENERATOR_OPTIONS, DEFAULT_SETTINGS, type Capabilities, type EntrySummary,
+  DEFAULT_GENERATOR_OPTIONS, type FieldRules, type GeneratorOptions, loadGeneratorOptions, saveGeneratorOptions,
+} from "../../shared/generator";
+import {
+  DEFAULT_SETTINGS, type Capabilities, type EntrySummary,
   type ExtensionSettings, type IconBundle, type PopupTransientState,
 } from "../../shared/types";
 import { EntryRow } from "../components/Entry";
@@ -24,8 +27,7 @@ interface Status {
 }
 
 const initialState: PopupTransientState = {
-  updatedAt: 0, query: "", selectedUuid: null, generatorOpen: false,
-  generatorOptions: DEFAULT_GENERATOR_OPTIONS, generatedHistory: [],
+  updatedAt: 0, query: "", selectedUuid: null, generatorOpen: false, generatedHistory: [],
 };
 
 function SettingsButton() {
@@ -49,6 +51,8 @@ function PopupApp() {
   const [tabId, setTabId] = useState<number | null>(null);
   const [tabUrl, setTabUrl] = useState("");
   const [pageHasForm, setPageHasForm] = useState(false);
+  const [generatorOptions, setGeneratorOptions] = useState<GeneratorOptions>(DEFAULT_GENERATOR_OPTIONS);
+  const [generatorRules, setGeneratorRules] = useState<FieldRules | null>(null);
   const [entries, setEntries] = useState<EntrySummary[]>([]);
   const [searching, setSearching] = useState(true);
   const [searchFailed, setSearchFailed] = useState(false);
@@ -75,11 +79,19 @@ function PopupApp() {
   };
 
   // The worker retains the last popup state for 30 seconds.
-  const update = (patch: Partial<PopupTransientState>) => {
-    const next = { ...state, ...patch, updatedAt: Date.now() };
-    setState(next);
+  const update = (patch: Partial<PopupTransientState>) => setState((cur) => {
+    const next = { ...cur, ...patch, updatedAt: Date.now() };
     void sendBg({ type: "set-popup-state", state: next });
-  };
+    return next;
+  });
+
+  // Only passwords that left the generator (copied or filled) are worth keeping.
+  const rememberGenerated = (password: string) => setState((cur) => {
+    const generatedHistory = [password, ...cur.generatedHistory.filter((pw) => pw !== password)].slice(0, 20);
+    const next = { ...cur, generatedHistory, updatedAt: Date.now() };
+    void sendBg({ type: "set-popup-state", state: next });
+    return next;
+  });
 
   const refresh = async () => {
     setLoading(true);
@@ -93,6 +105,10 @@ function PopupApp() {
         chrome.tabs.sendMessage(id, { type: "kpz-page-form-info" })
           .then((info) => setPageHasForm(Boolean(info?.hasForm)))
           .catch(() => setPageHasForm(false));
+        // Answered only by a frame with a field to put a new password in.
+        chrome.tabs.sendMessage(id, { type: "kpz-generator-target" })
+          .then((res) => setGeneratorRules((res?.rules as FieldRules | undefined) ?? null))
+          .catch(() => setGeneratorRules(null));
       }
       const [status, saved, pm] = await Promise.all([
         sendBg<Status>({ type: "get-status", url, tabId: id }),
@@ -114,6 +130,7 @@ function PopupApp() {
   useLayoutEffect(() => {
     // Size the popup before waiting for the native app to respond.
     void loadSettings().then(setSettings);
+    void loadGeneratorOptions().then(setGeneratorOptions);
     void refresh();
   }, []);
   useLayoutEffect(() => {
@@ -325,11 +342,24 @@ function PopupApp() {
         )}
       </main>
       {generatorOpen && (
-        <Generator options={state.generatorOptions} history={state.generatedHistory}
-          onChange={(generatorOptions, generatedHistory) => update({ generatorOptions, generatedHistory })}
-          onCopy={(pw) => void copy(pw, "Password copied")} onClose={closeGenerator}
-          onAutofill={tabId && host ? async (password) => {
-            await chrome.tabs.sendMessage(tabId, { type: "kpz-fill-generated", password }).catch(() => {});
+        <Generator options={generatorOptions} rules={generatorRules} history={state.generatedHistory}
+          onOptions={(next) => {
+            setGeneratorOptions(next);
+            void saveGeneratorOptions(next);
+          }}
+          onCopy={(pw) => {
+            rememberGenerated(pw);
+            void copy(pw, "Password copied");
+          }}
+          onClose={closeGenerator}
+          onAutofill={tabId && generatorRules ? async (password) => {
+            const res = await chrome.tabs.sendMessage(tabId, { type: "kpz-fill-generated", password })
+              .catch(() => null) as { ok?: boolean } | null;
+            if (!res?.ok) {
+              flash("No password field to fill on this page");
+              return;
+            }
+            rememberGenerated(password);
             window.close();
           } : undefined} />
       )}

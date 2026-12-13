@@ -1545,7 +1545,6 @@ impl KeePassZApp {
                             "search-entries",
                             "get-entry",
                             "save-entry",
-                            "generate-password",
                             "get-icons",
                             "request-unlock",
                             "open-entry",

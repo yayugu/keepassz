@@ -11,23 +11,6 @@ export const strengthStyle: Record<PasswordStrength, { ratio: number; color: str
   Fantastic: { ratio: 100, color: "hsl(140.4 72% 42%)" },
 };
 
-/** keepassz-core::estimate_strength for locally generated previews. */
-export function estimateStrength(password: string): PasswordStrength {
-  if (!password) return "Empty";
-  const length = Array.from(password).length;
-  let pool = 0;
-  if (/[a-z]/.test(password)) pool += 26;
-  if (/[A-Z]/.test(password)) pool += 26;
-  if (/[0-9]/.test(password)) pool += 10;
-  if (/[^a-zA-Z0-9]/.test(password)) pool += 32;
-  const bits = length * Math.log2(pool) * Math.max(0.4, new Set(password).size / length);
-  if (length < 8 || bits < 36) return "Weak";
-  if (bits < 52) return "Fair";
-  if (bits < 72) return "Good";
-  if (bits < 96) return "Strong";
-  return "Fantastic";
-}
-
 /** ui_helpers.rs::classify_custom_field_tier for the unprotected values sent to the popup. */
 export function fieldTypography(field: CustomField): string {
   if (field.protected) return "";

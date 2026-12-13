@@ -16,7 +16,6 @@ import type {
   Capabilities,
   EntryDetail,
   EntrySummary,
-  GeneratorOptions,
   IconBundle,
 } from "../shared/types";
 
@@ -485,18 +484,6 @@ export class NativeClient {
     await this.sendEncrypted("kpz-open-entry", { uuid });
   }
 
-  async generatePassword(opts: GeneratorOptions): Promise<string> {
-    try {
-      const resp = await this.sendEncrypted("kpz-generate-password", { ...opts });
-      if (typeof resp.password === "string" && resp.password.length > 0) {
-        return resp.password;
-      }
-    } catch {
-      // Fall back to local CSPRNG generator when disconnected/locked.
-    }
-    return fallbackGeneratePassword(opts);
-  }
-
   async getIcons(iconIds: string[], customIconUuids: string[]): Promise<IconBundle> {
     const missingBuiltin = iconIds.filter((id) => id && !this.iconCache.builtin[id]);
     const missingCustom = customIconUuids.filter((u) => u && !this.iconCache.custom[u]);
@@ -565,17 +552,4 @@ export class NativeClient {
     );
     return (resp.response as Record<string, unknown>) ?? resp;
   }
-}
-
-function fallbackGeneratePassword(opts: GeneratorOptions): string {
-  let charset = "";
-  if (opts.upper) charset += "ABCDEFGHJKLMNPQRSTUVWXYZ";
-  if (opts.lower) charset += "abcdefghijkmnopqrstuvwxyz";
-  if (opts.digits) charset += "23456789";
-  if (opts.symbols) charset += "!@#$%^&*()-_=+[]{}";
-  if (!charset) charset = "abcdefghijkmnopqrstuvwxyz23456789";
-  const len = Math.max(8, Math.min(128, opts.length));
-  const buf = new Uint32Array(len);
-  crypto.getRandomValues(buf);
-  return Array.from(buf, (n) => charset[n % charset.length]).join("");
 }

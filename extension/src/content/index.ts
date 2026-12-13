@@ -1,7 +1,7 @@
 import { sendBg } from "../shared/browser-api";
 import { isUrlExcluded, normalizeHost } from "../shared/storage";
+import { fieldRulesFor, generatePassword, loadGeneratorOptions } from "../shared/generator";
 import {
-  DEFAULT_GENERATOR_OPTIONS,
   DEFAULT_SETTINGS,
   type Capabilities,
   type EntrySummary,
@@ -77,6 +77,44 @@ import { SubmitWatcher } from "./submit-watcher";
     activeInput = null;
     activeForm = null;
     activeField = null;
+  }
+
+  // ---- Generated passwords -------------------------------------------------
+
+  interface GeneratedTarget {
+    form: DetectedForm | null;
+    input: HTMLInputElement;
+  }
+
+  function newPasswordInputs(form: DetectedForm | null, input: HTMLInputElement): HTMLInputElement[] {
+    const inputs = [form?.newPasswordField, form?.confirmPasswordField]
+      .filter((el): el is HTMLInputElement => Boolean(el?.isConnected));
+    return inputs.length ? inputs : [input];
+  }
+
+  /** Where a generated password from the popup goes: the field the user last worked in when
+   * it takes a new password (or is any password field they chose), else a sign-up form. */
+  function generatedTarget(): GeneratedTarget | null {
+    if (activeForm && activeInput?.isConnected) {
+      const input = activeForm.newPasswordField ?? activeForm.confirmPasswordField;
+      if (input?.isConnected) return { form: activeForm, input };
+      if (activeInput.type.toLowerCase() === "password") return { form: null, input: activeInput };
+    }
+    const form = forms.find((f) => f.newPasswordField?.isConnected);
+    return form ? { form, input: form.newPasswordField! } : null;
+  }
+
+  async function generateFor(target: GeneratedTarget): Promise<string> {
+    const options = await loadGeneratorOptions();
+    return generatePassword(options, fieldRulesFor(newPasswordInputs(target.form, target.input))).password;
+  }
+
+  function fillGenerated(target: GeneratedTarget, password: string): void {
+    if (target.form && (target.form.newPasswordField || target.form.confirmPasswordField)) {
+      fillNewPassword(target.form, password);
+    } else {
+      setInputValueSafely(target.input, password);
+    }
   }
 
   function ensureButtonOverlay(): IframeOverlay {
@@ -229,10 +267,7 @@ import { SubmitWatcher } from "./submit-watcher";
         icons: { builtin: {}, custom: {} } as IconBundle,
       })),
       mode === "generate"
-        ? sendBg<{ password: string }>({
-            type: "generate-password",
-            options: DEFAULT_GENERATOR_OPTIONS,
-          }).catch(() => ({ password: "" }))
+        ? generateFor({ form, input }).then((password) => ({ password }))
         : Promise.resolve({ password: "" }),
     ]);
 
@@ -339,11 +374,7 @@ import { SubmitWatcher } from "./submit-watcher";
       return;
     }
     if (action === "fill-generated" && typeof data.password === "string") {
-      if (activeForm) {
-        fillNewPassword(activeForm, data.password);
-      } else if (activeInput) {
-        setInputValueSafely(activeInput, data.password);
-      }
+      if (activeInput) fillGenerated({ form: activeForm, input: activeInput }, data.password);
       hideMenu();
       return;
     }
@@ -355,11 +386,9 @@ import { SubmitWatcher } from "./submit-watcher";
       return;
     }
     if (action === "reroll-password") {
-      const res = await sendBg<{ password: string }>({
-        type: "generate-password",
-        options: DEFAULT_GENERATOR_OPTIONS,
-      });
-      menuOverlay?.post({ type: "kpz-generated-update", password: res.password });
+      if (!activeInput) return;
+      const password = await generateFor({ form: activeForm, input: activeInput });
+      menuOverlay?.post({ type: "kpz-generated-update", password });
       return;
     }
     if (action === "search-all" && typeof data.query === "string") {
@@ -711,36 +740,35 @@ import { SubmitWatcher } from "./submit-watcher";
       return false;
     }
 
-    if (m.type === "kpz-fill-generated" && typeof m.password === "string") {
+    if (m.type === "kpz-fill-generated") {
       rescan();
-      const ctxInput =
-        m.fromContext && lastContextInput && lastContextInput.isConnected
-          ? lastContextInput
-          : null;
-      if (ctxInput) {
-        const hit = findFormForInput(forms, ctxInput);
-        if (
-          hit &&
-          (hit.field.kind === "new-password" || hit.field.kind === "confirm-password")
-        ) {
-          fillNewPassword(hit.form, m.password);
-        } else {
-          setInputValueSafely(ctxInput, m.password);
-        }
-        sendResponse({ ok: true });
-        return false;
-      }
-      const targetForm =
-        activeForm ?? forms.find((f) => f.newPasswordField || f.passwordField) ?? forms[0];
-      if (targetForm) {
-        fillNewPassword(targetForm, m.password);
-        sendResponse({ ok: true });
-      } else if (document.activeElement instanceof HTMLInputElement) {
-        setInputValueSafely(document.activeElement, m.password);
-        sendResponse({ ok: true });
+      let target: GeneratedTarget | null = null;
+      if (m.fromContext) {
+        // Whatever editable field was right-clicked, in this frame only.
+        const input = lastContextInput?.isConnected ? lastContextInput : null;
+        if (!input) return false;
+        const hit = findFormForInput(forms, input);
+        const isNew = hit && (hit.field.kind === "new-password" || hit.field.kind === "confirm-password");
+        target = { form: isNew ? hit.form : null, input };
       } else {
-        sendResponse({ ok: false });
+        target = generatedTarget();
       }
+      // Frames without a target stay silent so the one that fills answers the popup.
+      if (!target) return false;
+      const resolved = target;
+      void (async () => {
+        const password = typeof m.password === "string" ? m.password : await generateFor(resolved);
+        fillGenerated(resolved, password);
+        sendResponse({ ok: true });
+      })();
+      return true;
+    }
+
+    if (m.type === "kpz-generator-target") {
+      rescan();
+      const target = generatedTarget();
+      if (!target) return false;
+      sendResponse({ rules: fieldRulesFor(newPasswordInputs(target.form, target.input)) });
       return false;
     }
 

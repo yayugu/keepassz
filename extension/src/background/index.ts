@@ -14,10 +14,8 @@ import {
   saveSettings,
 } from "../shared/storage";
 import {
-  DEFAULT_GENERATOR_OPTIONS,
   type CustomFieldMapping,
   type ExtensionSettings,
-  type GeneratorOptions,
   type MultiStepMemory,
   type PendingCredentialSave,
   type PopupTransientState,
@@ -153,12 +151,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === "kpz-autofill") {
     sendToTarget({ type: "kpz-command-autofill", fromContext: true });
   } else if (info.menuItemId === "kpz-generate") {
-    try {
-      const pw = await client.generatePassword(DEFAULT_GENERATOR_OPTIONS);
-      sendToTarget({ type: "kpz-fill-generated", password: pw, fromContext: true });
-    } catch {
-      // ignore if app is unavailable
-    }
+    sendToTarget({ type: "kpz-fill-generated", fromContext: true });
   } else if (info.menuItemId === "kpz-custom-fields") {
     sendToTarget({ type: "kpz-start-custom-picker" });
   }
@@ -402,12 +395,6 @@ async function handleMessage(
     case "open-entry": {
       await client.openEntry(String(msg.uuid ?? ""));
       return { ok: true };
-    }
-
-    case "generate-password": {
-      const opts = (msg.options as GeneratorOptions | undefined) ?? DEFAULT_GENERATOR_OPTIONS;
-      const password = await client.generatePassword(opts);
-      return { password };
     }
 
     case "queue-credential-save": {

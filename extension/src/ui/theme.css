@@ -296,6 +296,7 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
 .kpz-gen-preview .kpz-password { flex: 1; min-width: 0; font-size: 15px; line-height: 23px; }
 .kpz-gen-preview .kpz-icon-btn, .kpz-generator .kpz-heading .kpz-icon-btn { min-height: 24px; width: 24px; }
 .kpz-generator .kpz-gen-preview { margin: 14px 0 8px; }
+.kpz-gen-note { margin: 8px 0 0; }
 .kpz-gen-options { margin: 14px 0 18px; font-weight: 500; color: var(--kpz-text-muted); }
 .kpz-gen-options > * { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 4px; min-height: 40px; }
 .kpz-gen-options > * + * { border-top: 1px solid var(--kpz-hairline); }

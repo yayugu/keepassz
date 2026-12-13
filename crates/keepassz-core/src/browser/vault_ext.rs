@@ -20,7 +20,6 @@ use super::matching::{handle_url, sort_priority, url_host_with_port};
 use crate::entry_icon::EntryIcon;
 use crate::error::{Result, VaultError};
 use crate::passkey::{self, PasskeyError, PasskeyTarget};
-use crate::password::{PassphraseOptions, PasswordOptions, generate_passphrase, generate_password};
 use crate::vault::{EntryDraft, Vault, custom_data_item_text, custom_data_str};
 
 pub const BROWSER_KEY_PREFIX: &str = "KPXC_BROWSER_";
@@ -849,39 +848,6 @@ impl Vault {
             })
         }
     }
-
-    /// KeePassZ extension (`kpz-generate-password`): generate random password or passphrase.
-    #[allow(clippy::too_many_arguments)]
-    pub fn browser_kpz_generate_password(
-        mode: &str,
-        length: usize,
-        upper: bool,
-        lower: bool,
-        digits: bool,
-        symbols: bool,
-        words: usize,
-        separator: &str,
-    ) -> String {
-        match mode {
-            "passphrase" => generate_passphrase(&PassphraseOptions {
-                word_count: words.clamp(3, 12),
-                separator: if separator.is_empty() {
-                    "-".to_string()
-                } else {
-                    separator.to_string()
-                },
-                capitalize: true,
-                include_number: digits,
-            }),
-            _ => generate_password(&PasswordOptions {
-                length: length.clamp(8, 128),
-                uppercase: upper,
-                lowercase: lower,
-                digits,
-                symbols,
-            }),
-        }
-    }
 }
 
 /// Result of a browser passkey operation.
@@ -1500,7 +1466,7 @@ mod tests {
     }
 
     #[test]
-    fn kpz_search_get_save_and_generate_apis_work_and_hide_secrets_by_default() {
+    fn kpz_search_get_and_save_apis_work_and_hide_secrets_by_default() {
         let (mut v, ids) = vault_with(&[
             ("GitHub", "alice", "gh-secret", "https://github.com/login"),
             (
@@ -1580,20 +1546,5 @@ mod tests {
             .map(|e| e["title"].as_str().unwrap())
             .collect();
         assert_eq!(titles, vec!["GitHub", "Example Updated", "Mail"]);
-
-        // Generator supports random and passphrase.
-        let pw = Vault::browser_kpz_generate_password("random", 24, true, true, true, true, 5, "-");
-        assert_eq!(pw.len(), 24);
-        let pp = Vault::browser_kpz_generate_password(
-            "passphrase",
-            20,
-            true,
-            true,
-            false,
-            false,
-            4,
-            "-",
-        );
-        assert_eq!(pp.split('-').count(), 4);
     }
 }

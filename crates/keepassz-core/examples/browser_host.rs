@@ -131,7 +131,6 @@ impl BrowserHost for Headless {
                     "search-entries",
                     "get-entry",
                     "save-entry",
-                    "generate-password",
                     "get-icons",
                     "request-unlock",
                     "passkey-attach"
@@ -184,18 +183,6 @@ impl BrowserHost for Headless {
                     HostReply::Json(json!({ "uuid": id.simple().to_string(), "saved": true }))
                 })
                 .map_err(|_| ErrorCode::UnknownError),
-            HostRequest::KpzGeneratePassword {
-                mode,
-                length,
-                upper,
-                lower,
-                digits,
-                symbols,
-                words,
-                separator,
-            } => Ok(HostReply::Password(Vault::browser_kpz_generate_password(
-                &mode, length, upper, lower, digits, symbols, words, &separator,
-            ))),
             HostRequest::KpzGetIcons { .. } => Ok(HostReply::Json(json!({
                 "builtin": {},
                 "custom": {},

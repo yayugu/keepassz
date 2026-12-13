@@ -12,7 +12,7 @@ use keepassz_core::browser::{
     BrowserAssociation, BrowserPasskeyOutcome, CallContext, ErrorCode, HostReply, HostRequest,
     HostResult, KPZ_PROTOCOL_VERSION, LoginQuery, LoginUpdateCheck, matching::url_host,
 };
-use keepassz_core::{PasswordOptions, Vault, generate_password};
+use keepassz_core::{PasswordOptions, generate_password};
 use serde_json::{Map, json};
 use uuid::Uuid;
 
@@ -267,7 +267,6 @@ impl VaultWorkspace {
                     "search-entries",
                     "get-entry",
                     "save-entry",
-                    "generate-password",
                     "get-icons",
                     "request-unlock",
                     "open-entry",
@@ -351,18 +350,6 @@ impl VaultWorkspace {
                     Err(_) => Err(ErrorCode::UnknownError),
                 }
             }
-            HostRequest::KpzGeneratePassword {
-                mode,
-                length,
-                upper,
-                lower,
-                digits,
-                symbols,
-                words,
-                separator,
-            } => Ok(HostReply::Password(Vault::browser_kpz_generate_password(
-                &mode, length, upper, lower, digits, symbols, words, &separator,
-            ))),
             HostRequest::KpzGetIcons {
                 icon_ids,
                 custom_icon_uuids,

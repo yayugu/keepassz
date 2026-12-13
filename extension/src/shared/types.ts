@@ -131,34 +131,11 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   customFields: {},
 };
 
-export interface GeneratorOptions {
-  mode: "random" | "passphrase";
-  length: number;
-  upper: boolean;
-  lower: boolean;
-  digits: boolean;
-  symbols: boolean;
-  words: number;
-  separator: string;
-}
-
-export const DEFAULT_GENERATOR_OPTIONS: GeneratorOptions = {
-  mode: "random",
-  length: 20,
-  upper: true,
-  lower: true,
-  digits: true,
-  symbols: true,
-  words: 5,
-  separator: "-",
-};
-
 export interface PopupTransientState {
   updatedAt: number;
   query: string;
   selectedUuid: string | null;
   generatorOpen: boolean;
-  generatorOptions: GeneratorOptions;
   generatedHistory: string[];
 }
 
