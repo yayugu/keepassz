@@ -45,16 +45,19 @@ Entry Icons are designed for **password manager lists (`28px` / `36px`) and deta
 
 ## 2. Asset Sourcing, Adaptation & SVG Authoring Pipeline
 
-### Authenticity First (Never Hand-Draw Brand Lettering or Invent Motifs)
-Human perception of brand typography and marks is unforgiving—approximate hand-coded letter paths or invented decorations always look counterfeit. Every built-in Service Icon **must** come from an authentic source in strict priority order:
+### Authenticity First (Official Website as Source of Truth)
+Human perception of brand typography and marks is unforgiving—approximate hand-coded letter paths, invented decorations, or outdated logos always look counterfeit.
 
-1. **Simple Icons CC0** verbatim vector paths — **always strip redundant outer circle/square frames** when KeePassZ's squircle tile already provides the container (e.g., `hatenabookmark`, `pixiv`, `telegram`, `linkedin`, `canva`, `booking`, `facebook`, `expedia`, `hetzner`, `mega`, `railway`, `starbucks`, `todoist`, `trello`). Check the service's official App Store / web icon to confirm how the brand itself drops outer frames or picks tile colors (e.g., `expedia` navy arrow on yellow, `starbucks` full-bleed white Siren on green, `mullvad` frameless mole).
-2. **Official Homepage SVGs / Wikimedia Commons Corporate `.svg`** verbatim paths — **always check the service's official website and Wikimedia corporate logos before falling back to App Store icons** (mobile apps frequently use app-specific sub-brand badges such as `"日本株"` or mascots that do not represent the actual service login).
-   - Verify exact official corporate colors directly from the source SVG rather than guessing regional or industry colors (e.g., `chuden`/`kepco`/`tohoku-epco`/`yonden` red, `rikuden` indigo, `etc` purple, `sagawa` indigo, `nuro` monochrome).
-   - Prefer extracting exact letter/symbol subpaths cleanly over blind box clipping; avoid inventing synthetic curve extensions when removing gradients (if flattening a gradient breaks the silhouette, omit the icon instead).
-3. **High-Resolution Official Rasters (Homepage PNG / App Store `512–1024px` PNG) → `Unlimited-SVG` Vector Trace** — for services whose official mark has no public SVG (common for Japanese services like `e+`, `l-tike`, `yodobashi`, `biccamera`, `radiko`, `kakaku`, `myjcb`, `nuro`, `apa`, `mullvad`).
-   - Strip noisy/textured backgrounds before tracing and drop the generated `<g id="background">` layer.
-   - Verify small Japanese kanji/kana carefully: if dense strokes drop or distort during tracing, either crop and trace the text larger or omit rather than shipping garbled lettering.
+1. **Always verify the current brand on the service's official website first**:
+   - Check the official website's **current header/brand logo, `favicon`, and `apple-touch-icon`** before choosing any asset. Official websites and their favicons are by far the strongest signal of a brand's **current** identity, mark, and official colors.
+   - If an official vector `.svg` is served directly by the official website (and renders cleanly at `36px`), prefer it first.
+2. **Use Simple Icons CC0, Wikimedia Commons, and App Store icons only after confirming they match the official website**:
+   - **Simple Icons CC0 / Wikimedia Commons `.svg`**: Treat these as convenient vector sources **only after verifying** that the mark, typography, and colors match the current logo shown on the official website (avoid stale corporate logos, foreign brand collisions, or gradient-dependent marks that break when flattened). Always strip redundant outer circle/square frames from Simple Icons when KeePassZ's squircle tile already provides the container (e.g., `expedia`, `hetzner`, `mega`, `railway`, `starbucks`, `todoist`, `trello`).
+   - **App Store / Official App Icons**: Use as a reference for compact square framing or as a high-res raster source **only after confirming** the icon represents the core service itself rather than an app-specific sub-brand (e.g., avoid trading-only sub-app text or seasonal campaign badges).
+3. **Raster-to-Vector Tracing (Choose the Right Tracer)**:
+   - Use **`Unlimited-SVG`** for clean flat emblems, symbols, and simple bold marks when no official vector SVG is available (strip noisy backgrounds first and drop `<g id="background">`).
+   - Use a **deterministic contour tracer (`vtracer` binary mode)**—*never* a generative AI tracer—when tracing dense typography or Japanese kanji (e.g., `sbi-shinsei`'s `新生銀行`) from a clean high-resolution official raster, so zero strokes are dropped or hallucinated.
+   - **Never add or replace an icon without enlarged visual inspection** (checking every character and stroke at high magnification plus `96px` and `36px` in Light and Dark modes).
 
 ### Adaptation Rules (Subtraction, Not Addition)
 When adapting a horizontal or complex corporate logo into a `64×64` square tile:
