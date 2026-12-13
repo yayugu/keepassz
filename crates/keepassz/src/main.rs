@@ -947,7 +947,7 @@ impl KeePassZApp {
         self._workspace_sub = None;
         self.workspace = None;
         self.quick_unlock = None;
-        self.stop_browser(cx);
+        self.stop_browser(false, cx);
         if let Some(mut guard) = self.single_instance.take() {
             guard.shutdown();
         }
@@ -1269,7 +1269,7 @@ impl KeePassZApp {
         self.push_browser_state_to_window(cx);
     }
 
-    fn stop_browser(&mut self, cx: &mut Context<Self>) {
+    fn stop_browser(&mut self, uninstall_manifests: bool, cx: &mut Context<Self>) {
         if let Some(server) = self.browser_server.take() {
             server.stop();
         }
@@ -1282,18 +1282,20 @@ impl KeePassZApp {
         self.cancel_browser_unlock_auto_hide(cx);
         self.browser_error = None;
         self.browser_notice = None;
-        for state in install::browser_slot_states() {
-            if state.is_keepassz()
-                && let Err(err) = install::uninstall(state.slot.primary)
-            {
-                self.browser_error = Some(
-                    rust_i18n::t!(
-                        "app_browser.remove_error",
-                        label = state.display_label(),
-                        error = err
-                    )
-                    .into_owned(),
-                );
+        if uninstall_manifests {
+            for state in install::browser_slot_states() {
+                if state.is_keepassz()
+                    && let Err(err) = install::uninstall(state.slot.primary)
+                {
+                    self.browser_error = Some(
+                        rust_i18n::t!(
+                            "app_browser.remove_error",
+                            label = state.display_label(),
+                            error = err
+                        )
+                        .into_owned(),
+                    );
+                }
             }
         }
         self.browser_slots = install::browser_slot_states();
@@ -3006,7 +3008,7 @@ impl KeePassZRoot {
                     if *enabled {
                         app.start_browser(cx);
                     } else {
-                        app.stop_browser(cx);
+                        app.stop_browser(true, cx);
                     }
                 });
             }
