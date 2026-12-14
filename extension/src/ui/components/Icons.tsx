@@ -36,5 +36,6 @@ export const IconChevronDown = icon(ChevronDown);
 export const IconStar = icon(Star, true);
 
 export function KpzLogoMark({ size = 18 }: { size?: number }) {
-  return <span aria-hidden="true" class="kpz-logo" style={{ width: size, height: size }} />;
+  // Preact 11 sets numeric style values as-is (no implicit `px`), so give lengths their unit.
+  return <span aria-hidden="true" class="kpz-logo" style={{ width: `${size}px`, height: `${size}px` }} />;
 }

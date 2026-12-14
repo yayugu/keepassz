@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EntrySummary, IconBundle } from "../src/shared/types";
 import { resolveToolbarActionState } from "../src/background/action-state";
 import { EntryBadge } from "../src/ui/components/EntryBadge";
+import { KpzLogoMark } from "../src/ui/components/Icons";
 import { Detail } from "../src/ui/popup/Detail";
 import { fieldTypography, groupPopupEntries, splitGeneratedHistory, usedAgo } from "../src/ui/popup/presentation";
 
@@ -36,7 +37,9 @@ describe("entry tiles", () => {
     const edge = badge(true, false);
     expect(edge?.getAttribute("stroke")).toBe("rgb(20 30 40 / 0.2)");
     expect(edge?.getAttribute("d")?.match(/C/g)).toHaveLength(12);
-    expect(root.querySelector("span")!.style.clipPath).toContain(edge!.getAttribute("d"));
+    // jsdom's CSS parser re-serializes `path()` with spaces between commands and numbers.
+    const compact = (d: string | null | undefined) => d?.replace(/\s+/g, "");
+    expect(compact(root.querySelector("span")!.style.clipPath)).toContain(compact(edge!.getAttribute("d")));
     expect(badge(false, true)?.getAttribute("stroke")).toBe("rgb(255 255 255 / 0.4)");
     expect(badge(true, true)?.getAttribute("stroke")).toBe("rgb(255 255 255 / 0.4)");
   });
@@ -48,6 +51,16 @@ describe("entry tiles", () => {
     render(h(EntryBadge, { title: "東京", dark: true, selected: true }), root);
     expect(root.textContent).toBe("東");
     expect(root.querySelector("path")).toBeNull();
+  });
+
+  it("sizes tiles and initials in px (unitless numbers are dropped by the DOM)", () => {
+    render(h(EntryBadge, { title: "Test", iconId: "example", icons, dark: true, size: 40 }), root);
+    const tile = root.querySelector<HTMLElement>(".kpz-badge")!;
+    expect([tile.style.width, tile.style.height]).toEqual(["40px", "40px"]);
+    render(h(EntryBadge, { title: "Test", dark: false, size: 40 }), root);
+    expect(root.querySelector<HTMLElement>(".kpz-badge")!.style.fontSize).toBe("16px");
+    render(h(KpzLogoMark, { size: 64 }), root);
+    expect(root.querySelector<HTMLElement>(".kpz-logo")!.style.width).toBe("64px");
   });
 });
 

@@ -15,14 +15,14 @@
   },
   "dependencies": {
     "lucide-preact": "^1.91.0",
-    "preact": "^10.26.4",
+    "preact": "^11.3.0",
     "tweetnacl": "^1.0.3"
   },
   "devDependencies": {
-    "@types/chrome": "^0.0.312",
-    "esbuild": "^0.25.2",
-    "jsdom": "^26.1.0",
-    "typescript": "^5.8.2",
-    "vitest": "^3.1.1"
+    "@types/chrome": "^0.3.10",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.3.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   }
 }

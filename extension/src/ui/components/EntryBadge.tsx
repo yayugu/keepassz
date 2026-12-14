@@ -131,7 +131,8 @@ export function EntryBadge({
   size = 28,
 }: Props) {
   const path = squircle(size);
-  const style = { width: size, height: size, clipPath: `path("${path}")` };
+  // Lengths carry their unit: Preact 11 no longer appends `px` to numeric style values.
+  const style = { width: `${size}px`, height: `${size}px`, clipPath: `path("${path}")` };
   const custom = customIconUuid && icons?.custom[customIconUuid];
   const asset = !custom && iconId ? icons?.builtin[iconId] : undefined;
   if (custom || asset) {
@@ -165,7 +166,7 @@ export function EntryBadge({
         ...style,
         background: bg,
         color: fg,
-        fontSize: size * (isWideScript(initials) ? 0.44 : 0.4),
+        fontSize: `${size * (isWideScript(initials) ? 0.44 : 0.4)}px`,
       }}
     >
       {initials}

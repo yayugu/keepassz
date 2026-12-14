@@ -68,8 +68,13 @@ function Credential({ pending }: { pending: PendingCredentialSave }) {
         <div class="kpz-edit-field">
           <label class="kpz-grow">
             <span class="kpz-field-label">Password</span>
-            <input class="kpz-mono" type={showPw ? "text" : "password"} value={password}
-              onInput={(event) => setPassword(event.currentTarget.value)} />
+            {/* Literal `type`s: Preact's input typings are a union keyed on it. Same tag and
+                position, so Preact keeps the one DOM node (and its focus) across toggles. */}
+            {showPw
+              ? <input class="kpz-mono" type="text" value={password}
+                  onInput={(event) => setPassword(event.currentTarget.value)} />
+              : <input class="kpz-mono" type="password" value={password}
+                  onInput={(event) => setPassword(event.currentTarget.value)} />}
           </label>
           <button class="kpz-icon-btn" onClick={() => setShowPw(!showPw)} title={showPw ? "Hide password" : "Reveal password"}>
             {showPw ? <IconEyeOff /> : <IconEye />}

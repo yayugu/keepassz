@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import {
   applyDefaultPmSetting,
   getDefaultPmStatus,
@@ -12,11 +12,13 @@ interface MockChromeState {
   legacyAutofill?: { value: boolean; levelOfControl: string };
   sessionStore: Record<string, unknown>;
   localStore: Record<string, unknown>;
-  pwSetSpy: ReturnType<typeof vi.fn>;
-  pwClearSpy: ReturnType<typeof vi.fn>;
-  legacySetSpy: ReturnType<typeof vi.fn>;
-  legacyClearSpy: ReturnType<typeof vi.fn>;
+  pwSetSpy: Spy;
+  pwClearSpy: Spy;
+  legacySetSpy: Spy;
+  legacyClearSpy: Spy;
 }
+
+type Spy = Mock<(...args: unknown[]) => void>;
 
 function installMockChrome(initial?: Partial<MockChromeState>): MockChromeState {
   const state: MockChromeState = {
