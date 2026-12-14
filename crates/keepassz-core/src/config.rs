@@ -160,6 +160,19 @@ pub struct AppConfig {
     /// Collapsed state of sidebar navigation sections (`Categories`, `Groups`, `Tags`, `Others`).
     #[serde(default)]
     pub sidebar_collapsed: SidebarCollapsed,
+    /// Settings overridden for this run only ([`AppConfig::override_for_session`]). Never
+    /// serialized.
+    #[serde(skip)]
+    session_overrides: Vec<SessionOverride>,
+}
+
+/// One setting overridden for this run: its JSON field with the in-memory value and the value
+/// `save` writes instead (`None` = field omitted).
+#[derive(Debug, Clone)]
+struct SessionOverride {
+    key: String,
+    session: Option<serde_json::Value>,
+    persisted: Option<serde_json::Value>,
 }
 
 /// Zoom levels offered by the zoom shortcuts and the Settings stepper, in percent.
@@ -267,6 +280,7 @@ impl Default for AppConfig {
             sort: SortField::default(),
             ui_zoom_percent: DEFAULT_UI_ZOOM_PERCENT,
             sidebar_collapsed: SidebarCollapsed::default(),
+            session_overrides: Vec::new(),
         }
     }
 }
@@ -423,8 +437,12 @@ impl AppConfig {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let body =
-            serde_json::to_string_pretty(self).map_err(|e| VaultError::Config(e.to_string()))?;
+        let body = if self.session_overrides.is_empty() {
+            serde_json::to_string_pretty(self)
+        } else {
+            serde_json::to_string_pretty(&self.persisted_json())
+        }
+        .map_err(|e| VaultError::Config(e.to_string()))?;
         fs::write(path, body)?;
         #[cfg(unix)]
         {
@@ -432,6 +450,55 @@ impl AppConfig {
             let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
         }
         Ok(())
+    }
+
+    /// Applies `change` for this run only (debug launch overrides such as theme or zoom). The app
+    /// sees the new values, but `save` keeps writing the previous value of each setting `change`
+    /// touched for as long as that setting still holds the overridden value. Changing it to
+    /// anything else in the app is saved as usual.
+    pub fn override_for_session(&mut self, change: impl FnOnce(&mut Self)) {
+        let before = self.json_fields();
+        change(self);
+        let after = self.json_fields();
+        let keys: std::collections::BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+        for key in keys {
+            let (old, new) = (before.get(key), after.get(key));
+            if old == new {
+                continue;
+            }
+            match self.session_overrides.iter_mut().find(|o| &o.key == key) {
+                // Overridden twice: keep the value from disk.
+                Some(o) => o.session = new.cloned(),
+                None => self.session_overrides.push(SessionOverride {
+                    key: key.clone(),
+                    session: new.cloned(),
+                    persisted: old.cloned(),
+                }),
+            }
+        }
+    }
+
+    fn json_fields(&self) -> serde_json::Map<String, serde_json::Value> {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::Object(fields)) => fields,
+            _ => serde_json::Map::new(),
+        }
+    }
+
+    /// The config as `save` writes it: settings still at their session override get the value
+    /// they hid back.
+    fn persisted_json(&self) -> serde_json::Value {
+        let mut fields = self.json_fields();
+        for o in &self.session_overrides {
+            if fields.get(&o.key) != o.session.as_ref() {
+                continue; // changed in the app since: save the new value
+            }
+            match &o.persisted {
+                Some(value) => fields.insert(o.key.clone(), value.clone()),
+                None => fields.remove(&o.key),
+            };
+        }
+        serde_json::Value::Object(fields)
     }
 
     pub fn remember_vault(&mut self, vault_path: PathBuf) {
@@ -517,6 +584,46 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn session_overrides_are_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let saved = || AppConfig::load_from(&path).unwrap();
+
+        let mut cfg = AppConfig {
+            theme: ThemePreference::Light,
+            ..AppConfig::default()
+        };
+        cfg.override_for_session(|c| {
+            c.theme = ThemePreference::Dark;
+            c.language = Some("ja".into());
+            c.ui_zoom_percent = 150;
+        });
+        assert_eq!(cfg.theme, ThemePreference::Dark);
+
+        // Unrelated changes are saved; the overridden settings keep their previous values.
+        cfg.remember_vault(PathBuf::from("/vaults/a.kdbx"));
+        cfg.save_to(&path).unwrap();
+        let on_disk = saved();
+        assert_eq!(on_disk.recent_vaults, [PathBuf::from("/vaults/a.kdbx")]);
+        assert_eq!(on_disk.theme, ThemePreference::Light);
+        assert_eq!(on_disk.language, None);
+        assert_eq!(on_disk.ui_zoom_percent, 100);
+        assert!(!fs::read_to_string(&path).unwrap().contains("\"language\""));
+
+        // A setting changed in the app after the override is saved.
+        cfg.ui_zoom_percent = 175;
+        cfg.save_to(&path).unwrap();
+        let on_disk = saved();
+        assert_eq!(on_disk.ui_zoom_percent, 175);
+        assert_eq!(on_disk.theme, ThemePreference::Light);
+
+        // Overriding the same setting again still restores the value from disk.
+        cfg.override_for_session(|c| c.theme = ThemePreference::System);
+        cfg.save_to(&path).unwrap();
+        assert_eq!(saved().theme, ThemePreference::Light);
+    }
 
     #[test]
     fn close_to_tray_defaults_to_true_and_round_trips() {

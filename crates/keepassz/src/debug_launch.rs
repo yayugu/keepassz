@@ -7,9 +7,12 @@
 //! - `KEEPASSZ_DEBUG_PASSWORD`: Auto-unlock the target vault (CLI arg or most-recent vault)
 //!   directly into the workspace on the first frame, skipping the unlock screen animation.
 //! - `KEEPASSZ_DEBUG_KEYFILE`: Optional keyfile path paired with `KEEPASSZ_DEBUG_PASSWORD`.
-//! - `KEEPASSZ_DEBUG_THEME`: Override theme mode in memory (`system` | `light` | `dark`).
-//! - `KEEPASSZ_DEBUG_LOCALE`: Override UI language in memory (`system` | `en` | `ja`).
-//! - `KEEPASSZ_DEBUG_ZOOM`: Override UI zoom percent in memory (`75`–`200`, normalized).
+//! - `KEEPASSZ_DEBUG_THEME`: Override theme mode for this run (`system` | `light` | `dark`).
+//! - `KEEPASSZ_DEBUG_LOCALE`: Override UI language for this run (`system` | `en` | `ja`).
+//! - `KEEPASSZ_DEBUG_ZOOM`: Override UI zoom percent for this run (`75`–`200`, normalized).
+//!
+//!   These three never reach `config.json`; a new value picked in the app is still saved
+//!   (see [`AppConfig::override_for_session`]).
 //! - `KEEPASSZ_DEBUG_SELECT`: Case-insensitive title substring to select after auto-unlock.
 //! - `KEEPASSZ_DEBUG_VIEW`: Initial screen/state after auto-unlock:
 //!   - `workspace` (default)
@@ -86,16 +89,20 @@ impl DebugLaunchOptions {
         }
     }
 
+    /// Applies the theme / locale / zoom overrides for this run only: saving the config keeps
+    /// the user's values unless they change that setting in the app.
     pub(crate) fn apply_to_config(&self, config: &mut AppConfig) {
-        if let Some(theme) = self.theme {
-            config.theme = theme;
-        }
-        if let Some(locale) = &self.locale {
-            config.language = locale.clone();
-        }
-        if let Some(zoom) = self.ui_zoom_percent {
-            config.ui_zoom_percent = zoom;
-        }
+        config.override_for_session(|config| {
+            if let Some(theme) = self.theme {
+                config.theme = theme;
+            }
+            if let Some(locale) = &self.locale {
+                config.language = locale.clone();
+            }
+            if let Some(zoom) = self.ui_zoom_percent {
+                config.ui_zoom_percent = zoom;
+            }
+        });
     }
 
     /// Attempt to open `vault_path` synchronously using `KEEPASSZ_DEBUG_PASSWORD`.
