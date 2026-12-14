@@ -20,7 +20,7 @@ sha2.workspace = true
 async-channel.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 futures-lite = "2"
 async-io = "2"
 

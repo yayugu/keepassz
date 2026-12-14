@@ -1,6 +1,7 @@
 //! Linux system tray backend using pure-Rust `ksni` (StatusNotifierItem over D-Bus)
 //! with live `org.freedesktop.portal.Settings` `color-scheme` tracking.
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,8 +12,7 @@ use ksni::blocking::{Handle, TrayMethods as _};
 use ksni::menu::{MenuItem, StandardItem};
 use ksni::{Category, Icon, OfflineReason, Status, ToolTip, Tray};
 use zbus::message::Type as MessageType;
-use zbus::zvariant::Value;
-use zbus::{Connection, MatchRule, MessageStream};
+use zbus::{Connection, MatchRule, MessageStream, OwnedVariant, Variant};
 
 use super::TrayEvent;
 use super::icon;
@@ -283,21 +283,21 @@ fn build_ksni_icons(style: TrayIconStyle, theme: TrayIconTheme, os_dark: bool) -
 }
 
 /// Parse Freedesktop `color-scheme` (`1` = prefer dark, `2` = prefer light, `0` = no preference)
-/// out of either a direct `Value::U32` or a nested `Value::Value(...)` variant.
-fn parse_color_scheme_dark(mut value: &Value<'_>) -> Option<bool> {
-    while let Value::Value(inner) = value {
+/// out of either a direct `Variant::U32` or a nested `Variant::Variant(...)`.
+fn parse_color_scheme_dark(mut value: &Variant<'_>) -> Option<bool> {
+    while let Variant::Variant(inner) = value {
         value = inner;
     }
     match value {
-        Value::U32(1) => Some(true),
-        Value::U32(2) => Some(false),
+        Variant::U32(1) => Some(true),
+        Variant::U32(2) => Some(false),
         _ => None,
     }
 }
 
 /// Read the current Freedesktop portal `color-scheme` setting once at startup.
 fn read_portal_color_scheme_dark() -> Option<bool> {
-    async_io::block_on(async {
+    zbus::block_on(async {
         let conn = Connection::session().await.ok()?;
         let reply = conn
             .call_method(
@@ -309,8 +309,8 @@ fn read_portal_color_scheme_dark() -> Option<bool> {
             )
             .await
             .ok()?;
-        let val: zbus::zvariant::OwnedValue = reply.body().deserialize().ok()?;
-        parse_color_scheme_dark(&Value::from(val))
+        let val: OwnedVariant = reply.body().deserialize().ok()?;
+        parse_color_scheme_dark(&Variant::from(val))
     })
 }
 
@@ -320,19 +320,20 @@ fn spawn_portal_theme_watcher(handle: Handle<KeePassZTray>, shutdown: Arc<Atomic
     std::thread::Builder::new()
         .name("keepassz-portal-theme".into())
         .spawn(move || {
-            async_io::block_on(async move {
+            zbus::block_on(async move {
                 let Ok(conn) = Connection::session().await else {
                     return;
                 };
                 let Ok(rule) = MatchRule::builder()
                     .msg_type(MessageType::Signal)
                     .interface(PORTAL_SETTINGS_IFACE)
-                    .and_then(|b| b.member("SettingChanged"))
-                    .map(|b| b.build())
+                    .member("SettingChanged")
+                    .build()
                 else {
                     return;
                 };
-                let Ok(mut stream) = MessageStream::for_match_rule(rule, &conn, Some(16)).await
+                let Ok(mut stream) =
+                    MessageStream::for_match_rule(rule, &conn, NonZeroUsize::new(16)).await
                 else {
                     return;
                 };
@@ -343,15 +344,14 @@ fn spawn_portal_theme_watcher(handle: Handle<KeePassZTray>, shutdown: Arc<Atomic
                     let Ok(msg) = item else {
                         continue;
                     };
-                    let Ok((ns, key, val)): Result<
-                        (String, String, zbus::zvariant::OwnedValue),
-                        _,
-                    > = msg.body().deserialize() else {
+                    let Ok((ns, key, val)): Result<(String, String, OwnedVariant), _> =
+                        msg.body().deserialize()
+                    else {
                         continue;
                     };
                     if ns == APPEARANCE_NAMESPACE
                         && key == COLOR_SCHEME_KEY
-                        && let Some(dark) = parse_color_scheme_dark(&Value::from(val))
+                        && let Some(dark) = parse_color_scheme_dark(&Variant::from(val))
                     {
                         handle.update(|t| t.set_os_dark(dark));
                     }

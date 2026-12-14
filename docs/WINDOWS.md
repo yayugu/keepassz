@@ -32,7 +32,7 @@ Implementation lives in [`crates/keepassz/src/window_chrome.rs`](../crates/keepa
 
 - **Keep `title: Some("KeePassZ".into())`**: Always use `window_chrome::titlebar_options()`. `gpui_kit::component::TitleBar::title_bar_options()` sets `title: None`, leaving the Taskbar and Alt-Tab label blank.
 - **Never wrap interactive controls (`Button`, `Input`) inside `WindowControlArea::Drag`**: `gpui-component` buttons call `window.prevent_default()` instead of `cx.stop_propagation()`, so `WM_NCLBUTTONDOWN(HTCAPTION)` turns clicks into window drags. Apply `window_chrome::with_window_drag(...)` only to spacers and non-interactive title blocks.
-- **Do not attach `on_click` + `stop_propagation` to Windows caption buttons**: `gpui-pre-windows` handles `HTMINBUTTON` / `HTMAXBUTTON` / `HTCLOSE` natively (including Windows 11 Snap Layouts).
+- **Do not attach `on_click` + `stop_propagation` to Windows caption buttons**: `gpui_platform_windows` handles `HTMINBUTTON` / `HTMAXBUTTON` / `HTCLOSE` natively (including Windows 11 Snap Layouts).
 
 ## 4. Verification Commands
 

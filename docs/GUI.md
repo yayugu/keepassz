@@ -1,6 +1,6 @@
 # GUI Rules & GPUI Constraints
 
-UI conventions and `gpui-pre` / `gpui-kit` pitfalls to follow when adding or modifying KeePassZ screens.
+UI conventions and GPUI / `gpui-kit` pitfalls to follow when adding or modifying KeePassZ screens.
 
 ## UI & Screen Rules
 

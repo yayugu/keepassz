@@ -18,8 +18,9 @@ use std::net::IpAddr;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::NaiveDateTime;
+use getrandom::SysRng;
+use getrandom::rand_core::UnwrapErr;
 use keepass::db::{GroupId, fields};
-use rand_core::OsRng;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -115,7 +116,7 @@ pub fn b64url_decode(s: &str) -> Option<Vec<u8>> {
 enum KeyInner {
     Es256(p256::ecdsa::SigningKey),
     EdDsa(ed25519_dalek::SigningKey),
-    Rs256(Box<rsa::RsaPrivateKey>),
+    Rs256(Box<rsa::PrivateKey>),
 }
 
 /// A credential private key (P-256 ECDSA, Ed25519, or RSA-2048 PKCS#1 v1.5).
@@ -123,11 +124,17 @@ pub struct PasskeyKey(KeyInner);
 
 impl PasskeyKey {
     pub fn generate(alg: i64) -> PasskeyResult<Self> {
+        use p256::elliptic_curve::Generate as _;
         Ok(Self(match alg {
-            ALG_ES256 => KeyInner::Es256(p256::ecdsa::SigningKey::random(&mut OsRng)),
-            ALG_EDDSA => KeyInner::EdDsa(ed25519_dalek::SigningKey::generate(&mut OsRng)),
+            ALG_ES256 => KeyInner::Es256(
+                p256::ecdsa::SigningKey::try_generate_from_rng(&mut SysRng)
+                    .map_err(|_| PasskeyError::UnknownError)?,
+            ),
+            ALG_EDDSA => {
+                KeyInner::EdDsa(ed25519_dalek::SigningKey::generate(&mut UnwrapErr(SysRng)))
+            }
             ALG_RS256 => KeyInner::Rs256(Box::new(
-                rsa::RsaPrivateKey::new(&mut OsRng, RSA_BITS)
+                rsa::PrivateKey::new(&mut SysRng, RSA_BITS)
                     .map_err(|_| PasskeyError::UnknownError)?,
             )),
             _ => return Err(PasskeyError::NoSupportedAlgorithms),
@@ -143,7 +150,7 @@ impl PasskeyKey {
         if let Ok(k) = ed25519_dalek::SigningKey::from_pkcs8_pem(pem) {
             return Some(Self(KeyInner::EdDsa(k)));
         }
-        if let Ok(k) = rsa::RsaPrivateKey::from_pkcs8_pem(pem) {
+        if let Ok(k) = rsa::PrivateKey::from_pkcs8_pem(pem) {
             return Some(Self(KeyInner::Rs256(Box::new(k))));
         }
         None
@@ -172,7 +179,7 @@ impl PasskeyKey {
         let mut out = Vec::new();
         match &self.0 {
             KeyInner::Es256(k) => {
-                let point = k.verifying_key().to_encoded_point(false);
+                let point = k.verifying_key().to_sec1_point(false);
                 cbor_head(&mut out, 5, 5);
                 cbor_int(&mut out, 1); // kty
                 cbor_int(&mut out, 2); // EC2
@@ -210,9 +217,10 @@ impl PasskeyKey {
                 cbor_int(&mut out, 3);
                 cbor_int(&mut out, ALG_RS256);
                 cbor_int(&mut out, -1);
-                cbor_bytes(&mut out, &k.n().to_bytes_be());
+                // Minimal big-endian unsigned integers (RFC 8230), e.g. `01 00 01` for e.
+                cbor_bytes(&mut out, &k.n().as_ref().to_be_bytes_trimmed_vartime());
                 cbor_int(&mut out, -2);
-                cbor_bytes(&mut out, &k.e().to_bytes_be());
+                cbor_bytes(&mut out, &k.e().to_be_bytes_trimmed_vartime());
             }
         }
         out
@@ -238,11 +246,7 @@ impl PasskeyKey {
                 sig.to_der().as_bytes().to_vec()
             }
             KeyInner::EdDsa(k) => k.sign(message).to_bytes().to_vec(),
-            KeyInner::Rs256(k) => {
-                let signer =
-                    rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(k.as_ref().clone());
-                rsa::signature::SignatureEncoding::to_vec(&signer.sign(message))
-            }
+            KeyInner::Rs256(k) => k.pkcs1v15_sign::<Sha256>(message).unwrap_or_default(),
         }
     }
 }
@@ -974,9 +978,9 @@ mod tests {
                 k.verifying_key().verify(&msg, &s).unwrap();
             }
             KeyInner::Rs256(k) => {
-                let vk = rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(k.to_public_key());
-                let s = rsa::pkcs1v15::Signature::try_from(sig.as_slice()).unwrap();
-                vk.verify(&msg, &s).unwrap();
+                k.to_public_key()
+                    .pkcs1v15_verify::<Sha256>(&msg, &sig)
+                    .unwrap();
             }
         }
     }

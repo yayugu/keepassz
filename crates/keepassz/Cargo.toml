@@ -21,17 +21,16 @@ base64.workspace = true
 rust-i18n.workspace = true
 sys-locale.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico", "bmp"] }
-resvg = "0.46"
-tiny-skia = "0.11"
+resvg = "0.49"
+tiny-skia = "0.12"
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
-zbus = { version = "5", default-features = false, features = ["async-io"] }
+zbus = { version = "6", default-features = false, features = ["default-rt"] }
 futures-util = { version = "0.3", default-features = false }
-async-io = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle = "0.6"

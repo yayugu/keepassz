@@ -3,8 +3,7 @@
 
 use std::collections::HashMap;
 
-use zbus::blocking::Connection;
-use zbus::zvariant::Value;
+use zbus::{Connection, Variant};
 
 use crate::{AuthError, Availability, DialogMethods, Method, Purpose};
 
@@ -41,16 +40,22 @@ type ActionDescription = (
 );
 
 pub fn availability() -> Availability {
-    let Ok(conn) = Connection::system() else {
+    zbus::block_on(availability_async())
+}
+
+async fn availability_async() -> Availability {
+    let Ok(conn) = Connection::system().await else {
         return Availability::Unavailable("The system D-Bus is not reachable.".into());
     };
-    let actions = conn.call_method(
-        Some(POLKIT_DEST),
-        POLKIT_PATH,
-        Some(POLKIT_IFACE),
-        "EnumerateActions",
-        &(""),
-    );
+    let actions = conn
+        .call_method(
+            Some(POLKIT_DEST),
+            POLKIT_PATH,
+            Some(POLKIT_IFACE),
+            "EnumerateActions",
+            &(""),
+        )
+        .await;
     let installed = match actions {
         Ok(reply) => reply
             .body()
@@ -69,7 +74,7 @@ pub fn availability() -> Availability {
     if !installed {
         return Availability::Unavailable(NOT_INSTALLED.into());
     }
-    if fingerprint_enrolled(&conn) && pam_uses_fprintd() {
+    if fingerprint_enrolled(&conn).await && pam_uses_fprintd() {
         Availability::Available(Method::Fingerprint)
     } else {
         Availability::Available(Method::SystemPassword)
@@ -77,20 +82,20 @@ pub fn availability() -> Availability {
 }
 
 /// fprintd: does the default reader have prints for the current user?
-fn fingerprint_enrolled(conn: &Connection) -> bool {
-    let Ok(reply) = conn.call_method(
-        Some("net.reactivated.Fprint"),
-        "/net/reactivated/Fprint/Manager",
-        Some("net.reactivated.Fprint.Manager"),
-        "GetDefaultDevice",
-        &(),
-    ) else {
+async fn fingerprint_enrolled(conn: &Connection) -> bool {
+    let Ok(reply) = conn
+        .call_method(
+            Some("net.reactivated.Fprint"),
+            "/net/reactivated/Fprint/Manager",
+            Some("net.reactivated.Fprint.Manager"),
+            "GetDefaultDevice",
+            &(),
+        )
+        .await
+    else {
         return false;
     };
-    let Ok(device) = reply
-        .body()
-        .deserialize::<zbus::zvariant::OwnedObjectPath>()
-    else {
+    let Ok(device) = reply.body().deserialize::<zbus::OwnedObjectPath>() else {
         return false;
     };
     // An empty user name means the caller.
@@ -101,6 +106,7 @@ fn fingerprint_enrolled(conn: &Connection) -> bool {
         "ListEnrolledFingers",
         &(""),
     )
+    .await
     .ok()
     .and_then(|r| r.body().deserialize::<Vec<String>>().ok())
     .is_some_and(|fingers| !fingers.is_empty())
@@ -195,7 +201,12 @@ fn pam_auth_lines(service: &str, read: &dyn Fn(&str) -> Option<String>) -> Optio
 }
 
 pub fn authenticate(purpose: Purpose, _reason: &str) -> Result<(), AuthError> {
+    zbus::block_on(authenticate_async(purpose))
+}
+
+async fn authenticate_async(purpose: Purpose) -> Result<(), AuthError> {
     let conn = Connection::system()
+        .await
         .map_err(|e| AuthError::Unavailable(format!("The system D-Bus is not reachable: {e}")))?;
     let unique = conn
         .unique_name()
@@ -203,8 +214,8 @@ pub fn authenticate(purpose: Purpose, _reason: &str) -> Result<(), AuthError> {
         .ok_or_else(|| AuthError::Failed("no D-Bus unique name".into()))?;
 
     // Identify ourselves by bus name: polkit resolves it to our pid/uid race-free.
-    let mut subject_details: HashMap<&str, Value> = HashMap::new();
-    subject_details.insert("name", Value::from(unique.as_str()));
+    let mut subject_details: HashMap<&str, Variant> = HashMap::new();
+    subject_details.insert("name", Variant::from(unique.as_str()));
     let subject = ("system-bus-name", subject_details);
     let details: HashMap<&str, &str> = HashMap::new();
     let cancellation_id = format!("keepassz-{}", std::process::id());
@@ -223,6 +234,7 @@ pub fn authenticate(purpose: Purpose, _reason: &str) -> Result<(), AuthError> {
                 cancellation_id.as_str(),
             ),
         )
+        .await
         .map_err(|e| match &e {
             zbus::Error::MethodError(name, msg, _)
                 if name.as_str() == "org.freedesktop.PolicyKit1.Error.Failed"

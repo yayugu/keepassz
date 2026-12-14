@@ -139,8 +139,7 @@ fn classify(result: &str) -> Status {
 mod imp {
     use futures_lite::StreamExt as _;
     use zbus::proxy::CacheProperties;
-    use zbus::zvariant::OwnedObjectPath;
-    use zbus::{Connection, Proxy};
+    use zbus::{Connection, OwnedObjectPath, Proxy};
 
     use super::{Event, Outcome, Reader, ScanType, Status, classify};
     use async_channel::{Receiver, Sender};
@@ -151,13 +150,18 @@ mod imp {
     const DEVICE_IFACE: &str = "net.reactivated.Fprint.Device";
 
     pub(super) fn reader() -> Option<Reader> {
-        use zbus::blocking::{Connection, Proxy};
-        let conn = Connection::system().ok()?;
-        let manager = Proxy::new(&conn, DEST, MANAGER_PATH, MANAGER_IFACE).ok()?;
-        let path: OwnedObjectPath = manager.call("GetDefaultDevice", &()).ok()?;
-        let device = Proxy::new(&conn, DEST, path, DEVICE_IFACE).ok()?;
-        let name: String = device.get_property("name").ok()?;
-        let scan: String = device.get_property("scan-type").unwrap_or_default();
+        zbus::block_on(reader_async())
+    }
+
+    async fn reader_async() -> Option<Reader> {
+        let conn = Connection::system().await.ok()?;
+        let manager = Proxy::new(&conn, DEST, MANAGER_PATH, MANAGER_IFACE)
+            .await
+            .ok()?;
+        let path: OwnedObjectPath = manager.call("GetDefaultDevice", &()).await.ok()?;
+        let device = Proxy::new(&conn, DEST, path, DEVICE_IFACE).await.ok()?;
+        let name: String = device.get_property("name").await.ok()?;
+        let scan: String = device.get_property("scan-type").await.unwrap_or_default();
         Some(Reader {
             name,
             scan_type: if scan == "swipe" {
@@ -174,9 +178,9 @@ mod imp {
         iface: &'static str,
     ) -> zbus::Result<Proxy<'static>> {
         zbus::proxy::Builder::new(conn)
-            .destination(DEST)?
-            .path(path)?
-            .interface(iface)?
+            .destination(DEST)
+            .path(path)
+            .interface(iface)
             .cache_properties(CacheProperties::No)
             .build()
             .await
