@@ -344,6 +344,18 @@ fn connection_keys(inner: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+/// Requests are answered concurrently, so errors carry the incremented request nonce like
+/// successes do: it is the only way to tell two in-flight requests of one action apart.
+fn with_reply_nonce(mut reply: Value, request: &Value) -> Value {
+    if let Some(obj) = reply.as_object_mut()
+        && !obj.contains_key("nonce")
+        && let Some(inc) = increment_nonce(str_field(request, "nonce"))
+    {
+        obj.insert("nonce".into(), Value::String(inc));
+    }
+    reply
+}
+
 fn params(pairs: Vec<(&str, Value)>) -> Map<String, Value> {
     pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
@@ -398,8 +410,11 @@ impl Session {
                 }
                 None
             }
-            "change-public-keys" => Some(self.change_public_keys(msg)),
-            _ => Some(self.handle_encrypted(&action, msg, host)),
+            "change-public-keys" => Some(with_reply_nonce(self.change_public_keys(msg), msg)),
+            _ => Some(with_reply_nonce(
+                self.handle_encrypted(&action, msg, host),
+                msg,
+            )),
         }
     }
 
@@ -1650,11 +1665,12 @@ mod tests {
                     host,
                 )
                 .unwrap();
+            // Errors too: the extension matches every reply to its request by nonce.
+            let inc = increment_nonce(&nonce).unwrap();
+            assert_eq!(reply["nonce"], inc);
             if reply.get("errorCode").is_some() {
                 return reply;
             }
-            let inc = increment_nonce(&nonce).unwrap();
-            assert_eq!(reply["nonce"], inc);
             let plain = sbox
                 .decrypt(reply["message"].as_str().unwrap(), &inc)
                 .unwrap();
@@ -1828,13 +1844,15 @@ mod tests {
         assert_eq!(r["action"], "get-databasehash");
 
         let h = host(true);
+        let nonce = random_nonce();
         let r = s
             .handle(
-                &json!({"action":"get-databasehash","message":"AAAA","nonce":random_nonce()}),
+                &json!({"action":"get-databasehash","message":"AAAA","nonce":nonce}),
                 &h,
             )
             .unwrap();
         assert_eq!(r["errorCode"], "4");
+        assert_eq!(r["nonce"], increment_nonce(&nonce).unwrap());
     }
 
     #[test]

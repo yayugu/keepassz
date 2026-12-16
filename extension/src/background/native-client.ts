@@ -84,13 +84,11 @@ export class NativeClient {
       return;
     }
 
-    // The host answers requests concurrently, so two of the same action (status polls from
-    // several tabs) can come back in either order: the nonce tells them apart.
+    // The host answers requests concurrently, so replies (errors included) are matched by the
+    // incremented request nonce. Only the proxy's own `kpz-launch-app` reply has no nonce, and
+    // it is registered with an empty one.
     const replyNonce = typeof msg.nonce === "string" ? msg.nonce : "";
-    let idx = replyNonce
-      ? this.pending.findIndex((p) => p.action === action && p.expectedNonce === replyNonce)
-      : -1;
-    if (idx === -1) idx = this.pending.findIndex((p) => p.action === action);
+    const idx = this.pending.findIndex((p) => p.action === action && p.expectedNonce === replyNonce);
     if (idx === -1) return;
     const req = this.pending.splice(idx, 1)[0];
     clearTimeout(req.timer);
@@ -112,10 +110,6 @@ export class NativeClient {
     const nonce = typeof msg.nonce === "string" ? msg.nonce : "";
     if (!cipher || !nonce || !this.serverPublicKey) {
       req.reject(new Error("Invalid encrypted response from KeePassZ"));
-      return;
-    }
-    if (nonce !== req.expectedNonce) {
-      req.reject(new Error("Nonce mismatch from KeePassZ"));
       return;
     }
     const plain = decryptBox(cipher, nonce, this.serverPublicKey, this.keyPair.secretKey);
