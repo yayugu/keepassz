@@ -797,7 +797,6 @@ workspace:
     delete_group_keep: "アイテムを保持してグループを削除"
     delete_group_trash: "アイテムをゴミ箱へ移動してグループを削除"
     new_item_subtitle: "作成するテンプレートを選択してください"
-    new_item_hint: "矢印キーで移動 · Enterで作成 · Escでキャンセル"
     icon_picker_title: "アイコンを選択"
     icon_picker_search: "サービスやカテゴリを検索…"
     icon_picker_services: "サービス"

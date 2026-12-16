@@ -9962,16 +9962,8 @@ impl VaultWorkspace {
                             .flex_col()
                             .gap_2p5()
                             .px_5()
-                            .pb_4()
+                            .pb_5()
                             .children(rows),
-                    )
-                    .child(
-                        div()
-                            .px_5()
-                            .pb_3p5()
-                            .text_size(px(11.0))
-                            .text_color(with_alpha(muted, 0.8))
-                            .child(tr("workspace.modal.new_item_hint")),
                     ),
             )
     }

@@ -788,7 +788,6 @@ workspace:
     delete_group_keep: "Keep items in All Items & Delete Group"
     delete_group_trash: "Move items to Trash & Delete Group"
     new_item_subtitle: "Choose a template to get started"
-    new_item_hint: "Arrows to move · Enter to create · Esc to cancel"
     icon_picker_title: "Choose Entry Icon"
     icon_picker_search: "Search services or categories…"
     icon_picker_services: "Services"
