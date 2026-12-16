@@ -264,14 +264,11 @@ function InlineMenuApp() {
           </>
         )}
       <footer class="kpz-inline-footer">
-        {showEntries ? (
-          <>
-            <KpzLogoMark size={16} />
-            <button class="kpz-btn kpz-btn-ghost kpz-compact" onClick={() => search(searching ? null : "")}>
-              <IconSearch size={14} /> {searching ? "This Site" : "Search All"}
-            </button>
-          </>
-        ) : null}
+        {showEntries && (
+          <button class="kpz-btn kpz-btn-ghost kpz-compact" onClick={() => search(searching ? null : "")}>
+            <IconSearch size={14} /> {searching ? "This Site" : "Search All"}
+          </button>
+        )}
         <span class="kpz-grow kpz-ellipsis">{!showEntries && host}</span>
         <button class="kpz-btn kpz-btn-ghost kpz-compact" title={`Hide KeePassZ on ${host}`}
           onClick={() => postParent({ action: "exclude-host" })}><IconBan size={14} /> Hide Site</button>

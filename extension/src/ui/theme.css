@@ -470,10 +470,8 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
 .kpz-inline-generator .kpz-charsets { width: 100%; }
 .kpz-inline-footer { position: sticky; bottom: 0; padding: 4px 6px; gap: 2px; flex-wrap: wrap; }
 .kpz-inline-footer .kpz-btn { padding-inline: 6px; }
-.kpz-inline-footer .kpz-logo { margin-left: 6px; }
 .kpz-inline-footer > .kpz-grow { margin-left: 6px; }
 @media (max-width: 260px) {
-  .kpz-inline-footer .kpz-logo { display: none; }
   .kpz-inline-footer .kpz-btn { padding-inline: 3px; }
 }
 .kpz-inline-code {
