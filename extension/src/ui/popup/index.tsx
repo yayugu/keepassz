@@ -14,7 +14,8 @@ import {
 } from "../../shared/types";
 import { EntryRow } from "../components/Entry";
 import {
-  IconBan, IconCrosshair, IconSearch, IconSettings, IconSparkles, IconUnlock, IconX, KpzLogoMark,
+  IconBan, IconCheck, IconCrosshair, IconMoreVertical, IconSearch, IconSettings, IconSparkles, IconUnlock, IconX,
+  KpzLogoMark,
 } from "../components/Icons";
 import { Detail } from "./Detail";
 import { GeneratorView } from "./Generator";
@@ -30,19 +31,14 @@ const initialState: PopupTransientState = {
   updatedAt: 0, query: "", selectedUuid: null, generatorOpen: false,
 };
 
-function SettingsButton() {
-  return (
-    <button class="kpz-icon-btn" title="Extension Settings" onClick={() => chrome.runtime.openOptionsPage()}>
-      <IconSettings size={17} />
-    </button>
-  );
-}
-
 function PopupApp() {
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const generatorRef = useRef<HTMLButtonElement>(null);
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const [dark, setDark] = useState(() => resolveEffectiveTheme("system") === "dark");
+  const [menuOpen, setMenuOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
@@ -182,9 +178,24 @@ function PopupApp() {
   };
 
   useLayoutEffect(() => {
-    if (!ready || loading) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing) return;
+      if (menuOpen) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setMenuOpen(false);
+          menuBtnRef.current?.focus();
+        } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+          if (!items.length) return;
+          const index = items.indexOf(document.activeElement as HTMLButtonElement);
+          const delta = event.key === "ArrowDown" ? 1 : -1;
+          items[(index + delta + items.length) % items.length]?.focus();
+        }
+        return;
+      }
+      if (!ready || loading) return;
       if (event.key === "Escape" && (generatorOpen || query)) {
         event.preventDefault();
         if (generatorOpen) closeGenerator();
@@ -231,13 +242,62 @@ function PopupApp() {
     flash(exclusion.excluded ? "Enabled on this site" : `Hidden on ${host}`);
   };
 
+  const menuButton = (
+    <button ref={menuBtnRef} class="kpz-icon-btn" title="Menu" aria-haspopup="menu" aria-expanded={menuOpen}
+      onClick={() => setMenuOpen((open) => !open)}>
+      <IconMoreVertical size={18} />
+    </button>
+  );
+  const menuOverlay = menuOpen && (
+    <div class="kpz-menu-backdrop" onMouseDown={() => setMenuOpen(false)}>
+      <div ref={menuRef} class="kpz-menu" role="menu" onMouseDown={(event) => event.stopPropagation()}>
+        {!loading && host && tabId && (
+          <>
+            <div class="kpz-menu-label kpz-ellipsis" title={host}>{host}</div>
+            <button class="kpz-menu-item" role="menuitem" onClick={() => {
+              setMenuOpen(false);
+              void toggleSite();
+            }}>
+              {exclusion.excluded ? <IconCheck size={16} /> : <IconBan size={16} />}
+              <span>{exclusion.excluded ? "Enable on This Site" : "Hide on This Site"}</span>
+            </button>
+            <button class="kpz-menu-item" role="menuitem" onClick={() => {
+              setMenuOpen(false);
+              chrome.tabs.sendMessage(tabId, { type: "kpz-start-custom-picker" }).catch(() => {});
+              window.close();
+            }}>
+              <IconCrosshair size={16} />
+              <span>Map Login Fields</span>
+            </button>
+            <div class="kpz-menu-divider" role="separator" />
+          </>
+        )}
+        <button class="kpz-menu-item" role="menuitem" onClick={() => {
+          setMenuOpen(false);
+          chrome.runtime.openOptionsPage();
+        }}>
+          <IconSettings size={16} />
+          <span>Extension Settings</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  const siteBar = !loading && host && tabId && exclusion.excluded && (
+    <footer class="kpz-site-bar">
+      <IconBan size={14} />
+      <span class="kpz-grow kpz-ellipsis" title={host}>Hidden on {host}</span>
+      <button class="kpz-btn kpz-compact" onClick={() => void toggleSite()}>Enable</button>
+    </footer>
+  );
+
   const notification = toast && <div class="kpz-mini-toast" role="status">{toast}</div>;
   if (loading || !ready) {
     const offline = !capabilities?.connected;
     const locked = !offline && !capabilities?.vaultUnlocked;
     return (
       <div class="kpz-popup-root">
-        <div class="kpz-status-settings"><SettingsButton /></div>
+        <div class="kpz-status-menu">{menuButton}</div>
         <div class="kpz-center-view">
           <KpzLogoMark size={64} />
           {loading ? "Connecting to KeePassZ…" : (
@@ -256,6 +316,8 @@ function PopupApp() {
             </>
           )}
         </div>
+        {siteBar}
+        {menuOverlay}
         {notification}
       </div>
     );
@@ -290,6 +352,7 @@ function PopupApp() {
           } : undefined} />
       ) : <main>
         <header class="kpz-topbar">
+          {menuButton}
           <div class="kpz-search">
             <IconSearch size={16} />
             <input ref={searchRef} aria-label="Search items" placeholder="Search…" value={query}
@@ -301,7 +364,6 @@ function PopupApp() {
           </div>
           <button ref={generatorRef} class="kpz-icon-btn" title="Password Generator"
             onClick={() => update({ generatorOpen: true })}><IconSparkles size={17} /></button>
-          <SettingsButton />
         </header>
         {!settings.defaultPmPromptDismissed && defaultPm?.canToggle && !defaultPm.enabled && (
           <div class="kpz-banner">
@@ -336,20 +398,9 @@ function PopupApp() {
               onFill={host && tabId ? () => void fill(selectedUuid) : undefined} />
           ) : !searching && <div class="kpz-center-view kpz-muted">Select an item to view details.</div>}
         </div>
-        {host && tabId && (
-          <footer class="kpz-site-bar">
-            {exclusion.excluded && <IconBan size={14} />}
-            <span class="kpz-ellipsis" title={host}>{exclusion.excluded ? `Hidden on ${host}` : host}</span>
-            <button class="kpz-btn kpz-compact" onClick={() => void toggleSite()}>
-              {exclusion.excluded ? "Enable" : "Hide on This Site"}
-            </button>
-            <button class="kpz-btn kpz-btn-ghost kpz-compact" onClick={() => {
-              chrome.tabs.sendMessage(tabId, { type: "kpz-start-custom-picker" }).catch(() => {});
-              window.close();
-            }}><IconCrosshair size={14} /> Map Login Fields</button>
-          </footer>
-        )}
+        {siteBar}
       </main>}
+      {menuOverlay}
       {notification}
     </div>
   );

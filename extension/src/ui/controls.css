@@ -20,6 +20,8 @@
   --kpz-accent-active: #10665a;
   --kpz-ring: #188f7e;
   --kpz-accent-soft: rgb(24 143 126 / 12%);
+  --kpz-banner-bg: color-mix(in srgb, hsl(171 65% 44%) 11%, var(--kpz-bg));
+  --kpz-banner-fg: var(--kpz-text);
   --kpz-detail-label: #1f7a6e;
   --kpz-link: #188f7e;
   --kpz-row-hover: color-mix(in srgb, hsl(171 55% 44%) 8%, var(--kpz-bg));
@@ -54,6 +56,8 @@
   --kpz-accent-active: #1c8476;
   --kpz-ring: #34b5a2;
   --kpz-accent-soft: rgb(39 185 165 / 20%);
+  --kpz-banner-bg: color-mix(in srgb, hsl(171 65% 44%) 18%, var(--kpz-bg));
+  --kpz-banner-fg: hsl(171 40% 92%);
   --kpz-detail-label: #5ec2b3;
   --kpz-link: #4fd1be;
   --kpz-row-hover: color-mix(in srgb, hsl(171 55% 44%) 14%, var(--kpz-bg));

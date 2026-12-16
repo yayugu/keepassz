@@ -547,15 +547,6 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       showUndoHideToast(res.host || frameHost());
       return;
     }
-    if (action === "start-custom-picker") {
-      startCustomPicker();
-      return;
-    }
-    if (action === "open-options") {
-      hideMenu();
-      await sendBg({ type: "open-options" }).catch(() => {});
-      return;
-    }
   }
 
   // ---- Toasts --------------------------------------------------------------

@@ -7,8 +7,7 @@ import type { Capabilities, EntrySummary, IconBundle, IdentitySuggestion, Passke
 import { Countdown, EntryRow } from "../components/Entry";
 import { GeneratedPreview, GeneratorOptionsForm } from "../components/Generator";
 import {
-  IconBan, IconChevronDown, IconCrosshair, IconFillArrow, IconMail, IconPasskey, IconSearch, IconSettings, IconSliders,
-  IconUnlock, IconUser, IconX, KpzLogoMark,
+  IconBan, IconChevronDown, IconFillArrow, IconMail, IconPasskey, IconSearch, IconUnlock, IconUser, IconX, KpzLogoMark,
 } from "../components/Icons";
 import { postParent, reportHeight, useOverlay } from "../overlay";
 
@@ -94,26 +93,6 @@ function IdentityRows({ identities }: { identities: IdentitySuggestion[] }) {
   );
 }
 
-function QuickMenu({ host, onBack }: { host: string; onBack: () => void }) {
-  return (
-    <div class="kpz-quick-menu">
-      <header class="kpz-heading">
-        <KpzLogoMark /> Autofill Settings
-        <button class="kpz-icon-btn" onClick={onBack} title="Back"><IconX /></button>
-      </header>
-      <button onClick={() => postParent({ action: "exclude-host" })}>
-        <IconBan /> Hide on {host || "this site"}
-      </button>
-      <button onClick={() => postParent({ action: "start-custom-picker" })}>
-        <IconCrosshair /> Map Login Fields
-      </button>
-      <button onClick={() => postParent({ action: "open-options" })}>
-        <IconSettings /> Extension Settings
-      </button>
-    </div>
-  );
-}
-
 /** Suggested password for a new-password field, with the popup's options one click away. */
 function SuggestedPassword({ rules, onUse }: { rules: FieldRules; onUse: (password: string) => void }) {
   const [options, setOptions] = useState<GeneratorOptions | null>(null);
@@ -152,17 +131,16 @@ function SuggestedPassword({ rules, onUse }: { rules: FieldRules; onUse: (passwo
 function InlineMenuApp() {
   const [data, setData] = useState<Suggestions | null>(null);
   const [launching, setLaunching] = useState(false);
-  const [quickMenu, setQuickMenu] = useState(false);
   const [query, setQuery] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const searching = query !== null;
   // Browser autofocus is blocked in cross-origin frames. Focus only after Search All.
   useLayoutEffect(() => {
     if (searching) searchRef.current?.focus();
-  }, [searching, quickMenu]);
+  }, [searching]);
   const [results, setResults] = useState<EntrySummary[] | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
-  const moveHighlight = useKeyboardRows(`${dataVersion}:${quickMenu}:${query}:${results?.length}`);
+  const moveHighlight = useKeyboardRows(`${dataVersion}:${query}:${results?.length}`);
   const dark = useOverlay((msg) => {
     if (msg.type === "kpz-menu-key" && typeof msg.key === "string") {
       moveHighlight(msg.key);
@@ -170,7 +148,6 @@ function InlineMenuApp() {
       setDataVersion((v) => v + 1);
       setData(msg as unknown as Suggestions);
       setLaunching(false);
-      setQuickMenu(false);
       setQuery(null);
       setResults(null);
     } else if (msg.type === "kpz-launch-failed") {
@@ -226,12 +203,10 @@ function InlineMenuApp() {
         return;
       }
       if (event.key !== "Escape") return;
-      if (quickMenu) setQuickMenu(false);
-      else if (searching) search(null);
+      if (searching) search(null);
       else postParent({ action: "close" });
     }}>
-      {quickMenu ? <QuickMenu host={host} onBack={() => setQuickMenu(false)} />
-        : offline || locked || unpaired ? (
+      {offline || locked || unpaired ? (
           <div class="kpz-inline-body">
             <header class="kpz-heading">
               <KpzLogoMark /> {offline ? "KeePassZ is offline" : locked ? "KeePassZ is locked" : "Connect to KeePassZ"}
@@ -288,22 +263,19 @@ function InlineMenuApp() {
             </div>
           </>
         )}
-      {!quickMenu && (
-        <footer class="kpz-inline-footer">
-          {showEntries ? (
-            <>
-              <KpzLogoMark size={16} />
-              <button class="kpz-btn kpz-btn-ghost kpz-compact" onClick={() => search(searching ? null : "")}>
-                <IconSearch size={14} /> {searching ? "This Site" : "Search All"}
-              </button>
-            </>
-          ) : null}
-          <span class="kpz-grow kpz-ellipsis">{!showEntries && host}</span>
-          <button class="kpz-btn kpz-btn-ghost kpz-compact" title={`Hide KeePassZ on ${host}`}
-            onClick={() => postParent({ action: "exclude-host" })}><IconBan size={14} /> Hide Site</button>
-          <button class="kpz-icon-btn" title="Autofill Settings" onClick={() => setQuickMenu(true)}><IconSliders /></button>
-        </footer>
-      )}
+      <footer class="kpz-inline-footer">
+        {showEntries ? (
+          <>
+            <KpzLogoMark size={16} />
+            <button class="kpz-btn kpz-btn-ghost kpz-compact" onClick={() => search(searching ? null : "")}>
+              <IconSearch size={14} /> {searching ? "This Site" : "Search All"}
+            </button>
+          </>
+        ) : null}
+        <span class="kpz-grow kpz-ellipsis">{!showEntries && host}</span>
+        <button class="kpz-btn kpz-btn-ghost kpz-compact" title={`Hide KeePassZ on ${host}`}
+          onClick={() => postParent({ action: "exclude-host" })}><IconBan size={14} /> Hide Site</button>
+      </footer>
     </div>
   );
 }

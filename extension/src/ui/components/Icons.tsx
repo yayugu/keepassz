@@ -1,6 +1,6 @@
 import {
-  ArrowLeft, ArrowRight, Ban, Check, ChevronDown, Clock, Copy, CreditCard, Crosshair, ExternalLink, Eye, EyeOff,
-  Globe, LockOpen, Mail, Minus, Paperclip, Plus, RefreshCw, Search, Settings, SlidersVertical, Sparkles, Star, User,
+  ArrowLeft, ArrowRight, Ban, Check, ChevronDown, Clock, Copy, CreditCard, Crosshair, EllipsisVertical, ExternalLink,
+  Eye, EyeOff, Globe, LockOpen, Mail, Minus, Paperclip, Plus, RefreshCw, Search, Settings, Sparkles, Star, User,
   UserRoundKey, X,
   type LucideIcon,
 } from "lucide-preact";
@@ -25,7 +25,7 @@ export const IconCopy = icon(Copy);
 export const IconRefresh = icon(RefreshCw);
 export const IconBan = icon(Ban);
 export const IconCrosshair = icon(Crosshair);
-export const IconSliders = icon(SlidersVertical);
+export const IconMoreVertical = icon(EllipsisVertical);
 export const IconPasskey = icon(UserRoundKey);
 export const IconClock = icon(Clock);
 export const IconPaperclip = icon(Paperclip);

@@ -760,11 +760,6 @@ async function handleMessage(
       return { ok: true };
     }
 
-    case "open-options": {
-      await chrome.runtime.openOptionsPage();
-      return { ok: true };
-    }
-
     case "passkey-register": {
       const settings = await loadSettings();
       if (!settings.enablePasskeys) return { fallback: true };
