@@ -282,21 +282,25 @@ export async function fetchDefaultPmStatus(): Promise<DefaultPmStatus> {
 export async function setDefaultPmFromUserGesture(
   targetEnabled: boolean,
   currentHasPermission: boolean,
+  options: {
+    /**
+     * Called once the permission prompt is requested and the pending intent is persisted, so
+     * the caller may close its window (the background worker then completes the change from
+     * `permissions.onAdded`).
+     */
+    onPermissionPrompt?: () => void;
+  } = {},
 ): Promise<{ status: DefaultPmStatus; denied?: boolean }> {
   if (targetEnabled && !currentHasPermission) {
     if (typeof chrome.permissions?.request !== "function") {
       return { status: await fetchDefaultPmStatus(), denied: true };
     }
     // Call permissions.request synchronously BEFORE any await so Firefox keeps the user gesture.
-    const reqPromise = chrome.permissions.request({ permissions: ["privacy"] });
-    void setPendingDefaultPm(true);
-    let granted = false;
-    try {
-      granted = Boolean(await reqPromise);
-    } catch {
-      granted = false;
-    }
-    if (!granted) {
+    const reqPromise = Promise.resolve(chrome.permissions.request({ permissions: ["privacy"] }))
+      .then(Boolean, () => false);
+    await setPendingDefaultPm(true);
+    options.onPermissionPrompt?.();
+    if (!(await reqPromise)) {
       await setPendingDefaultPm(false);
       return { status: await fetchDefaultPmStatus(), denied: true };
     }

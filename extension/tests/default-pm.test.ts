@@ -3,6 +3,7 @@ import {
   applyDefaultPmSetting,
   getDefaultPmStatus,
   resumePendingDefaultPm,
+  setDefaultPmFromUserGesture,
   setPendingDefaultPm,
 } from "../src/shared/default-pm";
 
@@ -172,5 +173,30 @@ describe("default password manager control", () => {
     const resumed = await resumePendingDefaultPm();
     expect(resumed).toMatchObject({ state: "enabled", enabled: true });
     expect(state.pwSetSpy).toHaveBeenCalledWith(false);
+  });
+
+  it("requests in the gesture and persists the pending intent before a popup may close", async () => {
+    const state = installMockChrome({ hasPrivacy: false });
+    const seen: unknown[] = [];
+    const run = setDefaultPmFromUserGesture(true, false, {
+      onPermissionPrompt: () => seen.push(state.sessionStore.kpz_pending_default_pm),
+    });
+    // permissions.request must run synchronously inside the click handler.
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+    const res = await run;
+    expect(seen).toEqual([true]);
+    expect(res.status).toMatchObject({ state: "enabled", enabled: true });
+    expect(state.sessionStore.kpz_pending_default_pm).toBeUndefined();
+  });
+
+  it("clears the pending intent when the permission is denied", async () => {
+    const state = installMockChrome({ hasPrivacy: false });
+    (chrome.permissions.request as unknown as Mock).mockImplementation(async () => false);
+    const onPermissionPrompt = vi.fn();
+    const res = await setDefaultPmFromUserGesture(true, false, { onPermissionPrompt });
+    expect(onPermissionPrompt).toHaveBeenCalledTimes(1);
+    expect(res.denied).toBe(true);
+    expect(state.sessionStore.kpz_pending_default_pm).toBeUndefined();
+    expect(state.pwSetSpy).not.toHaveBeenCalled();
   });
 });

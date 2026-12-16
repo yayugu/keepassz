@@ -29,6 +29,21 @@ interface Status {
   exclusion: { excluded: boolean; rule?: string };
 }
 
+/**
+ * Firefox opens the permission doorhanger at the toolbar, underneath this still-open popup,
+ * where it can't be clicked. Close the popup as soon as the doorhanger takes focus: the prompt
+ * stays up, and the background worker applies the pending change from `permissions.onAdded`.
+ * Chrome shows its prompt above the popup, so it keeps the popup open.
+ */
+function closeOnceDoorhangerTakesFocus() {
+  if (__KPZ_TARGET__ !== "firefox") return;
+  if (!document.hasFocus()) {
+    window.close();
+    return;
+  }
+  window.addEventListener("blur", () => window.close(), { once: true });
+}
+
 const initialState: PopupTransientState = {
   updatedAt: 0, query: "", selectedUuid: null, generatorOpen: false,
 };
@@ -323,7 +338,9 @@ function PopupApp() {
           <div class="kpz-banner">
             <span class="kpz-grow">Make KeePassZ your default password manager?</span>
             <button class="kpz-btn kpz-btn-primary kpz-compact" onClick={async () => {
-              const res = await setDefaultPmFromUserGesture(true, defaultPm.hasPermission);
+              const res = await setDefaultPmFromUserGesture(true, defaultPm.hasPermission, {
+                onPermissionPrompt: closeOnceDoorhangerTakesFocus,
+              });
               setDefaultPm(res.status);
               if (res.status.enabled) flash("KeePassZ set as default");
               else if (res.denied) flash("Permission skipped");
