@@ -780,9 +780,9 @@ workspace:
       subdomains_title: "サブドメインは自動で一致します"
       subdomains_desc: "例: login.example.comはwww.example.comやapp.example.comでも入力候補になります。"
       extra_title: "別ドメインには追加URLを登録"
-      extra_desc: "地域別ドメインやSSOには「+ Webサイトを追加」を使ってください（KDBX4のKP2A_URLフィールドに保存されます）。"
+      extra_desc: "一つのサービスに複数ドメインがあったりSSOなどで別のサイトを追加したい場合は「+ Webサイトを追加」を使ってください。"
       scheme_title: "スキームとポート"
-      scheme_desc: "スキーム省略時はhttps://扱いになります。http://はhttps://へ自動昇格します（ダウングレードはしません）。ポート番号の指定がある場合は一致が必要です。"
+      scheme_desc: "スキーム省略時はhttps://扱いになります。http://はhttps://へ自動昇格します。ポート番号の指定がある場合は一致が必要です。"
       wildcards_title: "ワイルドカードと完全一致（追加URL）"
       wildcards_desc: "追加URLでは*ワイルドカード（https://*.corp.internal）や\"引用符\"による完全一致が使えます。"
   app_menu:

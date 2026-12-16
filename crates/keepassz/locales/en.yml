@@ -771,9 +771,9 @@ workspace:
       subdomains_title: "Subdomains match automatically"
       subdomains_desc: "e.g. login.example.com also fills on www.example.com and app.example.com."
       extra_title: "Add extra URLs for different domains"
-      extra_desc: "Use + Add website for regional or SSO domains (stored in KDBX4 KP2A_URL fields)."
+      extra_desc: "Use + Add website when a service has multiple domains or to add another site for SSO."
       scheme_title: "Scheme & port"
-      scheme_desc: "Omitting the scheme defaults to https://. http:// upgrades to https:// (never downgrades); explicit ports must match."
+      scheme_desc: "Omitting the scheme defaults to https://. http:// upgrades to https://. Explicit ports must match."
       wildcards_title: "Wildcards & exact URLs (extra URLs)"
       wildcards_desc: "Additional URLs support * wildcards (https://*.corp.internal) and \"quoted\" exact matches."
   app_menu:
