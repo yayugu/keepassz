@@ -154,10 +154,9 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
   min-height: 0;
 }
 .kpz-popup-root { position: relative; height: 100%; container: popup / size; }
-.kpz-popup-root main { flex: 1; }
+.kpz-popup-root main, .kpz-topbar .kpz-search { flex: 1; }
 .kpz-topbar { padding: 9px 12px; border-bottom: 1px solid var(--kpz-border); }
-.kpz-topbar .kpz-search { flex: 0 1 360px; margin-inline: auto; }
-.kpz-topbar > .kpz-icon-btn, .kpz-status-menu .kpz-icon-btn { width: 32px; height: 32px; }
+.kpz-topbar > .kpz-icon-btn { width: 32px; height: 32px; }
 .kpz-icon-btn[aria-expanded="true"] { background: var(--kpz-card-hover); }
 .kpz-banner, .kpz-site-bar, .kpz-inline-footer {
   padding: 5px 12px;
@@ -181,7 +180,6 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
 .kpz-center-view { align-items: center; justify-content: center; flex: 1; text-align: center; padding: 28px; gap: 12px; }
 .kpz-center-view p { max-width: 350px; }
 .kpz-center-view .kpz-btn { margin-top: 6px; min-width: 180px; min-height: 34px; }
-.kpz-status-menu { position: absolute; top: 9px; left: 12px; }
 @keyframes kpz-menu-in {
   from { opacity: 0; transform: translateY(-6px); }
 }
@@ -501,19 +499,24 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
 .kpz-edit-field:focus-within { box-shadow: inset 3px 0 var(--kpz-ring); background: var(--kpz-row-hover); }
 .kpz-edit-field input { width: 100%; border: none; padding: 0; background: transparent; outline: none; }
 .kpz-undo { flex-direction: row; align-items: center; padding: 10px 12px; gap: 8px; }
+@keyframes kpz-toast-in {
+  from { opacity: 0; transform: translateY(10px); }
+}
 .kpz-mini-toast {
   position: absolute;
-  bottom: 14px;
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: 16px;
+  right: 16px;
   padding: 8px 14px;
-  font-size: 13px;
-  border-radius: 9px;
-  background: var(--kpz-popover);
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 8px;
+  background: var(--kpz-text);
+  color: var(--kpz-bg);
   box-shadow: var(--kpz-shadow);
-  border: 1px solid var(--kpz-border);
   pointer-events: none;
+  animation: kpz-toast-in 180ms ease-out;
 }
+.kpz-popup-root:has(.kpz-site-bar) .kpz-mini-toast { bottom: 52px; }
 
 /* Settings groups and two-column setting rows from settings_view.rs. */
 .kpz-options-shell { max-width: 728px; margin: 0 auto; padding: 36px 24px 64px; }
