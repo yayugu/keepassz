@@ -10,7 +10,8 @@ use base64::Engine as _;
 use gpui_kit::Context;
 use keepassz_core::browser::{
     BrowserAssociation, BrowserPasskeyOutcome, CallContext, ErrorCode, HostReply, HostRequest,
-    HostResult, KPZ_PROTOCOL_VERSION, LoginQuery, LoginUpdateCheck, matching::url_host,
+    HostResult, KPZ_FEATURES, KPZ_PROTOCOL_VERSION, LoginQuery, LoginUpdateCheck,
+    matching::url_host,
 };
 use keepassz_core::{PasswordOptions, generate_password};
 use serde_json::{Map, json};
@@ -227,6 +228,7 @@ impl VaultWorkspace {
                 origin,
                 related_origins,
                 keys,
+                chosen,
             } => {
                 self.note_activity();
                 let plan = self.unlocked.vault.browser_passkey_plan_get(
@@ -247,7 +249,10 @@ impl VaultWorkspace {
                         keys,
                     },
                     rp_id: plan.rp_id,
-                    chosen: (plan.accounts.len() == 1).then(|| plan.accounts[0].entry_id),
+                    // Picked in the extension's autofill UI, or the only one.
+                    chosen: chosen
+                        .filter(|id| plan.accounts.iter().any(|a| a.entry_id == *id))
+                        .or_else(|| (plan.accounts.len() == 1).then(|| plan.accounts[0].entry_id)),
                     verification_required: plan.verification_required,
                 };
                 if pending.chosen.is_none() {
@@ -263,16 +268,51 @@ impl VaultWorkspace {
                 "appVersion": env!("CARGO_PKG_VERSION"),
                 "vaultUnlocked": true,
                 "vaultName": self.unlocked.vault.name(),
-                "features": [
-                    "search-entries",
-                    "get-entry",
-                    "save-entry",
-                    "get-icons",
-                    "request-unlock",
-                    "open-entry",
-                    "passkey-attach"
-                ],
+                "features": KPZ_FEATURES,
             }))),
+            HostRequest::KpzPasskeyCandidates {
+                public_key,
+                origin,
+                related_origins,
+                keys,
+            } => Ok(HostReply::Json(
+                self.unlocked.vault.browser_passkey_candidates(
+                    &public_key,
+                    &origin,
+                    &related_origins,
+                    &keys,
+                ),
+            )),
+            HostRequest::KpzAddUrl { uuid, url } => {
+                match self.unlocked.vault.browser_add_entry_url(uuid, &url) {
+                    Ok(added) => {
+                        if added {
+                            let title = self
+                                .unlocked
+                                .vault
+                                .get_entry(uuid)
+                                .map(|d| d.title)
+                                .unwrap_or_default();
+                            self.persist_vault(
+                                Some(
+                                    rust_i18n::t!(
+                                        "workspace.toast.added_website",
+                                        host = url_host(&url),
+                                        title = title
+                                    )
+                                    .into_owned(),
+                                ),
+                                cx,
+                            );
+                        }
+                        Ok(HostReply::Json(json!({ "added": added })))
+                    }
+                    Err(_) => Err(ErrorCode::NoValidUuidProvided),
+                }
+            }
+            HostRequest::KpzIdentitySuggestions { limit } => Ok(HostReply::Json(
+                self.unlocked.vault.browser_identity_suggestions(limit),
+            )),
             HostRequest::KpzSearchEntries {
                 query,
                 filter,
@@ -288,11 +328,12 @@ impl VaultWorkspace {
             HostRequest::KpzGetEntry {
                 uuid,
                 include_secret,
-            } => match self
-                .unlocked
-                .vault
-                .browser_kpz_get_entry(uuid, include_secret)
-            {
+                match_url,
+            } => match self.unlocked.vault.browser_kpz_get_entry(
+                uuid,
+                include_secret,
+                match_url.as_deref(),
+            ) {
                 Ok(entry) => {
                     if include_secret {
                         self.record_browser_usage([uuid], cx);

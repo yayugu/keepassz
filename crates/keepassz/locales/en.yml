@@ -871,5 +871,6 @@ workspace:
     signed_in_passkey: "Signed in to %{rp_id} with a passkey"
     updated_item: "Updated “%{title}”"
     saved_login: "Saved login for %{host}"
+    added_website: "Added %{host} to “%{title}”"
     connected_browser: "Connected browser “%{name}”"
     moved_named_to_trash: "Moved “%{title}” to Trash"

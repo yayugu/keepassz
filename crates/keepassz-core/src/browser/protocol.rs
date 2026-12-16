@@ -18,6 +18,22 @@ pub const KPZ_NATIVE_HOST_NAME: &str = "org.keepassz.keepassz_browser";
 /// Protocol version for KeePassZ-specific (`kpz-*`) browser extension commands.
 pub const KPZ_PROTOCOL_VERSION: u32 = 1;
 
+/// `kpz-capabilities` feature flags the desktop app supports.
+pub const KPZ_FEATURES: &[&str] = &[
+    "search-entries",
+    "get-entry",
+    "save-entry",
+    "get-icons",
+    "request-unlock",
+    "open-entry",
+    "passkey-attach",
+    "passkey-conditional",
+    "add-url",
+    "identity-suggestions",
+    "cards",
+    "http-auth",
+];
+
 /// Extension IDs allowed to talk to the KeePassXC-compatible native host.
 pub const CHROME_EXTENSION_ORIGINS: [&str; 2] = [
     "chrome-extension://pdffhmdngciaglkoonimfcmckehcpafo/",

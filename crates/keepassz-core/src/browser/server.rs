@@ -182,6 +182,17 @@ pub enum HostRequest {
         origin: String,
         related_origins: Vec<String>,
         keys: Vec<(String, String)>,
+        /// Passkey entry the user already picked in the extension (KeePassZ extension's
+        /// autofill UI), so the app does not ask again.
+        chosen: Option<Uuid>,
+    },
+    /// KeePassZ extension (`kpz-passkey-candidates`): passkeys a `get()` request could use,
+    /// without signing anything (for the in-field autofill UI).
+    KpzPasskeyCandidates {
+        public_key: Value,
+        origin: String,
+        related_origins: Vec<String>,
+        keys: Vec<(String, String)>,
     },
     /// KeePassZ extension (`kpz-capabilities`): server capabilities and unlock status.
     KpzCapabilities,
@@ -198,6 +209,17 @@ pub enum HostRequest {
     KpzGetEntry {
         uuid: Uuid,
         include_secret: bool,
+        /// Page URL to report `matchesUrl` for (fill permission checks, "add this site").
+        match_url: Option<String>,
+    },
+    /// KeePassZ extension (`kpz-add-url`): remember a website on an existing entry.
+    KpzAddUrl {
+        uuid: Uuid,
+        url: String,
+    },
+    /// KeePassZ extension (`kpz-identity-suggestions`): the user's usual emails / usernames.
+    KpzIdentitySuggestions {
+        limit: usize,
     },
     /// KeePassZ extension (`kpz-open-entry`): select and show an entry in the desktop app.
     KpzOpenEntry {
@@ -617,7 +639,10 @@ impl Session {
                 }
             }
             "get-database-entries" => Err(ErrorCode::AccessToAllEntriesDenied),
-            "passkeys-get" | "passkeys-register" | "kpz-passkey-register" => {
+            "passkeys-get"
+            | "passkeys-register"
+            | "kpz-passkey-register"
+            | "kpz-passkey-candidates" => {
                 self.require_associated()?;
                 let public_key = inner.get("publicKey").cloned().unwrap_or(Value::Null);
                 let origin = str_field(inner, "origin").to_string();
@@ -631,12 +656,24 @@ impl Session {
                     })
                     .unwrap_or_default();
                 let keys = connection_keys(inner);
+                if action == "kpz-passkey-candidates" {
+                    return match call(HostRequest::KpzPasskeyCandidates {
+                        public_key,
+                        origin,
+                        related_origins,
+                        keys,
+                    })? {
+                        HostReply::Json(Value::Object(map)) => Ok(map),
+                        other => Err(unexpected(other)),
+                    };
+                }
                 let request = if action == "passkeys-get" {
                     HostRequest::PasskeyGet {
                         public_key,
                         origin,
                         related_origins,
                         keys,
+                        chosen: uuid_field(inner, "entryUuid").unwrap_or(None),
                     }
                 } else {
                     let target_entry_uuid = uuid_field(inner, "targetEntryUuid").unwrap_or(None);
@@ -701,13 +738,42 @@ impl Session {
                     .get("includeSecret")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let match_url = Some(str_field(inner, "matchUrl").trim())
+                    .filter(|u| !u.is_empty())
+                    .map(str::to_string);
                 match call(HostRequest::KpzGetEntry {
                     uuid,
                     include_secret,
+                    match_url,
                 })? {
                     HostReply::Json(entry) => {
                         Ok(params(vec![("entry", entry), ("hash", json!(hash))]))
                     }
+                    other => Err(unexpected(other)),
+                }
+            }
+            "kpz-add-url" => {
+                self.require_associated()?;
+                let uuid = uuid_field(inner, "uuid")?.ok_or(ErrorCode::NoValidUuidProvided)?;
+                let url = str_field(inner, "url").trim().to_string();
+                if url.is_empty() {
+                    return Err(ErrorCode::NoUrlProvided);
+                }
+                match call(HostRequest::KpzAddUrl { uuid, url })? {
+                    HostReply::Json(Value::Object(mut map)) => {
+                        map.insert("hash".into(), json!(hash));
+                        Ok(map)
+                    }
+                    other => Err(unexpected(other)),
+                }
+            }
+            "kpz-identity-suggestions" => {
+                self.require_associated()?;
+                let limit = inner.get("limit").and_then(Value::as_u64).unwrap_or(5) as usize;
+                match call(HostRequest::KpzIdentitySuggestions {
+                    limit: limit.clamp(1, 20),
+                })? {
+                    HostReply::Json(Value::Object(map)) => Ok(map),
                     other => Err(unexpected(other)),
                 }
             }

@@ -16,10 +16,12 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::card::card_fill;
 use super::matching::{handle_url, sort_priority, url_host_with_port};
-use crate::entry_icon::EntryIcon;
+use crate::entry_icon::{EntryCategory, EntryIcon};
 use crate::error::{Result, VaultError};
 use crate::passkey::{self, PasskeyError, PasskeyTarget};
+use crate::template::EntryTemplate;
 use crate::vault::{EntryDraft, Vault, custom_data_item_text, custom_data_str};
 
 pub const BROWSER_KEY_PREFIX: &str = "KPXC_BROWSER_";
@@ -151,6 +153,14 @@ fn entry_urls(entry: &keepass::db::Entry) -> (String, Vec<String>) {
 
 fn is_expired(entry: &keepass::db::Entry) -> bool {
     entry.times.expires == Some(true) && entry.times.expiry <= Utc::now().naive_utc()
+}
+
+/// Category id the KeePassZ extension uses (same ids as `keepassz.template`, plus `server`).
+fn category_id(category: EntryCategory) -> &'static str {
+    match category {
+        EntryCategory::Server => "server",
+        other => other.to_template().id(),
+    }
 }
 
 impl Vault {
@@ -317,6 +327,17 @@ impl Vault {
         }
         search.logins.sort_by_key(|c| c.title.to_lowercase());
         search
+    }
+
+    /// Whether a live entry's URLs match a page the way `get-logins` would offer it (group
+    /// "omit www" option included). Used to allow fills into frames of other sites.
+    pub fn browser_entry_matches_url(&self, id: Uuid, url: &str) -> bool {
+        let Some(entry) = self.db.entry(id.into()) else {
+            return false;
+        };
+        let omit_www =
+            group_tri_state(&self.db, entry.parent().id(), OPTION_OMIT_WWW) == TriState::Enable;
+        self.browser_entry_matches(&entry, url, "", omit_www)
     }
 
     fn browser_entry_matches(
@@ -650,6 +671,7 @@ impl Vault {
                 match filter_norm.as_str() {
                     "favorites" => s.favorite,
                     "totp" => s.has_totp,
+                    "cards" => s.category == EntryCategory::CreditCard,
                     _ => true,
                 }
             })
@@ -690,6 +712,11 @@ impl Vault {
                     EntryIcon::Custom(u) => (None, Some(u.simple().to_string())),
                     EntryIcon::Placeholder => (None, None),
                 };
+                let card = (s.category == EntryCategory::CreditCard)
+                    .then(|| self.get_entry(s.id).ok())
+                    .flatten()
+                    .and_then(|d| card_fill(&d.custom_fields))
+                    .map(|c| json!({ "last4": c.last4(), "brand": c.brand }));
                 json!({
                     "uuid": s.id.simple().to_string(),
                     "title": s.title,
@@ -705,6 +732,8 @@ impl Vault {
                     "iconId": icon_id,
                     "customIconUuid": custom_icon_uuid,
                     "matchedForUrl": matched_set.contains(&s.id),
+                    "category": category_id(s.category),
+                    "card": card,
                 })
             })
             .collect();
@@ -718,7 +747,13 @@ impl Vault {
 
     /// KeePassZ extension (`kpz-get-entry`): full entry detail for the right pane.
     /// Passwords and protected custom fields are returned only when `include_secret` is true.
-    pub fn browser_kpz_get_entry(&self, id: Uuid, include_secret: bool) -> Result<Value> {
+    /// With `match_url`, `matchesUrl` tells whether the entry belongs to that page.
+    pub fn browser_kpz_get_entry(
+        &self,
+        id: Uuid,
+        include_secret: bool,
+        match_url: Option<&str>,
+    ) -> Result<Value> {
         let d = self.get_entry(id)?;
         if d.in_trash || d.in_archive {
             return Err(VaultError::EntryNotFound(id));
@@ -758,8 +793,16 @@ impl Vault {
         } else {
             None
         };
+        let card = (d.template == EntryTemplate::CreditCard)
+            .then(|| card_fill(&d.custom_fields))
+            .flatten()
+            .map(|c| c.to_json(include_secret));
+        let matches_url = match_url.map(|u| self.browser_entry_matches_url(id, u));
         Ok(json!({
             "uuid": d.id.simple().to_string(),
+            "category": d.template.id(),
+            "card": card,
+            "matchesUrl": matches_url,
             "title": d.title,
             "username": d.username,
             "hasPassword": !d.password.expose_secret().is_empty(),
@@ -777,6 +820,59 @@ impl Vault {
             "iconId": icon_id,
             "customIconUuid": custom_icon_uuid,
         }))
+    }
+
+    /// KeePassZ extension (`kpz-add-url`): remember a website on an entry the user filled
+    /// there: its main URL when it has none, else an additional URL. Everything else stays.
+    /// `Ok(false)` when the entry already matches the site.
+    pub fn browser_add_entry_url(&mut self, id: Uuid, url: &str) -> Result<bool> {
+        let url = url.trim();
+        let d = self.get_entry(id)?;
+        if d.in_trash || d.in_archive {
+            return Err(VaultError::EntryNotFound(id));
+        }
+        if url.is_empty() || self.browser_entry_matches_url(id, url) {
+            return Ok(false);
+        }
+        let mut draft = EntryDraft {
+            title: d.title,
+            username: d.username,
+            password: d.password.expose_secret().to_string(),
+            url: d.url,
+            additional_urls: d.additional_urls,
+            totp_uri: d.totp_uri,
+            notes: d.notes,
+            custom_fields: d.custom_fields,
+            tags: d.tags,
+            favorite: d.favorite,
+            group_id: None,
+            ..Default::default()
+        };
+        if draft.url.trim().is_empty() {
+            draft.url = url.to_string();
+        } else {
+            draft.additional_urls.push(url.to_string());
+        }
+        self.update_entry(id, draft)?;
+        Ok(true)
+    }
+
+    /// KeePassZ extension (`kpz-identity-suggestions`): usernames and email addresses used
+    /// across the vault, most used first (offered in sign-up forms).
+    pub fn browser_identity_suggestions(&self, limit: usize) -> Value {
+        let items: Vec<Value> = self
+            .identity_suggestions()
+            .into_iter()
+            .take(limit)
+            .map(|s| {
+                json!({
+                    "value": s.value,
+                    "isEmail": s.is_email(),
+                    "count": s.count,
+                })
+            })
+            .collect();
+        json!({ "items": items })
     }
 
     /// KeePassZ extension (`kpz-save-entry`): create or update an entry while preserving KDBX4
@@ -963,6 +1059,33 @@ impl Vault {
             verification_required: req.user_verification == passkey::UserVerification::Required,
             accounts,
         })
+    }
+
+    /// KeePassZ extension (`kpz-passkey-candidates`): the passkeys a `get()` request could use,
+    /// for the in-field autofill UI (`mediation: "conditional"`). Nothing is signed; an
+    /// invalid request or no passkey gives an empty list.
+    pub fn browser_passkey_candidates(
+        &self,
+        public_key: &Value,
+        origin: &str,
+        related_origins: &[String],
+        keys: &[(String, String)],
+    ) -> Value {
+        match self.browser_passkey_plan_get(public_key, origin, related_origins, keys) {
+            Ok(plan) => json!({
+                "rpId": plan.rp_id,
+                "accounts": plan
+                    .accounts
+                    .iter()
+                    .map(|a| json!({
+                        "uuid": a.entry_id.simple().to_string(),
+                        "title": a.title,
+                        "username": a.username,
+                    }))
+                    .collect::<Vec<_>>(),
+            }),
+            Err(_) => json!({ "rpId": "", "accounts": [] }),
+        }
     }
 
     /// `passkeys-register`: always allowed for an associated browser. Re-registering an account
@@ -1354,6 +1477,15 @@ mod tests {
 
         let get = json!({"challenge": passkey::b64url(b"fedcba9876543210fedc"), "rpId": "example.com",
                          "allowCredentials": []});
+        // The autofill UI lists the passkey without signing anything.
+        let cands = v.browser_passkey_candidates(&get, "https://example.com", &[], &keys);
+        assert_eq!(cands["rpId"], "example.com");
+        assert_eq!(cands["accounts"][0]["uuid"], entry_id.simple().to_string());
+        assert_eq!(cands["accounts"][0]["username"], "alice");
+        assert_eq!(
+            v.browser_passkey_candidates(&get, "https://example.com", &[], &[])["accounts"],
+            json!([])
+        );
         let out = v.browser_passkey_get(&get, "https://example.com", &[], &keys, None, false);
         assert!(
             matches!(out, BrowserPasskeyOutcome::Asserted { entry_id: e, .. } if e == entry_id)
@@ -1491,10 +1623,10 @@ mod tests {
         assert_eq!(arr[0]["attachmentCount"], 0);
 
         // Get entry hides password unless include_secret = true.
-        let safe = v.browser_kpz_get_entry(ids[0], false).unwrap();
+        let safe = v.browser_kpz_get_entry(ids[0], false, None).unwrap();
         assert!(safe["password"].is_null());
         assert_eq!(safe["hasPassword"], true);
-        let full = v.browser_kpz_get_entry(ids[0], true).unwrap();
+        let full = v.browser_kpz_get_entry(ids[0], true, None).unwrap();
         assert_eq!(full["password"], "gh-secret");
         assert_eq!(
             safe["passwordStrength"],
@@ -1515,7 +1647,7 @@ mod tests {
                 Some(true),
             )
             .unwrap();
-        let created = v.browser_kpz_get_entry(new_id, true).unwrap();
+        let created = v.browser_kpz_get_entry(new_id, true, None).unwrap();
         assert_eq!(created["title"], "Example");
         assert_eq!(created["favorite"], true);
 
@@ -1531,7 +1663,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let updated = v.browser_kpz_get_entry(new_id, true).unwrap();
+        let updated = v.browser_kpz_get_entry(new_id, true, None).unwrap();
         assert_eq!(updated["title"], "Example Updated");
         assert_eq!(updated["password"], "pw-1"); // preserved when empty
         assert_eq!(updated["favorite"], true);
@@ -1546,5 +1678,112 @@ mod tests {
             .map(|e| e["title"].as_str().unwrap())
             .collect();
         assert_eq!(titles, vec!["GitHub", "Example Updated", "Mail"]);
+    }
+
+    #[test]
+    fn entry_url_match_and_add_url() {
+        let (mut v, ids) = vault_with(&[
+            ("GitHub", "octo", "gh", "https://github.com"),
+            ("Bank", "dave", "bank", ""),
+        ]);
+        let gh = ids[0];
+        assert!(v.browser_entry_matches_url(gh, "https://github.com/login"));
+        assert!(v.browser_entry_matches_url(gh, "https://gist.github.com/"));
+        assert!(!v.browser_entry_matches_url(gh, "https://evil.example/"));
+        let got = v
+            .browser_kpz_get_entry(gh, false, Some("https://evil.example/"))
+            .unwrap();
+        assert_eq!(got["matchesUrl"], false);
+        assert_eq!(got["category"], "login");
+        assert!(got["card"].is_null());
+
+        // An entry without a URL takes it as its main URL; others get an additional URL.
+        assert!(
+            v.browser_add_entry_url(ids[1], "https://bank.example.jp")
+                .unwrap()
+        );
+        assert_eq!(v.get_entry(ids[1]).unwrap().url, "https://bank.example.jp");
+        assert!(
+            v.browser_add_entry_url(gh, "https://github.example.net")
+                .unwrap()
+        );
+        let d = v.get_entry(gh).unwrap();
+        assert_eq!(d.url, "https://github.com");
+        assert_eq!(
+            d.additional_urls,
+            vec!["https://github.example.net".to_string()]
+        );
+        assert_eq!(d.username, "octo");
+        assert_eq!(d.password.expose_secret(), "gh");
+        // Already matching: nothing to add.
+        assert!(
+            !v.browser_add_entry_url(gh, "https://github.com/settings")
+                .unwrap()
+        );
+        assert_eq!(v.get_entry(gh).unwrap().additional_urls.len(), 1);
+    }
+
+    #[test]
+    fn identity_suggestions_json() {
+        let (v, _) = vault_with(&[
+            ("A", "me@example.com", "1", ""),
+            ("B", "me@example.com", "2", ""),
+            ("C", "handle", "3", ""),
+        ]);
+        let s = v.browser_identity_suggestions(5);
+        assert_eq!(s["items"][0]["value"], "me@example.com");
+        assert_eq!(s["items"][0]["isEmail"], true);
+        assert_eq!(s["items"][0]["count"], 2);
+        assert_eq!(s["items"][1]["isEmail"], false);
+        assert_eq!(
+            v.browser_identity_suggestions(1)["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn credit_cards_in_search_and_detail() {
+        use crate::vault::CustomField;
+        let (mut v, _) = vault_with(&[("Mail", "carol", "pw", "https://mail.example")]);
+        v.browser_store_association("kpz-ext", "KEY1");
+        let keys = vec![("kpz-ext".into(), "KEY1".into())];
+        let field = |name: &str, value: &str, protected: bool| CustomField {
+            name: name.into(),
+            value: value.into(),
+            protected,
+        };
+        let card = v
+            .add_entry(EntryDraft {
+                title: "Visa".into(),
+                custom_fields: vec![
+                    field("Cardholder Name", "TARO YAMADA", false),
+                    field("Card Number", "4111 1111 1111 1111", true),
+                    field("Expiration", "08/30", false),
+                    field("CVV", "321", true),
+                ],
+                template: Some(EntryTemplate::CreditCard),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let res = v.browser_kpz_search_entries("", "cards", "https://shop.example/", &keys, 50, 0);
+        let rows = res["entries"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["category"], "credit_card");
+        assert_eq!(rows[0]["card"], json!({"last4": "1111", "brand": "visa"}));
+
+        let public = v.browser_kpz_get_entry(card, false, None).unwrap();
+        assert_eq!(public["category"], "credit_card");
+        assert_eq!(public["card"]["number"], "");
+        assert_eq!(public["card"]["cvv"], "");
+        assert_eq!(public["card"]["expMonth"], "08");
+        let secret = v.browser_kpz_get_entry(card, true, None).unwrap();
+        assert_eq!(secret["card"]["number"], "4111111111111111");
+        assert_eq!(secret["card"]["cvv"], "321");
+        assert_eq!(secret["card"]["expYear"], "2030");
+        assert_eq!(secret["card"]["holder"], "TARO YAMADA");
     }
 }

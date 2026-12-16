@@ -880,5 +880,6 @@ workspace:
     signed_in_passkey: "パスキーで%{rp_id}にサインインしました"
     updated_item: "「%{title}」を更新しました"
     saved_login: "%{host}のログインを保存しました"
+    added_website: "「%{title}」に%{host}を追加しました"
     connected_browser: "ブラウザ「%{name}」を接続しました"
     moved_named_to_trash: "「%{title}」をゴミ箱へ移動しました"

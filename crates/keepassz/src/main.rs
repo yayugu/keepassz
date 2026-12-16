@@ -1541,15 +1541,7 @@ impl KeePassZApp {
                         "appVersion": env!("CARGO_PKG_VERSION"),
                         "vaultUnlocked": false,
                         "vaultName": "",
-                        "features": [
-                            "search-entries",
-                            "get-entry",
-                            "save-entry",
-                            "get-icons",
-                            "request-unlock",
-                            "open-entry",
-                            "passkey-attach"
-                        ],
+                        "features": keepassz_core::browser::KPZ_FEATURES,
                     }),
                 )));
                 return;

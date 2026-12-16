@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use keepassz_core::browser::{
     BrowserHost, BrowserServer, CallContext, ErrorCode, HostReply, HostRequest, HostResult,
-    KPZ_PROTOCOL_VERSION, LoginQuery, LoginUpdateCheck, socket_path,
+    KPZ_FEATURES, KPZ_PROTOCOL_VERSION, LoginQuery, LoginUpdateCheck, socket_path,
 };
 use keepassz_core::{PasswordOptions, Vault, generate_password};
 use secrecy::SecretString;
@@ -118,23 +118,35 @@ impl BrowserHost for Headless {
                 origin,
                 related_origins,
                 keys,
+                chosen,
             } => Ok(HostReply::Passkey(
-                v.browser_passkey_get(&public_key, &origin, &related_origins, &keys, None, true)
+                v.browser_passkey_get(&public_key, &origin, &related_origins, &keys, chosen, true)
                     .response(),
             )),
+            HostRequest::KpzPasskeyCandidates {
+                public_key,
+                origin,
+                related_origins,
+                keys,
+            } => Ok(HostReply::Json(v.browser_passkey_candidates(
+                &public_key,
+                &origin,
+                &related_origins,
+                &keys,
+            ))),
+            HostRequest::KpzAddUrl { uuid, url } => v
+                .browser_add_entry_url(uuid, &url)
+                .map(|added| HostReply::Json(json!({ "added": added })))
+                .map_err(|_| ErrorCode::NoValidUuidProvided),
+            HostRequest::KpzIdentitySuggestions { limit } => {
+                Ok(HostReply::Json(v.browser_identity_suggestions(limit)))
+            }
             HostRequest::KpzCapabilities => Ok(HostReply::Json(json!({
                 "kpzProtocolVersion": KPZ_PROTOCOL_VERSION,
                 "appVersion": env!("CARGO_PKG_VERSION"),
                 "vaultUnlocked": true,
                 "vaultName": v.name(),
-                "features": [
-                    "search-entries",
-                    "get-entry",
-                    "save-entry",
-                    "get-icons",
-                    "request-unlock",
-                    "passkey-attach"
-                ],
+                "features": KPZ_FEATURES,
             }))),
             HostRequest::KpzSearchEntries {
                 query,
@@ -149,8 +161,9 @@ impl BrowserHost for Headless {
             HostRequest::KpzGetEntry {
                 uuid,
                 include_secret,
+                match_url,
             } => v
-                .browser_kpz_get_entry(uuid, include_secret)
+                .browser_kpz_get_entry(uuid, include_secret, match_url.as_deref())
                 .map(HostReply::Json)
                 .map_err(|_| ErrorCode::NoValidUuidProvided),
             HostRequest::KpzOpenEntry { uuid } => v
