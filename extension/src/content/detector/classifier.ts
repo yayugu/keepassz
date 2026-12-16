@@ -1,12 +1,17 @@
-import type { CustomFieldMapping, FieldKind, FormIntent } from "../../shared/types";
+import type { CardFieldKind, CustomFieldMapping, FieldKind, FormIntent } from "../../shared/types";
+import { type CardFields, detectCardFields } from "./card";
 import {
-  collectInputsDeep,
+  collectFieldsDeep,
   computeFieldSelector,
   findLogicalContainer,
+  type FormControl,
   getContainerContextText,
-  getLabelTextForInput,
   isElementVisible,
 } from "./dom";
+import { autocompleteTokens, fieldSignalsText, inputType } from "./signals";
+
+export { fieldSignalsText, normalizeSignalText } from "./signals";
+export type { CardFields } from "./card";
 
 export interface ClassifiedField {
   element: HTMLInputElement;
@@ -15,17 +20,30 @@ export interface ClassifiedField {
   selector: string;
 }
 
+/** An input of a login form that is none of username / password / OTP (branch number, PIN…). */
+export interface ExtraField {
+  element: HTMLInputElement;
+  /** Name, id, placeholder and label text, for matching the entry's own fields. */
+  signals: string;
+  /** Entry field name chosen in "Map Login Fields". */
+  mappedField?: string;
+}
+
 export interface DetectedForm {
   id: string;
   container: Element;
   intent: FormIntent;
   usernameField?: HTMLInputElement;
+  /** The username field was only guessed from its position before the password. */
+  usernamePositional?: boolean;
   emailField?: HTMLInputElement;
   passwordField?: HTMLInputElement;
   newPasswordField?: HTMLInputElement;
   confirmPasswordField?: HTMLInputElement;
   totpField?: HTMLInputElement;
   totpSplitFields?: HTMLInputElement[];
+  extraFields?: ExtraField[];
+  cardFields?: CardFields;
   submitElement?: HTMLElement;
   fields: ClassifiedField[];
 }
@@ -111,49 +129,25 @@ const SIGNUP_CONTEXT_RE =
 const CHANGE_PW_CONTEXT_RE =
   /\b(change[-_ ]?pass|update[-_ ]?pass|reset[-_ ]?pass)\b|パスワード変更|パスワードを再設定|パスワードの更新/i;
 
-function normalizeSignalText(raw: string): string {
-  return raw
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .replace(/[_\-./[\]]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
+type NegativeReason = "hard" | "address" | "phone" | null;
 
-function fieldSignalsText(input: HTMLInputElement): string {
-  const attrs = [
-    input.getAttribute("name") ?? "",
-    input.getAttribute("id") ?? "",
-    input.getAttribute("placeholder") ?? "",
-    input.getAttribute("aria-label") ?? "",
-    input.getAttribute("data-testid") ?? "",
-    input.getAttribute("title") ?? "",
-    getLabelTextForInput(input),
-  ];
-  return normalizeSignalText(attrs.join(" "));
-}
-
-function isNegativeField(
-  type: string,
-  acTokens: string[],
-  sig: string,
-): boolean {
-  if (acTokens.some((tok) => NEGATIVE_AC_TOKENS.has(tok))) return true;
-  if (HARD_NEGATIVE_RE.test(sig)) return true;
+function negativeReason(type: string, acTokens: string[], sig: string): NegativeReason {
+  if (acTokens.some((tok) => NEGATIVE_AC_TOKENS.has(tok))) return "hard";
+  if (HARD_NEGATIVE_RE.test(sig)) return "hard";
 
   const isExplicitEmail = type === "email" || acTokens.includes("email");
   const sigWithoutEmailAddr = sig.replace(EMAIL_ADDRESS_PHRASE_RE, " ");
   if (ADDRESS_NEGATIVE_RE.test(sigWithoutEmailAddr) && !isExplicitEmail) {
-    return true;
+    return "address";
   }
 
   const hasPhoneSignal =
     PHONE_NEGATIVE_RE.test(sig) || acTokens.some((tok) => tok === "tel" || tok.startsWith("tel-"));
   if (hasPhoneSignal && !isExplicitEmail && !STRONG_IDENTIFIER_RE.test(sig)) {
-    return true;
+    return "phone";
   }
 
-  return false;
+  return null;
 }
 
 function isSearchContext(input: HTMLInputElement): boolean {
@@ -173,11 +167,8 @@ function isSearchContext(input: HTMLInputElement): boolean {
 
 export function classifyField(input: HTMLInputElement): ClassifiedField {
   const selector = computeFieldSelector(input);
-  const type = (input.getAttribute("type") ?? input.type ?? "text").toLowerCase();
-  const acTokens = (input.getAttribute("autocomplete") ?? "")
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
+  const type = inputType(input);
+  const acTokens = autocompleteTokens(input);
   const sig = fieldSignalsText(input);
 
   // 1. Explicit HTML autocomplete tokens (highest precision)
@@ -221,7 +212,7 @@ export function classifyField(input: HTMLInputElement): ClassifiedField {
     return { element: input, kind: isDigit ? "otp-digit" : "otp-single", confidence: 0.88, selector };
   }
 
-  if (isNegativeField(type, acTokens, sig)) {
+  if (negativeReason(type, acTokens, sig)) {
     return { element: input, kind: "other", confidence: 0, selector };
   }
 
@@ -243,12 +234,19 @@ export function classifyField(input: HTMLInputElement): ClassifiedField {
   return { element: input, kind: "other", confidence: 0.1, selector };
 }
 
+/** A phone number used to sign in (`携帯電話番号` + password, `Mobile number` → Next). */
+function isPhoneIdentifier(input: HTMLInputElement): boolean {
+  const type = inputType(input);
+  if (!["text", "tel", "number", ""].includes(type) || isSearchContext(input)) return false;
+  return negativeReason(type, autocompleteTokens(input), fieldSignalsText(input)) === "phone";
+}
+
 /**
  * Group 4..8 adjacent single-character inputs into a split OTP group.
  */
 function findSplitOtpGroup(inputs: HTMLInputElement[]): HTMLInputElement[] | undefined {
   const candidates = inputs.filter((el) => {
-    const t = (el.getAttribute("type") ?? el.type ?? "text").toLowerCase();
+    const t = inputType(el);
     if (!["text", "tel", "number", ""].includes(t)) return false;
     if (el.maxLength === 1) return true;
     const rect = el.getBoundingClientRect();
@@ -280,6 +278,13 @@ function elementActionText(el?: HTMLElement): string {
   return (el instanceof HTMLInputElement ? el.value : el.textContent)?.trim().toLowerCase() ?? "";
 }
 
+/** The page clearly says "sign in" (submit button or first heading), not "sign up". */
+function hasStrongLoginCue(ctx: { firstHeading: string }, submitElement?: HTMLElement): boolean {
+  const submitText = elementActionText(submitElement);
+  return (STRONG_LOGIN_CONTEXT_RE.test(submitText) && !SIGNUP_CONTEXT_RE.test(submitText)) ||
+    (STRONG_LOGIN_CONTEXT_RE.test(ctx.firstHeading) && !SIGNUP_CONTEXT_RE.test(ctx.firstHeading));
+}
+
 /**
  * Determine whether a single-password-field form is a signup form rather than a login form.
  * Login pages (especially in JP) often include a secondary "Create account / 新規会員登録"
@@ -295,13 +300,11 @@ function isSinglePasswordSignup(
   if (NEW_PW_RE.test(sig)) return true;
 
   const submitText = elementActionText(submitElement);
-  const hasStrongLoginSubmit = STRONG_LOGIN_CONTEXT_RE.test(submitText);
   const hasSignupSubmit = SIGNUP_CONTEXT_RE.test(submitText);
-  const hasStrongLoginHeading = STRONG_LOGIN_CONTEXT_RE.test(ctx.firstHeading);
   const hasSignupHeading = SIGNUP_CONTEXT_RE.test(ctx.firstHeading);
 
   // Explicit login submit or primary heading beats secondary signup links/buttons in the same form.
-  if ((hasStrongLoginSubmit && !hasSignupSubmit) || (hasStrongLoginHeading && !hasSignupHeading)) {
+  if (hasStrongLoginCue(ctx, submitElement)) {
     return false;
   }
 
@@ -325,6 +328,45 @@ function resolveBySelector(
   }
 }
 
+function extraFieldOf(el: HTMLInputElement, mappedField?: string): ExtraField {
+  return { element: el, signals: fieldSignalsText(el), mappedField };
+}
+
+function detectCustomMapping(doc: Document, custom: CustomFieldMapping): DetectedForm | null {
+  const u = resolveBySelector(doc, custom.usernameSelector);
+  const p = resolveBySelector(doc, custom.passwordSelector);
+  const t = resolveBySelector(doc, custom.totpSelector);
+  const s = custom.submitSelector
+    ? doc.querySelector<HTMLElement>(custom.submitSelector) ?? undefined
+    : undefined;
+  const extras = (custom.extraFields ?? [])
+    .map((m) => ({ el: resolveBySelector(doc, m.selector), field: m.field }))
+    .filter((m): m is { el: HTMLInputElement; field: string } => Boolean(m.el));
+  const anchor = u ?? p ?? t ?? extras[0]?.el;
+  if (!anchor) return null;
+  const container = findLogicalContainer(anchor);
+  const fields: ClassifiedField[] = [];
+  const add = (element: HTMLInputElement, kind: FieldKind) =>
+    fields.push({ element, kind, confidence: 1, selector: computeFieldSelector(element) });
+  if (u) add(u, "username");
+  if (p) add(p, "current-password");
+  if (t) add(t, "otp-single");
+  for (const m of extras) add(m.el, "other");
+  return {
+    id: "custom-0",
+    container,
+    intent: t && !p ? "totp-single" : "login-standard",
+    usernameField: u,
+    passwordField: p,
+    totpField: t,
+    extraFields: extras.map((m) => extraFieldOf(m.el, m.field)),
+    submitElement: s,
+    fields,
+  };
+}
+
+const EXTRA_INPUT_TYPES = new Set(["text", "tel", "number", "password", ""]);
+
 /**
  * Main Smart Form Detection Engine entry point.
  */
@@ -334,62 +376,81 @@ export function detectForms(
 ): DetectedForm[] {
   const host = (opts.host ?? window.location.hostname).toLowerCase();
 
-  // 1. Custom field mapping override (KeePassXC-style power-user escape hatch)
-  const custom = opts.customMapping;
-  if (custom && custom.host.toLowerCase() === host) {
-    const u = resolveBySelector(doc, custom.usernameSelector);
-    const p = resolveBySelector(doc, custom.passwordSelector);
-    const t = resolveBySelector(doc, custom.totpSelector);
-    const s = custom.submitSelector
-      ? doc.querySelector<HTMLElement>(custom.submitSelector) ?? undefined
-      : undefined;
-    const anchor = u ?? p ?? t;
-    if (anchor) {
-      const container = findLogicalContainer(anchor);
-      const fields: ClassifiedField[] = [];
-      if (u) fields.push({ element: u, kind: "username", confidence: 1, selector: computeFieldSelector(u) });
-      if (p) fields.push({ element: p, kind: "current-password", confidence: 1, selector: computeFieldSelector(p) });
-      if (t) fields.push({ element: t, kind: "otp-single", confidence: 1, selector: computeFieldSelector(t) });
-      return [
-        {
-          id: "custom-0",
-          container,
-          intent: t && !p ? "totp-single" : "login-standard",
-          usernameField: u,
-          passwordField: p,
-          totpField: t,
-          submitElement: s,
-          fields,
-        },
-      ];
+  // 1. Custom field mapping override (KeePassXC-style power-user escape hatch). A mapping of
+  // extra fields only adds them to the detected login form.
+  const custom = opts.customMapping?.host.toLowerCase() === host ? opts.customMapping : undefined;
+  if (custom && (custom.usernameSelector || custom.passwordSelector || custom.totpSelector)) {
+    const mapped = detectCustomMapping(doc, custom);
+    if (mapped) return [mapped];
+  }
+  const detected = detectAutomatically(doc);
+  if (custom?.extraFields?.length) addMappedExtras(doc, detected, custom);
+  return detected;
+}
+
+function addMappedExtras(doc: Document, forms: DetectedForm[], custom: CustomFieldMapping): void {
+  for (const m of custom.extraFields ?? []) {
+    const el = resolveBySelector(doc, m.selector);
+    if (!el) continue;
+    const form = forms.find((f) => f.container.contains(el) && f.intent.startsWith("login"))
+      ?? forms.find((f) => f.intent.startsWith("login"));
+    if (!form) continue;
+    const extras = (form.extraFields ??= []);
+    const existing = extras.find((x) => x.element === el);
+    if (existing) existing.mappedField = m.field;
+    else extras.push(extraFieldOf(el, m.field));
+    if (!form.fields.some((f) => f.element === el)) {
+      form.fields.push({ element: el, kind: "other", confidence: 1, selector: computeFieldSelector(el) });
     }
   }
+}
 
-  // 2. Deep collect visible inputs
-  const allInputs = collectInputsDeep(doc).filter((el) => isElementVisible(el));
+function detectAutomatically(doc: Document): DetectedForm[] {
 
-  if (allInputs.length === 0) return [];
+  // 2. Deep collect visible inputs and selects
+  const allControls = collectFieldsDeep(doc).filter((el) => isElementVisible(el));
+  if (allControls.length === 0) return [];
 
-  // 3. Group inputs by logical container (<form> or SPA pseudo-form)
-  const containerMap = new Map<Element, HTMLInputElement[]>();
-  for (const input of allInputs) {
-    const container = findLogicalContainer(input);
+  // 3. Group by logical container (<form> or SPA pseudo-form)
+  const containerMap = new Map<Element, FormControl[]>();
+  for (const control of allControls) {
+    const container = findLogicalContainer(control);
     const list = containerMap.get(container) ?? [];
-    list.push(input);
+    list.push(control);
     containerMap.set(container, list);
   }
 
   const detected: DetectedForm[] = [];
   let formIdx = 0;
 
-  for (const [container, inputs] of containerMap.entries()) {
-    const classified = inputs.map(classifyField);
+  for (const [container, controls] of containerMap.entries()) {
+    const inputs = controls.filter((el): el is HTMLInputElement => el instanceof HTMLInputElement);
     const ctx = getContainerContextText(container);
     const combinedCtx = `${ctx.headings} ${ctx.buttons}`;
     const submitElement = findSubmitElement(container);
 
+    // Payment card fields take their inputs out of login detection.
+    let card = detectCardFields(controls, combinedCtx);
+    // "Card number + password" is how some card issuers sign in.
+    let cardNumberLogin: HTMLInputElement | undefined;
+    if (card) {
+      const kinds = [...card.kinds.values()];
+      const hasPassword = inputs.some((el) => inputType(el) === "password" && card!.kinds.get(el) !== "cc-csc");
+      if (hasPassword && kinds.every((k) => k === "cc-number") && !card.fields.numberParts) {
+        cardNumberLogin = card.fields.number;
+        card = null;
+      }
+    }
+    const cardKinds = card?.kinds ?? new Map<FormControl, CardFieldKind>();
+    const loginInputs = inputs.filter((el) => !cardKinds.has(el));
+    const cardClassified: ClassifiedField[] = inputs
+      .filter((el) => cardKinds.has(el))
+      .map((el) => ({ element: el, kind: cardKinds.get(el)!, confidence: 0.9, selector: computeFieldSelector(el) }));
+
+    const classified = loginInputs.map(classifyField);
+
     // Check split OTP first
-    const splitOtp = findSplitOtpGroup(inputs);
+    const splitOtp = findSplitOtpGroup(loginInputs);
     if (splitOtp && !classified.some((c) => c.element.type === "password")) {
       const hasOtpCue =
         OTP_RE.test(combinedCtx) ||
@@ -423,24 +484,25 @@ export function detectForms(
     const emailField = classified.find((c) => c.kind === "email");
     const explicitUsernameField = classified.find((c) => c.kind === "username");
     let userField = explicitUsernameField ?? emailField;
+    let usernamePositional = false;
 
     // Positional fallback: if there's a password field and an unclassified text input immediately before it,
-    // treat that text input as the username field (very common on minimal login forms).
+    // treat that text input as the username field (very common on minimal login forms). A phone
+    // number right before a password is how many services sign in.
     if (!userField && pwFields.length > 0) {
       const firstPwIdx = classified.indexOf(pwFields[0]);
       for (let i = firstPwIdx - 1; i >= 0; i--) {
         const cand = classified[i];
-        const t = (cand.element.getAttribute("type") ?? cand.element.type ?? "text").toLowerCase();
-        if (cand.kind === "other" && (t === "text" || t === "" || t === "tel" || t === "email")) {
-          const acTokens = (cand.element.getAttribute("autocomplete") ?? "")
-            .toLowerCase()
-            .split(/\s+/)
-            .filter(Boolean);
-          const sig = fieldSignalsText(cand.element);
-          if (!isNegativeField(t, acTokens, sig) && !isSearchContext(cand.element)) {
+        const t = inputType(cand.element);
+        if (cand.kind === "other" && (t === "text" || t === "" || t === "tel" || t === "email" || t === "number")) {
+          const reason = cand.element === cardNumberLogin
+            ? "phone"
+            : negativeReason(t, autocompleteTokens(cand.element), fieldSignalsText(cand.element));
+          if ((reason === null || reason === "phone") && !isSearchContext(cand.element)) {
             cand.kind = t === "email" ? "email" : "username";
             cand.confidence = 0.72;
             userField = cand;
+            usernamePositional = reason === null;
             break;
           }
         }
@@ -462,11 +524,25 @@ export function detectForms(
       newPasswordField = pwFields[1].element;
       confirmPasswordField = pwFields[2].element;
     } else if (pwFields.length === 2) {
+      const firstSig = fieldSignalsText(pwFields[0].element);
+      const secondSig = fieldSignalsText(pwFields[1].element);
       const isChange =
         CHANGE_PW_CONTEXT_RE.test(combinedCtx) ||
         pwFields[0].kind === "current-password" &&
-          CURRENT_PW_RE.test(fieldSignalsText(pwFields[0].element));
-      if (isChange && !CONFIRM_PW_RE.test(fieldSignalsText(pwFields[1].element))) {
+          CURRENT_PW_RE.test(firstSig);
+      // "Password + PIN" logins (banks, brokers): two secrets, a clear sign-in, and nothing
+      // saying "new" or "again".
+      const isLoginPair =
+        !isChange &&
+        pwFields.every((f) => f.kind === "current-password") &&
+        !CONFIRM_PW_RE.test(secondSig) &&
+        !NEW_PW_RE.test(firstSig) &&
+        hasStrongLoginCue(ctx, submitElement);
+      if (isLoginPair) {
+        intent = "login-standard";
+        passwordField = pwFields[0].element;
+        pwFields[1].kind = "other";
+      } else if (isChange && !CONFIRM_PW_RE.test(secondSig)) {
         intent = "change-password";
         pwFields[0].kind = "current-password";
         pwFields[1].kind = "new-password";
@@ -504,22 +580,43 @@ export function detectForms(
       ) {
         intent = "login-multistep-user";
       }
+    } else {
+      // Step 1 by phone number: the only text field, on a page that clearly says "sign in".
+      const texty = classified.filter((c) => c.kind === "other" && ["text", "tel", "number", ""].includes(inputType(c.element)));
+      const phone = texty.length === 1 && isPhoneIdentifier(texty[0].element) ? texty[0] : undefined;
+      if (phone && hasStrongLoginCue(ctx, submitElement)) {
+        phone.kind = "username";
+        phone.confidence = 0.7;
+        userField = phone;
+        intent = "login-multistep-user";
+      }
     }
 
-    if (intent === "unknown") continue;
+    if (intent === "unknown" && !card) continue;
+    if (intent === "unknown") intent = "credit-card";
+
+    const isLogin = intent === "login-standard" || intent === "login-multistep-pw" || intent === "login-multistep-user";
+    const extraFields = isLogin
+      ? classified
+        .filter((c) => c.kind === "other" && EXTRA_INPUT_TYPES.has(inputType(c.element)) && !isSearchContext(c.element))
+        .map((c) => extraFieldOf(c.element))
+      : [];
 
     detected.push({
       id: `form-${formIdx++}`,
       container,
       intent,
       usernameField: userField?.element,
+      usernamePositional: usernamePositional || undefined,
       emailField: emailField?.element ?? (userField?.kind === "email" ? userField.element : undefined),
       passwordField,
       newPasswordField,
       confirmPasswordField,
       totpField: otpSingle?.element,
+      extraFields: extraFields.length ? extraFields : undefined,
+      cardFields: card?.fields,
       submitElement,
-      fields: classified.filter((c) => c.kind !== "other"),
+      fields: [...classified.filter((c) => c.kind !== "other"), ...cardClassified],
     });
   }
 
@@ -546,4 +643,8 @@ export function findFormForInput(
     }
   }
   return null;
+}
+
+export function isCardFieldKind(kind: FieldKind): kind is CardFieldKind {
+  return kind.startsWith("cc-");
 }

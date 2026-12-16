@@ -1,8 +1,12 @@
+/** Form controls KeePassZ fills: inputs, plus selects for card expiry and type. */
+export type FormControl = HTMLInputElement | HTMLSelectElement;
+
 export function isElementVisible(el: HTMLElement): boolean {
   if (!el.isConnected) return false;
   if (el instanceof HTMLInputElement) {
     if (el.type === "hidden" || el.disabled || el.readOnly) return false;
   }
+  if (el instanceof HTMLSelectElement && el.disabled) return false;
   if (el.getAttribute("aria-hidden") === "true") return false;
   if (el.hasAttribute("hidden")) return false;
 
@@ -27,14 +31,19 @@ export function isElementVisible(el: HTMLElement): boolean {
  * Traverse Document and Open Shadow DOMs to collect input elements.
  */
 export function collectInputsDeep(root: Document | ShadowRoot | Element): HTMLInputElement[] {
-  const out: HTMLInputElement[] = [];
+  return collectFieldsDeep(root).filter((el): el is HTMLInputElement => el instanceof HTMLInputElement);
+}
+
+/** Inputs and selects in document order, through open shadow roots. */
+export function collectFieldsDeep(root: Document | ShadowRoot | Element): FormControl[] {
+  const out: FormControl[] = [];
   const visited = new Set<Node>();
 
   function walk(node: Node): void {
     if (visited.has(node)) return;
     visited.add(node);
 
-    if (node instanceof HTMLInputElement) {
+    if (node instanceof HTMLInputElement || node instanceof HTMLSelectElement) {
       out.push(node);
     }
 
@@ -52,7 +61,7 @@ export function collectInputsDeep(root: Document | ShadowRoot | Element): HTMLIn
   return out;
 }
 
-export function getLabelTextForInput(input: HTMLInputElement): string {
+export function getLabelTextForInput(input: FormControl): string {
   const parts: string[] = [];
 
   // 1. Standard HTML labels API
@@ -127,7 +136,7 @@ export function getContainerContextText(container: Element): {
 /**
  * Find the logical form or SPA pseudo-form container owning an input.
  */
-export function findLogicalContainer(input: HTMLInputElement): Element {
+export function findLogicalContainer(input: FormControl): Element {
   if (input.form) return input.form;
 
   let cur: Element | null = input.parentElement;

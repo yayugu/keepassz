@@ -29,6 +29,38 @@ export interface EntrySummary {
   iconId: string | null;
   customIconUuid: string | null;
   matchedForUrl: boolean;
+  /** `login`, `credit_card`, `note`, … (older hosts omit it). */
+  category?: string;
+  /** Credit cards only. */
+  card?: { last4: string; brand: string } | null;
+}
+
+/** A payment card's fill data (`number` and `cvv` only with secrets). */
+export interface CardData {
+  holder: string;
+  number: string;
+  last4: string;
+  /** `01`..`12` or empty. */
+  expMonth: string;
+  /** Four digits or empty. */
+  expYear: string;
+  cvv: string;
+  brand: string;
+}
+
+/** A username or email address used across the vault (sign-up suggestions). */
+export interface IdentitySuggestion {
+  value: string;
+  isEmail: boolean;
+  count: number;
+}
+
+/** A passkey offered in the field menu while the page waits for one. */
+export interface PasskeyOffer {
+  uuid: string;
+  title: string;
+  username: string;
+  rpId: string;
 }
 
 export interface TotpSnapshot {
@@ -69,6 +101,10 @@ export interface EntryDetail {
   customFields: CustomField[];
   iconId: string | null;
   customIconUuid: string | null;
+  category?: string;
+  card?: CardData | null;
+  /** Whether the entry belongs to the URL asked about (`matchUrl`). */
+  matchesUrl?: boolean | null;
 }
 
 export type BorderRgba = [number, number, number, number];
@@ -93,12 +129,20 @@ export interface IconBundle {
   customTile?: IconTile;
 }
 
+/** A page input filled with one of the entry's own fields. */
+export interface ExtraFieldMapping {
+  selector: string;
+  /** Custom field name in the entry (matched loosely). */
+  field: string;
+}
+
 export interface CustomFieldMapping {
   host: string;
   usernameSelector?: string;
   passwordSelector?: string;
   totpSelector?: string;
   submitSelector?: string;
+  extraFields?: ExtraFieldMapping[];
 }
 
 // A 640 × 480 toolbar popup fits the browser's 800 × 600 limit up to 125%.
@@ -113,6 +157,8 @@ export interface ExtensionSettings {
   showContextMenu: boolean;
   enablePasskeys: boolean;
   enableSavePrompt: boolean;
+  /** Answer HTTP Basic/Digest sign-in dialogs with matching logins. */
+  fillHttpAuth: boolean;
   defaultPmPromptDismissed: boolean;
   ignoredHosts: string[];
   customFields: Record<string, CustomFieldMapping>;
@@ -126,6 +172,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   showContextMenu: true,
   enablePasskeys: true,
   enableSavePrompt: true,
+  fillHttpAuth: true,
   defaultPmPromptDismissed: false,
   ignoredHosts: [],
   customFields: {},
@@ -150,8 +197,13 @@ export interface GeneratedRecord {
   savedUuid?: string;
 }
 
+/**
+ * What the user signed in as on the first page of a multi-step login (username first, password
+ * on the next page), per tab: the next page's suggestions and save prompt use it.
+ */
 export interface MultiStepMemory {
   host: string;
+  /** Empty when the username was typed rather than filled from an entry. */
   entryUuid: string;
   username: string;
   timestamp: number;
@@ -170,6 +222,17 @@ export interface PendingCredentialSave {
   createdAt: number;
 }
 
+export type CardFieldKind =
+  | "cc-name"
+  | "cc-given-name"
+  | "cc-family-name"
+  | "cc-number"
+  | "cc-exp"
+  | "cc-exp-month"
+  | "cc-exp-year"
+  | "cc-csc"
+  | "cc-type";
+
 export type FieldKind =
   | "username"
   | "email"
@@ -178,6 +241,7 @@ export type FieldKind =
   | "confirm-password"
   | "otp-single"
   | "otp-digit"
+  | CardFieldKind
   | "other";
 
 export type FormIntent =
@@ -188,4 +252,5 @@ export type FormIntent =
   | "change-password"
   | "totp-single"
   | "totp-split"
+  | "credit-card"
   | "unknown";
