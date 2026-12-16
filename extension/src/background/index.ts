@@ -14,6 +14,7 @@ import {
   saveSettings,
 } from "../shared/storage";
 import {
+  type ColorScheme,
   type CustomFieldMapping,
   type EntryDetail,
   type ExtensionSettings,
@@ -22,7 +23,7 @@ import {
   type PendingCredentialSave,
   type PopupTransientState,
 } from "../shared/types";
-import { resolveToolbarActionState, TOOLBAR_ICON_PATHS, type ToolbarActionState } from "./action-state";
+import { resolveToolbarActionState, toolbarIconPaths, type ToolbarActionState } from "./action-state";
 import {
   cardFrames, collectClaims, loginFrames, originOf, recordClaim, sameOrigin, senderFrameUrl,
 } from "./frames";
@@ -71,10 +72,51 @@ client.onEvent((ev) => {
   void refreshActionStates();
 });
 
+// Chrome's light/dark mode as last reported by a page (see `browserColorScheme`), kept across
+// browser restarts so the icon is right before any page reports.
+const KEY_TOOLBAR_SCHEME = "kpz_toolbar_scheme";
+const OFFSCREEN_URL = "offscreen.html";
+let toolbarScheme: ColorScheme | undefined;
+
+async function currentToolbarScheme(): Promise<ColorScheme> {
+  if (__KPZ_TARGET__ !== "chrome") return "light"; // Firefox's SVG icons theme themselves.
+  if (!toolbarScheme) {
+    const stored = (await chrome.storage.local.get(KEY_TOOLBAR_SCHEME))[KEY_TOOLBAR_SCHEME];
+    toolbarScheme ??= stored === "dark" ? "dark" : "light";
+  }
+  return toolbarScheme;
+}
+
+async function noteBrowserColorScheme(scheme: unknown): Promise<void> {
+  if (__KPZ_TARGET__ !== "chrome" || (scheme !== "light" && scheme !== "dark")) return;
+  if ((await currentToolbarScheme()) === scheme) return;
+  toolbarScheme = scheme;
+  await chrome.storage.local.set({ [KEY_TOOLBAR_SCHEME]: scheme });
+  await refreshActionStates();
+}
+
+/**
+ * Measures the mode once, without waiting for a page: the mode may have changed while the
+ * browser was closed, and a new install has no stored value. The offscreen document reports
+ * with a `color-scheme` message and is closed then. (It is never drawn, so it would not see
+ * later changes; open pages report those.)
+ */
+async function probeBrowserColorScheme(): Promise<void> {
+  if (__KPZ_TARGET__ !== "chrome" || !chrome.offscreen) return;
+  await chrome.offscreen
+    .createDocument({
+      url: OFFSCREEN_URL,
+      reasons: [chrome.offscreen.Reason.MATCH_MEDIA],
+      justification: "Match the toolbar icon to the browser's light or dark mode.",
+    })
+    .catch(() => {}); // Already open: it reports anyway.
+}
+
 async function applyActionState(state: ToolbarActionState, tabId?: number): Promise<void> {
   const target = tabId !== undefined ? { tabId } : {};
+  const scheme = await currentToolbarScheme();
   await Promise.all([
-    chrome.action.setIcon({ ...target, path: TOOLBAR_ICON_PATHS[state.icon] }),
+    chrome.action.setIcon({ ...target, path: toolbarIconPaths(state.icon, scheme) }),
     chrome.action.setBadgeText({ ...target, text: state.badgeText }),
     chrome.action.setTitle({ ...target, title: state.title }),
     state.badgeText
@@ -139,11 +181,13 @@ async function syncContextMenus(): Promise<void> {
 chrome.runtime.onInstalled.addListener(() => {
   void syncContextMenus();
   void refreshActionStates();
+  void probeBrowserColorScheme();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   void syncContextMenus();
   void refreshActionStates();
+  void probeBrowserColorScheme();
 });
 
 if (chrome.permissions?.onAdded) {
@@ -410,6 +454,8 @@ async function handleMessage(
 
   switch (type) {
     case "get-status": {
+      // Content scripts' first message carries the mode, from top frames only (see `browserColorScheme`).
+      if (!sender.tab || sender.frameId === 0) void noteBrowserColorScheme(msg.colorScheme);
       const [capabilities, settings] = await Promise.all([
         client.getCapabilities(),
         loadSettings(),
@@ -421,6 +467,15 @@ async function handleMessage(
         settings,
         exclusion,
       };
+    }
+
+    case "color-scheme": {
+      if (sender.tab && sender.frameId !== 0) return { ok: false };
+      await noteBrowserColorScheme(msg.scheme);
+      if (sender.url === chrome.runtime.getURL(OFFSCREEN_URL)) {
+        await chrome.offscreen.closeDocument().catch(() => {});
+      }
+      return { ok: true };
     }
 
     case "associate": {

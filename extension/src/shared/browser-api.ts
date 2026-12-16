@@ -1,3 +1,5 @@
+import type { ColorScheme } from "./types";
+
 export async function sendBg<T = unknown>(msg: Record<string, unknown>): Promise<T> {
   return new Promise((resolve, reject) => {
     try {
@@ -61,6 +63,31 @@ export function subscribeEffectiveTheme(
   }
   mql.addListener(listener);
   return () => mql.removeListener(listener);
+}
+
+/**
+ * The browser's light/dark mode, for Chrome's toolbar icon (see `toolbarIconPaths`). Chrome has
+ * no toolbar colour API and its service worker no `matchMedia`, so pages measure it: in a
+ * top-level document `prefers-color-scheme` follows Chrome's Light / Dark / Device mode. (An
+ * iframe's follows its embedder's `color-scheme`, so only top frames may report.) Firefox
+ * themes its SVG toolbar icons itself: null there.
+ */
+export function browserColorScheme(): ColorScheme | null {
+  if (__KPZ_TARGET__ !== "chrome") return null;
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return null;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+/** Reports the browser's light/dark mode to the background (now, if asked) and on every change. */
+export function watchBrowserColorScheme(reportNow = true): () => void {
+  if (browserColorScheme() === null) return () => {};
+  const report = () => {
+    void sendBg({ type: "color-scheme", scheme: browserColorScheme() }).catch(() => {});
+  };
+  if (reportNow) report();
+  const mql = window.matchMedia("(prefers-color-scheme: dark)");
+  mql.addEventListener("change", report);
+  return () => mql.removeEventListener("change", report);
 }
 
 export function formatPasswordColored(pw: string): Array<{ ch: string; cls: string }> {

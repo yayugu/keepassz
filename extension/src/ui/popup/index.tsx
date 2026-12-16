@@ -1,6 +1,8 @@
 import { render } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { getActiveTab, resolveEffectiveTheme, sendBg, subscribeEffectiveTheme } from "../../shared/browser-api";
+import {
+  getActiveTab, resolveEffectiveTheme, sendBg, subscribeEffectiveTheme, watchBrowserColorScheme,
+} from "../../shared/browser-api";
 import {
   type DefaultPmStatus, fetchDefaultPmStatus, resumePendingDefaultPm, setDefaultPmFromUserGesture,
 } from "../../shared/default-pm";
@@ -128,6 +130,7 @@ function PopupApp() {
     document.body.style.setProperty("--popup-scale", String(settings.popupZoom / 100));
   }, [settings.popupZoom]);
   useLayoutEffect(() => subscribeEffectiveTheme(settings.theme, (theme) => setDark(theme === "dark")), [settings.theme]);
+  useEffect(() => watchBrowserColorScheme(), []);
   useEffect(() => {
     if (ready && !loading && !generatorOpen) searchRef.current?.focus();
   }, [ready, loading]);

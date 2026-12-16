@@ -2,7 +2,7 @@ import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EntrySummary, IconBundle } from "../src/shared/types";
-import { resolveToolbarActionState } from "../src/background/action-state";
+import { resolveToolbarActionState, toolbarIconPaths } from "../src/background/action-state";
 import { EntryBadge } from "../src/ui/components/EntryBadge";
 import { KpzLogoMark } from "../src/ui/components/Icons";
 import { Detail } from "../src/ui/popup/Detail";
@@ -146,6 +146,16 @@ describe("toolbar action state", () => {
       icon: "muted", badgeText: "!", title: "KeePassZ — Offline",
     });
   });
+  it("uses light/dark PNGs on Chrome and the self-theming SVG on Firefox", () => {
+    expect(toolbarIconPaths("active", "dark", "chrome")).toEqual({
+      16: "icons/toolbar-active-dark-16.png", 32: "icons/toolbar-active-dark-32.png",
+    });
+    expect(toolbarIconPaths("muted", "light", "chrome")[32]).toBe("icons/toolbar-muted-light-32.png");
+    expect(toolbarIconPaths("muted", "dark", "firefox")).toEqual({
+      16: "icons/toolbar-muted.svg", 32: "icons/toolbar-muted.svg",
+    });
+  });
+
   it("puts this site's generated passwords first, newest first", () => {
     const r = (password: string, host: string, usedAt: number) => ({ password, host, usedAt, createdAt: usedAt, filled: false });
     const { site, other } = splitGeneratedHistory([r("a", "x.test", 1), r("b", "y.test", 3), r("c", "x.test", 2)], "x.test");

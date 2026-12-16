@@ -1,4 +1,4 @@
-import type { Capabilities } from "../shared/types";
+import type { Capabilities, ColorScheme } from "../shared/types";
 
 export interface ToolbarActionState {
   icon: "active" | "muted";
@@ -7,10 +7,31 @@ export interface ToolbarActionState {
   title: string;
 }
 
-export const TOOLBAR_ICON_PATHS = {
-  active: { 16: "icons/icon-16.png", 32: "icons/icon-32.png" },
-  muted: { 16: "icons/icon-muted-16.png", 32: "icons/icon-muted-32.png" },
-} as const;
+/**
+ * Toolbar icon files for `action.setIcon`.
+ *
+ * Firefox gets one SVG per state: its `prefers-color-scheme` follows the toolbar theme (built-in,
+ * system, or a custom theme's toolbar colour), so the browser picks the variant itself.
+ * `action.setIcon` replaces `theme_icons`, so that manifest key would not survive state changes.
+ *
+ * Chrome takes no SVG action icons and shows no toolbar colours to extensions (`icon_variants`
+ * is still behind a flag), so it gets PNGs for the light/dark mode that pages report
+ * (`browserColorScheme`).
+ */
+export function toolbarIconPaths(
+  icon: ToolbarActionState["icon"],
+  scheme: ColorScheme,
+  target: typeof __KPZ_TARGET__ = __KPZ_TARGET__,
+): Record<16 | 32, string> {
+  if (target === "firefox") {
+    const svg = `icons/toolbar-${icon}.svg`;
+    return { 16: svg, 32: svg };
+  }
+  return {
+    16: `icons/toolbar-${icon}-${scheme}-16.png`,
+    32: `icons/toolbar-${icon}-${scheme}-32.png`,
+  };
+}
 
 export function resolveToolbarActionState(
   cap: Pick<Capabilities, "connected" | "vaultUnlocked" | "associated">,

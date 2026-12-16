@@ -81,6 +81,9 @@ export interface CustomField {
   protected: boolean;
 }
 
+/** The browser's light/dark mode (`prefers-color-scheme` of a top-level extension or web page). */
+export type ColorScheme = "light" | "dark";
+
 export type PasswordStrength = "Empty" | "Weak" | "Fair" | "Good" | "Strong" | "Fantastic";
 
 export interface EntryDetail {

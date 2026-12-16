@@ -27,10 +27,11 @@ function makeManifest(target) {
     action: {
       default_title: "KeePassZ",
       default_popup: "popup.html",
-      default_icon: {
-        "16": "icons/icon-16.png",
-        "32": "icons/icon-32.png",
-      },
+      // Firefox themes the SVG itself; Chrome starts light (see `toolbarIconPaths`).
+      default_icon:
+        target === "firefox"
+          ? { "16": "icons/toolbar-active.svg", "32": "icons/toolbar-active.svg" }
+          : { "16": "icons/toolbar-active-light-16.png", "32": "icons/toolbar-active-light-32.png" },
     },
     options_ui: {
       page: "options.html",
@@ -113,6 +114,8 @@ function makeManifest(target) {
     };
   } else {
     base.key = CHROME_DEV_KEY;
+    // One-shot `prefers-color-scheme` check for the toolbar icon (no install warning).
+    base.permissions.push("offscreen");
     base.background = {
       service_worker: "background.js",
     };
@@ -202,6 +205,13 @@ async function buildTarget(target, watch) {
     toast: path.join(root, "src/ui/toast/index.tsx"),
     "http-auth": path.join(root, "src/ui/http-auth/index.tsx"),
   };
+  if (target === "chrome") {
+    entryPoints.offscreen = path.join(root, "src/offscreen/index.ts");
+    fs.writeFileSync(
+      path.join(outdir, "offscreen.html"),
+      '<!doctype html>\n<meta charset="utf-8" />\n<script src="offscreen.js"></script>\n',
+    );
+  }
 
   const ctx = await esbuild.context({
     entryPoints,

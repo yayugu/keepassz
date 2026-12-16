@@ -1,6 +1,6 @@
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { sendBg, subscribeEffectiveTheme } from "../../shared/browser-api";
+import { sendBg, subscribeEffectiveTheme, watchBrowserColorScheme } from "../../shared/browser-api";
 import {
   type DefaultPmStatus, fetchDefaultPmStatus, resumePendingDefaultPm,
   setDefaultPmFromUserGesture, subscribeDefaultPmChanges,
@@ -66,6 +66,7 @@ function OptionsApp() {
   };
 
   useEffect(() => subscribeEffectiveTheme(settings.theme), [settings.theme]);
+  useEffect(() => watchBrowserColorScheme(), []);
   useEffect(() => {
     void sendBg<{ settings: ExtensionSettings }>({ type: "get-settings" }).then((res) => {
       if (res.settings) setSettings(res.settings);

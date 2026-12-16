@@ -1,4 +1,4 @@
-import { sendBg } from "../shared/browser-api";
+import { browserColorScheme, sendBg, watchBrowserColorScheme } from "../shared/browser-api";
 import { isUrlExcluded, normalizeHost } from "../shared/storage";
 import { fieldRulesFor, generatePassword, loadGeneratorOptions } from "../shared/generator";
 import {
@@ -1151,11 +1151,14 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       const res = await sendBg<{ settings: ExtensionSettings }>({
         type: "get-status",
         url: frameUrl(),
+        ...(isTopFrame ? { colorScheme: browserColorScheme() } : {}),
       });
       if (res.settings) settings = res.settings;
     } catch {
       // ignore on restricted pages
     }
+    // The toolbar icon follows the browser's light/dark mode (Chrome; see `browserColorScheme`).
+    if (isTopFrame) watchBrowserColorScheme(false);
     rescan();
     // A field focused before this script was injected (`autofocus`) sent its focusin already.
     // Without page focus, the browser sends a fresh one when the tab or window gets it.
