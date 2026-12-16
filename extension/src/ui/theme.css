@@ -148,6 +148,17 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
   height: min(100%, calc(100vh / var(--popup-scale)));
   zoom: var(--popup-scale);
 }
+/* Firefox clips the popup to its rounded panel corners (--kpz-popup-corner; 0 in Chrome).
+   End the scrolling panes above the bottom corners and move footer content in from them,
+   so content doesn't run into the curve. */
+.kpz-popup-body #root { --kpz-corner-inset: calc(var(--kpz-popup-corner, 0px) / 2 / var(--popup-scale)); }
+.kpz-popup-root:not(:has(.kpz-site-bar)) :is(.kpz-panes .kpz-list-scroll, .kpz-panes > .kpz-detail) {
+  margin-bottom: var(--kpz-corner-inset);
+}
+.kpz-popup-root .kpz-generator::after { content: ""; display: block; height: var(--kpz-corner-inset); }
+.kpz-popup-root .kpz-site-bar {
+  padding: 5px calc(12px + var(--kpz-corner-inset) / 2) calc(5px + var(--kpz-corner-inset) / 4);
+}
 .kpz-popup-root, .kpz-popup-root main, .kpz-list, .kpz-center-view {
   display: flex;
   flex-direction: column;

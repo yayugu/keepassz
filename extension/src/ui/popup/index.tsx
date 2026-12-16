@@ -396,4 +396,10 @@ function PopupApp() {
   );
 }
 
+// Firefox clips the popup to its panel's corner radius and sets the same radius on <body>
+// (24px, 18px with compact density, 0 where Linux can't draw rounded panels). Chrome popups
+// are square, so this stays 0 there.
+document.body.style.setProperty("--kpz-popup-corner",
+  getComputedStyle(document.body).borderBottomLeftRadius || "0px");
+
 render(<PopupApp />, document.getElementById("root")!);
