@@ -46,3 +46,22 @@ describe("SubmitWatcher arming", () => {
     expect(onArm).not.toHaveBeenCalled();
   });
 });
+
+describe("SubmitWatcher multi-step logins", () => {
+  it("reports the username sent from an identifier-only step", () => {
+    document.body.innerHTML = `
+      <form id="f" action="/password">
+        <h1>Sign in</h1>
+        <input id="user" type="email" autocomplete="username" value="me@kpz.test">
+        <button id="next" type="button">Next</button>
+      </form>`;
+    const forms = detectForms(document, { host: "kpz.test" });
+    expect(forms[0]?.intent).toBe("login-multistep-user");
+    const onIdentifier = vi.fn();
+    new SubmitWatcher(() => forms, vi.fn(), vi.fn(), onIdentifier).start();
+    press("next");
+    document.getElementById("user")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(onIdentifier).toHaveBeenCalledTimes(1);
+    expect(onIdentifier).toHaveBeenCalledWith("me@kpz.test");
+  });
+});

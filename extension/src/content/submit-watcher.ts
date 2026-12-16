@@ -16,21 +16,29 @@ export class SubmitWatcher {
   private getForms: () => DetectedForm[];
   private onCapture: (creds: CapturedCredentials) => void;
   private onArm: (creds: CapturedCredentials) => void;
+  private onIdentifier: (username: string) => void;
+  private pageUrl: () => string;
+  private lastIdentifier = "";
   private bound = false;
 
   /**
    * `onArm` gets the credentials a moment before a submit (pointer down on the submit button,
    * Enter in a field): a form that navigates can unload the page before `onCapture`'s message
-   * leaves it.
+   * leaves it. `onIdentifier` gets the username sent from the first page of a multi-step
+   * login (username first, password on the next page).
    */
   constructor(
     getForms: () => DetectedForm[],
     onCapture: (creds: CapturedCredentials) => void,
     onArm: (creds: CapturedCredentials) => void = () => {},
+    onIdentifier: (username: string) => void = () => {},
+    pageUrl: () => string = () => window.location.href,
   ) {
     this.getForms = getForms;
     this.onCapture = onCapture;
     this.onArm = onArm;
+    this.onIdentifier = onIdentifier;
+    this.pageUrl = pageUrl;
   }
 
   start(): void {
@@ -77,7 +85,7 @@ export class SubmitWatcher {
       return null;
     }
     return {
-      url: window.location.href,
+      url: this.pageUrl(),
       title: document.title || window.location.hostname,
       username,
       password,
@@ -92,8 +100,18 @@ export class SubmitWatcher {
   }
 
   private armFromForm(form: DetectedForm | undefined): void {
+    this.noteIdentifier(form);
     const creds = form && this.credentialsFor(form);
     if (creds) this.onArm(creds);
+  }
+
+  /** An identifier-only step being sent: remember who is signing in. */
+  private noteIdentifier(form: DetectedForm | undefined): void {
+    if (form?.intent !== "login-multistep-user") return;
+    const username = (form.usernameField?.value || form.emailField?.value || "").trim();
+    if (!username || username === this.lastIdentifier) return;
+    this.lastIdentifier = username;
+    this.onIdentifier(username);
   }
 
   private formFor(el: Element): DetectedForm | undefined {
@@ -107,6 +125,8 @@ export class SubmitWatcher {
     const btn = target.closest("button, input[type='submit'], input[type='image'], [role='button']");
     if (!btn) return;
     const form = this.formFor(btn);
+    // "Next" on a username-only step is often a plain button.
+    this.noteIdentifier(form);
     // Only what submits: the detected submit control, or a submit button of a real <form>.
     const submits = form && (form.submitElement === btn
       || (btn instanceof HTMLButtonElement && btn.type === "submit" && btn.form !== null)
@@ -127,6 +147,7 @@ export class SubmitWatcher {
       (f) => f.container === target || target.contains(f.container) || f.container.contains(target),
     );
     if (form) {
+      this.noteIdentifier(form);
       this.emitFromForm(form);
     }
   };

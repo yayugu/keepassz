@@ -121,48 +121,117 @@
     return cred as unknown as PublicKeyCredential;
   }
 
+  // The isolated content script loads later (document_idle) than this one (document_start);
+  // a page asking for a passkey as it loads waits for it.
+  let contentReady = false;
+  const readyWaiters: Array<() => void> = [];
+  document.addEventListener("kpz:content-ready", () => {
+    contentReady = true;
+    for (const fn of readyWaiters.splice(0)) fn();
+  });
+  function whenContentReady(fn: () => void): void {
+    if (contentReady) {
+      fn();
+      return;
+    }
+    readyWaiters.push(fn);
+    document.dispatchEvent(new CustomEvent("kpz:content-ping"));
+  }
+
+  type ExtensionReply = { fallback?: boolean; response?: Record<string, unknown>; error?: string };
+
+  function parseReply(ev: Event): (ExtensionReply & { reqId?: string }) | null {
+    const rawDetail = (ev as CustomEvent).detail;
+    if (typeof rawDetail === "string") {
+      try {
+        return JSON.parse(rawDetail);
+      } catch {
+        return null;
+      }
+    }
+    return rawDetail && typeof rawDetail === "object" ? rawDetail : null;
+  }
+
+  /**
+   * Sends a WebAuthn request to the content script; `onReply` gets its one answer. Returns a
+   * function that stops listening.
+   */
+  function sendPasskeyRequest(
+    kind: "create" | "get",
+    publicKey: Record<string, unknown>,
+    conditional: boolean,
+    onReply: (reply: ExtensionReply) => void,
+  ): { reqId: string; stop: () => void } {
+    const reqId = `kpz-pk-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const listener = (ev: Event) => {
+      const detail = parseReply(ev);
+      if (!detail || detail.reqId !== reqId) return;
+      stop();
+      onReply(detail);
+    };
+    const stop = () => document.removeEventListener("kpz:passkey-response", listener);
+    document.addEventListener("kpz:passkey-response", listener);
+    const serialized = serializePublicKeyOptions(publicKey);
+    whenContentReady(() => {
+      document.dispatchEvent(
+        new CustomEvent("kpz:passkey-request", {
+          detail: { reqId, kind, conditional, origin: window.location.origin, publicKey: serialized },
+        }),
+      );
+    });
+    return { reqId, stop };
+  }
+
   function requestPasskeyFromExtension(
     kind: "create" | "get",
     publicKey: Record<string, unknown>,
-  ): Promise<{ fallback?: boolean; response?: Record<string, unknown>; error?: string }> {
+  ): Promise<ExtensionReply> {
     return new Promise((resolve) => {
-      const reqId = `kpz-pk-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const onReply = (ev: Event) => {
-        const rawDetail = (ev as CustomEvent).detail;
-        let detail: {
-          reqId?: string;
-          fallback?: boolean;
-          response?: Record<string, unknown>;
-          error?: string;
-        } | null = null;
-        if (typeof rawDetail === "string") {
-          try {
-            detail = JSON.parse(rawDetail);
-          } catch {
-            return;
-          }
-        } else if (rawDetail && typeof rawDetail === "object") {
-          detail = rawDetail as typeof detail;
-        }
-        if (!detail || detail.reqId !== reqId) return;
-        document.removeEventListener("kpz:passkey-response", onReply);
-        resolve(detail);
-      };
-      document.addEventListener("kpz:passkey-response", onReply);
-      document.dispatchEvent(
-        new CustomEvent("kpz:passkey-request", {
-          detail: {
-            reqId,
-            kind,
-            origin: window.location.origin,
-            publicKey: serializePublicKeyOptions(publicKey),
-          },
-        }),
-      );
+      const { stop } = sendPasskeyRequest(kind, publicKey, false, resolve);
       setTimeout(() => {
-        document.removeEventListener("kpz:passkey-response", onReply);
+        stop();
         resolve({ fallback: true });
       }, 125_000);
+    });
+  }
+
+  function abortError(signal: AbortSignal): unknown {
+    return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+  }
+
+  /**
+   * `mediation: "conditional"`: the page waits, without a dialog, until the user picks a passkey
+   * from autofill. KeePassZ's passkeys are offered in its field menu; with none for this site,
+   * the browser's own autofill gets the request.
+   */
+  function conditionalGet(options: CredentialRequestOptions): Promise<Credential | null> {
+    const signal = options.signal;
+    if (signal?.aborted) return Promise.reject(abortError(signal));
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        request.stop();
+        document.dispatchEvent(new CustomEvent("kpz:passkey-abort", { detail: JSON.stringify({ reqId: request.reqId }) }));
+        reject(abortError(signal!));
+      };
+      const request = sendPasskeyRequest(
+        "get",
+        options.publicKey as unknown as Record<string, unknown>,
+        true,
+        (reply) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener("abort", onAbort);
+          if (reply.response && reply.response.errorCode === undefined) {
+            resolve(hydrateCredential(reply.response, false));
+          } else {
+            origGet!(options).then(resolve, reject);
+          }
+        },
+      );
+      signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
 
@@ -188,8 +257,11 @@
     navigator.credentials.get = async (
       options?: CredentialRequestOptions,
     ): Promise<Credential | null> => {
-      if (!options?.publicKey || options.mediation === "conditional") {
+      if (!options?.publicKey) {
         return origGet(options);
+      }
+      if (options.mediation === "conditional") {
+        return conditionalGet(options);
       }
       const res = await requestPasskeyFromExtension(
         "get",

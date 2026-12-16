@@ -41,15 +41,22 @@ function makeManifest(target) {
       "tabs",
       "contextMenus",
       "nativeMessaging",
+      // HTTP Basic/Digest sign-in. No extra install warning: host access covers it.
+      "webRequest",
+      "webRequestAuthProvider",
     ],
     optional_permissions: ["privacy"],
     host_permissions: ["http://*/*", "https://*/*"],
     content_scripts: [
+      // Frames without a URL of their own (about:blank, srcdoc, blob:) get the scripts of
+      // the page that made them: sign-in and payment forms are often built in one.
       {
         matches: ["http://*/*", "https://*/*"],
         js: ["main-world.js"],
         run_at: "document_start",
         all_frames: true,
+        match_about_blank: true,
+        match_origin_as_fallback: true,
         world: "MAIN",
       },
       {
@@ -57,6 +64,8 @@ function makeManifest(target) {
         js: ["content.js"],
         run_at: "document_idle",
         all_frames: true,
+        match_about_blank: true,
+        match_origin_as_fallback: true,
       },
     ],
     web_accessible_resources: [
@@ -174,6 +183,10 @@ async function buildTarget(target, watch) {
     htmlPage("KeePassZ Notification", "toast.js", "kpz-iframe-body"),
   );
   fs.writeFileSync(
+    path.join(outdir, "http-auth.html"),
+    htmlPage("Sign in with KeePassZ", "http-auth.js", "kpz-http-auth-body"),
+  );
+  fs.writeFileSync(
     path.join(outdir, "manifest.json"),
     JSON.stringify(makeManifest(target), null, 2) + "\n",
   );
@@ -187,6 +200,7 @@ async function buildTarget(target, watch) {
     "inline-button": path.join(root, "src/ui/inline-button/index.tsx"),
     "inline-menu": path.join(root, "src/ui/inline-menu/index.tsx"),
     toast: path.join(root, "src/ui/toast/index.tsx"),
+    "http-auth": path.join(root, "src/ui/http-auth/index.tsx"),
   };
 
   const ctx = await esbuild.context({

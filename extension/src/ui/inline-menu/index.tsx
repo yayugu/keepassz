@@ -3,17 +3,17 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import {
   type FieldRules, type GeneratorOptions, generatePassword, loadGeneratorOptions, saveGeneratorOptions,
 } from "../../shared/generator";
-import type { Capabilities, EntrySummary, IconBundle } from "../../shared/types";
+import type { Capabilities, EntrySummary, IconBundle, IdentitySuggestion, PasskeyOffer } from "../../shared/types";
 import { Countdown, EntryRow } from "../components/Entry";
 import { GeneratedPreview, GeneratorOptionsForm } from "../components/Generator";
 import {
-  IconBan, IconChevronDown, IconCrosshair, IconFillArrow, IconSearch, IconSettings, IconSliders, IconUnlock, IconX,
-  KpzLogoMark,
+  IconBan, IconChevronDown, IconCrosshair, IconFillArrow, IconMail, IconPasskey, IconSearch, IconSettings, IconSliders,
+  IconUnlock, IconUser, IconX, KpzLogoMark,
 } from "../components/Icons";
 import { postParent, reportHeight, useOverlay } from "../overlay";
 
 interface Suggestions {
-  mode: "login" | "generate" | "totp";
+  mode: "login" | "generate" | "totp" | "card";
   host: string;
   capabilities?: Capabilities;
   entries: EntrySummary[];
@@ -23,6 +23,75 @@ interface Suggestions {
   /** Same id for the same page field (its new-password field), so reopening keeps the card. */
   fieldId: number;
   totpInfo: { title: string; code: string; remainingSecs: number; periodSecs: number } | null;
+  /** Passkeys the page is waiting for (conditional mediation). */
+  passkeys?: PasskeyOffer[];
+  /** Usernames and emails from the vault, for a sign-up form. */
+  identities?: IdentitySuggestion[];
+}
+
+/**
+ * Arrow keys typed in the page field move a highlight over the menu's rows; Enter picks it.
+ * The field keeps focus (the menu is a cross-origin frame that cannot take it uninvited).
+ */
+function useKeyboardRows(resetKey: unknown) {
+  const active = useRef(-1);
+  const rows = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[data-kpz-item]"))
+    .filter((el) => !el.disabled);
+  const paint = (index: number) => {
+    active.current = index;
+    rows().forEach((el, i) => el.classList.toggle("kpz-kbd-active", i === index));
+    rows()[index]?.scrollIntoView({ block: "nearest" });
+    postParent({ type: "kpz-menu-active", active: index >= 0 });
+  };
+  useLayoutEffect(() => {
+    if (active.current >= 0) paint(-1);
+  }, [resetKey]);
+  return (key: string) => {
+    const count = rows().length;
+    if (!count) return;
+    if (key === "ArrowDown") paint(active.current + 1 >= count ? 0 : active.current + 1);
+    else if (key === "ArrowUp") paint(active.current <= 0 ? count - 1 : active.current - 1);
+    else if (key === "Enter" && active.current >= 0) rows()[active.current]?.click();
+  };
+}
+
+function PasskeyRows({ passkeys }: { passkeys: PasskeyOffer[] }) {
+  return (
+    <>
+      <div class="kpz-section-label"><span>Passkeys</span></div>
+      {passkeys.map((p) => (
+        <div class="kpz-entry-wrap" key={p.uuid}>
+          <button class="kpz-entry-row" data-kpz-item onClick={() => postParent({ action: "use-passkey", uuid: p.uuid })}>
+            <span class="kpz-passkey-icon"><IconPasskey size={17} /></span>
+            <span class="kpz-grow">
+              <span class="kpz-entry-title"><span class="kpz-ellipsis">{p.username || p.title}</span></span>
+              <span class="kpz-entry-sub kpz-ellipsis">Passkey · {p.title || p.rpId}</span>
+            </span>
+          </button>
+        </div>
+      ))}
+    </>
+  );
+}
+
+function IdentityRows({ identities }: { identities: IdentitySuggestion[] }) {
+  return (
+    <>
+      <div class="kpz-section-label"><span>Sign up with</span></div>
+      {identities.map((id) => (
+        <div class="kpz-entry-wrap" key={id.value}>
+          <button class="kpz-entry-row kpz-identity-row" data-kpz-item
+            onClick={() => postParent({ action: "fill-identity", value: id.value })}>
+            <span class="kpz-passkey-icon">{id.isEmail ? <IconMail size={16} /> : <IconUser size={16} />}</span>
+            <span class="kpz-grow">
+              <span class="kpz-entry-title"><span class="kpz-ellipsis">{id.value}</span></span>
+              <span class="kpz-entry-sub">Used in {id.count} {id.count === 1 ? "item" : "items"}</span>
+            </span>
+          </button>
+        </div>
+      ))}
+    </>
+  );
 }
 
 function QuickMenu({ host, onBack }: { host: string; onBack: () => void }) {
@@ -63,7 +132,7 @@ function SuggestedPassword({ rules, onUse }: { rules: FieldRules; onUse: (passwo
       <div>
         <GeneratedPreview result={result} onRefresh={() => setNonce(nonce + 1)} />
       </div>
-      <button class="kpz-btn kpz-btn-primary" onClick={() => onUse(result.password)}>
+      <button class="kpz-btn kpz-btn-primary" data-kpz-item onClick={() => onUse(result.password)}>
         <IconFillArrow /> Use Password
       </button>
       <button class="kpz-btn kpz-btn-ghost kpz-compact kpz-disclosure" aria-expanded={showOptions}
@@ -92,8 +161,13 @@ function InlineMenuApp() {
     if (searching) searchRef.current?.focus();
   }, [searching, quickMenu]);
   const [results, setResults] = useState<EntrySummary[] | null>(null);
+  const [dataVersion, setDataVersion] = useState(0);
+  const moveHighlight = useKeyboardRows(`${dataVersion}:${quickMenu}:${query}:${results?.length}`);
   const dark = useOverlay((msg) => {
-    if (msg.type === "kpz-menu-data") {
+    if (msg.type === "kpz-menu-key" && typeof msg.key === "string") {
+      moveHighlight(msg.key);
+    } else if (msg.type === "kpz-menu-data") {
+      setDataVersion((v) => v + 1);
       setData(msg as unknown as Suggestions);
       setLaunching(false);
       setQuickMenu(false);
@@ -136,9 +210,21 @@ function InlineMenuApp() {
     else setResults(null);
   };
   const showEntries = !offline && !locked && !unpaired && mode !== "generate" && !totp;
+  const passkeys = !searching ? data.passkeys ?? [] : [];
+  const identities = !searching ? data.identities ?? [] : [];
+  const empty = searching ? "No matching items"
+    : mode === "card" ? "No saved cards. Add a Credit Card item in KeePassZ."
+    : `No matching logins for ${host}.`;
 
   return (
     <div class="kpz-inline-card" onKeyDown={(event) => {
+      // In Search All the menu has focus itself.
+      const inSearch = event.target === searchRef.current;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp" || (event.key === "Enter" && inSearch)) {
+        event.preventDefault();
+        moveHighlight(event.key);
+        return;
+      }
       if (event.key !== "Escape") return;
       if (quickMenu) setQuickMenu(false);
       else if (searching) search(null);
@@ -167,7 +253,7 @@ function InlineMenuApp() {
             onUse={(password) => postParent({ action: "fill-generated", password })} />
         ) : totp ? (
           <div class="kpz-inline-list">
-            <button class="kpz-inline-code" disabled={!remaining}
+            <button class="kpz-inline-code" data-kpz-item disabled={!remaining}
               onClick={() => postParent({ action: "fill-totp", code: totp.code })}>
               <span class="kpz-grow">
                 <span class="kpz-field-label">One-Time Password · {totp.title}</span>
@@ -189,12 +275,15 @@ function InlineMenuApp() {
               </div>
             )}
             <div class="kpz-inline-list">
-              {entries.length === 0 && (
-                <p class="kpz-empty">{searching ? "No matching items" : `No matching logins for ${host}.`}</p>
+              {passkeys.length > 0 && <PasskeyRows passkeys={passkeys} />}
+              {identities.length > 0 && <IdentityRows identities={identities} />}
+              {(passkeys.length > 0 || identities.length > 0) && entries.length > 0 && (
+                <div class="kpz-section-label"><span>{mode === "card" ? "Cards" : "Logins"}</span></div>
               )}
+              {entries.length === 0 && !passkeys.length && !identities.length && <p class="kpz-empty">{empty}</p>}
               {entries.map((entry) => (
                 <EntryRow key={entry.uuid} entry={entry} icons={icons} dark={dark}
-                  onFill={() => postParent({ action: "fill-entry", uuid: entry.uuid })} />
+                  onFill={() => postParent({ action: mode === "card" ? "fill-card" : "fill-entry", uuid: entry.uuid })} />
               ))}
             </div>
           </>

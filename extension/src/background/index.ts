@@ -15,12 +15,18 @@ import {
 } from "../shared/storage";
 import {
   type CustomFieldMapping,
+  type EntryDetail,
   type ExtensionSettings,
+  type IdentitySuggestion,
   type MultiStepMemory,
   type PendingCredentialSave,
   type PopupTransientState,
 } from "../shared/types";
 import { resolveToolbarActionState, TOOLBAR_ICON_PATHS, type ToolbarActionState } from "./action-state";
+import {
+  cardFrames, collectClaims, loginFrames, originOf, recordClaim, sameOrigin, senderFrameUrl,
+} from "./frames";
+import { handleHttpAuthMessage, installHttpAuth } from "./http-auth";
 import { NativeClient } from "./native-client";
 
 import {
@@ -28,6 +34,7 @@ import {
 } from "./generated-history";
 
 const client = new NativeClient();
+installHttpAuth(client);
 const multiStepByTab = new Map<number, MultiStepMemory>();
 const pendingSaveByTab = new Map<number, PendingCredentialSave>();
 /** Credentials captured as the user pressed submit, until the page navigates or reports it. */
@@ -54,6 +61,7 @@ async function broadcastToTabs(message: Record<string, unknown>): Promise<void> 
 
 client.onEvent((ev) => {
   if (ev === "locked") {
+    identityCache = null;
     popupTransient = null;
     multiStepByTab.clear();
     pendingSaveByTab.clear();
@@ -169,11 +177,99 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 chrome.commands.onCommand.addListener(async (command) => {
   if (command === "autofill") {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (tab?.id) {
-      chrome.tabs.sendMessage(tab.id, { type: "kpz-command-autofill" }).catch(() => {});
+    if (tab?.id === undefined) return;
+    // The frame the user is typing in, else the page itself, else a frame with a form.
+    const claims = await collectClaims(tab.id, "autofill");
+    const target = claims.find((c) => c.focused) ?? claims.find((c) => c.frameId === 0) ?? claims[0];
+    if (target) {
+      chrome.tabs.sendMessage(tab.id, { type: "kpz-command-autofill" }, { frameId: target.frameId })
+        .catch(() => {});
     }
   }
 });
+
+function isCardEntry(entry: EntryDetail): boolean {
+  return entry.category === "credit_card" || Boolean(entry.card?.number && !entry.password);
+}
+
+/** Login fields only (card numbers and CVVs stay out of login forms). */
+function loginPayload(entry: EntryDetail): Record<string, unknown> {
+  return {
+    uuid: entry.uuid,
+    username: entry.username,
+    password: entry.password ?? "",
+    totp: entry.totp?.code ?? "",
+    customFields: entry.customFields.map((f) => ({ name: f.name, value: f.value })),
+  };
+}
+
+async function sendToFrame(tabId: number, frameId: number, message: Record<string, unknown>): Promise<boolean> {
+  const res = await chrome.tabs.sendMessage(tabId, message, { frameId }).catch(() => null) as { ok?: boolean } | null;
+  return Boolean(res?.ok);
+}
+
+/**
+ * Fills an entry into a tab from outside the page (popup, shortcut): every frame that may have
+ * it, so sign-in and payment iframes work, and no other.
+ */
+async function fillEntryOnTab(
+  tabId: number,
+  uuid: string,
+  initiator?: { frameId: number; url: string },
+): Promise<{ ok: boolean; filled: number }> {
+  const tab = await chrome.tabs.get(tabId);
+  const topUrl = tab.url ?? "";
+  const entry = await client.getEntry(uuid, true, topUrl);
+  if (isCardEntry(entry)) {
+    if (!entry.card) return { ok: false, filled: 0 };
+    const claims = await collectClaims(tabId, "card");
+    const frames = cardFrames(claims, topUrl, initiator);
+    const results = await Promise.all(frames.map((c) =>
+      sendToFrame(tabId, c.frameId, { type: "kpz-perform-card-fill", card: entry.card })));
+    const filled = results.filter(Boolean).length;
+    return { ok: filled > 0, filled };
+  }
+
+  const claims = await collectClaims(tabId, "login");
+  const { frames, matched } = await loginFrames(claims, topUrl, async (url) =>
+    sameOrigin(url, topUrl) ? entry.matchesUrl === true : Boolean((await client.getEntry(uuid, false, url)).matchesUrl));
+  const results = await Promise.all(frames.map(async (c) =>
+    ({ claim: c, ok: await sendToFrame(tabId, c.frameId, { type: "kpz-perform-fill", entry: loginPayload(entry) }) })));
+  const done = results.filter((r) => r.ok).map((r) => r.claim);
+  if (done.length) {
+    multiStepByTab.set(tabId, {
+      host: normalizeHost(topUrl || entry.url),
+      entryUuid: entry.uuid,
+      username: entry.username,
+      timestamp: Date.now(),
+    });
+    // Picked by hand for a site it is not saved for: offer to remember the site.
+    if (!matched) offerAddUrl(tabId, entry, topUrl);
+  }
+  return { ok: done.length > 0, filled: done.length };
+}
+
+function offerAddUrl(tabId: number, entry: Pick<EntryDetail, "uuid" | "title">, url: string): void {
+  if (!/^https?:\/\//i.test(url)) return;
+  chrome.tabs.sendMessage(tabId, {
+    type: "kpz-offer-add-url",
+    uuid: entry.uuid,
+    title: entry.title,
+    url: new URL(url).origin,
+    host: new URL(url).host,
+  }, { frameId: 0 }).catch(() => {});
+}
+
+/** Usernames and emails for sign-up forms, kept briefly: every field focus asks. */
+let identityCache: { at: number; items: IdentitySuggestion[] } | null = null;
+const IDENTITY_TTL_MS = 60_000;
+
+async function identitySuggestions(): Promise<IdentitySuggestion[]> {
+  if (identityCache && Date.now() - identityCache.at < IDENTITY_TTL_MS) return identityCache.items;
+  const items = await client.identitySuggestions(6).catch(() => []);
+  identityCache = { at: Date.now(), items };
+  return items;
+}
 
 interface SubmittedCredentials {
   url: string;
@@ -293,6 +389,17 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   }
 });
 
+/**
+ * The origin a passkey request is for. Content scripts send their frame's; the browser's
+ * record of the sender wins where it has one.
+ */
+function passkeyOrigin(msg: Record<string, unknown>, sender: chrome.runtime.MessageSender): string {
+  const claimed = String(msg.origin ?? "");
+  if (!sender.tab) return claimed;
+  const actual = originOf(senderFrameUrl(sender, claimed));
+  return actual && (!claimed || originOf(claimed) === actual) ? actual : "";
+}
+
 // Message router
 async function handleMessage(
   msg: Record<string, unknown>,
@@ -368,7 +475,8 @@ async function handleMessage(
     case "get-entry": {
       const uuid = String(msg.uuid ?? "");
       const includeSecret = Boolean(msg.includeSecret);
-      const entry = await client.getEntry(uuid, includeSecret);
+      const matchUrl = typeof msg.matchUrl === "string" ? msg.matchUrl : "";
+      const entry = await client.getEntry(uuid, includeSecret, matchUrl);
       const iconIds = entry.iconId ? [entry.iconId] : [];
       const customIds = entry.customIconUuid ? [entry.customIconUuid] : [];
       const icons =
@@ -395,22 +503,27 @@ async function handleMessage(
           icons: { builtin: {}, custom: {} },
         };
       }
-      const res = await client.searchEntries({ url, filter: "suggested", limit: 12 });
-      let matched = res.entries.filter((e) => e.matchedForUrl);
+      const cards = msg.kind === "card";
+      const res = await client.searchEntries({ url, filter: cards ? "cards" : "suggested", limit: 12 });
+      const matched = cards ? res.entries : res.entries.filter((e) => e.matchedForUrl);
 
-      // Promote multi-step selected entry to the top if on the same host within TTL.
+      // On the password page of a multi-step login, the account from the first page goes first.
       const mem = tabId >= 0 ? multiStepByTab.get(tabId) : undefined;
       if (
+        !cards &&
         mem &&
         Date.now() - mem.timestamp < MULTISTEP_TTL_MS &&
         mem.host === normalizeHost(url)
       ) {
-        const idx = matched.findIndex((e) => e.uuid === mem.entryUuid);
+        const typed = mem.username.trim().toLowerCase();
+        const idx = matched.findIndex((e) =>
+          mem.entryUuid ? e.uuid === mem.entryUuid : Boolean(typed) && e.username.toLowerCase() === typed);
         if (idx > 0) {
           const [picked] = matched.splice(idx, 1);
           matched.unshift(picked);
         }
       }
+      const identities = msg.identities ? await identitySuggestions() : [];
 
       const iconIds = Array.from(
         new Set(matched.map((e) => e.iconId).filter((x): x is string => Boolean(x))),
@@ -427,32 +540,55 @@ async function handleMessage(
         excluded: false,
         capabilities: cap,
         entries: matched,
+        identities,
         icons,
       };
     }
 
     case "fill-entry-on-tab": {
       const targetTabId = typeof msg.tabId === "number" ? msg.tabId : tabId;
-      const uuid = String(msg.uuid ?? "");
-      const entry = await client.getEntry(uuid, true);
-      if (targetTabId >= 0) {
-        const host = normalizeHost(typeof msg.url === "string" ? msg.url : entry.url);
-        multiStepByTab.set(targetTabId, {
-          host,
-          entryUuid: entry.uuid,
-          username: entry.username,
-          timestamp: Date.now(),
-        });
-        await chrome.tabs.sendMessage(targetTabId, {
-          type: "kpz-perform-fill",
-          entry: {
-            uuid: entry.uuid,
-            username: entry.username,
-            password: entry.password ?? "",
-            totp: entry.totp?.code ?? "",
-          },
-        });
-      }
+      if (targetTabId < 0) return { ok: false, filled: 0 };
+      return fillEntryOnTab(targetTabId, String(msg.uuid ?? ""));
+    }
+
+    case "kpz-claim-fill":
+      return { ok: recordClaim(msg, sender) };
+
+    // A card picked in a page's field menu: that frame and the payment frames next to it.
+    case "fill-card": {
+      if (tabId < 0 || typeof sender.frameId !== "number") return { ok: false };
+      return fillEntryOnTab(tabId, String(msg.uuid ?? ""), {
+        frameId: sender.frameId,
+        url: senderFrameUrl(sender, typeof msg.url === "string" ? msg.url : ""),
+      });
+    }
+
+    case "offer-add-url": {
+      if (tabId < 0) return { ok: false };
+      const url = senderFrameUrl(sender, typeof msg.url === "string" ? msg.url : "");
+      offerAddUrl(tabId, { uuid: String(msg.uuid ?? ""), title: String(msg.title ?? "") }, url);
+      return { ok: true };
+    }
+
+    case "add-entry-url": {
+      const added = await client.addEntryUrl(String(msg.uuid ?? ""), String(msg.url ?? ""));
+      return { ok: true, added };
+    }
+
+    case "record-multistep-username": {
+      const username = typeof msg.username === "string" ? msg.username.trim() : "";
+      const url = typeof msg.url === "string" ? msg.url : "";
+      if (tabId < 0 || !username || !url) return { ok: false };
+      const host = normalizeHost(url);
+      const prev = multiStepByTab.get(tabId);
+      // Keep the entry the username was filled from.
+      const sameAccount = prev && prev.host === host && prev.username.trim().toLowerCase() === username.toLowerCase();
+      multiStepByTab.set(tabId, {
+        host,
+        entryUuid: sameAccount ? prev.entryUuid : "",
+        username,
+        timestamp: Date.now(),
+      });
       return { ok: true };
     }
 
@@ -512,14 +648,22 @@ async function handleMessage(
       return { ok: true };
     }
 
-    case "queue-credential-save":
+    case "queue-credential-save": {
       armedSaveByTab.delete(tabId);
-      return prepareCredentialSave(tabId, {
+      const res = await prepareCredentialSave(tabId, {
         url: String(msg.url ?? sender.url ?? ""),
         title: String(msg.title ?? ""),
         username: String(msg.username ?? ""),
         password: String(msg.password ?? ""),
       });
+      // A sign-in iframe can be too small for the prompt: the page shows it.
+      if (res.show && res.pending && tabId >= 0 && sender.frameId) {
+        chrome.tabs.sendMessage(tabId, { type: "kpz-show-save-toast", pending: res.pending }, { frameId: 0 })
+          .catch(() => {});
+        return { show: false };
+      }
+      return res;
+    }
 
     case "arm-credential-save": {
       const password = String(msg.password ?? "");
@@ -624,9 +768,11 @@ async function handleMessage(
     case "passkey-register": {
       const settings = await loadSettings();
       if (!settings.enablePasskeys) return { fallback: true };
+      const origin = passkeyOrigin(msg, sender);
+      if (!origin) return { fallback: true };
       const response = await client.passkeyRegister({
         publicKey: msg.publicKey,
-        origin: String(msg.origin ?? ""),
+        origin,
         relatedOrigins: Array.isArray(msg.relatedOrigins) ? (msg.relatedOrigins as string[]) : [],
         groupName: typeof msg.groupName === "string" ? msg.groupName : "",
         targetEntryUuid: typeof msg.targetEntryUuid === "string" ? msg.targetEntryUuid : undefined,
@@ -637,12 +783,38 @@ async function handleMessage(
     case "passkey-get": {
       const settings = await loadSettings();
       if (!settings.enablePasskeys) return { fallback: true };
+      const origin = passkeyOrigin(msg, sender);
+      if (!origin) return { fallback: true };
       const response = await client.passkeyGet({
         publicKey: msg.publicKey,
-        origin: String(msg.origin ?? ""),
+        origin,
         relatedOrigins: Array.isArray(msg.relatedOrigins) ? (msg.relatedOrigins as string[]) : [],
+        entryUuid: typeof msg.entryUuid === "string" ? msg.entryUuid : undefined,
       });
       return { response };
+    }
+
+    // Passkeys for a page waiting with `mediation: "conditional"` (offered in its field menu).
+    case "passkey-conditional": {
+      const settings = await loadSettings();
+      if (!settings.enablePasskeys) return { accounts: [] };
+      const cap = await client.getCapabilities();
+      if (!cap.connected || !cap.vaultUnlocked || !cap.associated) return { accounts: [] };
+      const origin = passkeyOrigin(msg, sender);
+      if (!origin) return { accounts: [] };
+      return client.passkeyCandidates({
+        publicKey: msg.publicKey,
+        origin,
+        relatedOrigins: Array.isArray(msg.relatedOrigins) ? (msg.relatedOrigins as string[]) : [],
+      }).catch(() => ({ accounts: [] }));
+    }
+
+    case "http-auth-get":
+    case "http-auth-choose":
+    case "http-auth-dismiss":
+    case "http-auth-ping": {
+      if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return { error: "forbidden" };
+      return handleHttpAuthMessage(client, msg);
     }
 
     case "passkey-candidates": {

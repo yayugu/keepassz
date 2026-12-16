@@ -3,6 +3,22 @@ import { formatPasswordColored } from "../../shared/browser-api";
 import { EntryBadge } from "./EntryBadge";
 import { IconClock, IconPasskey, IconPaperclip, IconRefresh, IconStar } from "./Icons";
 
+const CARD_BRANDS: Record<string, string> = {
+  visa: "Visa",
+  mastercard: "Mastercard",
+  amex: "American Express",
+  jcb: "JCB",
+  diners: "Diners Club",
+  discover: "Discover",
+  unionpay: "UnionPay",
+};
+
+/** "Visa •••• 4242" */
+export function cardSubtitle(card: { last4: string; brand: string }): string {
+  const brand = CARD_BRANDS[card.brand] ?? (card.brand ? card.brand[0].toUpperCase() + card.brand.slice(1) : "Card");
+  return card.last4 ? `${brand} •••• ${card.last4}` : brand;
+}
+
 export function EntryRow({ entry, icons, dark, selected, onSelect, onFill, quickFill }: {
   entry: EntrySummary;
   icons: IconBundle;
@@ -12,11 +28,12 @@ export function EntryRow({ entry, icons, dark, selected, onSelect, onFill, quick
   onFill: () => void;
   quickFill?: boolean;
 }) {
-  const subtitle = entry.subtitle || entry.username;
+  const subtitle = entry.card ? cardSubtitle(entry.card) : entry.subtitle || entry.username;
   return (
     <div class="kpz-entry-wrap">
       <button
         class="kpz-entry-row"
+        data-kpz-item
         aria-pressed={selected}
         onClick={onSelect ?? onFill}
         onDblClick={onSelect ? onFill : undefined}

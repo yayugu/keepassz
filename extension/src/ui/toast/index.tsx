@@ -1,13 +1,14 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { EntrySummary, PendingCredentialSave } from "../../shared/types";
-import { IconEye, IconEyeOff, IconPasskey, IconX, KpzLogoMark } from "../components/Icons";
+import { IconCheck, IconEye, IconEyeOff, IconGlobe, IconPasskey, IconX, KpzLogoMark } from "../components/Icons";
 import { postParent, useOverlay } from "../overlay";
 
 type Toast =
   | { kind: "undo-hide"; rule: string }
   | { kind: "save-credential"; pending: PendingCredentialSave }
-  | { kind: "passkey-register"; rpName: string; rpId: string; username: string; existingEntries: EntrySummary[] };
+  | { kind: "passkey-register"; rpName: string; rpId: string; username: string; existingEntries: EntrySummary[] }
+  | { kind: "add-url"; uuid: string; title: string; host: string; url: string };
 
 function Destination({ entries, target, onChange, passkey = false }: {
   entries: Pick<EntrySummary, "uuid" | "title" | "username">[];
@@ -117,12 +118,45 @@ function Passkey({ rpName, rpId, username, existingEntries = [] }: Extract<Toast
   );
 }
 
+/** After filling a login on a site it is not saved for: remember the site in the entry. */
+function AddUrl({ uuid, title, host, url, result }: Extract<Toast, { kind: "add-url" }> & { result: boolean | null }) {
+  const [busy, setBusy] = useState(false);
+  const done = result !== null;
+  useEffect(() => {
+    const timer = setTimeout(() => postParent({ action: "close" }), done ? 1800 : 12_000);
+    return () => clearTimeout(timer);
+  }, [done]);
+  return (
+    <div class="kpz-toast-card kpz-undo">
+      <span class="kpz-passkey-icon">{done ? <IconCheck size={16} /> : <IconGlobe size={16} />}</span>
+      <span class="kpz-grow">
+        {done
+          ? <>{result ? "Added" : "Already saved:"} <strong>{host}</strong> in “{title}”</>
+          : <>Add <strong>{host}</strong> to “{title}”?</>}
+      </span>
+      {!done && (
+        <button class="kpz-btn kpz-btn-primary kpz-compact" disabled={busy} onClick={() => {
+          setBusy(true);
+          postParent({ action: "add-url", uuid, url });
+        }}>Add</button>
+      )}
+      <Close action="close" />
+    </div>
+  );
+}
+
 function ToastApp() {
   const [toast, setToast] = useState<Toast | null>(null);
   const [id, setId] = useState(0);
+  const [addResult, setAddResult] = useState<boolean | null>(null);
   useOverlay((msg) => {
+    if (msg.type === "kpz-add-url-result") {
+      setAddResult(Boolean(msg.added));
+      return;
+    }
     if (msg.type !== "kpz-toast-show") return;
     setId((prev) => prev + 1);
+    setAddResult(null);
     setToast(msg as unknown as Toast);
   });
   useEffect(() => {
@@ -134,6 +168,7 @@ function ToastApp() {
   switch (toast?.kind) {
     case "save-credential": return <Credential key={id} pending={toast.pending} />;
     case "passkey-register": return <Passkey key={id} {...toast} />;
+    case "add-url": return <AddUrl key={id} {...toast} result={addResult} />;
     case "undo-hide": return (
       <div class="kpz-toast-card kpz-undo">
         <KpzLogoMark />

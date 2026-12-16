@@ -4,23 +4,32 @@ import { fieldRulesFor, generatePassword, loadGeneratorOptions } from "../shared
 import {
   DEFAULT_SETTINGS,
   type Capabilities,
+  type CardData,
+  type EntryDetail,
   type EntrySummary,
   type ExtensionSettings,
   type IconBundle,
+  type IdentitySuggestion,
+  type PasskeyOffer,
   type PendingCredentialSave,
 } from "../shared/types";
 import { CustomFieldPicker } from "./custom-picker";
 import {
   detectForms,
   findFormForInput,
+  isCardFieldKind,
   type ClassifiedField,
   type DetectedForm,
 } from "./detector/classifier";
 import { computeFieldSelector } from "./detector/dom";
+import { autocompleteTokens } from "./detector/signals";
 import { fieldSurface } from "./field-surface";
-import { fillFormCredentials, fillNewPassword, setInputValueSafely } from "./filler";
+import { fillCard, fillFormCredentials, fillNewPassword, setInputValueSafely } from "./filler";
+import { deepActiveElement, frameHasFocus, frameHost, frameUrl, isTopFrame } from "./frames";
 import { IframeOverlay } from "./overlay-host";
 import { SubmitWatcher } from "./submit-watcher";
+
+type MenuMode = "login" | "generate" | "totp" | "card";
 
 (() => {
   if ((window as unknown as Record<string, unknown>).__kpzContentInstalled) return;
@@ -38,19 +47,36 @@ import { SubmitWatcher } from "./submit-watcher";
   let toastOverlay: IframeOverlay | null = null;
   let customPicker: CustomFieldPicker | null = null;
   let menuOpen = false;
+  let menuMode: MenuMode = "login";
+  /** A menu row is highlighted from the keyboard (Enter picks it instead of submitting). */
+  let menuRowActive = false;
   let rescanTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Filling moves focus through the fields; that must not open the menu on each of them. */
+  let filling = false;
+  function quietly<T>(fill: () => T): T {
+    filling = true;
+    try {
+      return fill();
+    } finally {
+      filling = false;
+    }
+  }
+  /** A page's `navigator.credentials.get({ mediation: "conditional" })` waiting for a pick. */
+  let conditional: {
+    reqId: string;
+    publicKey: Record<string, unknown>;
+    origin: string;
+    offers: PasskeyOffer[];
+  } | null = null;
+
 
   function isExcludedHere(): boolean {
     if (!settings.showInlineIcon) return true;
-    return isUrlExcluded(settings, window.location.href).excluded;
-  }
-
-  function currentHost(): string {
-    return window.location.hostname.toLowerCase();
+    return isUrlExcluded(settings, frameUrl()).excluded;
   }
 
   function rescan(): void {
-    const host = currentHost();
+    const host = frameHost();
     forms = detectForms(document, {
       host,
       customMapping: settings.customFields[host],
@@ -69,6 +95,7 @@ import { SubmitWatcher } from "./submit-watcher";
 
   function hideMenu(): void {
     menuOpen = false;
+    menuRowActive = false;
     menuOverlay?.hide();
   }
 
@@ -78,6 +105,13 @@ import { SubmitWatcher } from "./submit-watcher";
     activeInput = null;
     activeForm = null;
     activeField = null;
+  }
+
+  function modeFor(field: ClassifiedField): MenuMode {
+    if (field.kind === "new-password" || field.kind === "confirm-password") return "generate";
+    if (field.kind === "otp-single" || field.kind === "otp-digit") return "totp";
+    if (isCardFieldKind(field.kind)) return "card";
+    return "login";
   }
 
   // ---- Generated passwords -------------------------------------------------
@@ -121,16 +155,20 @@ import { SubmitWatcher } from "./submit-watcher";
   }
 
   function fillGenerated(target: GeneratedTarget, password: string, record = true): void {
-    if (target.form && (target.form.newPasswordField || target.form.confirmPasswordField)) {
-      fillNewPassword(target.form, password);
-    } else {
-      setInputValueSafely(target.input, password);
-    }
+    quietly(() => {
+      if (target.form && (target.form.newPasswordField || target.form.confirmPasswordField)) {
+        fillNewPassword(target.form, password);
+      } else {
+        setInputValueSafely(target.input, password);
+      }
+    });
     // Kept until it is saved, in case the site's submit is never detected.
     if (record) {
-      void sendBg({ type: "record-generated", password, url: window.location.href, action: "filled" }).catch(() => {});
+      void sendBg({ type: "record-generated", password, url: frameUrl(), action: "filled" }).catch(() => {});
     }
   }
+
+  // ---- Overlays ------------------------------------------------------------
 
   function ensureButtonOverlay(): IframeOverlay {
     if (buttonOverlay) return buttonOverlay;
@@ -149,6 +187,10 @@ import { SubmitWatcher } from "./submit-watcher";
   function ensureMenuOverlay(): IframeOverlay {
     if (menuOverlay) return menuOverlay;
     menuOverlay = new IframeOverlay("inline-menu.html", (data) => {
+      if (data.type === "kpz-menu-active") {
+        menuRowActive = Boolean(data.active);
+        return;
+      }
       void handleMenuAction(data);
     });
     return menuOverlay;
@@ -202,13 +244,6 @@ import { SubmitWatcher } from "./submit-watcher";
     const btn = ensureButtonOverlay();
     repositionOverlays();
 
-    const kind =
-      field.kind === "new-password" || field.kind === "confirm-password"
-        ? "generate"
-        : field.kind === "otp-single" || field.kind === "otp-digit"
-          ? "totp"
-          : "login";
-
     // The icon follows the page, not the extension theme: it sits on the field's own colour.
     // Painting the host (page pixels) and the frame both avoids edge gaps at fractional zoom;
     // matching color-schemes keeps Chrome from backing the frame with an opaque canvas.
@@ -219,7 +254,7 @@ import { SubmitWatcher } from "./submit-watcher";
       boxShadow: surface.color ? "none" : `0 0 0 1px ${surface.dark ? "#ffffff24" : "#0f172a1f"}`,
     });
     btn.iframe.style.colorScheme = scheme;
-    btn.post({ type: "kpz-button-state", kind, theme: scheme, surface: surface.color });
+    btn.post({ type: "kpz-button-state", kind: modeFor(field), theme: scheme, surface: surface.color });
 
     if (settings.autoOpenInlineOnFocus) {
       await openInlineMenu(input, form, field);
@@ -248,6 +283,16 @@ import { SubmitWatcher } from "./submit-watcher";
     return { form, field };
   }
 
+  /** Sign-up forms suggest the usernames and emails already in the vault. */
+  function wantsIdentities(form: DetectedForm, field: ClassifiedField): boolean {
+    return form.intent === "signup" && (field.kind === "username" || field.kind === "email");
+  }
+
+  function isEmailField(field: ClassifiedField): boolean {
+    const el = field.element;
+    return field.kind === "email" || el.type.toLowerCase() === "email" || autocompleteTokens(el).includes("email");
+  }
+
   async function openInlineMenu(
     input: HTMLInputElement,
     form: DetectedForm,
@@ -259,31 +304,33 @@ import { SubmitWatcher } from "./submit-watcher";
     activeForm = form;
     activeField = field;
     menuOpen = true;
+    menuRowActive = false;
 
     const menu = ensureMenuOverlay();
     repositionOverlays();
 
-    const mode =
-      field.kind === "new-password" || field.kind === "confirm-password"
-        ? "generate"
-        : field.kind === "otp-single" || field.kind === "otp-digit"
-          ? "totp"
-          : "login";
+    const mode = modeFor(field);
+    menuMode = mode;
+    const signup = mode === "login" && wantsIdentities(form, field);
 
     // Fetch live candidates; the suggestion card generates passwords itself.
     const candRes = await sendBg<{
       excluded?: boolean;
       capabilities?: Capabilities;
       entries: EntrySummary[];
+      identities?: IdentitySuggestion[];
       icons: IconBundle;
     }>({
       type: "get-inline-candidates",
-      url: window.location.href,
+      url: frameUrl(),
       force: Boolean(opts.force),
+      kind: mode === "card" ? "card" : "login",
+      identities: signup,
     }).catch(() => ({
       excluded: false,
       capabilities: undefined,
       entries: [] as EntrySummary[],
+      identities: [] as IdentitySuggestion[],
       icons: { builtin: {}, custom: {} } as IconBundle,
     }));
 
@@ -291,6 +338,8 @@ import { SubmitWatcher } from "./submit-watcher";
       hideInlineUi();
       return;
     }
+    // The user moved on while KeePassZ answered.
+    if (!menuOpen || activeInput !== input) return;
 
     // If TOTP mode, resolve live TOTP code for top matching entry with TOTP
     let totpInfo: {
@@ -305,14 +354,7 @@ import { SubmitWatcher } from "./submit-watcher";
       const totpCandidate = candRes.entries.find((e) => e.hasTotp);
       if (totpCandidate) {
         try {
-          const detailRes = await sendBg<{
-            entry: {
-              uuid: string;
-              title: string;
-              username: string;
-              totp: { code: string; remainingSecs: number; periodSecs: number } | null;
-            };
-          }>({
+          const detailRes = await sendBg<{ entry: EntryDetail }>({
             type: "get-entry",
             uuid: totpCandidate.uuid,
             includeSecret: false,
@@ -333,11 +375,16 @@ import { SubmitWatcher } from "./submit-watcher";
       }
     }
 
+    const emailOnly = isEmailField(field);
+    const identities = (candRes.identities ?? [])
+      .filter((id) => !emailOnly || id.isEmail)
+      .slice(0, 4);
+
     menu.post({
       type: "kpz-menu-data",
       mode,
-      url: window.location.href,
-      host: currentHost(),
+      url: frameUrl(),
+      host: frameHost(),
       theme: settings.theme,
       capabilities: candRes.capabilities,
       entries: candRes.entries,
@@ -345,8 +392,78 @@ import { SubmitWatcher } from "./submit-watcher";
       generatorRules: mode === "generate" ? fieldRulesFor(newPasswordInputs(form, input)) : null,
       fieldId: fieldId(form.newPasswordField ?? input),
       totpInfo,
+      passkeys: mode === "login" ? conditional?.offers ?? [] : [],
+      identities: signup ? identities : [],
     });
   }
+
+  function refreshOpenMenu(): void {
+    if (menuOpen && activeInput && activeForm && activeField) {
+      void openInlineMenu(activeInput, activeForm, activeField);
+    }
+  }
+
+  // ---- Filling -------------------------------------------------------------
+
+  function credentialsOf(entry: EntryDetail | Record<string, unknown>) {
+    const e = entry as Partial<EntryDetail> & { totp?: unknown; customFields?: unknown };
+    const totp = typeof e.totp === "string" ? e.totp : (e.totp as { code?: string } | null)?.code ?? "";
+    return {
+      username: typeof e.username === "string" ? e.username : "",
+      password: typeof e.password === "string" ? e.password : "",
+      totp,
+      customFields: Array.isArray(e.customFields)
+        ? (e.customFields as Array<{ name: string; value: string }>)
+        : [],
+    };
+  }
+
+  /** A login picked in this frame's menu. */
+  async function fillEntryHere(uuid: string, form: DetectedForm, target?: HTMLInputElement): Promise<void> {
+    const res = await sendBg<{ entry?: EntryDetail }>({
+      type: "get-entry",
+      uuid,
+      includeSecret: true,
+      matchUrl: frameUrl(),
+    });
+    const entry = res.entry;
+    if (!entry) return;
+    const filled = quietly(() => fillFormCredentials(form, credentialsOf(entry), { targetInput: target }));
+    void sendBg({
+      type: "record-multistep",
+      entryUuid: entry.uuid,
+      username: entry.username,
+      url: frameUrl(),
+    }).catch(() => {});
+    // Found by search for a site it is not saved for: offer to remember this one.
+    if (filled && entry.matchesUrl === false && entry.category !== "credit_card") {
+      void sendBg({ type: "offer-add-url", uuid: entry.uuid, title: entry.title, url: frameUrl() }).catch(() => {});
+    }
+  }
+
+  /** The form a fill from outside the page goes to. */
+  function loginFormForFill(): DetectedForm | undefined {
+    const isLogin = (f: DetectedForm) => f.intent !== "credit-card";
+    if (activeForm && isLogin(activeForm) && activeForm.container.isConnected) return activeForm;
+    const focused = deepActiveElement();
+    if (focused instanceof HTMLInputElement) {
+      const hit = findFormForInput(forms, focused);
+      if (hit && isLogin(hit.form)) return hit.form;
+    }
+    return forms.find((f) => isLogin(f) && f.passwordField)
+      ?? forms.find((f) => isLogin(f) && (f.usernameField || f.totpField || f.totpSplitFields))
+      ?? forms.find(isLogin);
+  }
+
+  function fillCardHere(card: CardData): boolean {
+    let filled = false;
+    for (const form of forms) {
+      if (form.cardFields) filled = quietly(() => fillCard(form.cardFields!, card)) || filled;
+    }
+    return filled;
+  }
+
+  // ---- Inline menu actions -------------------------------------------------
 
   async function handleMenuAction(data: Record<string, unknown>): Promise<void> {
     const action = String(data.action ?? "");
@@ -355,39 +472,27 @@ import { SubmitWatcher } from "./submit-watcher";
       return;
     }
     if (action === "fill-entry" && typeof data.uuid === "string") {
-      try {
-        const res = await sendBg<{
-          entry: {
-            uuid: string;
-            username: string;
-            password: string | null;
-            totp: { code: string } | null;
-          };
-        }>({
-          type: "get-entry",
-          uuid: data.uuid,
-          includeSecret: true,
-        });
-        if (activeForm && res.entry) {
-          fillFormCredentials(
-            activeForm,
-            {
-              username: res.entry.username,
-              password: res.entry.password ?? "",
-              totp: res.entry.totp?.code ?? "",
-            },
-            { targetInput: activeInput ?? undefined },
-          );
-          void sendBg({
-            type: "record-multistep",
-            entryUuid: res.entry.uuid,
-            username: res.entry.username,
-            url: window.location.href,
-          });
-        }
-      } finally {
-        hideMenu();
-      }
+      const form = activeForm;
+      const target = activeInput ?? undefined;
+      hideMenu();
+      if (form) await fillEntryHere(data.uuid, form, target);
+      return;
+    }
+    if (action === "fill-card" && typeof data.uuid === "string") {
+      hideMenu();
+      // Card fields are often split over the page and its payment provider's frames.
+      await sendBg({ type: "fill-card", uuid: data.uuid, url: frameUrl() }).catch(() => {});
+      return;
+    }
+    if (action === "fill-identity" && typeof data.value === "string") {
+      const input = activeInput;
+      if (input) quietly(() => setInputValueSafely(input, data.value as string));
+      hideMenu();
+      return;
+    }
+    if (action === "use-passkey" && typeof data.uuid === "string") {
+      hideMenu();
+      await usePasskey(data.uuid);
       return;
     }
     if (action === "fill-generated" && typeof data.password === "string") {
@@ -396,9 +501,8 @@ import { SubmitWatcher } from "./submit-watcher";
       return;
     }
     if (action === "fill-totp" && typeof data.code === "string") {
-      if (activeForm) {
-        fillFormCredentials(activeForm, { totp: data.code });
-      }
+      const form = activeForm;
+      if (form) quietly(() => fillFormCredentials(form, { totp: data.code as string }));
       hideMenu();
       return;
     }
@@ -406,8 +510,8 @@ import { SubmitWatcher } from "./submit-watcher";
       const res = await sendBg<{ entries: EntrySummary[]; icons: IconBundle }>({
         type: "search-entries",
         query: data.query,
-        filter: "all",
-        url: window.location.href,
+        filter: menuMode === "card" ? "cards" : "all",
+        url: frameUrl(),
         limit: 12,
       });
       menuOverlay?.post({
@@ -419,17 +523,15 @@ import { SubmitWatcher } from "./submit-watcher";
     }
     if (action === "request-unlock") {
       const res = await sendBg<{ unlocked: boolean }>({ type: "request-unlock" });
-      if (res.unlocked && activeInput && activeForm && activeField) {
-        await openInlineMenu(activeInput, activeForm, activeField);
-      }
+      if (res.unlocked) refreshOpenMenu();
       return;
     }
     if (action === "launch-app") {
       const res = await sendBg<{ ok?: boolean; error?: string }>({ type: "launch-and-connect" }).catch(
         (err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }),
       );
-      if (res.ok && activeInput && activeForm && activeField) {
-        await openInlineMenu(activeInput, activeForm, activeField);
+      if (res.ok) {
+        refreshOpenMenu();
       } else {
         menuOverlay?.post({ type: "kpz-launch-failed", error: res.error ?? "Failed to launch KeePassZ" });
       }
@@ -438,11 +540,11 @@ import { SubmitWatcher } from "./submit-watcher";
     if (action === "exclude-host") {
       const res = await sendBg<{ host: string; settings: ExtensionSettings }>({
         type: "exclude-host",
-        url: window.location.href,
+        url: frameUrl(),
       });
       if (res.settings) settings = res.settings;
       hideInlineUi();
-      showUndoHideToast(res.host || currentHost());
+      showUndoHideToast(res.host || frameHost());
       return;
     }
     if (action === "start-custom-picker") {
@@ -456,6 +558,8 @@ import { SubmitWatcher } from "./submit-watcher";
     }
   }
 
+  // ---- Toasts --------------------------------------------------------------
+
   function showUndoHideToast(rule: string): void {
     const t = ensureToastOverlay();
     t.showTopRight(340, 88);
@@ -463,8 +567,8 @@ import { SubmitWatcher } from "./submit-watcher";
       type: "kpz-toast-show",
       kind: "undo-hide",
       rule,
-      host: currentHost(),
-      url: window.location.href,
+      host: frameHost(),
+      url: frameUrl(),
       theme: settings.theme,
     });
   }
@@ -479,6 +583,12 @@ import { SubmitWatcher } from "./submit-watcher";
       pending,
       theme: settings.theme,
     });
+  }
+
+  function showAddUrlToast(offer: { uuid: string; title: string; host: string; url: string }): void {
+    const t = ensureToastOverlay();
+    t.showTopRight(360, 88);
+    t.post({ type: "kpz-toast-show", kind: "add-url", ...offer, theme: settings.theme });
   }
 
   // Active passkey registration resolver when waiting for user confirmation in toast
@@ -501,11 +611,20 @@ import { SubmitWatcher } from "./submit-watcher";
       const res = await sendBg<{ settings: ExtensionSettings }>({
         type: "restore-exclusion",
         rule: data.rule,
-        url: window.location.href,
+        url: frameUrl(),
       });
       if (res.settings) settings = res.settings;
       toastOverlay?.hide();
       rescan();
+      return;
+    }
+    if (action === "add-url" && typeof data.uuid === "string" && typeof data.url === "string") {
+      const res = await sendBg<{ added?: boolean; error?: string }>({
+        type: "add-entry-url",
+        uuid: data.uuid,
+        url: data.url,
+      }).catch(() => ({ added: false }));
+      toastOverlay?.post({ type: "kpz-add-url-result", added: Boolean(res.added) });
       return;
     }
     if (action === "save-entry") {
@@ -524,7 +643,7 @@ import { SubmitWatcher } from "./submit-watcher";
     if (action === "never-site") {
       const res = await sendBg<{ settings: ExtensionSettings }>({
         type: "exclude-host",
-        url: window.location.href,
+        url: frameUrl(),
       });
       if (res.settings) settings = res.settings;
       await sendBg({ type: "dismiss-pending-save" });
@@ -572,11 +691,12 @@ import { SubmitWatcher } from "./submit-watcher";
         if (res.settings) settings = res.settings;
         rescan();
       }
-    });
+    }, frameHost());
     customPicker.start(settings.theme);
   }
 
-  // Event listeners
+  // ---- Page events ---------------------------------------------------------
+
   document.addEventListener(
     "contextmenu",
     (ev) => {
@@ -588,10 +708,14 @@ import { SubmitWatcher } from "./submit-watcher";
   );
 
   function onFieldFocus(target: HTMLInputElement): void {
-    if (customPicker || isExcludedHere()) return;
+    if (filling || customPicker || isExcludedHere()) return;
 
     rescan();
-    const hit = findFormForInput(forms, target);
+    let hit = findFormForInput(forms, target);
+    // A lone `autocomplete="username webauthn"` box while the page waits for a passkey.
+    if (!hit && conditional && autocompleteTokens(target).includes("webauthn")) {
+      hit = buildFallbackFormForInput(target);
+    }
     if (!hit) {
       // Also check if user focused a field not in our current form list -> hide previous menu
       if (activeInput && activeInput !== target) {
@@ -624,11 +748,36 @@ import { SubmitWatcher } from "./submit-watcher";
     true,
   );
 
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && menuOpen) {
-      hideMenu();
-    }
-  });
+  // Keyboard: ↓/↑ move through the menu while typing in the field, Enter picks, Esc closes.
+  document.addEventListener(
+    "keydown",
+    (ev) => {
+      if (ev.isComposing || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      const target = ev.composedPath?.()[0] ?? ev.target;
+      if (ev.key === "Escape" && menuOpen) {
+        hideMenu();
+        return;
+      }
+      if (!activeInput || target !== activeInput) return;
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        if (!menuOpen) {
+          if (ev.key !== "ArrowDown" || !activeForm || !activeField || isExcludedHere()) return;
+          void openInlineMenu(activeInput, activeForm, activeField);
+        } else {
+          menuOverlay?.post({ type: "kpz-menu-key", key: ev.key });
+        }
+        ev.preventDefault();
+        ev.stopPropagation();
+      } else if (ev.key === "Enter" && menuOpen && menuRowActive) {
+        menuOverlay?.post({ type: "kpz-menu-key", key: "Enter" });
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+      } else if (ev.key === "Tab" && menuOpen) {
+        hideMenu();
+      }
+    },
+    true,
+  );
 
   window.addEventListener("scroll", () => repositionOverlays(), true);
   window.addEventListener("resize", () => repositionOverlays());
@@ -640,46 +789,99 @@ import { SubmitWatcher } from "./submit-watcher";
     toastOverlay?.promote();
   });
 
-  // MAIN-world WebAuthn (Passkey) bridge
+  // ---- Passkeys (bridge to the MAIN-world WebAuthn hooks) ------------------
+
+  function replyPasskey(reqId: string, payload: Record<string, unknown>): void {
+    // Serialize as JSON string so Firefox Xray wrappers do not hide detail properties from MAIN world.
+    document.dispatchEvent(
+      new CustomEvent("kpz:passkey-response", {
+        detail: JSON.stringify({ reqId, ...payload }),
+      }),
+    );
+  }
+
+  async function usePasskey(uuid: string): Promise<void> {
+    const c = conditional;
+    if (!c) return;
+    conditional = null;
+    const res = await sendBg<{ fallback?: boolean; response?: Record<string, unknown>; error?: string }>({
+      type: "passkey-get",
+      publicKey: c.publicKey,
+      origin: c.origin,
+      entryUuid: uuid,
+    }).catch(() => ({ fallback: true }) as { fallback?: boolean; response?: Record<string, unknown> });
+    const ok = res.response && res.response.errorCode === undefined;
+    replyPasskey(c.reqId, ok ? { response: res.response } : { fallback: true });
+  }
+
+  document.addEventListener("kpz:passkey-abort", (ev) => {
+    let reqId = "";
+    try {
+      reqId = String(JSON.parse(String((ev as CustomEvent).detail)).reqId ?? "");
+    } catch {
+      return;
+    }
+    if (conditional?.reqId !== reqId) return;
+    conditional = null;
+    if (menuMode === "login") refreshOpenMenu();
+  });
+
   document.addEventListener("kpz:passkey-request", (ev) => {
     const detail = (ev as CustomEvent).detail as {
       reqId: string;
       kind: "create" | "get";
-      origin: string;
+      conditional?: boolean;
       publicKey: Record<string, unknown>;
     };
     if (!detail?.reqId) return;
-
-    const reply = (payload: Record<string, unknown>) => {
-      // Serialize as JSON string so Firefox Xray wrappers do not hide detail properties from MAIN world.
-      document.dispatchEvent(
-        new CustomEvent("kpz:passkey-response", {
-          detail: JSON.stringify({ reqId: detail.reqId, ...payload }),
-        }),
-      );
-    };
+    const reqId = String(detail.reqId);
+    // This frame's origin, never one the page claims: the vault signs for it.
+    const origin = window.location.origin;
+    const publicKey = detail.publicKey;
+    const reply = (payload: Record<string, unknown>) => replyPasskey(reqId, payload);
 
     void (async () => {
-      if (!settings.enablePasskeys) {
+      if (!settings.enablePasskeys || !/^https?:/.test(origin)) {
         reply({ fallback: true });
         return;
       }
       try {
+        if (detail.kind === "get" && detail.conditional) {
+          const res = await sendBg<{ rpId?: string; accounts?: Array<{ uuid: string; title: string; username: string }> }>({
+            type: "passkey-conditional",
+            publicKey,
+            origin,
+          });
+          const accounts = res.accounts ?? [];
+          if (!accounts.length) {
+            // Nothing to offer: the browser's own passkey autofill takes over.
+            reply({ fallback: true });
+            return;
+          }
+          conditional = {
+            reqId,
+            publicKey,
+            origin,
+            offers: accounts.map((a) => ({ ...a, rpId: res.rpId ?? "" })),
+          };
+          if (menuMode === "login") refreshOpenMenu();
+          return;
+        }
         if (detail.kind === "create") {
           const cand = await sendBg<{
             capabilities?: Capabilities;
             entries: EntrySummary[];
           }>({
             type: "passkey-candidates",
-            origin: detail.origin,
+            origin,
           });
           if (!cand.capabilities?.connected || !cand.capabilities?.associated) {
             reply({ fallback: true });
             return;
           }
           // Show sleek right-top card allowing attach-to-existing or save-as-new (Bitwarden-style!)
-          const rp = (detail.publicKey.rp as { id?: string; name?: string } | undefined) ?? {};
-          const user = (detail.publicKey.user as { name?: string; displayName?: string } | undefined) ?? {};
+          const rp = (publicKey.rp as { id?: string; name?: string } | undefined) ?? {};
+          const user = (publicKey.user as { name?: string; displayName?: string } | undefined) ?? {};
           const choice = await new Promise<{ action: "save" | "fallback"; targetEntryUuid?: string }>(
             (resolve) => {
               passkeyToastResolver = resolve;
@@ -703,16 +905,16 @@ import { SubmitWatcher } from "./submit-watcher";
           }
           const res = await sendBg<{ fallback?: boolean; response?: Record<string, unknown> }>({
             type: "passkey-register",
-            publicKey: detail.publicKey,
-            origin: detail.origin,
+            publicKey,
+            origin,
             targetEntryUuid: choice.targetEntryUuid,
           });
           reply(res.fallback ? { fallback: true } : { response: res.response });
         } else {
           const res = await sendBg<{ fallback?: boolean; response?: Record<string, unknown> }>({
             type: "passkey-get",
-            publicKey: detail.publicKey,
-            origin: detail.origin,
+            publicKey,
+            origin,
           });
           reply(res.fallback ? { fallback: true } : { response: res.response });
         }
@@ -722,35 +924,67 @@ import { SubmitWatcher } from "./submit-watcher";
     })();
   });
 
-  // Messages from background / popup
+  // The MAIN-world hooks hold requests made before this script was injected.
+  document.addEventListener("kpz:content-ping", () => {
+    document.dispatchEvent(new CustomEvent("kpz:content-ready"));
+  });
+  document.dispatchEvent(new CustomEvent("kpz:content-ready"));
+
+  // ---- Messages from background / popup ------------------------------------
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg !== "object") return false;
     const m = msg as Record<string, unknown>;
 
+    // A fill from the popup or shortcut: frames with matching fields claim it, and the
+    // background sends secrets only to the frames that may have them.
+    if (m.type === "kpz-fill-request" && typeof m.fillId === "string") {
+      rescan();
+      const wanted = m.kind === "card"
+        ? forms.some((f) => f.cardFields)
+        : m.kind === "login"
+          // An undetected field the user was in still takes the username or password.
+          ? forms.some((f) => f.intent !== "credit-card") || deepActiveElement() instanceof HTMLInputElement
+          : forms.length > 0 || Boolean(lastContextInput?.isConnected && frameHasFocus());
+      if (wanted) {
+        void sendBg({ type: "kpz-claim-fill", fillId: m.fillId, url: frameUrl(), focused: frameHasFocus() })
+          .catch(() => {});
+      }
+      return false;
+    }
+
     if (m.type === "kpz-perform-fill" && m.entry && typeof m.entry === "object") {
       rescan();
-      const targetForm = activeForm ?? forms[0];
-      const entry = m.entry as { username?: string; password?: string; totp?: string };
+      const creds = credentialsOf(m.entry as Record<string, unknown>);
+      const targetForm = loginFormForFill();
+      const focused = deepActiveElement();
       if (targetForm) {
-        const targetInput =
-          activeInput ??
-          (document.activeElement instanceof HTMLInputElement
-            ? document.activeElement
-            : undefined);
-        const ok = fillFormCredentials(targetForm, entry, { targetInput });
-        sendResponse({ ok });
-      } else if (document.activeElement instanceof HTMLInputElement) {
-        const isPw = document.activeElement.type.toLowerCase() === "password";
-        const val = isPw ? entry.password : entry.username || entry.password;
-        if (val) {
-          setInputValueSafely(document.activeElement, val);
-          sendResponse({ ok: true });
-        } else {
-          sendResponse({ ok: false });
-        }
+        const targetInput = activeInput ?? (focused instanceof HTMLInputElement ? focused : undefined);
+        sendResponse({ ok: quietly(() => fillFormCredentials(targetForm, creds, { targetInput })) });
+      } else if (focused instanceof HTMLInputElement) {
+        const isPw = focused.type.toLowerCase() === "password";
+        const val = isPw ? creds.password : creds.username || creds.password;
+        if (val) quietly(() => setInputValueSafely(focused, val));
+        sendResponse({ ok: Boolean(val) });
       } else {
         sendResponse({ ok: false });
       }
+      return false;
+    }
+
+    if (m.type === "kpz-perform-card-fill" && m.card && typeof m.card === "object") {
+      rescan();
+      sendResponse({ ok: fillCardHere(m.card as CardData) });
+      return false;
+    }
+
+    if (m.type === "kpz-offer-add-url" && isTopFrame && typeof m.uuid === "string") {
+      showAddUrlToast({
+        uuid: m.uuid,
+        title: String(m.title ?? ""),
+        host: String(m.host ?? ""),
+        url: String(m.url ?? ""),
+      });
       return false;
     }
 
@@ -788,57 +1022,47 @@ import { SubmitWatcher } from "./submit-watcher";
       return false;
     }
 
+    // The shortcut or the context menu, sent to this frame only.
     if (m.type === "kpz-command-autofill") {
       rescan();
       const ctxInput =
         m.fromContext && lastContextInput && lastContextInput.isConnected
           ? lastContextInput
           : null;
-      const ctxHit = ctxInput ? findFormForInput(forms, ctxInput) : null;
+      const focused = deepActiveElement();
+      const focusedHit = !ctxInput && focused instanceof HTMLInputElement ? findFormForInput(forms, focused) : null;
+      const ctxHit = ctxInput ? findFormForInput(forms, ctxInput) : focusedHit;
       const fallback =
         !ctxHit && ctxInput ? buildFallbackFormForInput(ctxInput) : null;
       const targetForm = ctxHit?.form ?? fallback?.form ?? activeForm ?? forms[0];
       if (!targetForm) return false;
-      const preferredAnchor = ctxHit?.field.element ?? fallback?.field.element;
       const preferredField = ctxHit?.field ?? fallback?.field;
+      const preferredAnchor = preferredField?.element;
+      const anchor = preferredAnchor ?? targetForm.usernameField ?? targetForm.passwordField
+        ?? targetForm.fields[0]?.element;
+      const anchorField = anchor && (preferredField ??
+        targetForm.fields.find((f) => f.element === anchor) ?? {
+          element: anchor,
+          kind: "username" as const,
+          confidence: 1,
+          selector: computeFieldSelector(anchor),
+        });
 
       void (async () => {
+        // Cards always ask which card.
+        if (targetForm.intent === "credit-card" || (anchorField && modeFor(anchorField) === "card")) {
+          if (anchor && anchorField) await openInlineMenu(anchor, targetForm, anchorField, { force: true });
+          return;
+        }
         const cand = await sendBg<{ entries: EntrySummary[] }>({
           type: "get-inline-candidates",
-          url: window.location.href,
+          url: frameUrl(),
           force: true,
         });
         if (cand.entries.length === 1) {
-          const d = await sendBg<{
-            entry: { username: string; password: string | null; totp: { code: string } | null };
-          }>({
-            type: "get-entry",
-            uuid: cand.entries[0].uuid,
-            includeSecret: true,
-          });
-          fillFormCredentials(
-            targetForm,
-            {
-              username: d.entry.username,
-              password: d.entry.password ?? "",
-              totp: d.entry.totp?.code ?? "",
-            },
-            { targetInput: preferredAnchor ?? activeInput ?? undefined },
-          );
-        } else {
-          const anchor =
-            preferredAnchor ?? targetForm.usernameField ?? targetForm.passwordField;
-          if (anchor) {
-            const field =
-              preferredField ??
-              targetForm.fields.find((f) => f.element === anchor) ?? {
-                element: anchor,
-                kind: "username" as const,
-                confidence: 1,
-                selector: computeFieldSelector(anchor),
-              };
-            await openInlineMenu(anchor, targetForm, field, { force: true });
-          }
+          await fillEntryHere(cand.entries[0].uuid, targetForm, preferredAnchor ?? activeInput ?? undefined);
+        } else if (anchor && anchorField) {
+          await openInlineMenu(anchor, targetForm, anchorField, { force: true });
         }
       })();
       return false;
@@ -859,19 +1083,14 @@ import { SubmitWatcher } from "./submit-watcher";
     if (m.type === "kpz-vault-event") {
       if (m.event === "locked") {
         hideMenu();
-      } else if (
-        (m.event === "unlocked" || m.event === "connected") &&
-        menuOpen &&
-        activeInput &&
-        activeForm &&
-        activeField
-      ) {
-        void openInlineMenu(activeInput, activeForm, activeField);
+      } else if (m.event === "unlocked" || m.event === "connected") {
+        refreshOpenMenu();
       }
       return false;
     }
 
     if (m.type === "kpz-show-save-toast" && m.pending) {
+      if (!isTopFrame) return false;
       showSaveToast(m.pending as PendingCredentialSave);
       return false;
     }
@@ -883,9 +1102,11 @@ import { SubmitWatcher } from "./submit-watcher";
 
     if (m.type === "kpz-page-form-info") {
       rescan();
+      // Every frame hears this; only frames with something to fill answer.
+      if (!forms.length) return false;
       sendResponse({
-        hasForm: forms.length > 0,
-        host: normalizeHost(window.location.href),
+        hasForm: true,
+        host: normalizeHost(frameUrl()),
         intent: forms[0]?.intent ?? null,
       });
       return false;
@@ -894,7 +1115,8 @@ import { SubmitWatcher } from "./submit-watcher";
     return false;
   });
 
-  // Watch form submissions for Save / Update credential card
+  // ---- Save prompts & multi-step logins ------------------------------------
+
   const submitWatcher = new SubmitWatcher(
     () => forms,
     async (creds) => {
@@ -915,6 +1137,16 @@ import { SubmitWatcher } from "./submit-watcher";
       if (isExcludedHere()) return;
       void sendBg({ type: "arm-credential-save", ...creds }).catch(() => {});
     },
+    // The username typed on the first page of a multi-step login, for the password page.
+    (username) => {
+      if (isExcludedHere()) return;
+      void sendBg({
+        type: "record-multistep-username",
+        username,
+        url: frameUrl(),
+      }).catch(() => {});
+    },
+    frameUrl,
   );
   submitWatcher.start();
 
@@ -927,7 +1159,7 @@ import { SubmitWatcher } from "./submit-watcher";
     try {
       const res = await sendBg<{ settings: ExtensionSettings }>({
         type: "get-status",
-        url: window.location.href,
+        url: frameUrl(),
       });
       if (res.settings) settings = res.settings;
     } catch {
@@ -936,8 +1168,7 @@ import { SubmitWatcher } from "./submit-watcher";
     rescan();
     // A field focused before this script was injected (`autofocus`) sent its focusin already.
     // Without page focus, the browser sends a fresh one when the tab or window gets it.
-    let focused = document.activeElement;
-    while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+    const focused = deepActiveElement();
     if (focused instanceof HTMLInputElement && document.hasFocus()) onFieldFocus(focused);
   })();
 })();

@@ -17,6 +17,7 @@ import type {
   EntryDetail,
   EntrySummary,
   IconBundle,
+  IdentitySuggestion,
 } from "../shared/types";
 
 export const KPZ_HOST_NAME = "org.keepassz.keepassz_browser";
@@ -422,16 +423,51 @@ export class NativeClient {
     };
   }
 
-  async getEntry(uuid: string, includeSecret = false): Promise<EntryDetail> {
+  /** `matchUrl` asks whether the entry belongs to that page (`matchesUrl`). */
+  async getEntry(uuid: string, includeSecret = false, matchUrl = ""): Promise<EntryDetail> {
     await this.ensureAssociated();
     const resp = await this.sendEncrypted("kpz-get-entry", {
       uuid,
       includeSecret,
+      matchUrl,
     });
     return resp.entry as EntryDetail;
   }
 
-  async getLogins(url: string, submitUrl = ""): Promise<Array<{
+  /** Adds `url` to the entry's websites; false when it already matched. */
+  async addEntryUrl(uuid: string, url: string): Promise<boolean> {
+    await this.ensureAssociated();
+    const resp = await this.sendEncrypted("kpz-add-url", { uuid, url });
+    return Boolean(resp.added);
+  }
+
+  async identitySuggestions(limit = 5): Promise<IdentitySuggestion[]> {
+    await this.ensureAssociated();
+    const resp = await this.sendEncrypted("kpz-identity-suggestions", { limit });
+    return Array.isArray(resp.items) ? (resp.items as IdentitySuggestion[]) : [];
+  }
+
+  /** Passkeys this vault could answer `publicKey` with, without signing anything. */
+  async passkeyCandidates(params: {
+    publicKey: unknown;
+    origin: string;
+    relatedOrigins?: string[];
+  }): Promise<{ rpId: string; accounts: Array<{ uuid: string; title: string; username: string }> }> {
+    const keys = await this.ensureAssociated();
+    const resp = await this.sendEncrypted("kpz-passkey-candidates", {
+      publicKey: params.publicKey,
+      origin: params.origin,
+      relatedOrigins: params.relatedOrigins ?? [],
+      keys: keys.map((k) => ({ id: k.id, key: k.key })),
+    });
+    return {
+      rpId: typeof resp.rpId === "string" ? resp.rpId : "",
+      accounts: Array.isArray(resp.accounts) ? (resp.accounts as never[]) : [],
+    };
+  }
+
+  /** `httpAuth` drops entries kept out of HTTP auth and includes those kept for it only. */
+  async getLogins(url: string, submitUrl = "", httpAuth = false): Promise<Array<{
     uuid: string;
     name: string;
     login: string;
@@ -444,6 +480,7 @@ export class NativeClient {
       const resp = await this.sendEncrypted("get-logins", {
         url,
         submitUrl,
+        ...(httpAuth ? { httpAuth: "true" } : {}),
         keys: keys.map((k) => ({ id: k.id, key: k.key })),
       });
       return Array.isArray(resp.entries) ? (resp.entries as never[]) : [];
@@ -538,6 +575,8 @@ export class NativeClient {
     publicKey: unknown;
     origin: string;
     relatedOrigins?: string[];
+    /** The passkey picked in the page (conditional mediation). */
+    entryUuid?: string;
   }): Promise<Record<string, unknown>> {
     const keys = await this.ensureAssociated();
     const resp = await this.sendEncrypted(
@@ -546,6 +585,7 @@ export class NativeClient {
         publicKey: params.publicKey,
         origin: params.origin,
         relatedOrigins: params.relatedOrigins ?? [],
+        ...(params.entryUuid ? { entryUuid: params.entryUuid } : {}),
         keys: keys.map((k) => ({ id: k.id, key: k.key })),
       },
       { triggerUnlock: true, timeoutMs: 120000 },

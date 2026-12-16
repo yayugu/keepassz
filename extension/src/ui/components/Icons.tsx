@@ -1,6 +1,7 @@
 import {
-  ArrowLeft, ArrowRight, Ban, Check, ChevronDown, Clock, Copy, Crosshair, ExternalLink, Eye, EyeOff,
-  LockOpen, Minus, Paperclip, Plus, RefreshCw, Search, Settings, SlidersVertical, Sparkles, Star, UserRoundKey, X,
+  ArrowLeft, ArrowRight, Ban, Check, ChevronDown, Clock, Copy, CreditCard, Crosshair, ExternalLink, Eye, EyeOff,
+  Globe, LockOpen, Mail, Minus, Paperclip, Plus, RefreshCw, Search, Settings, SlidersVertical, Sparkles, Star, User,
+  UserRoundKey, X,
   type LucideIcon,
 } from "lucide-preact";
 
@@ -34,6 +35,10 @@ export const IconArrowLeft = icon(ArrowLeft);
 export const IconCheck = icon(Check);
 export const IconChevronDown = icon(ChevronDown);
 export const IconStar = icon(Star, true);
+export const IconCard = icon(CreditCard);
+export const IconMail = icon(Mail);
+export const IconUser = icon(User);
+export const IconGlobe = icon(Globe);
 
 export function KpzLogoMark({ size = 18 }: { size?: number }) {
   // Preact 11 sets numeric style values as-is (no implicit `px`), so give lengths their unit.

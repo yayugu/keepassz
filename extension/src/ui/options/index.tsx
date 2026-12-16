@@ -143,6 +143,10 @@ function OptionsApp() {
         <Row label title="Show KeePassZ in the right-click menu" description="Autofill or generate passwords from a field’s context menu.">
           <ToggleSwitch checked={settings.showContextMenu} onChange={(showContextMenu) => update({ showContextMenu })} />
         </Row>
+        <Row label title="Sign in to HTTP authentication dialogs"
+          description="Answer a site’s Basic/Digest sign-in with its saved login. With several, KeePassZ asks which one.">
+          <ToggleSwitch checked={settings.fillHttpAuth} onChange={(fillHttpAuth) => update({ fillHttpAuth })} />
+        </Row>
       </Group>
       <Group title="Passwords and Passkeys">
         <Row label title="Make KeePassZ the default password manager" description={defaultPmDescription(defaultPm)}>
@@ -186,6 +190,7 @@ function OptionsApp() {
               m.passwordSelector && `Password: ${m.passwordSelector}`,
               m.totpSelector && `OTP: ${m.totpSelector}`,
               m.submitSelector && `Submit: ${m.submitSelector}`,
+              ...(m.extraFields ?? []).map((x) => `${x.field}: ${x.selector}`),
             ].filter(Boolean).join(" · ")}>
               <button class="kpz-btn kpz-btn-danger kpz-compact"
                 onClick={() => void save({ type: "remove-custom-fields", host: m.host })}>Remove</button>
