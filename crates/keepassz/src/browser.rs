@@ -20,8 +20,8 @@ use gpui_kit::{
     hsla, prelude::FluentBuilder as _, px,
 };
 use keepassz_core::browser::{
-    BrowserHost, BrowserServer, CallContext, ClientInfo, ErrorCode, ExtensionKind, HostReply,
-    HostRequest, HostResult, PasskeyAccount, socket_path,
+    BrowserHost, BrowserServer, CallContext, ClientInfo, ErrorCode, HostReply, HostRequest,
+    HostResult, PasskeyAccount, socket_path,
 };
 use keepassz_core::passkey::PasskeyError;
 use secrecy::SecretString;
@@ -193,7 +193,8 @@ pub struct BrowserPromptView {
     focus_handle: FocusHandle,
     kind: PromptKind,
     vault_name: String,
-    extension: ExtensionKind,
+    /// Extension product name (footer and association text).
+    extension: &'static str,
     name_input: Option<Entity<InputState>>,
     password_input: Option<Entity<InputState>>,
     /// Highlighted account in the passkey chooser.
@@ -215,7 +216,7 @@ impl BrowserPromptView {
     pub fn new(
         kind: PromptKind,
         vault_name: String,
-        extension: ExtensionKind,
+        extension: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -373,6 +374,15 @@ impl BrowserPromptView {
     }
 }
 
+/// Product name of the extension behind a connection (not localized).
+pub fn extension_name(client: &ClientInfo) -> &'static str {
+    if client.is_keepassz_extension() {
+        "KeePassZ Browser"
+    } else {
+        "KeePassXC-Browser"
+    }
+}
+
 fn browser_label(browser: &str) -> String {
     if browser.trim().is_empty() {
         ts("browser_prompt.generic_browser")
@@ -398,19 +408,12 @@ impl Render for BrowserPromptView {
                             IconName::Plug,
                             0.58,
                             ts("browser_prompt.associate_title"),
-                            match self.extension.display_name() {
-                                Some(extension) => rust_i18n::t!(
-                                    "browser_prompt.associate_subtitle",
-                                    browser = browser_label(browser),
-                                    extension = extension,
-                                    vault = &self.vault_name
-                                ),
-                                None => rust_i18n::t!(
-                                    "browser_prompt.associate_subtitle_unknown",
-                                    browser = browser_label(browser),
-                                    vault = &self.vault_name
-                                ),
-                            }
+                            rust_i18n::t!(
+                                "browser_prompt.associate_subtitle",
+                                browser = browser_label(browser),
+                                extension = self.extension,
+                                vault = &self.vault_name
+                            )
                             .into_owned(),
                             muted,
                         ))
@@ -630,10 +633,7 @@ impl Render for BrowserPromptView {
                             .text_xs()
                             .text_color(muted)
                             .child(render_outline_padlock(14.0, muted))
-                            .child(match self.extension.display_name() {
-                                Some(name) => SharedString::from(name),
-                                None => tr("browser_prompt.generic_extension"),
-                            }),
+                            .child(self.extension),
                     )
                     .child(
                         div()

@@ -2718,7 +2718,7 @@ impl KeePassZRoot {
             }
         };
         let kind = pending.kind.clone();
-        let extension = pending.client.extension_kind();
+        let extension = browser::extension_name(&pending.client);
         let view = cx.new(|cx| BrowserPromptView::new(kind, vault_name, extension, window, cx));
         let sub = cx.subscribe_in(
             &view,

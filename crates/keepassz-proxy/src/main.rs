@@ -189,13 +189,11 @@ fn browser_label(comm: &str) -> Option<&'static str> {
 /// origin (`chrome-extension://<id>/`, plus `--parent-window=` on Windows), Firefox the
 /// manifest path followed by the add-on id.
 fn caller_extension(args: &[String]) -> String {
-    if let Some(origin) = args.iter().find(|a| a.starts_with("chrome-extension://")) {
-        return origin.clone();
-    }
-    match args {
-        [manifest, id, ..] if manifest.to_ascii_lowercase().ends_with(".json") => id.clone(),
-        _ => String::new(),
-    }
+    args.iter()
+        .find(|a| a.starts_with("chrome-extension://"))
+        .or(args.get(1))
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn hello_frame(args: &[String]) -> String {

@@ -16,8 +16,8 @@ use uuid::Uuid;
 
 use super::crypto::{KeyPair, SessionBox, increment_nonce};
 use super::protocol::{
-    ACTION_PROXY_HELLO, COMPAT_VERSION, ErrorCode, ExtensionKind, contains_placeholder,
-    error_reply, success_payload,
+    ACTION_PROXY_HELLO, COMPAT_VERSION, ErrorCode, KPZ_CHROME_EXTENSION_ORIGINS,
+    KPZ_FIREFOX_EXTENSION_ID, contains_placeholder, error_reply, success_payload,
 };
 
 /// Socket file name (deliberately different from KeePassXC's so both apps can coexist).
@@ -116,13 +116,15 @@ pub struct ClientInfo {
     /// Human-readable browser name, e.g. `Chromium`, `Firefox` (empty if unknown).
     pub browser: String,
     /// Caller the browser passed to the native host: `chrome-extension://<id>/` or the Firefox
-    /// add-on id (empty with proxies older than this field).
+    /// add-on id.
     pub extension: String,
 }
 
 impl ClientInfo {
-    pub fn extension_kind(&self) -> ExtensionKind {
-        ExtensionKind::from_caller(&self.extension)
+    /// The KeePassZ extension; every other client speaks plain KeePassXC-Browser.
+    pub fn is_keepassz_extension(&self) -> bool {
+        self.extension == KPZ_FIREFOX_EXTENSION_ID
+            || KPZ_CHROME_EXTENSION_ORIGINS.contains(&self.extension.as_str())
     }
 }
 
@@ -1846,7 +1848,6 @@ mod tests {
             .is_none()
         );
         assert_eq!(s.client().browser, "Chromium");
-        assert_eq!(s.client().extension_kind(), ExtensionKind::Unknown);
     }
 
     #[test]
@@ -1860,7 +1861,7 @@ mod tests {
             }),
             &host(true),
         );
-        assert_eq!(s.client().extension_kind(), ExtensionKind::KeePassZ);
+        assert!(s.client().is_keepassz_extension());
         // A second hello can only come from the extension itself: ignored.
         s.handle(
             &json!({
@@ -1871,7 +1872,7 @@ mod tests {
             &host(true),
         );
         assert_eq!(s.client().browser, "Firefox");
-        assert_eq!(s.client().extension_kind(), ExtensionKind::KeePassZ);
+        assert!(s.client().is_keepassz_extension());
     }
 
     #[cfg(unix)]
