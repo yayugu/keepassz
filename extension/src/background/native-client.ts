@@ -84,7 +84,13 @@ export class NativeClient {
       return;
     }
 
-    const idx = this.pending.findIndex((p) => p.action === action);
+    // The host answers requests concurrently, so two of the same action (status polls from
+    // several tabs) can come back in either order: the nonce tells them apart.
+    const replyNonce = typeof msg.nonce === "string" ? msg.nonce : "";
+    let idx = replyNonce
+      ? this.pending.findIndex((p) => p.action === action && p.expectedNonce === replyNonce)
+      : -1;
+    if (idx === -1) idx = this.pending.findIndex((p) => p.action === action);
     if (idx === -1) return;
     const req = this.pending.splice(idx, 1)[0];
     clearTimeout(req.timer);
