@@ -385,17 +385,17 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
 }
 
 /* In-page surfaces are sized in page CSS pixels, not popup pixels. */
+/* Borderless: at fractional zoom the frame's edge pixels can be clipped, and the
+   host page already paints the field's colour behind it. */
 .kpz-inline-trigger {
   display: grid;
   place-items: center;
   width: 100vw;
   height: 100vh;
   color: var(--kpz-detail-label);
-  background: var(--kpz-popover);
-  border: 1px solid var(--kpz-border);
-  border-radius: 6px;
 }
-.kpz-inline-trigger:hover { border-color: var(--kpz-ring); }
+.kpz-inline-trigger:hover { background: rgb(15 23 42 / 7%); }
+[data-theme="dark"] .kpz-inline-trigger:hover { background: rgb(255 255 255 / 12%); }
 .kpz-inline-card, .kpz-toast-card {
   background: var(--kpz-popover);
   border: 1px solid var(--kpz-border);

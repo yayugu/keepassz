@@ -18,6 +18,7 @@ The build packages the desktop app’s Inter and Cascadia Mono fonts and their l
 
 - **Settings → Appearance → Popup zoom** controls the toolbar popup only. Its 640 × 480 layout scales to 90%, 100% (default), 110% or 125%, staying within 800 × 600. The list and details scroll independently.
 - Inline `style` lengths need units (`` `${size}px` ``): Preact 11 no longer appends `px` to numbers, and the browser drops unitless lengths.
+- Field icons take the colour of the field they sit in (read once on focus), not the extension theme. If a gradient or image shows through the field, they become a neutral chip that matches the field's text colour.
 - Field icons, suggestions, the field picker and save prompts follow the website’s zoom. Placement uses measured sizes in page CSS pixels. The settings tab uses ordinary browser zoom. Neither inherits desktop zoom.
 
 ### Loading Unpacked

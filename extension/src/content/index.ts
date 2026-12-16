@@ -17,6 +17,7 @@ import {
   type DetectedForm,
 } from "./detector/classifier";
 import { computeFieldSelector } from "./detector/dom";
+import { fieldSurface } from "./field-surface";
 import { fillFormCredentials, fillNewPassword, setInputValueSafely } from "./filler";
 import { IframeOverlay } from "./overlay-host";
 import { SubmitWatcher } from "./submit-watcher";
@@ -208,11 +209,17 @@ import { SubmitWatcher } from "./submit-watcher";
           ? "totp"
           : "login";
 
-    btn.post({
-      type: "kpz-button-state",
-      kind,
-      theme: settings.theme,
+    // The icon follows the page, not the extension theme: it sits on the field's own colour.
+    // Painting the host (page pixels) and the frame both avoids edge gaps at fractional zoom;
+    // matching color-schemes keeps Chrome from backing the frame with an opaque canvas.
+    const surface = fieldSurface(input);
+    const scheme = surface.dark ? "dark" : "light";
+    Object.assign(btn.host.style, {
+      background: surface.color ?? (surface.dark ? "#25272d" : "#fff"),
+      boxShadow: surface.color ? "none" : `0 0 0 1px ${surface.dark ? "#ffffff24" : "#0f172a1f"}`,
     });
+    btn.iframe.style.colorScheme = scheme;
+    btn.post({ type: "kpz-button-state", kind, theme: scheme, surface: surface.color });
 
     if (settings.autoOpenInlineOnFocus) {
       await openInlineMenu(input, form, field);
@@ -837,7 +844,6 @@ import { SubmitWatcher } from "./submit-watcher";
     if (m.type === "kpz-settings-updated" && m.settings) {
       settings = m.settings as ExtensionSettings;
       customPicker?.setTheme(settings.theme);
-      buttonOverlay?.post({ type: "kpz-theme-update", theme: settings.theme });
       menuOverlay?.post({ type: "kpz-theme-update", theme: settings.theme });
       toastOverlay?.post({ type: "kpz-theme-update", theme: settings.theme });
       if (isExcludedHere()) {
