@@ -135,15 +135,10 @@ function OptionsApp() {
       </Group>
       <Group title="Autofill">
         <Row label title="Show KeePassZ in login fields">
-          <select class="kpz-select" value={settings.inlineIconMode}
-            onChange={(e) => update({ inlineIconMode: e.currentTarget.value as ExtensionSettings["inlineIconMode"] })}>
-            <option value="focus">On focus</option>
-            <option value="always">Always</option>
-            <option value="off">Never</option>
-          </select>
+          <ToggleSwitch checked={settings.showInlineIcon} onChange={(showInlineIcon) => update({ showInlineIcon })} />
         </Row>
         <Row label title="Show suggestions when a field gets focus">
-          <ToggleSwitch checked={settings.autoOpenInlineOnFocus} onChange={(autoOpenInlineOnFocus) => update({ autoOpenInlineOnFocus })} />
+          <ToggleSwitch checked={settings.autoOpenInlineOnFocus} disabled={!settings.showInlineIcon} onChange={(autoOpenInlineOnFocus) => update({ autoOpenInlineOnFocus })} />
         </Row>
         <Row label title="Show KeePassZ in the right-click menu" description="Autofill or generate passwords from a field’s context menu.">
           <ToggleSwitch checked={settings.showContextMenu} onChange={(showContextMenu) => update({ showContextMenu })} />

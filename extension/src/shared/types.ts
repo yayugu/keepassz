@@ -108,7 +108,7 @@ export type PopupZoom = (typeof POPUP_ZOOM_STEPS)[number];
 export interface ExtensionSettings {
   popupZoom: PopupZoom;
   theme: "system" | "light" | "dark";
-  inlineIconMode: "focus" | "always" | "off";
+  showInlineIcon: boolean;
   autoOpenInlineOnFocus: boolean;
   showContextMenu: boolean;
   enablePasskeys: boolean;
@@ -121,7 +121,7 @@ export interface ExtensionSettings {
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   popupZoom: 100,
   theme: "system",
-  inlineIconMode: "focus",
+  showInlineIcon: true,
   autoOpenInlineOnFocus: true,
   showContextMenu: true,
   enablePasskeys: true,

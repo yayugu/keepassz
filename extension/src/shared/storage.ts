@@ -36,14 +36,17 @@ export async function removeAssociation(id: string): Promise<AssociationKey[]> {
 
 export async function loadSettings(): Promise<ExtensionSettings> {
   const data = await chrome.storage.local.get(KEY_SETTINGS);
-  const raw = data[KEY_SETTINGS] as Partial<ExtensionSettings> | undefined;
+  const stored = data[KEY_SETTINGS] as (Partial<ExtensionSettings> & { inlineIconMode?: string }) | undefined;
+  const { inlineIconMode, ...raw } = stored ?? {};
   return {
     ...DEFAULT_SETTINGS,
     ...raw,
-    popupZoom: POPUP_ZOOM_STEPS.find((zoom) => zoom === raw?.popupZoom) ?? DEFAULT_SETTINGS.popupZoom,
-    ignoredHosts: Array.isArray(raw?.ignoredHosts) ? raw.ignoredHosts : [],
+    // Was a "focus" | "always" | "off" select; "always" never differed from "focus".
+    showInlineIcon: typeof raw.showInlineIcon === "boolean" ? raw.showInlineIcon : inlineIconMode !== "off",
+    popupZoom: POPUP_ZOOM_STEPS.find((zoom) => zoom === raw.popupZoom) ?? DEFAULT_SETTINGS.popupZoom,
+    ignoredHosts: Array.isArray(raw.ignoredHosts) ? raw.ignoredHosts : [],
     customFields:
-      raw?.customFields && typeof raw.customFields === "object" ? raw.customFields : {},
+      raw.customFields && typeof raw.customFields === "object" ? raw.customFields : {},
   };
 }
 

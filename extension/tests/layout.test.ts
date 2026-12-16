@@ -28,6 +28,17 @@ describe("popup zoom", () => {
     await saveSettings({ theme: "light" });
     expect(await loadSettings()).toMatchObject({ popupZoom, theme: "light" });
   });
+
+  it("turns the old field-icon select into the toggle", async () => {
+    for (const [inlineIconMode, showInlineIcon] of [["off", false], ["always", true], ["focus", true], [undefined, true]]) {
+      mockSettings({ inlineIconMode });
+      const settings = await loadSettings();
+      expect(settings.showInlineIcon).toBe(showInlineIcon);
+      expect(settings).not.toHaveProperty("inlineIconMode");
+    }
+    mockSettings({ inlineIconMode: "off", showInlineIcon: true });
+    expect((await loadSettings()).showInlineIcon).toBe(true);
+  });
 });
 
 describe("inline suggestions in page CSS pixels", () => {

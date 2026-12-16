@@ -41,7 +41,7 @@ import { SubmitWatcher } from "./submit-watcher";
   let rescanTimer: ReturnType<typeof setTimeout> | null = null;
 
   function isExcludedHere(): boolean {
-    if (settings.inlineIconMode === "off") return true;
+    if (!settings.showInlineIcon) return true;
     return isUrlExcluded(settings, window.location.href).excluded;
   }
 
@@ -587,24 +587,27 @@ import { SubmitWatcher } from "./submit-watcher";
     true,
   );
 
+  function onFieldFocus(target: HTMLInputElement): void {
+    if (customPicker || isExcludedHere()) return;
+
+    rescan();
+    const hit = findFormForInput(forms, target);
+    if (!hit) {
+      // Also check if user focused a field not in our current form list -> hide previous menu
+      if (activeInput && activeInput !== target) {
+        hideInlineUi();
+      }
+      return;
+    }
+    void showInlineButtonFor(target, hit.form, hit.field);
+  }
+
   document.addEventListener(
     "focusin",
     (ev) => {
       const path = ev.composedPath?.() ?? [ev.target];
       const target = path[0];
-      if (!(target instanceof HTMLInputElement)) return;
-      if (customPicker || isExcludedHere()) return;
-
-      rescan();
-      const hit = findFormForInput(forms, target);
-      if (!hit) {
-        // Also check if user focused a field not in our current form list -> hide previous menu
-        if (activeInput && activeInput !== target) {
-          hideInlineUi();
-        }
-        return;
-      }
-      void showInlineButtonFor(target, hit.form, hit.field);
+      if (target instanceof HTMLInputElement) onFieldFocus(target);
     },
     true,
   );
@@ -931,5 +934,10 @@ import { SubmitWatcher } from "./submit-watcher";
       // ignore on restricted pages
     }
     rescan();
+    // A field focused before this script was injected (`autofocus`) sent its focusin already.
+    // Without page focus, the browser sends a fresh one when the tab or window gets it.
+    let focused = document.activeElement;
+    while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+    if (focused instanceof HTMLInputElement && document.hasFocus()) onFieldFocus(focused);
   })();
 })();
