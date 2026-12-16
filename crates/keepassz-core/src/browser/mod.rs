@@ -25,7 +25,8 @@ pub use install::{
     BrowserSlot, BrowserSlotState, ManifestStatus, ManifestSyncPolicy, SupportedBrowser,
 };
 pub use protocol::{
-    COMPAT_VERSION, ErrorCode, KPZ_FEATURES, KPZ_NATIVE_HOST_NAME, KPZ_PROTOCOL_VERSION,
+    COMPAT_VERSION, ErrorCode, ExtensionKind, KPZ_FEATURES, KPZ_NATIVE_HOST_NAME,
+    KPZ_PROTOCOL_VERSION,
 };
 #[cfg(any(unix, windows))]
 pub use server::BrowserServer;

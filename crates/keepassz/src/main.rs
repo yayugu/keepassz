@@ -51,7 +51,7 @@ use keepassz_core::browser::protocol::{
     ACTION_DATABASE_LOCKED, ACTION_DATABASE_UNLOCKED, broadcast,
 };
 use keepassz_core::browser::{
-    BrowserServer, BrowserSlotState, ErrorCode, HostResult, ManifestSyncPolicy,
+    BrowserServer, BrowserSlotState, ClientInfo, ErrorCode, HostResult, ManifestSyncPolicy,
 };
 use keepassz_core::passkey::PasskeyError;
 use keepassz_core::{
@@ -1599,7 +1599,7 @@ impl KeePassZApp {
             reply,
         } = call;
         let step = ws.update(cx, |w, cx| w.browser_request(request, &ctx, cx));
-        self.handle_step(step, vec![reply], cx);
+        self.handle_step(step, vec![reply], ctx.client, cx);
     }
 
     /// Route the next step of a browser request: reply, queue a prompt, or verify the user.
@@ -1607,6 +1607,7 @@ impl KeePassZApp {
         &mut self,
         step: BrowserStep,
         replies: Vec<std::sync::mpsc::Sender<HostResult>>,
+        client: ClientInfo,
         cx: &mut Context<Self>,
     ) {
         match step {
@@ -1615,8 +1616,8 @@ impl KeePassZApp {
                     let _ = reply.send(result.clone());
                 }
             }
-            BrowserStep::Prompt(kind) => self.enqueue_prompt(kind, replies, cx),
-            BrowserStep::Verify(pending) => self.verify_user(pending, replies, cx),
+            BrowserStep::Prompt(kind) => self.enqueue_prompt(kind, replies, client, cx),
+            BrowserStep::Verify(pending) => self.verify_user(pending, replies, client, cx),
         }
     }
 
@@ -1624,11 +1625,15 @@ impl KeePassZApp {
         &mut self,
         kind: PromptKind,
         replies: Vec<std::sync::mpsc::Sender<HostResult>>,
+        client: ClientInfo,
         cx: &mut Context<Self>,
     ) {
         self._auto_hide_task = None;
-        self.browser_queue
-            .push_back(PendingPrompt { kind, replies });
+        self.browser_queue.push_back(PendingPrompt {
+            kind,
+            replies,
+            client,
+        });
         let app = cx.entity().clone();
         cx.defer(move |cx| present_next_browser_prompt(&app, cx));
     }
@@ -1640,6 +1645,7 @@ impl KeePassZApp {
         &mut self,
         pending: PendingPasskey,
         replies: Vec<std::sync::mpsc::Sender<HostResult>>,
+        client: ClientInfo,
         cx: &mut Context<Self>,
     ) {
         self._auto_hide_task = None;
@@ -1650,7 +1656,7 @@ impl KeePassZApp {
             return;
         };
         let Some(method) = self.os_auth_method() else {
-            self.enqueue_prompt(PromptKind::VerifyPassword { pending }, replies, cx);
+            self.enqueue_prompt(PromptKind::VerifyPassword { pending }, replies, client, cx);
             return;
         };
         let ws_id = ws.entity_id();
@@ -1687,7 +1693,7 @@ impl KeePassZApp {
                         let step = ws.update(cx, |w, cx| {
                             BrowserStep::Done(w.browser_passkey_finish(pending, true, cx))
                         });
-                        this.handle_step(step, replies, cx);
+                        this.handle_step(step, replies, client, cx);
                     }
                     Err(AuthError::Cancelled | AuthError::Denied) => {
                         ws.update(cx, |w, cx| {
@@ -1699,7 +1705,12 @@ impl KeePassZApp {
                     }
                     Err(err) => {
                         eprintln!("keepassz: system authentication unavailable: {err}");
-                        this.enqueue_prompt(PromptKind::VerifyPassword { pending }, replies, cx);
+                        this.enqueue_prompt(
+                            PromptKind::VerifyPassword { pending },
+                            replies,
+                            client,
+                            cx,
+                        );
                     }
                 }
             });
@@ -1876,7 +1887,7 @@ impl KeePassZApp {
                 reply,
             } = pending.call;
             let step = ws.update(cx, |w, cx| w.browser_request(request, &ctx, cx));
-            self.handle_step(step, vec![reply], cx);
+            self.handle_step(step, vec![reply], ctx.client, cx);
         }
 
         self.browser_broadcast(ACTION_DATABASE_UNLOCKED);
@@ -2707,7 +2718,8 @@ impl KeePassZRoot {
             }
         };
         let kind = pending.kind.clone();
-        let view = cx.new(|cx| BrowserPromptView::new(kind, vault_name, window, cx));
+        let extension = pending.client.extension_kind();
+        let view = cx.new(|cx| BrowserPromptView::new(kind, vault_name, extension, window, cx));
         let sub = cx.subscribe_in(
             &view,
             window,
@@ -2744,13 +2756,17 @@ impl KeePassZRoot {
         let Some(active) = self.browser_prompt.take() else {
             return;
         };
-        let PendingPrompt { kind, replies } = active.pending;
+        let PendingPrompt {
+            kind,
+            replies,
+            client,
+        } = active.pending;
         let step = match &workspace {
             Some(ws) => ws.update(cx, |w, cx| w.browser_resolve(kind, decision, cx)),
             None => BrowserStep::Done(Err(ErrorCode::DatabaseNotOpened)),
         };
         self.app
-            .update(cx, |app, cx| app.handle_step(step, replies, cx));
+            .update(cx, |app, cx| app.handle_step(step, replies, client, cx));
 
         let queue_empty = self.app.read(cx).browser_queue.is_empty();
         if self.browser_prompt.is_some() {

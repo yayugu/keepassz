@@ -16,8 +16,8 @@ use uuid::Uuid;
 
 use super::crypto::{KeyPair, SessionBox, increment_nonce};
 use super::protocol::{
-    ACTION_PROXY_HELLO, COMPAT_VERSION, ErrorCode, contains_placeholder, error_reply,
-    success_payload,
+    ACTION_PROXY_HELLO, COMPAT_VERSION, ErrorCode, ExtensionKind, contains_placeholder,
+    error_reply, success_payload,
 };
 
 /// Socket file name (deliberately different from KeePassXC's so both apps can coexist).
@@ -115,6 +115,15 @@ pub fn write_frame(w: &mut impl Write, body: &[u8]) -> io::Result<()> {
 pub struct ClientInfo {
     /// Human-readable browser name, e.g. `Chromium`, `Firefox` (empty if unknown).
     pub browser: String,
+    /// Caller the browser passed to the native host: `chrome-extension://<id>/` or the Firefox
+    /// add-on id (empty with proxies older than this field).
+    pub extension: String,
+}
+
+impl ClientInfo {
+    pub fn extension_kind(&self) -> ExtensionKind {
+        ExtensionKind::from_caller(&self.extension)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -289,6 +298,7 @@ pub struct Session {
     id: u64,
     state: Mutex<SessionState>,
     client: Mutex<ClientInfo>,
+    hello_seen: AtomicBool,
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -342,6 +352,7 @@ impl Session {
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             state: Mutex::new(SessionState::default()),
             client: Mutex::new(ClientInfo::default()),
+            hello_seen: AtomicBool::new(false),
         }
     }
 
@@ -375,8 +386,14 @@ impl Session {
         }
         match action.as_str() {
             ACTION_PROXY_HELLO => {
-                let browser = str_field(msg, "browser").trim().to_string();
-                self.client.lock().unwrap().browser = browser;
+                // The proxy writes its hello before forwarding anything from the extension, so
+                // only the first one is trusted: a later "hello" is the extension speaking.
+                if !self.hello_seen.swap(true, Ordering::SeqCst) {
+                    *self.client.lock().unwrap() = ClientInfo {
+                        browser: str_field(msg, "browser").trim().to_string(),
+                        extension: str_field(msg, "extension").trim().to_string(),
+                    };
+                }
                 None
             }
             "change-public-keys" => Some(self.change_public_keys(msg)),
@@ -1829,6 +1846,32 @@ mod tests {
             .is_none()
         );
         assert_eq!(s.client().browser, "Chromium");
+        assert_eq!(s.client().extension_kind(), ExtensionKind::Unknown);
+    }
+
+    #[test]
+    fn hello_identifies_extension_once() {
+        let s = Session::new();
+        s.handle(
+            &json!({
+                "action": ACTION_PROXY_HELLO,
+                "browser": "Firefox",
+                "extension": "keepassz-browser@keepassz.org",
+            }),
+            &host(true),
+        );
+        assert_eq!(s.client().extension_kind(), ExtensionKind::KeePassZ);
+        // A second hello can only come from the extension itself: ignored.
+        s.handle(
+            &json!({
+                "action": ACTION_PROXY_HELLO,
+                "browser": "Spoofed",
+                "extension": "keepassxc-browser@keepassxc.org",
+            }),
+            &host(true),
+        );
+        assert_eq!(s.client().browser, "Firefox");
+        assert_eq!(s.client().extension_kind(), ExtensionKind::KeePassZ);
     }
 
     #[cfg(unix)]

@@ -46,6 +46,42 @@ pub const KPZ_CHROME_EXTENSION_ORIGINS: [&str; 1] =
     ["chrome-extension://jmnmnjdnpnpckjmgepijpgffkobghkkc/"];
 pub const KPZ_FIREFOX_EXTENSION_ID: &str = "keepassz-browser@keepassz.org";
 
+/// Which extension a connection comes from, judged by the caller the browser passed to the
+/// native host (Chromium: the `chrome-extension://<id>/` origin; Firefox: the add-on id).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExtensionKind {
+    /// Old proxy, a direct socket client, or an extension id we don't know.
+    #[default]
+    Unknown,
+    KeePassZ,
+    KeePassXcBrowser,
+}
+
+impl ExtensionKind {
+    pub fn from_caller(caller: &str) -> Self {
+        let caller = caller.trim();
+        if caller.is_empty() {
+            return Self::Unknown;
+        }
+        if caller == KPZ_FIREFOX_EXTENSION_ID || KPZ_CHROME_EXTENSION_ORIGINS.contains(&caller) {
+            Self::KeePassZ
+        } else if caller == FIREFOX_EXTENSION_ID || CHROME_EXTENSION_ORIGINS.contains(&caller) {
+            Self::KeePassXcBrowser
+        } else {
+            Self::Unknown
+        }
+    }
+
+    /// Product name shown to the user (not localized).
+    pub fn display_name(self) -> Option<&'static str> {
+        match self {
+            Self::KeePassZ => Some("KeePassZ Browser"),
+            Self::KeePassXcBrowser => Some("KeePassXC-Browser"),
+            Self::Unknown => None,
+        }
+    }
+}
+
 /// Unsolicited broadcast actions.
 pub const ACTION_DATABASE_LOCKED: &str = "database-locked";
 pub const ACTION_DATABASE_UNLOCKED: &str = "database-unlocked";
@@ -151,6 +187,32 @@ mod tests {
         assert_eq!(v["action"], "get-logins");
         assert_eq!(v["errorCode"], "15");
         assert_eq!(v["error"], "No logins found");
+    }
+
+    #[test]
+    fn extension_kind_from_caller() {
+        use ExtensionKind::*;
+        assert_eq!(
+            ExtensionKind::from_caller("keepassz-browser@keepassz.org"),
+            KeePassZ
+        );
+        assert_eq!(
+            ExtensionKind::from_caller("chrome-extension://jmnmnjdnpnpckjmgepijpgffkobghkkc/"),
+            KeePassZ
+        );
+        assert_eq!(
+            ExtensionKind::from_caller("keepassxc-browser@keepassxc.org"),
+            KeePassXcBrowser
+        );
+        assert_eq!(
+            ExtensionKind::from_caller("chrome-extension://oboonakemofpalcgghocfoadofidjkkk/"),
+            KeePassXcBrowser
+        );
+        assert_eq!(
+            ExtensionKind::from_caller("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"),
+            Unknown
+        );
+        assert_eq!(ExtensionKind::from_caller(""), Unknown);
     }
 
     #[test]
