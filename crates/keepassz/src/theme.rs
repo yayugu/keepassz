@@ -65,6 +65,18 @@ pub fn detail_label_color(dark: bool) -> Hsla {
     }
 }
 
+/// Brand-harmonized filled-star color for Favorite icons across item list rows and the detail
+/// header: calm teal on standard surfaces and translucent white on the teal selection pill.
+pub fn favorite_star_color(dark: bool, on_primary: bool) -> Hsla {
+    if on_primary {
+        hsla(0.0, 0.0, 1.0, 0.80)
+    } else if dark {
+        rgb(0x5ec2b3).into()
+    } else {
+        rgb(0x188f7e).into()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LocaleRegion {
     Japanese,

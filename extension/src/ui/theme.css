@@ -112,21 +112,20 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
   border-radius: 8px;
   text-align: left;
   --meta: var(--kpz-text-muted);
-  --star: hsl(39.6 90% 50%);
+  --star: var(--kpz-action);
 }
 .kpz-entry-row:hover { background: var(--kpz-list-hover); }
 .kpz-entry-row[aria-pressed="true"] {
   background: var(--kpz-accent);
   color: white;
   --meta: rgb(255 255 255 / 80%);
-  --star: hsl(46.8 96% 72%);
+  --star: var(--meta);
   outline-color: white;
   outline-offset: -3px;
 }
 .kpz-entry-title { display: flex; gap: 4px; font-weight: 500; line-height: 18px; align-items: center; }
 .kpz-entry-title .kpz-ellipsis { flex: 1; }
-.kpz-entry-title [title] { display: flex; color: var(--meta); }
-.kpz-entry-title .kpz-favorite { color: var(--star); }
+.kpz-entry-row .kpz-favorite { flex: none; display: flex; color: var(--star); }
 .kpz-entry-sub { font-size: 12px; line-height: 15px; color: var(--meta); }
 .kpz-quick-fill { position: absolute; right: 8px; top: 15px; opacity: 0; pointer-events: none; }
 .kpz-entry-wrap:hover .kpz-quick-fill, .kpz-quick-fill:focus-visible { opacity: 1; pointer-events: auto; }

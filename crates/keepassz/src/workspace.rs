@@ -53,7 +53,8 @@ use crate::generator::{GeneratorDrawer, GeneratorEvent};
 use crate::i18n::{self, tr, ts};
 use crate::settings_view::SettingsSection;
 use crate::theme::{
-    MONO_FONT_WEIGHT, detail_label_color, disambiguated_font_features, tabular_font_features,
+    MONO_FONT_WEIGHT, detail_label_color, disambiguated_font_features, favorite_star_color,
+    tabular_font_features,
 };
 use crate::ui_helpers::{
     AttachmentKind, FieldFontTier, MASKED_SECRET_BULLETS, POPOVER_CONTROL_INDENT,
@@ -5266,87 +5267,19 @@ impl VaultWorkspace {
                                                                     .overflow_hidden()
                                                                     .child(
                                                                         div()
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .justify_between()
-                                                                            .gap_1()
                                                                             .min_w_0()
+                                                                            .text_sm()
+                                                                            .line_height(px(18.0))
+                                                                            .font_medium()
+                                                                            .text_color(title_fg)
+                                                                            .overflow_hidden()
+                                                                            .whitespace_nowrap()
+                                                                            .text_ellipsis()
                                                                             .child(
-                                                                                div()
-                                                                                    .flex_1()
-                                                                                    .min_w_0()
-                                                                                    .text_sm()
-                                                                                    .line_height(px(
-                                                                                        18.0,
-                                                                                    ))
-                                                                                    .font_medium()
-                                                                                    .text_color(
-                                                                                        title_fg,
-                                                                                    )
-                                                                                    .overflow_hidden(
-                                                                                    )
-                                                                                    .whitespace_nowrap(
-                                                                                    )
-                                                                                    .text_ellipsis()
-                                                                                    .child(
-                                                                                        SharedString::from(
-                                                                                            item.title
-                                                                                                .clone(),
-                                                                                        ),
-                                                                                    ),
-                                                                            )
-                                                                            .child(
-                                                                                div()
-                                                                                    .flex()
-                                                                                    .items_center()
-                                                                                    .gap_1()
-                                                                                    .flex_shrink_0()
-                                                                                    .when(
-                                                                                        item.attachment_count > 0,
-                                                                                        |b| {
-                                                                                            b.child(
-                                                                                                Icon::new(
-                                                                                                    IconName::Paperclip,
-                                                                                                )
-                                                                                                .size_3()
-                                                                                                .text_color(
-                                                                                                    sub_fg,
-                                                                                                ),
-                                                                                            )
-                                                                                        },
-                                                                                    )
-                                                                                    .when(
-                                                                                        item.has_totp,
-                                                                                        |b| {
-                                                                                            b.child(
-                                                                                                Icon::new(
-                                                                                                    IconName::Clock,
-                                                                                                )
-                                                                                                .size_3()
-                                                                                                .text_color(
-                                                                                                    sub_fg,
-                                                                                                ),
-                                                                                            )
-                                                                                        },
-                                                                                    )
-                                                                                    .when(
-                                                                                        item.favorite,
-                                                                                        |b| {
-                                                                                            b.child(
-                                                                                                Icon::new(
-                                                                                                    IconName::StarFill,
-                                                                                                )
-                                                                                                .size_3()
-                                                                                                .text_color(
-                                                                                                    if is_selected {
-                                                                                                        hsla(0.13, 0.96, 0.72, 1.0)
-                                                                                                    } else {
-                                                                                                        hsla(0.11, 0.90, 0.50, 1.0)
-                                                                                                    },
-                                                                                                ),
-                                                                                            )
-                                                                                        },
-                                                                                    ),
+                                                                                SharedString::from(
+                                                                                    item.title
+                                                                                        .clone(),
+                                                                                ),
                                                                             ),
                                                                     )
                                                                     .when(
@@ -5374,7 +5307,20 @@ impl VaultWorkspace {
                                                                             )
                                                                         },
                                                                     ),
-                                                            ),
+                                                            )
+                                                            .when(item.favorite, |row| {
+                                                                row.child(
+                                                                    Icon::new(IconName::StarFill)
+                                                                        .size(px(14.0))
+                                                                        .flex_shrink_0()
+                                                                        .text_color(
+                                                                            favorite_star_color(
+                                                                                is_dark,
+                                                                                is_selected,
+                                                                            ),
+                                                                        ),
+                                                                )
+                                                            }),
                                                     )
                                                     .into_any_element(),
                                             )
@@ -7647,7 +7593,7 @@ impl VaultWorkspace {
                             })
                             .size(px(HERO_ACTION_GLYPH))
                             .when(entry.favorite, |i| {
-                                i.text_color(hsla(0.11, 0.90, 0.50, 1.0))
+                                i.text_color(favorite_star_color(is_dark, false))
                             }),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
