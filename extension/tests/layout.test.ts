@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { menuBounds } from "../src/content/overlay-host";
-import { loadSettings, saveSettings } from "../src/shared/storage";
+import { loadPopupListWidth, loadSettings, savePopupListWidth, saveSettings } from "../src/shared/storage";
 import { POPUP_ZOOM_STEPS } from "../src/shared/types";
+import { clampListWidth } from "../src/ui/popup/presentation";
 
 describe("popup zoom", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -62,5 +63,30 @@ describe("inline suggestions in page CSS pixels", () => {
     expect(menuBounds(input, 300, { width: 240, height: 220 })).toEqual({
       left: 8, top: 104, width: 224, height: 108,
     });
+  });
+});
+
+describe("popup list/detail divider", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps the list and detail panes at their minimum widths", () => {
+    expect(clampListWidth(300.4, 640)).toBe(300);
+    expect(clampListWidth(120, 640)).toBe(200);
+    expect(clampListWidth(500, 640)).toBe(340);
+    // A browser-constrained popup can't fit both minimums; the list keeps its own.
+    expect(clampListWidth(260, 420)).toBe(200);
+  });
+
+  it("persists the dragged width apart from the settings", async () => {
+    const data: Record<string, unknown> = { kpz_popup_layout: { listWidth: "wide" } };
+    const local = {
+      get: async (key: string) => ({ [key]: data[key] }),
+      set: async (patch: object) => Object.assign(data, patch),
+    };
+    vi.stubGlobal("chrome", { storage: { local } });
+    expect(await loadPopupListWidth()).toBeNull();
+    await savePopupListWidth(288);
+    expect(await loadPopupListWidth()).toBe(288);
+    expect(data).not.toHaveProperty("kpz_settings");
   });
 });

@@ -8,6 +8,7 @@ import {
 
 const KEY_ASSOCIATIONS = "kpz_associations";
 const KEY_SETTINGS = "kpz_settings";
+const KEY_POPUP_LAYOUT = "kpz_popup_layout";
 
 export async function loadAssociations(): Promise<AssociationKey[]> {
   const data = await chrome.storage.local.get(KEY_ASSOCIATIONS);
@@ -55,6 +56,17 @@ export async function saveSettings(patch: Partial<ExtensionSettings>): Promise<E
   const next: ExtensionSettings = { ...current, ...patch };
   await chrome.storage.local.set({ [KEY_SETTINGS]: next });
   return next;
+}
+
+/** Item-list width the popup's divider was dragged to, in unzoomed popup pixels; null for the default split. */
+export async function loadPopupListWidth(): Promise<number | null> {
+  const data = await chrome.storage.local.get(KEY_POPUP_LAYOUT);
+  const width = (data[KEY_POPUP_LAYOUT] as { listWidth?: unknown } | undefined)?.listWidth;
+  return typeof width === "number" && Number.isFinite(width) && width > 0 ? width : null;
+}
+
+export async function savePopupListWidth(listWidth: number): Promise<void> {
+  await chrome.storage.local.set({ [KEY_POPUP_LAYOUT]: { listWidth } });
 }
 
 export function normalizeHost(urlOrHost: string): string {

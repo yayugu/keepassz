@@ -6,7 +6,7 @@ import {
 import {
   type DefaultPmStatus, fetchDefaultPmStatus, resumePendingDefaultPm, setDefaultPmFromUserGesture,
 } from "../../shared/default-pm";
-import { loadSettings, normalizeHost } from "../../shared/storage";
+import { loadPopupListWidth, loadSettings, normalizeHost, savePopupListWidth } from "../../shared/storage";
 import {
   DEFAULT_GENERATOR_OPTIONS, type FieldRules, type GeneratorOptions, loadGeneratorOptions, saveGeneratorOptions,
 } from "../../shared/generator";
@@ -21,7 +21,7 @@ import {
 } from "../components/Icons";
 import { Detail } from "./Detail";
 import { GeneratorView } from "./Generator";
-import { groupPopupEntries } from "./presentation";
+import { clampListWidth, groupPopupEntries } from "./presentation";
 
 interface Status {
   capabilities: Capabilities;
@@ -51,6 +51,8 @@ const initialState: PopupTransientState = {
 function PopupApp() {
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const panesRef = useRef<HTMLDivElement>(null);
+  const listPaneRef = useRef<HTMLElement>(null);
   const generatorRef = useRef<HTMLButtonElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -74,6 +76,8 @@ function PopupApp() {
   const { query, selectedUuid, generatorOpen } = state;
   const [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
+  const [listWidth, setListWidth] = useState<number | null>(null);
+  const [resize, setResize] = useState<"idle" | "pressed" | "dragging">("idle");
   const host = /^https?:\/\//.test(tabUrl) ? normalizeHost(tabUrl) : "";
   const ready = capabilities?.connected && capabilities.vaultUnlocked && capabilities.associated;
 
@@ -139,6 +143,7 @@ function PopupApp() {
     // Size the popup before waiting for the native app to respond.
     void loadSettings().then(setSettings);
     void loadGeneratorOptions().then(setGeneratorOptions);
+    void loadPopupListWidth().then(setListWidth);
     void refresh();
   }, []);
   useLayoutEffect(() => {
@@ -190,6 +195,35 @@ function PopupApp() {
     await sendBg({ type: "fill-entry-on-tab", tabId, uuid, url: tabUrl });
     window.close();
   };
+  // Drag the list/detail divider like the app's resizable panes. Pointer coordinates and rects are
+  // both in zoomed viewport pixels; the width is kept in unzoomed popup pixels so it survives a
+  // zoom change, and CSS clamps it again if the browser constrains the popup.
+  const startResize = (event: PointerEvent) => {
+    const handle = event.currentTarget as HTMLElement;
+    const panes = panesRef.current?.getBoundingClientRect();
+    const list = listPaneRef.current?.getBoundingClientRect();
+    if (event.button !== 0 || !panes || !list) return;
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    const scale = settings.popupZoom / 100;
+    const startX = event.clientX;
+    let width: number | null = null;
+    const move = (e: PointerEvent) => {
+      if (width === null && Math.abs(e.clientX - startX) < 1) return;
+      width = clampListWidth((list.width + e.clientX - startX) / scale, panes.width / scale);
+      setListWidth(width);
+      setResize("dragging");
+    };
+    const end = () => {
+      handle.removeEventListener("pointermove", move);
+      setResize("idle");
+      if (width !== null) void savePopupListWidth(width);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("lostpointercapture", end, { once: true });
+    setResize("pressed");
+  };
+
   const closeGenerator = () => {
     update({ generatorOpen: false });
     requestAnimationFrame(() => generatorRef.current?.focus());
@@ -301,7 +335,7 @@ function PopupApp() {
   );
 
   return (
-    <div class="kpz-popup-root">
+    <div class={`kpz-popup-root${resize === "idle" ? "" : " kpz-resizing"}`}>
       {generatorOpen ? (
         <GeneratorView options={generatorOptions} rules={generatorRules} host={host}
           onOptions={(next) => {
@@ -353,8 +387,9 @@ function PopupApp() {
             }}><IconX /></button>
           </div>
         )}
-        <div class="kpz-panes">
-          <aside class="kpz-list">
+        <div ref={panesRef} class="kpz-panes"
+          style={listWidth ? { "--kpz-list-width": `${listWidth}px` } as Record<string, string> : undefined}>
+          <aside ref={listPaneRef} class="kpz-list">
             <div ref={listRef} class="kpz-list-scroll">
               {rows(matches, sections ? "This Site" : undefined)}
               {rows(favorites, "Favorites")}
@@ -364,6 +399,8 @@ function PopupApp() {
               )}
             </div>
           </aside>
+          <div class="kpz-pane-splitter" role="separator" aria-orientation="vertical" aria-label="Resize item list"
+            data-state={resize} onPointerDown={startResize} />
           {selectedUuid && ordered.some((entry) => entry.uuid === selectedUuid) ? (
             <Detail key={selectedUuid} uuid={selectedUuid} icons={icons} dark={dark} copy={copy}
               onFill={host && tabId ? () => void fill(selectedUuid) : undefined} />

@@ -20,6 +20,17 @@ export function fieldTypography(field: CustomField): string {
   return hasDigit || /id|user|login|email|key|code|account|license/i.test(field.name) ? "kpz-disambig" : "";
 }
 
+// The list/detail split is resizable like the app's (workspace.rs LIST_PANE_* / DETAIL_PANE_MIN_WIDTH),
+// in unzoomed popup pixels. The detail pane keeps the app's minimum; the list may go narrower than
+// the app's 240px because the popup is only 640px wide.
+export const POPUP_LIST_MIN_WIDTH = 200;
+export const POPUP_DETAIL_MIN_WIDTH = 300;
+
+export function clampListWidth(width: number, panesWidth: number): number {
+  const max = Math.max(POPUP_LIST_MIN_WIDTH, panesWidth - POPUP_DETAIL_MIN_WIDTH);
+  return Math.round(Math.min(Math.max(width, POPUP_LIST_MIN_WIDTH), max));
+}
+
 export interface PopupEntryGroups {
   sections: boolean;
   matches: EntrySummary[];
