@@ -461,6 +461,20 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
   .kpz-gen-options > * { min-height: 34px; }
 }
 
+/* Chromium draws the 6px ::-webkit-scrollbar above as a classic scrollbar on every OS (a styled
+   scrollbar is never an overlay), so a pane narrowed by 6px whenever its content overflowed and
+   right-aligned content jumped between short and long items. Reserve the gutter on the right only
+   and take it out of the padding, so the panes look the same as before without a scrollbar.
+   Firefox ignores ::-webkit-scrollbar and keeps its own (usually overlay) scrollbars and padding. */
+@supports selector(::-webkit-scrollbar) {
+  .kpz-panes > .kpz-detail, .kpz-panes .kpz-list-scroll { scrollbar-gutter: stable; }
+  .kpz-panes > .kpz-detail { padding-right: 12px; }
+  .kpz-panes .kpz-list-scroll { padding-right: 2px; }
+  @container popup (max-height: 400px) {
+    .kpz-panes > .kpz-detail { padding-right: 6px; }
+  }
+}
+
 /* In-page surfaces are sized in page CSS pixels, not popup pixels. */
 /* Borderless: at fractional zoom the frame's edge pixels can be clipped, and the
    host page already paints the field's colour behind it. */
