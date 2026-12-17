@@ -366,50 +366,132 @@ struct PendingGroupDelete {
     count: usize,
 }
 
-#[derive(Clone, Debug)]
+/// One entry-list row (icon, title, subtitle, favorite star). Rendered by both the virtualized
+/// list and the drag preview, so a dragged row looks exactly like the row it was lifted from.
+#[derive(Clone)]
+struct EntryRow {
+    title: SharedString,
+    subtitle: SharedString,
+    icon: EntryIcon,
+    custom_image: Option<Arc<RenderImage>>,
+    favorite: bool,
+    selected: bool,
+    compact: bool,
+}
+
+impl EntryRow {
+    /// Outer list slot height, including the 4px gap (`pb_1`) below the row card.
+    fn slot_height(compact: bool) -> Pixels {
+        if compact { px(48.0) } else { px(60.0) }
+    }
+
+    fn avatar_size(compact: bool) -> f32 {
+        if compact { 28.0 } else { 36.0 }
+    }
+
+    /// The row card itself (fills its parent; the caller adds id / hover / drag / click).
+    fn render(&self, scale_factor: f32, cx: &App) -> gpui_kit::Div {
+        let theme = cx.theme();
+        let is_dark = theme.is_dark();
+        let selected = self.selected;
+        let (title_fg, sub_fg) = if selected {
+            (
+                theme.primary_foreground,
+                crate::palette::palette(is_dark).on_primary_muted,
+            )
+        } else {
+            (theme.foreground, theme.muted_foreground)
+        };
+        div()
+            .flex()
+            .items_center()
+            .size_full()
+            .gap_2p5()
+            .px_2p5()
+            .rounded_lg()
+            .when(selected, |el| el.bg(theme.primary))
+            .child(render_entry_icon(
+                &self.icon,
+                &self.title,
+                Self::avatar_size(self.compact),
+                scale_factor,
+                is_dark,
+                selected,
+                self.custom_image.clone(),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_sm()
+                            .line_height(px(18.0))
+                            .font_medium()
+                            .text_color(title_fg)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(self.title.clone()),
+                    )
+                    .when(!self.subtitle.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .line_height(px(15.0))
+                                .text_color(sub_fg)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(self.subtitle.clone()),
+                        )
+                    }),
+            )
+            .when(self.favorite, |el| {
+                el.child(
+                    Icon::new(IconName::StarFill)
+                        .size(px(14.0))
+                        .flex_shrink_0()
+                        .text_color(favorite_star_color(is_dark, selected)),
+                )
+            })
+    }
+}
+
+#[derive(Clone)]
 struct DraggedEntry {
     id: Uuid,
-    title: String,
-    subtitle: String,
+    row: EntryRow,
+    /// Width of the row card in the list at drag start, so the preview keeps the same size and
+    /// stays under the cursor at the point where it was grabbed.
+    width: Option<Pixels>,
 }
 
 impl Render for DraggedEntry {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let hover_bg = theme.list_hover;
+        // The row is hovered when the drag starts, so an unselected row keeps its hover fill;
+        // an opaque base underneath keeps it readable while it floats over other content.
         div()
-            .px_3()
-            .py_2()
-            .max_w(px(240.0))
-            .rounded_lg()
-            .bg(theme.popover)
-            .border_1()
-            .border_color(theme.primary)
-            .shadow_lg()
-            .opacity(0.95)
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .child(
-                div()
-                    .text_sm()
-                    .font_medium()
-                    .text_color(theme.foreground)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(SharedString::from(self.title.clone())),
-            )
-            .when(!self.subtitle.is_empty(), |el| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(SharedString::from(self.subtitle.clone())),
-                )
+            .map(|el| match self.width {
+                Some(w) => el.w(w),
+                None => el.w(px(LIST_PANE_DEFAULT_WIDTH - 16.0)),
             })
+            .h(EntryRow::slot_height(self.row.compact) - px(4.0))
+            .rounded_lg()
+            .bg(theme.background)
+            .shadow_lg()
+            .child(
+                self.row
+                    .render(window.scale_factor(), cx)
+                    .when(!self.row.selected, |el| el.bg(hover_bg)),
+            )
     }
 }
 
@@ -5103,18 +5185,15 @@ impl VaultWorkspace {
                         .when(is_searching, |d| d.pt(px(38.0 + 24.0)))
                         .gap_3()
                         .text_center()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(if is_searching {
-                                    tr("workspace.list.empty_search")
-                                } else if is_trash {
-                                    tr("workspace.list.empty_trash_state")
-                                } else {
-                                    tr("workspace.list.empty_default")
-                                }),
-                        )
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(
+                            if is_searching {
+                                tr("workspace.list.empty_search")
+                            } else if is_trash {
+                                tr("workspace.list.empty_trash_state")
+                            } else {
+                                tr("workspace.list.empty_default")
+                            },
+                        ))
                         .when(!is_trash && !is_searching, |empty| {
                             empty.child(
                                 Button::new("empty-new-item")
@@ -5144,16 +5223,11 @@ impl VaultWorkspace {
                                     let scale_factor = window.scale_factor();
                                     let theme = cx.theme();
                                     let is_dark = theme.is_dark();
-                                    let fg = theme.foreground;
                                     let muted_fg = theme.muted_foreground;
-                                    let primary = theme.primary;
-                                    let primary_fg = theme.primary_foreground;
-                                    let selected_sub_fg =
-                                        crate::palette::palette(is_dark).on_primary_muted;
                                     let list_hover = theme.list_hover;
                                     let compact = this.compact_density;
-                                    let row_h = if compact { px(48.0) } else { px(60.0) };
-                                    let avatar_sz = if compact { 28.0 } else { 36.0 };
+                                    let row_h = EntryRow::slot_height(compact);
+                                    let avatar_sz = EntryRow::avatar_size(compact);
                                     let selected_id = this.selected_id;
                                     let total = this.cached_items.len();
 
@@ -5182,15 +5256,28 @@ impl VaultWorkspace {
                                             let item = this.cached_items.get(ix)?;
                                             let is_selected = Some(item.id) == selected_id;
                                             let id = item.id;
-                                            let subtitle = item.subtitle.clone();
+                                            let row = EntryRow {
+                                                title: item.title.clone().into(),
+                                                subtitle: item.subtitle.clone().into(),
+                                                icon: item.icon.clone(),
+                                                custom_image: this.custom_image_for_entry_icon(
+                                                    &item.icon,
+                                                    None,
+                                                    avatar_sz,
+                                                    scale_factor,
+                                                    is_dark,
+                                                    is_selected,
+                                                ),
+                                                favorite: item.favorite,
+                                                selected: is_selected,
+                                                compact,
+                                            };
                                             let drag_payload = DraggedEntry {
                                                 id,
-                                                title: item.title.clone(),
-                                                subtitle: subtitle.clone(),
+                                                row: row.clone(),
+                                                width: None,
                                             };
-                                            let title_fg = if is_selected { primary_fg } else { fg };
-                                            let sub_fg =
-                                                if is_selected { selected_sub_fg } else { muted_fg };
+                                            let scroll_handle = this.list_scroll_handle.clone();
 
                                             Some(
                                                 div()
@@ -5198,25 +5285,31 @@ impl VaultWorkspace {
                                                     .px_2()
                                                     .pb_1()
                                                     .child(
-                                                        div()
+                                                        row.render(scale_factor, cx)
                                                             .id(SharedString::from(format!(
                                                                 "row-{id}"
                                                             )))
-                                                            .flex()
-                                                            .items_center()
-                                                            .size_full()
-                                                            .gap_2p5()
-                                                            .px_2p5()
-                                                            .rounded_lg()
                                                             .cursor_pointer()
-                                                            .when(is_selected, |el| el.bg(primary))
                                                             .when(!is_selected, |el| {
                                                                 el.hover(move |s| s.bg(list_hover))
                                                             })
                                                             .on_drag(
                                                                 drag_payload,
-                                                                |drag, _, _, cx| {
-                                                                    cx.new(|_| drag.clone())
+                                                                move |drag, _, _, cx| {
+                                                                    // Row card = list content
+                                                                    // width minus `px_2` padding.
+                                                                    let width = scroll_handle
+                                                                        .0
+                                                                        .borrow()
+                                                                        .last_item_size
+                                                                        .map(|s| {
+                                                                            s.contents.width
+                                                                                - px(16.0)
+                                                                        });
+                                                                    cx.new(|_| DraggedEntry {
+                                                                        width,
+                                                                        ..drag.clone()
+                                                                    })
                                                                 },
                                                             )
                                                             .on_click(cx.listener(
@@ -5243,87 +5336,7 @@ impl VaultWorkspace {
                                                                     );
                                                                     cx.notify();
                                                                 },
-                                                            ))
-                                                            .child(render_entry_icon(
-                                                                &item.icon,
-                                                                &item.title,
-                                                                avatar_sz,
-                                                                scale_factor,
-                                                                is_dark,
-                                                                is_selected,
-                                                                this.custom_image_for_entry_icon(
-                                                                    &item.icon,
-                                                                    None,
-                                                                    avatar_sz,
-                                                                    scale_factor,
-                                                                    is_dark,
-                                                                    is_selected,
-                                                                ),
-                                                            ))
-                                                            .child(
-                                                                div()
-                                                                    .flex()
-                                                                    .flex_col()
-                                                                    .justify_center()
-                                                                    .flex_1()
-                                                                    .min_w_0()
-                                                                    .overflow_hidden()
-                                                                    .child(
-                                                                        div()
-                                                                            .min_w_0()
-                                                                            .text_sm()
-                                                                            .line_height(px(18.0))
-                                                                            .font_medium()
-                                                                            .text_color(title_fg)
-                                                                            .overflow_hidden()
-                                                                            .whitespace_nowrap()
-                                                                            .text_ellipsis()
-                                                                            .child(
-                                                                                SharedString::from(
-                                                                                    item.title
-                                                                                        .clone(),
-                                                                                ),
-                                                                            ),
-                                                                    )
-                                                                    .when(
-                                                                        !subtitle.is_empty(),
-                                                                        |sub| {
-                                                                            sub.child(
-                                                                                div()
-                                                                                    .text_xs()
-                                                                                    .line_height(px(
-                                                                                        15.0,
-                                                                                    ))
-                                                                                    .text_color(
-                                                                                        sub_fg,
-                                                                                    )
-                                                                                    .overflow_hidden(
-                                                                                    )
-                                                                                    .whitespace_nowrap(
-                                                                                    )
-                                                                                    .text_ellipsis()
-                                                                                    .child(
-                                                                                        SharedString::from(
-                                                                                            subtitle,
-                                                                                        ),
-                                                                                    ),
-                                                                            )
-                                                                        },
-                                                                    ),
-                                                            )
-                                                            .when(item.favorite, |row| {
-                                                                row.child(
-                                                                    Icon::new(IconName::StarFill)
-                                                                        .size(px(14.0))
-                                                                        .flex_shrink_0()
-                                                                        .text_color(
-                                                                            favorite_star_color(
-                                                                                is_dark,
-                                                                                is_selected,
-                                                                            ),
-                                                                        ),
-                                                                )
-                                                            }),
+                                                            )),
                                                     )
                                                     .into_any_element(),
                                             )
