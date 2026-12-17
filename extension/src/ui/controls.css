@@ -45,6 +45,12 @@
   --kpz-charset-bg: oklch(0.708 0.121 181.0 / 8%);
   --kpz-charset-hover: oklch(0.708 0.121 181.0 / 14%);
   --kpz-charset-fg: var(--kpz-accent);
+  /* Teal-outlined secondary-weight primary (.kpz-btn-accent): the border sits the same lightness
+     step from the background as --kpz-border, so it reads no heavier than a neutral button. */
+  --kpz-btn-accent-border: oklch(0.875 0.050 181.0);
+  --kpz-btn-accent-bg: var(--kpz-input-bg);
+  --kpz-btn-accent-hover: color-mix(in srgb, var(--kpz-teal-tint) 9%, var(--kpz-input-bg));
+  --kpz-btn-accent-active: color-mix(in srgb, var(--kpz-teal-tint) 16%, var(--kpz-input-bg));
 
   /* ── Semantic, Syntax & Strength ──────────────────────────────────── */
   --kpz-danger: oklch(0.580 0.210 26.5);
@@ -123,6 +129,10 @@
   --kpz-action-divider: oklch(0.686 0.088 181.0 / 22%);
   --kpz-charset-bg: oklch(0.708 0.121 181.0 / 24%);
   --kpz-charset-hover: oklch(0.708 0.121 181.0 / 32%);
+  --kpz-btn-accent-border: oklch(0.405 0.055 181.0);
+  --kpz-btn-accent-bg: color-mix(in srgb, var(--kpz-teal-tint) 7%, var(--kpz-input-bg));
+  --kpz-btn-accent-hover: color-mix(in srgb, var(--kpz-teal-tint) 15%, var(--kpz-input-bg));
+  --kpz-btn-accent-active: color-mix(in srgb, var(--kpz-teal-tint) 22%, var(--kpz-input-bg));
   --kpz-charset-fg: oklch(0.860 0.105 181.0);
 
   /* ── Semantic, Syntax & Strength ──────────────────────────────────── */
@@ -190,6 +200,14 @@ button:disabled { opacity: .45; cursor: default; }
 .kpz-btn-primary:hover:enabled { background: var(--kpz-accent-hover); }
 .kpz-btn-primary:active:enabled { background: var(--kpz-accent-active); }
 .kpz-btn-primary:focus-visible { outline-color: var(--kpz-on-primary); outline-offset: -3px; }
+.kpz-btn-accent {
+  background: var(--kpz-btn-accent-bg);
+  border-color: var(--kpz-btn-accent-border);
+  color: var(--kpz-detail-label);
+  font-weight: 500;
+}
+.kpz-btn-accent:hover:enabled { background: var(--kpz-btn-accent-hover); }
+.kpz-btn-accent:active:enabled { background: var(--kpz-btn-accent-active); }
 .kpz-compact { min-height: 26px; font-size: 12px; padding: 3px 8px; }
 .kpz-seg-tabs {
   display: flex;

@@ -1,5 +1,5 @@
 import {
-  ArrowLeft, ArrowRight, Ban, Check, ChevronDown, Clock, Copy, CreditCard, Crosshair, EllipsisVertical, ExternalLink,
+  ArrowLeft, ArrowRight, Ban, Check, ChevronDown, Clock, Copy, CreditCard, Crosshair, EllipsisVertical,
   Eye, EyeOff, Globe, LockOpen, Mail, Minus, Plus, RefreshCw, Search, Settings, Sparkles, Star, User,
   UserRoundKey, X,
   type LucideIcon,
@@ -16,7 +16,6 @@ export const IconMinus = icon(Minus);
 export const IconPlus = icon(Plus);
 export const IconSearch = icon(Search);
 export const IconSparkles = icon(Sparkles);
-export const IconPopout = icon(ExternalLink);
 export const IconSettings = icon(Settings);
 export const IconUnlock = icon(LockOpen);
 export const IconEye = icon(Eye);
