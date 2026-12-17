@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { sendBg } from "../../shared/browser-api";
 import type { EntryDetail, IconBundle } from "../../shared/types";
 import { EntryBadge } from "../components/EntryBadge";
@@ -68,6 +68,35 @@ function Note({ label, value, onCopy }: { label: string; value: string; onCopy: 
   );
 }
 
+/**
+ * Keeps the title untruncated wherever possible: the header actions stay beside the title only
+ * while it fits there in at most two lines without breaking a word; otherwise they move to a
+ * right-aligned row below it, and the full-width title is clamped to two lines as a last resort.
+ * CSS can't wrap a flex item on another item's line count, so the inline layout is measured
+ * (forced synchronously, never painted) and the header is marked `data-stacked` when it overflows.
+ */
+function useStackedHeader(title: string | undefined, hasFill: boolean) {
+  const headerRef = useRef<HTMLElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    const heading = titleRef.current;
+    if (!header || !heading) return;
+    const measure = () => {
+      delete header.dataset.stacked;
+      const overflows = heading.scrollHeight > heading.clientHeight + 1 || heading.scrollWidth > heading.clientWidth + 1;
+      if (overflows) header.dataset.stacked = "";
+    };
+    measure();
+    // The header's width doesn't depend on its contents, so re-measuring can't feed back into it.
+    const observer = new ResizeObserver(measure);
+    observer.observe(header);
+    void document.fonts?.ready.then(measure);
+    return () => observer.disconnect();
+  }, [title, hasFill]);
+  return { headerRef, titleRef };
+}
+
 // Keyed by UUID so changing selection resets scroll, reveal state and in-flight requests.
 export function Detail({ uuid, icons, dark, onFill, copy }: {
   uuid: string;
@@ -79,6 +108,7 @@ export function Detail({ uuid, icons, dark, onFill, copy }: {
   const [entry, setEntry] = useState<EntryDetail | null>(null);
   const [assets, setAssets] = useState<IconBundle>(icons);
   const [revealed, setRevealed] = useState<string | null>(null);
+  const { headerRef, titleRef } = useStackedHeader(entry?.title, Boolean(onFill));
 
   useEffect(() => {
     let cancelled = false;
@@ -128,10 +158,10 @@ export function Detail({ uuid, icons, dark, onFill, copy }: {
   const notes = customFields.filter((field) => !field.protected && field.value.includes("\n"));
   return (
     <section class="kpz-detail">
-      <header class="kpz-detail-header">
+      <header ref={headerRef} class="kpz-detail-header">
         <div class="kpz-entry-identity">
           <EntryBadge {...entry} dark={dark} icons={assets} size={48} />
-          <h1 title={entry.groupName ? `${entry.title} · ${entry.groupName}` : entry.title}>{entry.title}</h1>
+          <h1 ref={titleRef} title={entry.groupName ? `${entry.title} · ${entry.groupName}` : entry.title}>{entry.title}</h1>
         </div>
         <div class="kpz-detail-actions">
           {onFill && <button class="kpz-btn kpz-btn-primary" onClick={onFill}>Autofill</button>}
