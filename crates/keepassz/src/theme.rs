@@ -308,10 +308,8 @@ pub fn apply_keepassz_theme(pref: ThemePreference, window: Option<&mut Window>, 
     colors.muted_foreground = p.muted_fg;
 
     colors.sidebar = p.sidebar;
-    colors.sidebar_foreground = p.fg;
     colors.sidebar_border = p.sidebar_border;
     colors.sidebar_accent = p.sidebar_accent;
-    colors.sidebar_accent_foreground = p.fg;
 
     colors.secondary = p.card;
     colors.secondary_hover = p.card_hover;
@@ -343,16 +341,11 @@ pub fn apply_keepassz_theme(pref: ThemePreference, window: Option<&mut Window>, 
     colors.scrollbar_thumb_hover = p.scrollbar_thumb_hover;
 
     if dark {
-        colors.sidebar_primary = p.primary;
-        colors.sidebar_primary_foreground = p.white;
         colors.secondary_active = p.secondary_active;
         colors.accent = p.card_hover;
         colors.accent_foreground = p.fg;
         colors.popover = p.popover;
         colors.popover_foreground = p.fg;
-        colors.group_box = p.card;
-        colors.group_box_foreground = p.fg;
-        colors.list_even = p.bg;
         colors.button = p.input_bg;
         colors.button_hover = p.card_hover;
         colors.button_active = p.button_active;

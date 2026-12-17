@@ -4456,7 +4456,7 @@ impl VaultWorkspace {
                                             .whitespace_nowrap()
                                             .text_ellipsis()
                                             .text_color(if sync_is_err {
-                                                crate::palette::palette(false).danger_bright
+                                                crate::palette::palette(cx.theme().is_dark()).danger
                                             } else {
                                                 muted_fg
                                             })
@@ -5969,7 +5969,7 @@ impl VaultWorkspace {
                                     .items_center()
                                     .gap_2()
                                     .when(has_pw, |row| {
-                                        row.child(strength_indicator(pw_strength, muted))
+                                        row.child(strength_indicator(pw_strength, muted, is_dark))
                                     })
                                     .child(
                                         Button::new("editor-remove-password")
@@ -6295,8 +6295,8 @@ impl VaultWorkspace {
         let label_color = detail_label_color(is_dark);
 
         let p = crate::palette::palette(is_dark);
-        let chip_bg = p.editor_tag_chip;
-        let chip_hover_bg = p.editor_tag_chip_hover;
+        let chip_bg = p.tag_chip;
+        let chip_hover_bg = p.tag_chip_hover;
         let suggest_hover_bg = theme.list_hover;
 
         let tag_query = form.tag_input.read(cx).value().trim().to_lowercase();
@@ -7899,6 +7899,7 @@ impl VaultWorkspace {
                                             row.idle_right(strength_indicator(
                                                 pw_strength,
                                                 theme.muted_foreground,
+                                                is_dark,
                                             ))
                                             .overlay_button(DetailRowButton::new(
                                                 "toggle-pw-reveal",
@@ -9155,7 +9156,7 @@ impl VaultWorkspace {
         let hover = theme.list_hover;
         let fg = theme.foreground;
         let check_color = if theme.is_dark() {
-            crate::palette::palette(true).teal_fg_check
+            crate::palette::palette(true).teal_fg_bright
         } else {
             theme.primary
         };
@@ -9244,7 +9245,7 @@ impl VaultWorkspace {
         let border = theme.border;
         let popover = theme.popover;
         let hover = theme.list_hover;
-        let danger_fg = crate::palette::palette(false).danger;
+        let danger_fg = crate::palette::palette(theme.is_dark()).danger;
 
         let Some(entry) = self
             .selected_id
@@ -9425,7 +9426,7 @@ impl VaultWorkspace {
         let border = theme.border;
         let popover = theme.popover;
         let hover = theme.list_hover;
-        let danger_fg = crate::palette::palette(false).danger;
+        let danger_fg = crate::palette::palette(theme.is_dark()).danger;
 
         let vp = window.viewport_size();
         let menu_w = 184.0f32;
@@ -9578,7 +9579,7 @@ impl VaultWorkspace {
         let border = theme.border;
         let fg = theme.foreground;
         let muted = theme.muted_foreground;
-        let danger_fg = crate::palette::palette(false).danger;
+        let danger_fg = crate::palette::palette(theme.is_dark()).danger;
         let body_text = i18n::t_count(
             "workspace.modal.delete_group_body_one",
             "workspace.modal.delete_group_body_other",
@@ -9594,7 +9595,7 @@ impl VaultWorkspace {
             .items_center()
             .justify_center()
             .p_4()
-            .bg(crate::palette::palette(false).scrim)
+            .bg(crate::palette::palette(theme.is_dark()).scrim)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -9780,7 +9781,7 @@ impl VaultWorkspace {
             .items_center()
             .justify_center()
             .p_4()
-            .bg(crate::palette::palette(false).scrim.opacity(progress))
+            .bg(crate::palette::palette(is_dark).scrim.opacity(progress))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -10015,7 +10016,7 @@ impl VaultWorkspace {
             .items_center()
             .justify_center()
             .p_4()
-            .bg(crate::palette::palette(false).scrim.opacity(progress))
+            .bg(crate::palette::palette(is_dark).scrim.opacity(progress))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -10275,7 +10276,7 @@ impl VaultWorkspace {
             .items_center()
             .justify_center()
             .p_6()
-            .bg(crate::palette::palette(false).scrim_strong)
+            .bg(crate::palette::palette(cx.theme().is_dark()).scrim)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -10822,7 +10823,9 @@ impl Render for VaultWorkspace {
                         .items_center()
                         .justify_center()
                         .p_4()
-                        .bg(crate::palette::palette(false).scrim.opacity(p))
+                        .bg(crate::palette::palette(cx.theme().is_dark())
+                            .scrim
+                            .opacity(p))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {

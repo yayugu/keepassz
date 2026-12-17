@@ -32,11 +32,10 @@ use keepassz_auth::persist::HelloKey;
 use keepassz_auth::{AuthError, DialogMethods, Method, Purpose, SealedSecret};
 use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, ONEDRIVE_REDIRECT_URI,
-    OneDriveBackend, PasswordStrength, RemoteVaultFile, SyncBackendConfig, SyncBackendKind,
-    SyncError, SyncProfile, SyncState, Vault, begin_dropbox_oauth, begin_google_oauth,
-    begin_onedrive_oauth, build_backend, default_dropbox_app_key, default_google_client_id,
-    default_google_client_secret, default_onedrive_client_id, detect_synced_folder,
-    estimate_strength, sync::sha256_hex,
+    OneDriveBackend, RemoteVaultFile, SyncBackendConfig, SyncBackendKind, SyncError, SyncProfile,
+    SyncState, Vault, begin_dropbox_oauth, begin_google_oauth, begin_onedrive_oauth, build_backend,
+    default_dropbox_app_key, default_google_client_id, default_google_client_secret,
+    default_onedrive_client_id, detect_synced_folder, estimate_strength, sync::sha256_hex,
 };
 use secrecy::SecretString;
 
@@ -49,7 +48,7 @@ use crate::i18n::{self, tr, ts};
 use crate::os_auth;
 use crate::paint_scale::{ScaleOrigin, paint_scale};
 use crate::quick_unlock_store::StoredQuickUnlock;
-use crate::ui_helpers::{OAUTH_RETRY_COOLDOWN, open_browser_url, strength_badge};
+use crate::ui_helpers::{OAUTH_RETRY_COOLDOWN, open_browser_url, strength_badge, strength_bar};
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 
 fn ease_out_cubic(t: f32) -> f32 {
@@ -2805,7 +2804,7 @@ impl UnlockView {
                         div()
                             .text_xs()
                             .font_medium()
-                            .text_color(crate::palette::palette(false).danger)
+                            .text_color(crate::palette::palette(cx.theme().is_dark()).danger)
                             .child(SharedString::from(err)),
                     )
             });
@@ -3663,16 +3662,17 @@ impl UnlockView {
             .child(content)
             // Inline error banner
             .when_some(self.error_message.clone(), |el, err| {
+                let danger = crate::palette::palette(cx.theme().is_dark()).danger;
                 el.child(
                     div()
                         .px_3()
                         .py_2()
                         .rounded_lg()
-                        .bg(crate::palette::palette(false).danger_tint.opacity(0.12))
+                        .bg(danger.opacity(0.12))
                         .border_1()
-                        .border_color(crate::palette::palette(false).danger_tint.opacity(0.35))
+                        .border_color(danger.opacity(0.35))
                         .text_xs()
-                        .text_color(crate::palette::palette(false).danger_bright)
+                        .text_color(danger)
                         .child(SharedString::from(err)),
                 )
             })
@@ -3778,12 +3778,11 @@ impl UnlockView {
     /// Route A — Step 3: Master Password & Confirmation.
     fn render_wizard_create_password(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let border = theme.border;
+        let is_dark = theme.is_dark();
         let muted_fg = theme.muted_foreground;
 
         let pw_val = self.create_password_input.read(cx).value();
         let strength = estimate_strength(pw_val.as_ref());
-        let (bar_frac, bar_color) = strength_bar_style(strength);
 
         let content = div()
             .flex()
@@ -3807,7 +3806,7 @@ impl UnlockView {
                                     .child(tr("unlock.master_password")),
                             )
                             .when(!pw_val.is_empty(), |row| {
-                                row.child(strength_badge(strength))
+                                row.child(strength_badge(strength, is_dark))
                             }),
                     )
                     .child(
@@ -3816,21 +3815,7 @@ impl UnlockView {
                             .mask_toggle(),
                     )
                     // Subtle strength meter bar
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(3.0))
-                            .rounded_full()
-                            .bg(border)
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(bar_frac))
-                                    .rounded_full()
-                                    .bg(bar_color),
-                            ),
-                    ),
+                    .child(strength_bar(strength, is_dark)),
             )
             .child(
                 div()
@@ -5088,18 +5073,6 @@ impl UnlockView {
             content,
             cx,
         )
-    }
-}
-
-fn strength_bar_style(strength: PasswordStrength) -> (f32, Hsla) {
-    let p = crate::palette::palette(false);
-    match strength {
-        PasswordStrength::Empty => (0.0, p.transparent),
-        PasswordStrength::Weak => (0.20, p.strength_bar_weak),
-        PasswordStrength::Fair => (0.42, p.strength_bar_fair),
-        PasswordStrength::Good => (0.64, p.create_strength_good),
-        PasswordStrength::Strong => (0.84, p.create_strength_strong),
-        PasswordStrength::Fantastic => (1.0, p.create_strength_fantastic),
     }
 }
 

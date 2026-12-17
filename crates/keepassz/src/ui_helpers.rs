@@ -45,22 +45,27 @@ pub fn open_browser_url(url: &str, cx: &mut App) -> Result<(), String> {
     }
 }
 
-/// Semantic color for a password strength level, shared across detail rings and strength bars.
-pub fn strength_color(strength: PasswordStrength) -> Hsla {
-    let p = crate::palette::palette(false);
+/// Semantic color for a password strength level, shared across detail rings, badges, and bars.
+pub fn strength_color(strength: PasswordStrength, dark: bool) -> Hsla {
+    let p = crate::palette::palette(dark);
     match strength {
-        PasswordStrength::Empty => p.strength_bar_empty,
-        PasswordStrength::Weak => p.strength_bar_weak,
-        PasswordStrength::Fair => p.strength_bar_fair,
-        PasswordStrength::Good => p.strength_bar_good,
-        PasswordStrength::Strong | PasswordStrength::Fantastic => p.strength_bar_strong,
+        PasswordStrength::Empty => p.transparent,
+        PasswordStrength::Weak => p.strength_weak,
+        PasswordStrength::Fair => p.strength_fair,
+        PasswordStrength::Good => p.strength_good,
+        PasswordStrength::Strong => p.strength_strong,
+        PasswordStrength::Fantastic => p.strength_fantastic,
     }
 }
 
 /// Subtle, low-noise password strength indicator for detail & edit views (muted label + tiny colored ring).
 /// Placed on the right side of the Password row (like 1Password) when not hovered.
-pub fn strength_indicator(strength: PasswordStrength, muted_fg: Hsla) -> impl IntoElement {
-    let dot = strength_color(strength);
+pub fn strength_indicator(
+    strength: PasswordStrength,
+    muted_fg: Hsla,
+    dark: bool,
+) -> impl IntoElement {
+    let dot = strength_color(strength, dark);
 
     div()
         .flex()
@@ -94,7 +99,7 @@ pub fn strength_bar(strength: PasswordStrength, dark: bool) -> impl IntoElement 
         PasswordStrength::Fantastic => 1.0,
     };
     let track_bg = crate::palette::palette(dark).strength_track;
-    let fill = strength_color(strength);
+    let fill = strength_color(strength, dark);
 
     div()
         .w_full()
@@ -778,17 +783,10 @@ pub fn password_highlights(password: &str, dark: bool) -> Vec<(Range<usize>, Hig
     runs
 }
 
-/// Tasteful, legible color for password strength pills (used in editor & generator).
-pub fn strength_badge(strength: PasswordStrength) -> impl IntoElement {
-    let p = crate::palette::palette(false);
-    let (bg, fg) = match strength {
-        PasswordStrength::Empty => p.strength_badge_empty,
-        PasswordStrength::Weak => p.strength_badge_weak,
-        PasswordStrength::Fair => p.strength_badge_fair,
-        PasswordStrength::Good => p.strength_badge_good,
-        PasswordStrength::Strong => p.strength_badge_strong,
-        PasswordStrength::Fantastic => p.strength_badge_fantastic,
-    };
+/// Tasteful, legible color for password strength pills (used in create-vault wizard).
+pub fn strength_badge(strength: PasswordStrength, dark: bool) -> impl IntoElement {
+    let fg = strength_color(strength, dark);
+    let bg = fg.opacity(if dark { 0.20 } else { 0.14 });
 
     div()
         .px_2()

@@ -823,8 +823,10 @@ impl SettingsView {
                                                         .text_xs()
                                                         .font_medium()
                                                         .text_color(
-                                                            crate::palette::palette(false)
-                                                                .success_emerald,
+                                                            crate::palette::palette(
+                                                                cx.theme().is_dark(),
+                                                            )
+                                                            .success,
                                                         )
                                                         .child(Icon::new(IconName::Check).size_3())
                                                         .child(tr("settings.vault.saved")),
@@ -868,13 +870,17 @@ impl SettingsView {
                                 .px_3()
                                 .py_2()
                                 .rounded_md()
-                                .bg(crate::palette::palette(false).danger_tint.opacity(0.14))
+                                .bg(crate::palette::palette(cx.theme().is_dark())
+                                    .danger
+                                    .opacity(0.14))
                                 .border_1()
                                 .border_color(
-                                    crate::palette::palette(false).danger_tint.opacity(0.40),
+                                    crate::palette::palette(cx.theme().is_dark())
+                                        .danger
+                                        .opacity(0.40),
                                 )
                                 .text_xs()
-                                .text_color(crate::palette::palette(false).danger_bright)
+                                .text_color(crate::palette::palette(cx.theme().is_dark()).danger)
                                 .child(SharedString::from(err)),
                         )
                     }),
@@ -959,7 +965,7 @@ impl SettingsView {
                         .py_2p5()
                         .text_xs()
                         .font_medium()
-                        .text_color(crate::palette::palette(false).success_emerald)
+                        .text_color(crate::palette::palette(cx.theme().is_dark()).success)
                         .child(Icon::new(IconName::Check).size_3p5())
                         .child(tr("settings.vault.password_updated")),
                 )
@@ -1012,7 +1018,11 @@ impl SettingsView {
                                                 .child(tr("settings.vault.new_password")),
                                         )
                                         .when_some(new_strength, |row, s| {
-                                            row.child(strength_indicator(s, muted_fg))
+                                            row.child(strength_indicator(
+                                                s,
+                                                muted_fg,
+                                                cx.theme().is_dark(),
+                                            ))
                                         }),
                                 )
                                 .child(Input::new(&self.new_pw_input).mask_toggle()),
@@ -1028,13 +1038,19 @@ impl SettingsView {
                                     .px_3()
                                     .py_2()
                                     .rounded_md()
-                                    .bg(crate::palette::palette(false).danger_tint.opacity(0.14))
+                                    .bg(crate::palette::palette(cx.theme().is_dark())
+                                        .danger
+                                        .opacity(0.14))
                                     .border_1()
                                     .border_color(
-                                        crate::palette::palette(false).danger_tint.opacity(0.40),
+                                        crate::palette::palette(cx.theme().is_dark())
+                                            .danger
+                                            .opacity(0.40),
                                     )
                                     .text_xs()
-                                    .text_color(crate::palette::palette(false).danger_bright)
+                                    .text_color(
+                                        crate::palette::palette(cx.theme().is_dark()).danger,
+                                    )
                                     .child(SharedString::from(err)),
                             )
                         })
@@ -1319,7 +1335,7 @@ impl SettingsView {
         let slot_id = state.slot.id;
         let label = state.display_label();
 
-        let p = crate::palette::palette(false);
+        let p = crate::palette::palette(cx.theme().is_dark());
         let (badge_bg, badge_fg, status_text, status_color) = match &state.status {
             ManifestStatus::KeePassZ { .. } => (
                 p.success.opacity(0.14),
@@ -1433,7 +1449,7 @@ impl SettingsView {
         let p = crate::palette::palette(theme.is_dark());
         let ok = p.success;
         let warn = p.warning;
-        let err = p.danger_bright;
+        let err = p.danger;
         let info = p.info;
 
         let card = || {
@@ -3394,7 +3410,7 @@ impl SettingsView {
                         .px_4()
                         .py_2()
                         .text_xs()
-                        .text_color(crate::palette::palette(false).danger)
+                        .text_color(crate::palette::palette(cx.theme().is_dark()).danger)
                         .child(SharedString::from(err)),
                 )
             })
@@ -3759,7 +3775,8 @@ impl SettingsView {
                                             .py_3()
                                             .text_xs()
                                             .text_color(
-                                                crate::palette::palette(false).danger_bright,
+                                                crate::palette::palette(cx.theme().is_dark())
+                                                    .danger,
                                             )
                                             .child(SharedString::from(err)),
                                     )
@@ -3835,9 +3852,9 @@ impl SettingsView {
     ) -> impl IntoElement + use<> {
         let fg = cx.theme().foreground;
         let muted_fg = cx.theme().muted_foreground;
-        let p = crate::palette::palette(false);
+        let p = crate::palette::palette(cx.theme().is_dark());
         let ok_color = p.success_bright;
-        let err_color = p.danger_bright;
+        let err_color = p.danger;
 
         let (status_text, status_color, cta_label, can_submit, matched_item_id) =
             match &self.path_status {
@@ -5260,7 +5277,7 @@ impl SettingsView {
         let muted_fg = theme.muted_foreground;
         let p = crate::palette::palette(theme.is_dark());
         let ok = p.success;
-        let err_color = p.danger_bright;
+        let err_color = p.danger;
         let info = p.info;
 
         let active_kind = self
@@ -5599,13 +5616,19 @@ impl SettingsView {
                                     .px_3()
                                     .py_2()
                                     .rounded_md()
-                                    .bg(crate::palette::palette(false).danger_tint.opacity(0.14))
+                                    .bg(crate::palette::palette(cx.theme().is_dark())
+                                        .danger
+                                        .opacity(0.14))
                                     .border_1()
                                     .border_color(
-                                        crate::palette::palette(false).danger_tint.opacity(0.40),
+                                        crate::palette::palette(cx.theme().is_dark())
+                                            .danger
+                                            .opacity(0.40),
                                     )
                                     .text_xs()
-                                    .text_color(crate::palette::palette(false).danger_bright)
+                                    .text_color(
+                                        crate::palette::palette(cx.theme().is_dark()).danger,
+                                    )
                                     .child(SharedString::from(err)),
                             ),
                         )
