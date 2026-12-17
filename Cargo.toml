@@ -50,8 +50,8 @@ sys-locale = "0.3"
 # - Prefer requested/script/common fallback families over exact weight matching (pop-os/cosmic-text#241, #551)
 # - Respect Unix fontconfig CJK preference, cover CJK punctuation, and match CSS weight tie-break
 cosmic-text = { git = "https://github.com/yayugu/cosmic-text.git", branch = "keepassz-fixes" }
-# keepass 0.18.7 + merge fixes (group deletion keeps what is still in the group; the replaced
-# version of an entry is kept in its history once) and lenient 6-digit default TOTP parsing.
+# keepass 0.18.9 + merge fix (group deletion keeps what is still in the group) and 6-digit default
+# TOTP digits when `digits` is omitted from otpauth:// URIs (upstream #412).
 keepass = { git = "https://github.com/yayugu/keepass-rs.git", branch = "keepassz-fixes" }
 # GPUI 0.3.0 (zed-industries/gpui) + line ascent/descent taken from the requested fonts, not fallback
 # glyphs (upstream #319, merged after 0.3.0), `Window::set_zoom` (app-level UI zoom folded into the
