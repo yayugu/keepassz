@@ -66,3 +66,60 @@ describe("NativeClient replies", () => {
     await expect(second).rejects.toMatchObject({ errorCode: "15" });
   });
 });
+
+describe("NativeClient status", () => {
+  const offline = { connected: false, associated: false, vaultUnlocked: false };
+  const ready = { connected: true, associated: true, vaultUnlocked: true };
+
+  function stubbedClient(answers: Array<{ cap: object; wait?: Promise<void> }>) {
+    const client = new NativeClient();
+    const events: string[] = [];
+    client.onEvent((ev) => events.push(ev));
+    (client as unknown as { queryCapabilities: () => Promise<object> }).queryCapabilities = async () => {
+      const next = answers.shift()!;
+      await next.wait;
+      return next.cap;
+    };
+    return { client, events };
+  }
+
+  it("reports the first answer and every change, not repeats", async () => {
+    const { client, events } = stubbedClient([{ cap: offline }, { cap: offline }, { cap: ready }]);
+    await client.getCapabilities();
+    expect(events).toEqual(["status"]);
+    await client.getCapabilities();
+    expect(events).toEqual(["status"]);
+    await expect(client.getCapabilities()).resolves.toMatchObject(ready);
+    expect(events).toEqual(["status", "status"]);
+    expect(client.latestCapabilities).toMatchObject(ready);
+  });
+
+  it("keeps the newer state when an older query answers last", async () => {
+    let release!: () => void;
+    const wait = new Promise<void>((r) => { release = r; });
+    const { client, events } = stubbedClient([{ cap: offline, wait }, { cap: ready }]);
+    const older = client.getCapabilities();
+    await expect(client.getCapabilities()).resolves.toMatchObject(ready);
+    release();
+    await expect(older).resolves.toMatchObject(ready);
+    expect(client.latestCapabilities).toMatchObject(ready);
+    expect(events).toEqual(["status"]);
+  });
+
+  it("does not report a disconnect when the host exits before the handshake", async () => {
+    const disconnects: Array<() => void> = [];
+    const port = {
+      onMessage: { addListener: () => {} },
+      onDisconnect: { addListener: (fn: () => void) => disconnects.push(fn) },
+      postMessage: () => queueMicrotask(() => disconnects.forEach((fn) => fn())),
+    };
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: { connectNative: () => port, lastError: undefined },
+    };
+    const client = new NativeClient();
+    const events: string[] = [];
+    client.onEvent((ev) => events.push(ev));
+    await expect(client.getCapabilities()).resolves.toMatchObject(offline);
+    expect(events).toEqual(["status"]);
+  });
+});

@@ -30,7 +30,18 @@ interface PendingRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
-type EventListener = (event: "locked" | "unlocked" | "disconnected") => void;
+/**
+ * `locked` / `unlocked` are the app's broadcasts and `disconnected` ends an established session.
+ * `status` fires when `getCapabilities` sees a different connection / lock / association state
+ * than its previous answer (and on the first answer after the worker starts), which also catches
+ * changes nothing announced: the app started, an association revoked in the app.
+ */
+export type ClientEvent = "locked" | "unlocked" | "disconnected" | "status";
+type EventListener = (event: ClientEvent) => void;
+
+function statusKey(cap: Capabilities): string {
+  return `${cap.connected}/${cap.vaultUnlocked}/${cap.associated}`;
+}
 
 export class NativeClient {
   private port: chrome.runtime.Port | null = null;
@@ -43,13 +54,21 @@ export class NativeClient {
   private listeners = new Set<EventListener>();
   private iconCache: IconBundle = { builtin: {}, custom: {} };
   private lastError: string | undefined;
+  private capabilitiesSeq = 0;
+  private latestSeq = 0;
+  private latest: Capabilities | null = null;
+
+  /** The newest `getCapabilities` answer, if any. */
+  get latestCapabilities(): Capabilities | null {
+    return this.latest;
+  }
 
   onEvent(fn: EventListener): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   }
 
-  private emit(ev: "locked" | "unlocked" | "disconnected"): void {
+  private emit(ev: ClientEvent): void {
     for (const fn of this.listeners) {
       try {
         fn(ev);
@@ -130,8 +149,10 @@ export class NativeClient {
     port.onDisconnect.addListener(() => {
       const msg = chrome.runtime.lastError?.message ?? "Native host disconnected";
       if (this.port === port) {
+        // A host that exits during the handshake (app not running) was never connected.
+        const established = this.serverPublicKey !== null;
         this.resetSession(msg);
-        this.emit("disconnected");
+        if (established) this.emit("disconnected");
       }
     });
     return port;
@@ -349,12 +370,26 @@ export class NativeClient {
   }
 
   async getCapabilities(): Promise<Capabilities> {
+    const seq = ++this.capabilitiesSeq;
+    const cap = await this.queryCapabilities();
+    // A query that started later already answered: its state is the newer one.
+    if (seq < this.latestSeq && this.latest) return this.latest;
+    const prev = this.latest;
+    this.latest = cap;
+    this.latestSeq = seq;
+    if (!prev || statusKey(prev) !== statusKey(cap)) this.emit("status");
+    return cap;
+  }
+
+  private async queryCapabilities(): Promise<Capabilities> {
     try {
       await this.ensureConnected();
       const resp = await this.sendEncrypted("kpz-capabilities", {}, { timeoutMs: 5000 });
       const vaultUnlocked = Boolean(resp.vaultUnlocked);
-      let associated = this.associated;
-      if (vaultUnlocked && !associated) {
+      // Checked every time, not only while unassociated: the app can revoke the association
+      // (Settings → Browser) without telling the connection.
+      let associated = false;
+      if (vaultUnlocked) {
         try {
           associated = (await this.testStoredAssociations()) !== null;
         } catch {

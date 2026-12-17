@@ -14,6 +14,7 @@ import {
   saveSettings,
 } from "../shared/storage";
 import {
+  type Capabilities,
   type ColorScheme,
   type CustomFieldMapping,
   type EntryDetail,
@@ -61,15 +62,23 @@ async function broadcastToTabs(message: Record<string, unknown>): Promise<void> 
 }
 
 client.onEvent((ev) => {
+  if (ev === "status") {
+    // Whatever changed it (an app broadcast, a request that found the app started or gone),
+    // the toolbar button and any open field menu follow.
+    void broadcastToTabs({ type: "kpz-vault-event", event: "status" });
+    scheduleActionRepaint();
+    return;
+  }
   if (ev === "locked") {
     identityCache = null;
     popupTransient = null;
     multiStepByTab.clear();
     pendingSaveByTab.clear();
     armedSaveByTab.clear();
+    void broadcastToTabs({ type: "kpz-vault-event", event: ev });
   }
-  void broadcastToTabs({ type: "kpz-vault-event", event: ev });
-  void refreshActionStates();
+  // Re-query: a different answer raises `status`.
+  void client.getCapabilities();
 });
 
 // Chrome's light/dark mode as last reported by a page (see `browserColorScheme`), kept across
@@ -136,12 +145,13 @@ async function refreshActionStateForTab(tabId: number, url?: string): Promise<vo
 }
 
 async function refreshActionStates(): Promise<void> {
+  await paintActionStates(await client.getCapabilities());
+}
+
+/** Applies `cap` to the default button and every tab's. */
+async function paintActionStates(cap: Capabilities): Promise<void> {
   try {
-    const [settings, cap, tabs] = await Promise.all([
-      loadSettings(),
-      client.getCapabilities(),
-      chrome.tabs.query({}),
-    ]);
+    const [settings, tabs] = await Promise.all([loadSettings(), chrome.tabs.query({})]);
     await applyActionState(resolveToolbarActionState(cap, false));
     await Promise.all(
       tabs.map((t) => {
@@ -153,6 +163,26 @@ async function refreshActionStates(): Promise<void> {
   } catch {
     // ignore
   }
+}
+
+let actionRepaint: Promise<void> | null = null;
+let actionRepaintAgain = false;
+
+/** Repaints every button with the newest known status, without asking the app again. */
+function scheduleActionRepaint(): void {
+  if (actionRepaint) {
+    actionRepaintAgain = true;
+    return;
+  }
+  actionRepaint = (async () => {
+    do {
+      actionRepaintAgain = false;
+      const cap = client.latestCapabilities;
+      if (cap) await paintActionStates(cap);
+    } while (actionRepaintAgain);
+  })().finally(() => {
+    actionRepaint = null;
+  });
 }
 
 // Context menus — focused on editable fields as a fallback when inline UI is absent or disabled
@@ -433,6 +463,13 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   }
 });
 
+// Coming back to the browser, e.g. after starting or locking the app: a changed answer raises
+// `status`, which repaints the buttons. (The app cannot reach a browser that is not connected.)
+chrome.windows?.onFocusChanged?.addListener((windowId) => {
+  if (windowId === chrome.windows.WINDOW_ID_NONE) return;
+  void client.getCapabilities();
+});
+
 /**
  * The origin a passkey request is for. Content scripts send their frame's; the browser's
  * record of the sender wins where it has one.
@@ -486,23 +523,14 @@ async function handleMessage(
 
     case "launch-and-connect": {
       await client.launchAndConnect();
+      // Tabs and buttons hear of the new state through `status`.
       const capabilities = await client.getCapabilities();
-      await refreshActionStates();
-      if (capabilities.connected) {
-        void broadcastToTabs({
-          type: "kpz-vault-event",
-          event: capabilities.vaultUnlocked ? "unlocked" : "connected",
-        });
-      }
       return { ok: capabilities.connected, capabilities };
     }
 
     case "request-unlock": {
       const unlocked = await client.requestUnlock();
-      await refreshActionStates();
-      if (unlocked) {
-        void broadcastToTabs({ type: "kpz-vault-event", event: "unlocked" });
-      }
+      await client.getCapabilities();
       return { unlocked };
     }
 

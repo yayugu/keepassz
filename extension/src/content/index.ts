@@ -1079,7 +1079,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     if (m.type === "kpz-vault-event") {
       if (m.event === "locked") {
         hideMenu();
-      } else if (m.event === "unlocked" || m.event === "connected") {
+      } else if (m.event === "status") {
         refreshOpenMenu();
       }
       return false;
