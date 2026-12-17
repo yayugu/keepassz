@@ -23,6 +23,7 @@ import {
 } from "./detector/classifier";
 import { computeFieldSelector } from "./detector/dom";
 import { autocompleteTokens } from "./detector/signals";
+import { PAGE_COLORS } from "../shared/palette";
 import { fieldSurface } from "./field-surface";
 import { fillCard, fillFormCredentials, fillNewPassword, setInputValueSafely } from "./filler";
 import { deepActiveElement, frameHasFocus, frameHost, frameUrl, isTopFrame } from "./frames";
@@ -250,8 +251,12 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     const surface = fieldSurface(input);
     const scheme = surface.dark ? "dark" : "light";
     Object.assign(btn.host.style, {
-      background: surface.color ?? (surface.dark ? "#25272d" : "#fff"),
-      boxShadow: surface.color ? "none" : `0 0 0 1px ${surface.dark ? "#ffffff24" : "#0f172a1f"}`,
+      background:
+        surface.color ??
+        (surface.dark ? PAGE_COLORS.inlineFallbackBgDark : PAGE_COLORS.inlineFallbackBgLight),
+      boxShadow: surface.color
+        ? "none"
+        : `0 0 0 1px ${surface.dark ? PAGE_COLORS.inlineFallbackRingDark : PAGE_COLORS.inlineFallbackRingLight}`,
     });
     btn.iframe.style.colorScheme = scheme;
     btn.post({ type: "kpz-button-state", kind: modeFor(field), theme: scheme, surface: surface.color });

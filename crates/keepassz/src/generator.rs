@@ -10,7 +10,7 @@ use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window, deferred, div,
-    hsla, prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px,
 };
 use keepassz_core::{
     PassphraseOptions, PasswordOptions, estimate_strength, generate_passphrase, generate_password,
@@ -210,7 +210,8 @@ impl GeneratorDrawer {
         let muted_fg = theme.muted_foreground;
         let border = theme.border;
         let list_hover = theme.list_hover;
-        let teal = |alpha: f32| hsla(0.475, 0.65, 0.44, alpha);
+        let p = crate::palette::palette(theme.is_dark());
+        let teal = |alpha: f32| p.teal_tint.opacity(alpha);
         // Dark: the teal tint alone reads as ON. Light: the same tint is barely distinct
         // from white (~1.2:1) and hides the dividers, so ON segments also get a primary
         // outline around their whole perimeter (Material 2 toggle-button style).
@@ -218,7 +219,7 @@ impl GeneratorDrawer {
             (
                 teal(0.24),
                 teal(0.32),
-                hsla(0.475, 0.72, 0.70, 1.0),
+                p.teal_fg_bright,
                 Some(theme.secondary),
                 None,
             )
@@ -231,7 +232,7 @@ impl GeneratorDrawer {
                 Some(theme.primary),
             )
         };
-        let clear = hsla(0.0, 0.0, 0.0, 0.0);
+        let clear = p.transparent;
         let radius = px(CHARSET_BAR_RADIUS);
         // Segments sit inside the 1px outline ring.
         let inner_radius = px(CHARSET_BAR_RADIUS - 1.0);

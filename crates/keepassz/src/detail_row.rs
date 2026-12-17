@@ -6,7 +6,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Background, ClickEvent, Div, Hsla, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, div, hsla, linear_color_stop, linear_gradient, px, rgb,
+    Styled as _, Window, div, linear_color_stop, linear_gradient, px,
 };
 
 use crate::theme::detail_label_color;
@@ -40,14 +40,15 @@ impl DetailRowColors {
     pub fn new(cx: &App) -> Self {
         let theme = cx.theme();
         let is_dark = theme.is_dark();
-        let row_hover_bg = hsla(0.475, 0.55, 0.44, if is_dark { 0.14 } else { 0.08 });
-        let row_active_bg = hsla(0.475, 0.62, 0.44, if is_dark { 0.28 } else { 0.19 });
-        let button_hover_bg = hsla(0.475, 0.58, 0.44, if is_dark { 0.15 } else { 0.10 });
+        let p = crate::palette::palette(is_dark);
+        let row_hover_bg = p.teal_tint.opacity(if is_dark { 0.14 } else { 0.08 });
+        let row_active_bg = p.teal_tint.opacity(if is_dark { 0.28 } else { 0.19 });
+        let button_hover_bg = p.teal_tint.opacity(if is_dark { 0.15 } else { 0.10 });
         let hover_surface = composite_over(theme.background, row_hover_bg);
         let active_surface = composite_over(hover_surface, row_active_bg);
         let button_hover = composite_over(hover_surface, button_hover_bg);
         let action_fg = if is_dark {
-            rgb(0x5ec2b3).into()
+            p.detail_label
         } else {
             theme.primary
         };
@@ -56,7 +57,7 @@ impl DetailRowColors {
             hover_surface,
             active_surface,
             action_fg,
-            divider: hsla(0.475, 0.35, 0.50, if is_dark { 0.22 } else { 0.18 }),
+            divider: p.detail_divider,
             border: theme.border,
             note_surface: theme.secondary,
             label: detail_label_color(is_dark),

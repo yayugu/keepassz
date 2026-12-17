@@ -23,7 +23,7 @@ use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, AppContext as _, ClipboardItem, Context, Entity,
     EventEmitter, FocusHandle, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
     MouseButton, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, hsla,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px, relative,
 };
 use gpui_kit::{Bounds, Pixels, Point};
@@ -2453,7 +2453,7 @@ impl UnlockView {
         let tint = if theme.is_dark() { 0.18 } else { 0.12 };
         let busy = self.unlocking;
         let accent = if !busy && self.error_message.is_some() {
-            hsla(0.0, 0.80, 0.56, 1.0)
+            crate::palette::palette(theme.is_dark()).danger
         } else {
             primary
         };
@@ -2556,7 +2556,7 @@ impl UnlockView {
     /// progress (shared by Linux in-app fingerprint and macOS embedded Touch ID).
     fn render_biometric_line(&self, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
-        let red = hsla(0.0, 0.80, 0.56, 1.0);
+        let red = crate::palette::palette(cx.theme().is_dark()).danger;
         let busy = self.unlocking;
         let failed = !busy && self.error_message.is_some();
         let text: SharedString = if busy {
@@ -2805,7 +2805,7 @@ impl UnlockView {
                         div()
                             .text_xs()
                             .font_medium()
-                            .text_color(hsla(0.0, 0.80, 0.56, 1.0))
+                            .text_color(crate::palette::palette(false).danger)
                             .child(SharedString::from(err)),
                     )
             });
@@ -3169,12 +3169,8 @@ impl UnlockView {
                                 .px_2p5()
                                 .py_1()
                                 .rounded_full()
-                                .bg(hsla(0.54, 0.72, 0.48, 0.14))
-                                .text_color(if is_dark {
-                                    hsla(0.54, 0.78, 0.72, 1.0)
-                                } else {
-                                    hsla(0.54, 0.78, 0.34, 1.0)
-                                })
+                                .bg(crate::palette::palette(is_dark).keyfile_badge_bg)
+                                .text_color(crate::palette::palette(is_dark).keyfile_badge_fg)
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
@@ -3502,7 +3498,9 @@ impl UnlockView {
                             .h(px(38.0))
                             .rounded_lg()
                             .flex_shrink_0()
-                            .bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.16 } else { 0.11 }))
+                            .bg(crate::palette::palette(is_dark)
+                                .teal_tint
+                                .opacity(if is_dark { 0.16 } else { 0.11 }))
                             .text_color(primary)
                             .child(Icon::new(icon).size_4()),
                     )
@@ -3670,11 +3668,11 @@ impl UnlockView {
                         .px_3()
                         .py_2()
                         .rounded_lg()
-                        .bg(hsla(0.0, 0.78, 0.50, 0.12))
+                        .bg(crate::palette::palette(false).danger_tint.opacity(0.12))
                         .border_1()
-                        .border_color(hsla(0.0, 0.72, 0.50, 0.35))
+                        .border_color(crate::palette::palette(false).danger_tint.opacity(0.35))
                         .text_xs()
-                        .text_color(hsla(0.0, 0.80, 0.58, 1.0))
+                        .text_color(crate::palette::palette(false).danger_bright)
                         .child(SharedString::from(err)),
                 )
             })
@@ -3916,7 +3914,9 @@ impl UnlockView {
                             .h(px(32.0))
                             .rounded_lg()
                             .flex_shrink_0()
-                            .bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.14 } else { 0.10 }))
+                            .bg(crate::palette::palette(is_dark)
+                                .teal_tint
+                                .opacity(if is_dark { 0.14 } else { 0.10 }))
                             .text_color(primary)
                             .child(Icon::new(icon).size_4()),
                     )
@@ -4449,7 +4449,7 @@ impl UnlockView {
                                 .px_3()
                                 .py_2()
                                 .rounded_lg()
-                                .bg(hsla(0.475, 0.65, 0.44, 0.14))
+                                .bg(crate::palette::palette(false).teal_tint.opacity(0.14))
                                 .child(
                                     div()
                                         .flex()
@@ -4611,7 +4611,7 @@ impl UnlockView {
                                 .px_3()
                                 .py_2()
                                 .rounded_lg()
-                                .bg(hsla(0.475, 0.65, 0.44, 0.14))
+                                .bg(crate::palette::palette(false).teal_tint.opacity(0.14))
                                 .child(
                                     div()
                                         .flex()
@@ -4750,7 +4750,7 @@ impl UnlockView {
                                 .px_3()
                                 .py_2()
                                 .rounded_lg()
-                                .bg(hsla(0.475, 0.65, 0.44, 0.14))
+                                .bg(crate::palette::palette(false).teal_tint.opacity(0.14))
                                 .child(
                                     div()
                                         .flex()
@@ -5092,13 +5092,14 @@ impl UnlockView {
 }
 
 fn strength_bar_style(strength: PasswordStrength) -> (f32, Hsla) {
+    let p = crate::palette::palette(false);
     match strength {
-        PasswordStrength::Empty => (0.0, hsla(0.0, 0.0, 0.5, 0.0)),
-        PasswordStrength::Weak => (0.20, hsla(0.0, 0.78, 0.55, 1.0)),
-        PasswordStrength::Fair => (0.42, hsla(0.08, 0.85, 0.52, 1.0)),
-        PasswordStrength::Good => (0.64, hsla(0.14, 0.80, 0.48, 1.0)),
-        PasswordStrength::Strong => (0.84, hsla(0.45, 0.68, 0.45, 1.0)),
-        PasswordStrength::Fantastic => (1.0, hsla(0.475, 0.72, 0.44, 1.0)),
+        PasswordStrength::Empty => (0.0, p.transparent),
+        PasswordStrength::Weak => (0.20, p.strength_bar_weak),
+        PasswordStrength::Fair => (0.42, p.strength_bar_fair),
+        PasswordStrength::Good => (0.64, p.create_strength_good),
+        PasswordStrength::Strong => (0.84, p.create_strength_strong),
+        PasswordStrength::Fantastic => (1.0, p.create_strength_fantastic),
     }
 }
 

@@ -1,5 +1,6 @@
 import { resolveEffectiveTheme, type ThemeSetting } from "../shared/browser-api";
 import type { CustomFieldMapping } from "../shared/types";
+import { PAGE_COLORS } from "../shared/palette";
 import controls from "../ui/controls.css";
 import { computeFieldSelector } from "./detector/dom";
 
@@ -150,7 +151,7 @@ export class CustomFieldPicker {
       this.clearOutline(this.hovered);
     }
     this.hovered = target;
-    target.style.outline = "2px dashed #34b5a2";
+    target.style.outline = `2px dashed ${PAGE_COLORS.pickerHoverOutline}`;
     target.style.outlineOffset = "2px";
   };
 
@@ -171,7 +172,7 @@ export class CustomFieldPicker {
       this.extraName!.value = "";
       this.extras = this.extras.filter((x) => x.el !== target);
       this.extras.push({ el: target, selector: computeFieldSelector(target), field });
-      target.style.outline = "2px solid #229e8d";
+      target.style.outline = `2px solid ${PAGE_COLORS.pickerPickedOutline}`;
       target.style.outlineOffset = "2px";
       target.title = `KeePassZ: ${field}`;
       this.updateButtons?.();
@@ -185,7 +186,7 @@ export class CustomFieldPicker {
       el: target,
       selector: computeFieldSelector(target),
     };
-    target.style.outline = "2px solid #229e8d";
+    target.style.outline = `2px solid ${PAGE_COLORS.pickerPickedOutline}`;
     target.style.outlineOffset = "2px";
 
     const order: Role[] = ["username", "password", "totp", "submit"];

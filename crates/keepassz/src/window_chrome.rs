@@ -27,9 +27,9 @@ use gpui_kit::WindowControls;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, window_corner_radii};
 use gpui_kit::{
-    AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement as _, Pixels,
+    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement as _, Pixels,
     StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window, WindowButton,
-    WindowControlArea, WindowDecorations, div, hsla, px, rgb,
+    WindowControlArea, WindowDecorations, div, px,
 };
 #[cfg(target_os = "linux")]
 use gpui_kit::{Decorations, WindowButtonLayout};
@@ -411,21 +411,14 @@ pub fn render_window_controls(window: &Window, cx: &App) -> Vec<AnyElement> {
     };
     let fg_hover = theme.foreground;
 
-    let neutral_hover_bg = if is_dark {
-        hsla(0.0, 0.0, 1.0, 0.08)
-    } else {
-        hsla(0.0, 0.0, 0.0, 0.055)
-    };
-    let neutral_active_bg = if is_dark {
-        hsla(0.0, 0.0, 1.0, 0.045)
-    } else {
-        hsla(0.0, 0.0, 0.0, 0.03)
-    };
+    let p = crate::palette::palette(is_dark);
+    let neutral_hover_bg = p.chrome_hover;
+    let neutral_active_bg = p.chrome_active;
 
     // Exact Windows 11 Fluent close button accent
-    let close_hover_bg: Hsla = rgb(0xc42b1c).into();
-    let close_active_bg: Hsla = rgb(0xb2271a).into();
-    let close_hover_fg: Hsla = rgb(0xffffff).into();
+    let close_hover_bg = p.chrome_close_hover;
+    let close_active_bg = p.chrome_close_active;
+    let close_hover_fg = p.white;
 
     let make_button =
         move |side: &'static str, btn: WindowButton, round_tl: Pixels, round_tr: Pixels| {

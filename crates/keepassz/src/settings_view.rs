@@ -25,7 +25,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     Animation, AnimationExt as _, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, hsla,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use keepassz_auth::Availability;
@@ -822,7 +822,10 @@ impl SettingsView {
                                                         .gap_1()
                                                         .text_xs()
                                                         .font_medium()
-                                                        .text_color(hsla(0.41, 0.72, 0.46, 1.0))
+                                                        .text_color(
+                                                            crate::palette::palette(false)
+                                                                .success_emerald,
+                                                        )
                                                         .child(Icon::new(IconName::Check).size_3())
                                                         .child(tr("settings.vault.saved")),
                                                 )
@@ -865,11 +868,13 @@ impl SettingsView {
                                 .px_3()
                                 .py_2()
                                 .rounded_md()
-                                .bg(hsla(0.0, 0.78, 0.50, 0.14))
+                                .bg(crate::palette::palette(false).danger_tint.opacity(0.14))
                                 .border_1()
-                                .border_color(hsla(0.0, 0.72, 0.50, 0.40))
+                                .border_color(
+                                    crate::palette::palette(false).danger_tint.opacity(0.40),
+                                )
                                 .text_xs()
-                                .text_color(hsla(0.0, 0.80, 0.58, 1.0))
+                                .text_color(crate::palette::palette(false).danger_bright)
                                 .child(SharedString::from(err)),
                         )
                     }),
@@ -954,7 +959,7 @@ impl SettingsView {
                         .py_2p5()
                         .text_xs()
                         .font_medium()
-                        .text_color(hsla(0.41, 0.72, 0.46, 1.0))
+                        .text_color(crate::palette::palette(false).success_emerald)
                         .child(Icon::new(IconName::Check).size_3p5())
                         .child(tr("settings.vault.password_updated")),
                 )
@@ -1023,11 +1028,13 @@ impl SettingsView {
                                     .px_3()
                                     .py_2()
                                     .rounded_md()
-                                    .bg(hsla(0.0, 0.78, 0.50, 0.14))
+                                    .bg(crate::palette::palette(false).danger_tint.opacity(0.14))
                                     .border_1()
-                                    .border_color(hsla(0.0, 0.72, 0.50, 0.40))
+                                    .border_color(
+                                        crate::palette::palette(false).danger_tint.opacity(0.40),
+                                    )
                                     .text_xs()
-                                    .text_color(hsla(0.0, 0.80, 0.58, 1.0))
+                                    .text_color(crate::palette::palette(false).danger_bright)
                                     .child(SharedString::from(err)),
                             )
                         })
@@ -1106,8 +1113,9 @@ impl SettingsView {
         let border = theme.border;
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
-        let accent = hsla(0.42, 0.66, 0.48, 1.0);
-        let accent_bg = hsla(0.42, 0.62, 0.45, 0.14);
+        let p = crate::palette::palette(theme.is_dark());
+        let accent = p.success_mint;
+        let accent_bg = p.success.opacity(0.14);
 
         let method = self
             .auth_availability
@@ -1311,27 +1319,28 @@ impl SettingsView {
         let slot_id = state.slot.id;
         let label = state.display_label();
 
+        let p = crate::palette::palette(false);
         let (badge_bg, badge_fg, status_text, status_color) = match &state.status {
             ManifestStatus::KeePassZ { .. } => (
-                hsla(0.42, 0.62, 0.45, 0.14),
+                p.success.opacity(0.14),
                 ok,
                 ts("settings.browser.slot_using_keepassz"),
                 ok,
             ),
             ManifestStatus::Other { .. } if state.is_keepassxc() => (
-                hsla(0.09, 0.85, 0.52, 0.14),
+                p.warning.opacity(0.14),
                 warn,
                 ts("settings.browser.slot_keepassxc"),
                 warn,
             ),
             ManifestStatus::Other { .. } => (
-                hsla(0.09, 0.85, 0.52, 0.14),
+                p.warning.opacity(0.14),
                 warn,
                 ts("settings.browser.slot_other_app"),
                 warn,
             ),
             ManifestStatus::NotInstalled => (
-                hsla(0.58, 0.18, 0.50, 0.12),
+                p.sync_muted_pill,
                 muted_fg,
                 ts("settings.browser.slot_off"),
                 muted_fg,
@@ -1421,10 +1430,11 @@ impl SettingsView {
         let border = theme.border;
         let muted_fg = theme.muted_foreground;
         let fg = theme.foreground;
-        let ok = hsla(0.42, 0.62, 0.44, 1.0);
-        let warn = hsla(0.09, 0.85, 0.50, 1.0);
-        let err = hsla(0.0, 0.80, 0.58, 1.0);
-        let info = hsla(0.56, 0.72, 0.52, 1.0);
+        let p = crate::palette::palette(theme.is_dark());
+        let ok = p.success;
+        let warn = p.warning;
+        let err = p.danger_bright;
+        let info = p.info;
 
         let card = || {
             div()
@@ -1467,30 +1477,30 @@ impl SettingsView {
             (
                 ts("settings.browser.status_off"),
                 muted_fg,
-                hsla(0.0, 0.0, 0.5, 0.06),
+                p.status_neutral_bg,
                 border,
             )
         } else if let BrowserServerStatus::Error(e) = &self.browser_status {
             (
                 rust_i18n::t!("settings.browser.status_server_error", error = e).into_owned(),
                 err,
-                hsla(0.0, 0.80, 0.58, 0.10),
-                hsla(0.0, 0.80, 0.58, 0.30),
+                err.opacity(0.10),
+                err.opacity(0.30),
             )
         } else if self.proxy_path.is_none() {
             (
                 ts("settings.browser.status_no_proxy"),
                 err,
-                hsla(0.0, 0.80, 0.58, 0.10),
-                hsla(0.0, 0.80, 0.58, 0.30),
+                err.opacity(0.10),
+                err.opacity(0.30),
             )
         } else if active_names.is_empty() && !conflict_names.is_empty() {
             let names = join_names(&conflict_names);
             (
                 rust_i18n::t!("settings.browser.status_action_needed", names = names).into_owned(),
                 warn,
-                hsla(0.09, 0.85, 0.52, 0.10),
-                hsla(0.09, 0.85, 0.52, 0.32),
+                warn.opacity(0.10),
+                warn.opacity(0.32),
             )
         } else if !active_names.is_empty() && !conflict_names.is_empty() {
             let active = join_names(&active_names);
@@ -1503,22 +1513,22 @@ impl SettingsView {
                 )
                 .into_owned(),
                 warn,
-                hsla(0.09, 0.85, 0.52, 0.10),
-                hsla(0.09, 0.85, 0.52, 0.30),
+                warn.opacity(0.10),
+                warn.opacity(0.30),
             )
         } else if !active_names.is_empty() {
             let active = join_names(&active_names);
             (
                 rust_i18n::t!("settings.browser.status_ready", active = active).into_owned(),
                 ok,
-                hsla(0.42, 0.62, 0.45, 0.10),
-                hsla(0.42, 0.62, 0.45, 0.30),
+                ok.opacity(0.10),
+                ok.opacity(0.30),
             )
         } else {
             (
                 ts("settings.browser.status_none_enabled"),
                 muted_fg,
-                hsla(0.0, 0.0, 0.5, 0.06),
+                p.status_neutral_bg,
                 border,
             )
         };
@@ -1684,9 +1694,9 @@ impl SettingsView {
                         .px_3()
                         .py_2()
                         .rounded_lg()
-                        .bg(hsla(0.56, 0.72, 0.52, 0.10))
+                        .bg(info.opacity(0.10))
                         .border_1()
-                        .border_color(hsla(0.56, 0.72, 0.52, 0.28))
+                        .border_color(info.opacity(0.28))
                         .text_xs()
                         .text_color(info)
                         .child(
@@ -1778,8 +1788,8 @@ impl SettingsView {
                                     .w(px(28.0))
                                     .h(px(28.0))
                                     .rounded_md()
-                                    .bg(hsla(0.42, 0.62, 0.45, 0.14))
-                                    .text_color(hsla(0.42, 0.66, 0.48, 1.0))
+                                    .bg(p.success.opacity(0.14))
+                                    .text_color(p.success_mint)
                                     .child(Icon::new(IconName::Plug).size_4()),
                             )
                             .child(
@@ -3384,7 +3394,7 @@ impl SettingsView {
                         .px_4()
                         .py_2()
                         .text_xs()
-                        .text_color(hsla(0.0, 0.78, 0.54, 1.0))
+                        .text_color(crate::palette::palette(false).danger)
                         .child(SharedString::from(err)),
                 )
             })
@@ -3603,7 +3613,7 @@ impl SettingsView {
             .id("remote-browser-backdrop")
             .absolute()
             .inset_0()
-            .bg(hsla(0.0, 0.0, 0.0, if is_dark { 0.56 } else { 0.36 }))
+            .bg(crate::palette::palette(is_dark).settings_scrim)
             .flex()
             .items_center()
             .justify_center()
@@ -3748,7 +3758,9 @@ impl SettingsView {
                                             .px_3()
                                             .py_3()
                                             .text_xs()
-                                            .text_color(hsla(0.0, 0.80, 0.58, 1.0))
+                                            .text_color(
+                                                crate::palette::palette(false).danger_bright,
+                                            )
                                             .child(SharedString::from(err)),
                                     )
                                 },
@@ -3823,8 +3835,9 @@ impl SettingsView {
     ) -> impl IntoElement + use<> {
         let fg = cx.theme().foreground;
         let muted_fg = cx.theme().muted_foreground;
-        let ok_color = hsla(0.41, 0.72, 0.48, 1.0);
-        let err_color = hsla(0.0, 0.80, 0.58, 1.0);
+        let p = crate::palette::palette(false);
+        let ok_color = p.success_bright;
+        let err_color = p.danger_bright;
 
         let (status_text, status_color, cta_label, can_submit, matched_item_id) =
             match &self.path_status {
@@ -4115,9 +4128,9 @@ impl SettingsView {
                     .px_3()
                     .py_2()
                     .rounded_lg()
-                    .bg(hsla(0.41, 0.65, 0.45, 0.14))
+                    .bg(crate::palette::palette(false).success_tint.opacity(0.14))
                     .border_1()
-                    .border_color(hsla(0.41, 0.65, 0.45, 0.32))
+                    .border_color(crate::palette::palette(false).success_tint.opacity(0.32))
                     .child(
                         div()
                             .flex()
@@ -4126,7 +4139,7 @@ impl SettingsView {
                             .min_w_0()
                             .text_xs()
                             .font_medium()
-                            .text_color(hsla(0.41, 0.72, 0.48, 1.0))
+                            .text_color(crate::palette::palette(false).success_bright)
                             .child(Icon::new(IconName::Check).size_3p5())
                             .child(div().truncate().child(SharedString::from(acc_text))),
                     )
@@ -4304,9 +4317,9 @@ impl SettingsView {
                         .px_3()
                         .py_2()
                         .rounded_lg()
-                        .bg(hsla(0.41, 0.65, 0.45, 0.14))
+                        .bg(crate::palette::palette(false).success_tint.opacity(0.14))
                         .border_1()
-                        .border_color(hsla(0.41, 0.65, 0.45, 0.32))
+                        .border_color(crate::palette::palette(false).success_tint.opacity(0.32))
                         .child(
                             div()
                                 .flex()
@@ -4315,7 +4328,7 @@ impl SettingsView {
                                 .min_w_0()
                                 .text_xs()
                                 .font_medium()
-                                .text_color(hsla(0.41, 0.72, 0.48, 1.0))
+                                .text_color(crate::palette::palette(false).success_bright)
                                 .child(Icon::new(IconName::Check).size_3p5())
                                 .child(div().truncate().child(SharedString::from(acc_text))),
                         )
@@ -4734,9 +4747,9 @@ impl SettingsView {
                     .px_3()
                     .py_2()
                     .rounded_lg()
-                    .bg(hsla(0.41, 0.65, 0.45, 0.14))
+                    .bg(crate::palette::palette(false).success_tint.opacity(0.14))
                     .border_1()
-                    .border_color(hsla(0.41, 0.65, 0.45, 0.32))
+                    .border_color(crate::palette::palette(false).success_tint.opacity(0.32))
                     .child(
                         div()
                             .flex()
@@ -4745,7 +4758,7 @@ impl SettingsView {
                             .min_w_0()
                             .text_xs()
                             .font_medium()
-                            .text_color(hsla(0.41, 0.72, 0.48, 1.0))
+                            .text_color(crate::palette::palette(false).success_bright)
                             .child(Icon::new(IconName::Check).size_3p5())
                             .child(div().truncate().child(SharedString::from(acc_text))),
                     )
@@ -4959,7 +4972,9 @@ impl SettingsView {
                             .w(px(32.0))
                             .h(px(32.0))
                             .rounded_lg()
-                            .bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.14 } else { 0.10 }))
+                            .bg(crate::palette::palette(is_dark)
+                                .teal_tint
+                                .opacity(if is_dark { 0.14 } else { 0.10 }))
                             .text_color(primary)
                             .child(Icon::new(icon).size_4()),
                     )
@@ -4983,12 +4998,9 @@ impl SettingsView {
                                                 .px_2()
                                                 .py_0p5()
                                                 .rounded_full()
-                                                .bg(hsla(
-                                                    0.475,
-                                                    0.55,
-                                                    0.45,
-                                                    if is_dark { 0.16 } else { 0.12 },
-                                                ))
+                                                .bg(crate::palette::palette(is_dark)
+                                                    .teal_tint
+                                                    .opacity(if is_dark { 0.16 } else { 0.12 }))
                                                 .text_xs()
                                                 .font_medium()
                                                 .text_color(detail_label_color(is_dark))
@@ -5016,7 +5028,7 @@ impl SettingsView {
         let border = theme.border;
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
-        let ok = hsla(0.42, 0.62, 0.44, 1.0);
+        let ok = crate::palette::palette(theme.is_dark()).success;
         let vault_path_str = self.vault_path.display().to_string();
 
         // When changing an already-configured sync connection, allow switching to any service
@@ -5092,7 +5104,7 @@ impl SettingsView {
                                 .w(px(34.0))
                                 .h(px(34.0))
                                 .rounded_lg()
-                                .bg(hsla(0.42, 0.62, 0.45, 0.14))
+                                .bg(ok.opacity(0.14))
                                 .text_color(ok)
                                 .child(Icon::new(IconName::CloudCheck).size_4()),
                         )
@@ -5192,7 +5204,9 @@ impl SettingsView {
                         .w(px(30.0))
                         .h(px(30.0))
                         .rounded_lg()
-                        .bg(hsla(0.475, 0.55, 0.45, if is_dark { 0.14 } else { 0.10 }))
+                        .bg(crate::palette::palette(is_dark)
+                            .teal_tint
+                            .opacity(if is_dark { 0.14 } else { 0.10 }))
                         .text_color(detail_label_color(is_dark))
                         .child(Icon::new(IconName::Folder).size_4()),
                 )
@@ -5244,9 +5258,10 @@ impl SettingsView {
         let border = theme.border;
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
-        let ok = hsla(0.42, 0.62, 0.44, 1.0);
-        let err_color = hsla(0.0, 0.80, 0.58, 1.0);
-        let info = hsla(0.56, 0.72, 0.52, 1.0);
+        let p = crate::palette::palette(theme.is_dark());
+        let ok = p.success;
+        let err_color = p.danger_bright;
+        let info = p.info;
 
         let active_kind = self
             .active_profile
@@ -5272,15 +5287,15 @@ impl SettingsView {
                 )
                 .into_owned(),
                 info,
-                hsla(0.56, 0.72, 0.52, 0.10),
-                hsla(0.56, 0.72, 0.52, 0.30),
+                info.opacity(0.10),
+                info.opacity(0.30),
             )
         } else if let Some(err) = &self.last_error {
             (
                 rust_i18n::t!("settings.sync.sync_error", error = err).into_owned(),
                 err_color,
-                hsla(0.0, 0.80, 0.58, 0.10),
-                hsla(0.0, 0.80, 0.58, 0.30),
+                err_color.opacity(0.10),
+                err_color.opacity(0.30),
             )
         } else {
             let summary = self
@@ -5297,8 +5312,8 @@ impl SettingsView {
                 )
                 .into_owned(),
                 ok,
-                hsla(0.42, 0.62, 0.45, 0.10),
-                hsla(0.42, 0.62, 0.45, 0.30),
+                ok.opacity(0.10),
+                ok.opacity(0.30),
             )
         };
 
@@ -5338,7 +5353,9 @@ impl SettingsView {
                                     .w(px(34.0))
                                     .h(px(34.0))
                                     .rounded_lg()
-                                    .bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.14 } else { 0.10 }))
+                                    .bg(crate::palette::palette(is_dark)
+                                        .teal_tint
+                                        .opacity(if is_dark { 0.14 } else { 0.10 }))
                                     .text_color(detail_label_color(is_dark))
                                     .child(
                                         Icon::new(if active_kind == SyncBackendKind::WebDav {
@@ -5565,7 +5582,7 @@ impl SettingsView {
                             .px_2p5()
                             .py_1()
                             .rounded_full()
-                            .bg(hsla(0.475, 0.55, 0.45, 0.14))
+                            .bg(crate::palette::palette(is_dark).teal_tint.opacity(0.14))
                             .text_xs()
                             .font_medium()
                             .text_color(detail_label_color(is_dark))
@@ -5582,11 +5599,13 @@ impl SettingsView {
                                     .px_3()
                                     .py_2()
                                     .rounded_md()
-                                    .bg(hsla(0.0, 0.78, 0.50, 0.14))
+                                    .bg(crate::palette::palette(false).danger_tint.opacity(0.14))
                                     .border_1()
-                                    .border_color(hsla(0.0, 0.72, 0.50, 0.40))
+                                    .border_color(
+                                        crate::palette::palette(false).danger_tint.opacity(0.40),
+                                    )
                                     .text_xs()
-                                    .text_color(hsla(0.0, 0.80, 0.58, 1.0))
+                                    .text_color(crate::palette::palette(false).danger_bright)
                                     .child(SharedString::from(err)),
                             ),
                         )
@@ -5877,13 +5896,14 @@ impl Render for SettingsView {
         let fg = cx.theme().foreground;
         let narrow = window.viewport_size().width < px(760.0);
 
+        let p = crate::palette::palette(cx.theme().is_dark());
         let nav_general = self.nav_item(
             "set-nav-general",
             SettingsSection::General,
             tr("settings.nav.general"),
             IconName::Settings,
-            hsla(0.92, 0.72, 0.56, 0.16),
-            hsla(0.92, 0.78, 0.62, 1.0),
+            p.settings_nav_general.0,
+            p.settings_nav_general.1,
             cx,
         );
         let nav_vault = self.nav_item(
@@ -5891,8 +5911,8 @@ impl Render for SettingsView {
             SettingsSection::Vault,
             tr("settings.nav.vault"),
             IconName::KeyRound,
-            hsla(0.48, 0.65, 0.45, 0.16),
-            hsla(0.48, 0.72, 0.48, 1.0),
+            p.settings_nav_vault.0,
+            p.settings_nav_vault.1,
             cx,
         );
         let nav_sync = self.nav_item(
@@ -5900,8 +5920,8 @@ impl Render for SettingsView {
             SettingsSection::Sync,
             tr("settings.nav.sync"),
             IconName::Cloud,
-            hsla(0.58, 0.78, 0.54, 0.16),
-            hsla(0.58, 0.82, 0.60, 1.0),
+            p.settings_nav_sync.0,
+            p.settings_nav_sync.1,
             cx,
         );
         let nav_browser = self.nav_item(
@@ -5909,8 +5929,8 @@ impl Render for SettingsView {
             SettingsSection::Browser,
             tr("settings.nav.browser"),
             IconName::Puzzle,
-            hsla(0.75, 0.60, 0.58, 0.16),
-            hsla(0.75, 0.66, 0.66, 1.0),
+            p.settings_nav_browser.0,
+            p.settings_nav_browser.1,
             cx,
         );
         let nav_security = self.nav_item(
@@ -5918,8 +5938,8 @@ impl Render for SettingsView {
             SettingsSection::Security,
             tr("settings.nav.security"),
             IconName::Lock,
-            hsla(0.10, 0.82, 0.52, 0.16),
-            hsla(0.10, 0.85, 0.56, 1.0),
+            p.settings_nav_security.0,
+            p.settings_nav_security.1,
             cx,
         );
         let nav_about = self.nav_item(
@@ -5927,8 +5947,8 @@ impl Render for SettingsView {
             SettingsSection::About,
             tr("settings.nav.about"),
             IconName::Info,
-            hsla(0.42, 0.65, 0.46, 0.16),
-            hsla(0.42, 0.70, 0.50, 1.0),
+            p.settings_nav_about.0,
+            p.settings_nav_about.1,
             cx,
         );
 

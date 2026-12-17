@@ -17,7 +17,7 @@ use gpui_kit::{
     Animation, AnimationExt as _, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div,
-    hsla, prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px,
 };
 use keepassz_core::browser::{
     BrowserHost, BrowserServer, CallContext, ClientInfo, ErrorCode, HostReply, HostRequest,
@@ -330,7 +330,7 @@ impl BrowserPromptView {
 
     fn header(
         icon: IconName,
-        tint: f32,
+        accent: (Hsla, Hsla),
         title: String,
         subtitle: String,
         muted: Hsla,
@@ -348,8 +348,8 @@ impl BrowserPromptView {
                     .w(px(40.0))
                     .h(px(40.0))
                     .rounded_xl()
-                    .bg(hsla(tint, 0.75, 0.52, 0.16))
-                    .text_color(hsla(tint, 0.80, 0.56, 1.0))
+                    .bg(accent.0)
+                    .text_color(accent.1)
                     .child(Icon::new(icon).size_5()),
             )
             .child(
@@ -398,6 +398,7 @@ impl Render for BrowserPromptView {
         let border = theme.border;
         let muted = theme.muted_foreground;
         let fg = theme.foreground;
+        let p = crate::palette::palette(theme.is_dark());
 
         let mut body = div().flex().flex_col().gap_4();
         let (cancel_label, confirm_label, destructive): (SharedString, SharedString, bool) =
@@ -406,7 +407,7 @@ impl Render for BrowserPromptView {
                     body = body
                         .child(Self::header(
                             IconName::Plug,
-                            0.58,
+                            p.browser_associate,
                             ts("browser_prompt.associate_title"),
                             rust_i18n::t!(
                                 "browser_prompt.associate_subtitle",
@@ -438,7 +439,7 @@ impl Render for BrowserPromptView {
                 PromptKind::DeleteEntry { title, .. } => {
                     body = body.child(Self::header(
                         IconName::Trash,
-                        0.0,
+                        p.browser_delete,
                         rust_i18n::t!("browser_prompt.delete_title", title = title).into_owned(),
                         ts("browser_prompt.delete_subtitle"),
                         muted,
@@ -458,7 +459,7 @@ impl Render for BrowserPromptView {
                     body = body
                         .child(Self::header(
                             IconName::UserRoundKey,
-                            0.42,
+                            p.browser_access,
                             rust_i18n::t!(
                                 "browser_prompt.choose_passkey_title",
                                 rp_id = &pending.rp_id
@@ -506,7 +507,7 @@ impl Render for BrowserPromptView {
                                             d.bg(row_active).border_color(row_active_border)
                                         })
                                         .when(!is_sel, |d| {
-                                            d.border_color(hsla(0.0, 0.0, 0.0, 0.0))
+                                            d.border_color(p.transparent)
                                                 .hover(move |s| s.bg(row_hover))
                                         })
                                         .on_click(cx.listener(move |_, _, _, cx| {
@@ -557,7 +558,7 @@ impl Render for BrowserPromptView {
                     body = body
                         .child(Self::header(
                             IconName::Lock,
-                            0.58,
+                            p.browser_associate,
                             ts("browser_prompt.verify_title"),
                             subtitle,
                             muted,
@@ -591,7 +592,7 @@ impl Render for BrowserPromptView {
                                 div()
                                     .text_xs()
                                     .font_medium()
-                                    .text_color(hsla(0.0, 0.80, 0.56, 1.0))
+                                    .text_color(p.danger)
                                     .child(SharedString::from(err)),
                             )
                         });

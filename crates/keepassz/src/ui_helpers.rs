@@ -16,7 +16,7 @@ use gpui_kit::{
     Anchor, App, Axis, Bounds, ClickEvent, DispatchPhase, Div, ElementId, Entity, HighlightStyle,
     HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Pixels, Rgba, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, canvas, div, hsla, px, relative, rgb,
+    Styled as _, Window, canvas, div, px, relative,
 };
 use keepassz_core::PasswordStrength;
 
@@ -47,13 +47,13 @@ pub fn open_browser_url(url: &str, cx: &mut App) -> Result<(), String> {
 
 /// Semantic color for a password strength level, shared across detail rings and strength bars.
 pub fn strength_color(strength: PasswordStrength) -> Hsla {
+    let p = crate::palette::palette(false);
     match strength {
-        PasswordStrength::Empty => hsla(0.0, 0.0, 0.55, 0.7),
-        PasswordStrength::Weak => hsla(0.0, 0.78, 0.55, 1.0),
-        PasswordStrength::Fair => hsla(0.08, 0.85, 0.52, 1.0),
-        PasswordStrength::Good => hsla(0.24, 0.62, 0.46, 1.0),
-        PasswordStrength::Strong => hsla(0.39, 0.65, 0.44, 1.0),
-        PasswordStrength::Fantastic => hsla(0.39, 0.72, 0.42, 1.0),
+        PasswordStrength::Empty => p.strength_bar_empty,
+        PasswordStrength::Weak => p.strength_bar_weak,
+        PasswordStrength::Fair => p.strength_bar_fair,
+        PasswordStrength::Good => p.strength_bar_good,
+        PasswordStrength::Strong | PasswordStrength::Fantastic => p.strength_bar_strong,
     }
 }
 
@@ -93,11 +93,7 @@ pub fn strength_bar(strength: PasswordStrength, dark: bool) -> impl IntoElement 
         PasswordStrength::Strong => 0.84,
         PasswordStrength::Fantastic => 1.0,
     };
-    let track_bg = if dark {
-        hsla(0.0, 0.0, 1.0, 0.08)
-    } else {
-        hsla(0.0, 0.0, 0.0, 0.07)
-    };
+    let track_bg = crate::palette::palette(dark).strength_track;
     let fill = strength_color(strength);
 
     div()
@@ -113,11 +109,7 @@ pub fn strength_bar(strength: PasswordStrength, dark: bool) -> impl IntoElement 
 /// Subtle neutral track for segmented controls.
 /// Uses a clean neutral recessed track so active selection stays calm without burning the accent color.
 pub fn segmented_track(dark: bool) -> Div {
-    let track_bg: Hsla = if dark {
-        rgb(0x1b1c20).into()
-    } else {
-        rgb(0xedeff3).into()
-    };
+    let track_bg = crate::palette::palette(dark).seg_track;
 
     div()
         .flex()
@@ -141,11 +133,8 @@ pub fn segmented_option(
     muted_fg: Hsla,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let (active_bg, hover_bg): (Hsla, Hsla) = if dark {
-        (rgb(0x32353f).into(), hsla(0.0, 0.0, 1.0, 0.04))
-    } else {
-        (rgb(0xffffff).into(), hsla(0.0, 0.0, 0.0, 0.03))
-    };
+    let p = crate::palette::palette(dark);
+    let (active_bg, hover_bg) = (p.seg_active, p.seg_hover);
 
     div()
         .id(id.into())
@@ -205,18 +194,13 @@ pub fn accent_slider(
         (p.hovered, p.pressed)
     };
 
-    let track_bg: Hsla = if dark {
-        hsla(0.0, 0.0, 1.0, 0.14)
-    } else {
-        hsla(0.0, 0.0, 0.0, 0.12)
-    };
-    let thumb_bg: Hsla = rgb(0xffffff).into();
-    let thumb_border: Hsla = if pressed {
+    let p = crate::palette::palette(dark);
+    let track_bg = p.slider_track;
+    let thumb_bg = p.white;
+    let thumb_border = if pressed {
         accent
-    } else if dark {
-        hsla(0.0, 0.0, 0.0, 0.35)
     } else {
-        hsla(0.0, 0.0, 0.0, 0.18)
+        p.slider_thumb_border
     };
     let thumb_size = if pressed { 18.0 } else { 16.0 };
     let thumb_top = -(thumb_size - 4.0) / 2.0;
@@ -231,14 +215,7 @@ pub fn accent_slider(
     let halo_color = if pressed {
         with_alpha(accent, 0.28)
     } else {
-        with_alpha(
-            if dark {
-                hsla(0.0, 0.0, 1.0, 1.0)
-            } else {
-                hsla(0.0, 0.0, 0.0, 1.0)
-            },
-            0.12,
-        )
+        p.slider_halo
     };
 
     let set_pressed = |pointer: Entity<SliderThumbPointer>, value: bool| {
@@ -757,16 +734,9 @@ pub fn split_url_scheme(url: &str) -> (&str, &str) {
 /// ASCII digits get a crisp blue/teal tint, punctuation/symbols get a warm amber/coral tint,
 /// and letters inherit the default foreground color.
 pub fn password_highlights(password: &str, dark: bool) -> Vec<(Range<usize>, HighlightStyle)> {
-    let digit_color: Hsla = if dark {
-        rgb(0x66b8ff).into()
-    } else {
-        rgb(0x0b66c3).into()
-    };
-    let symbol_color: Hsla = if dark {
-        rgb(0xf29b68).into()
-    } else {
-        rgb(0xc4511a).into()
-    };
+    let p = crate::palette::palette(dark);
+    let digit_color = p.ch_digit;
+    let symbol_color = p.ch_symbol;
 
     let mut runs: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
     let mut cur_kind: Option<u8> = None;
@@ -810,13 +780,14 @@ pub fn password_highlights(password: &str, dark: bool) -> Vec<(Range<usize>, Hig
 
 /// Tasteful, legible color for password strength pills (used in editor & generator).
 pub fn strength_badge(strength: PasswordStrength) -> impl IntoElement {
+    let p = crate::palette::palette(false);
     let (bg, fg) = match strength {
-        PasswordStrength::Empty => (hsla(0.0, 0.0, 0.5, 0.16), hsla(0.0, 0.0, 0.55, 1.0)),
-        PasswordStrength::Weak => (hsla(0.0, 0.78, 0.55, 0.18), hsla(0.0, 0.80, 0.56, 1.0)),
-        PasswordStrength::Fair => (hsla(0.08, 0.85, 0.52, 0.18), hsla(0.08, 0.85, 0.52, 1.0)),
-        PasswordStrength::Good => (hsla(0.14, 0.80, 0.48, 0.18), hsla(0.13, 0.82, 0.48, 1.0)),
-        PasswordStrength::Strong => (hsla(0.38, 0.65, 0.46, 0.18), hsla(0.39, 0.70, 0.46, 1.0)),
-        PasswordStrength::Fantastic => (hsla(0.42, 0.72, 0.46, 0.20), hsla(0.42, 0.75, 0.46, 1.0)),
+        PasswordStrength::Empty => p.strength_badge_empty,
+        PasswordStrength::Weak => p.strength_badge_weak,
+        PasswordStrength::Fair => p.strength_badge_fair,
+        PasswordStrength::Good => p.strength_badge_good,
+        PasswordStrength::Strong => p.strength_badge_strong,
+        PasswordStrength::Fantastic => p.strength_badge_fantastic,
     };
 
     div()
@@ -843,7 +814,7 @@ pub fn avatar_badge_selected(title: &str, size_px: f32) -> impl IntoElement {
 fn avatar_badge_styled(title: &str, size_px: f32, selected: bool, dark: bool) -> impl IntoElement {
     let initials = extract_initials(title);
     let (bg, fg) = if selected {
-        (hsla(0.0, 0.0, 1.0, 0.22), hsla(0.0, 0.0, 1.0, 1.0))
+        crate::palette::palette(dark).avatar_selected
     } else {
         palette_for_title(title, dark)
     };
@@ -955,29 +926,8 @@ fn palette_for_title(title: &str, dark: bool) -> (Hsla, Hsla) {
     let hash: usize = title.bytes().fold(5381usize, |acc, b| {
         acc.wrapping_mul(33).wrapping_add(b as usize)
     });
-    if dark {
-        let palettes: [(Hsla, Hsla); 7] = [
-            (hsla(0.58, 0.65, 0.56, 0.22), hsla(0.58, 0.85, 0.76, 1.0)), // Blue
-            (hsla(0.41, 0.58, 0.48, 0.22), hsla(0.41, 0.72, 0.70, 1.0)), // Emerald
-            (hsla(0.76, 0.58, 0.60, 0.22), hsla(0.76, 0.80, 0.78, 1.0)), // Violet
-            (hsla(0.08, 0.76, 0.54, 0.22), hsla(0.08, 0.90, 0.74, 1.0)), // Amber
-            (hsla(0.95, 0.68, 0.58, 0.22), hsla(0.95, 0.84, 0.76, 1.0)), // Rose
-            (hsla(0.51, 0.64, 0.48, 0.22), hsla(0.51, 0.78, 0.72, 1.0)), // Cyan
-            (hsla(0.65, 0.60, 0.60, 0.22), hsla(0.65, 0.82, 0.78, 1.0)), // Indigo
-        ];
-        palettes[hash % palettes.len()]
-    } else {
-        let palettes: [(Hsla, Hsla); 7] = [
-            (hsla(0.58, 0.70, 0.52, 0.16), hsla(0.58, 0.72, 0.40, 1.0)), // Blue
-            (hsla(0.41, 0.62, 0.45, 0.16), hsla(0.41, 0.66, 0.32, 1.0)), // Emerald
-            (hsla(0.76, 0.58, 0.56, 0.16), hsla(0.76, 0.58, 0.42, 1.0)), // Violet
-            (hsla(0.07, 0.78, 0.52, 0.16), hsla(0.07, 0.76, 0.40, 1.0)), // Amber
-            (hsla(0.95, 0.68, 0.54, 0.16), hsla(0.95, 0.68, 0.42, 1.0)), // Rose
-            (hsla(0.51, 0.68, 0.46, 0.16), hsla(0.51, 0.70, 0.34, 1.0)), // Cyan
-            (hsla(0.65, 0.62, 0.56, 0.16), hsla(0.65, 0.62, 0.42, 1.0)), // Indigo
-        ];
-        palettes[hash % palettes.len()]
-    }
+    let palettes = &crate::palette::palette(dark).avatars;
+    palettes[hash % palettes.len()]
 }
 
 #[cfg(test)]

@@ -1,3 +1,5 @@
+import { PAGE_COLORS } from "../shared/palette";
+
 /** Isolated overlays promoted above page dialogs via the popover top layer. */
 export type OverlayMessageHandler = (data: Record<string, unknown>) => void;
 type Anchor = Pick<DOMRect, "left" | "top" | "bottom" | "width">;
@@ -43,7 +45,7 @@ export class IframeOverlay {
       background: "transparent",
       overflow: "hidden",
       borderRadius: this.autoSize ? "12px" : "6px",
-      boxShadow: this.autoSize ? "0 10px 28px #0f172a33, 0 2px 6px #0f172a1a" : "none",
+      boxShadow: this.autoSize ? PAGE_COLORS.overlayShadow : "none",
       maxWidth: pagePath === "toast.html" ? "calc(100vw - 32px)" : "none",
       maxHeight: pagePath === "toast.html" ? "calc(100vh - 28px)" : "none",
       zIndex: "2147483647",

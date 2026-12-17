@@ -4,11 +4,11 @@ import type { CustomField, EntrySummary, GeneratedRecord, PasswordStrength } fro
 // a rating for saved passwords; never fetch a secret to populate the indicator.
 export const strengthStyle: Record<PasswordStrength, { ratio: number; color: string }> = {
   Empty: { ratio: 0, color: "transparent" },
-  Weak: { ratio: 22, color: "hsl(0 78% 55%)" },
-  Fair: { ratio: 44, color: "hsl(28.8 85% 52%)" },
-  Good: { ratio: 66, color: "hsl(86.4 62% 46%)" },
-  Strong: { ratio: 84, color: "hsl(140.4 65% 44%)" },
-  Fantastic: { ratio: 100, color: "hsl(140.4 72% 42%)" },
+  Weak: { ratio: 22, color: "var(--kpz-strength-weak)" },
+  Fair: { ratio: 44, color: "var(--kpz-strength-fair)" },
+  Good: { ratio: 66, color: "var(--kpz-strength-good)" },
+  Strong: { ratio: 84, color: "var(--kpz-strength-strong)" },
+  Fantastic: { ratio: 100, color: "var(--kpz-strength-fantastic)" },
 };
 
 /** ui_helpers.rs::classify_custom_field_tier for the unprotected values sent to the popup. */

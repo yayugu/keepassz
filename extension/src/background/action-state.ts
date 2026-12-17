@@ -1,3 +1,4 @@
+import { TOOLBAR_BADGE_HEX } from "../shared/palette";
 import type { Capabilities, ColorScheme } from "../shared/types";
 
 export interface ToolbarActionState {
@@ -41,7 +42,7 @@ export function resolveToolbarActionState(
     return {
       icon: "muted",
       badgeText: "!",
-      badgeColor: "#ef4444",
+      badgeColor: TOOLBAR_BADGE_HEX.offline,
       title: "KeePassZ — Offline",
     };
   }
@@ -49,7 +50,7 @@ export function resolveToolbarActionState(
     return {
       icon: "muted",
       badgeText: "",
-      badgeColor: "#64748b",
+      badgeColor: TOOLBAR_BADGE_HEX.muted,
       title: "KeePassZ — Locked",
     };
   }
@@ -57,7 +58,7 @@ export function resolveToolbarActionState(
     return {
       icon: "muted",
       badgeText: "!",
-      badgeColor: "#f59e0b",
+      badgeColor: TOOLBAR_BADGE_HEX.attention,
       title: "KeePassZ — Connect to KeePassZ",
     };
   }
@@ -65,14 +66,14 @@ export function resolveToolbarActionState(
     return {
       icon: "muted",
       badgeText: "off",
-      badgeColor: "#64748b",
+      badgeColor: TOOLBAR_BADGE_HEX.muted,
       title: "KeePassZ — Hidden on this site",
     };
   }
   return {
     icon: "active",
     badgeText: "",
-    badgeColor: "#64748b",
+    badgeColor: TOOLBAR_BADGE_HEX.muted,
     title: "KeePassZ",
   };
 }

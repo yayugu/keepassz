@@ -26,7 +26,7 @@ use gpui_kit::{
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, PathPromptOptions, Pixels,
     Render, RenderImage, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
     Styled as _, StyledText, Subscription, TextRun, UniformListScrollHandle, Window, actions,
-    canvas, div, hsla, img, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
+    canvas, div, img, prelude::FluentBuilder as _, px, relative, uniform_list,
 };
 use keepassz_core::{
     AppConfig, CustomField, DetectedSyncFolder, DraftAttachment, EntryCategory, EntryDetail,
@@ -4456,7 +4456,7 @@ impl VaultWorkspace {
                                             .whitespace_nowrap()
                                             .text_ellipsis()
                                             .text_color(if sync_is_err {
-                                                hsla(0.0, 0.80, 0.58, 1.0)
+                                                crate::palette::palette(false).danger_bright
                                             } else {
                                                 muted_fg
                                             })
@@ -4669,7 +4669,7 @@ impl VaultWorkspace {
             .py_1p5()
             .rounded_md()
             .border_1()
-            .border_color(hsla(0.0, 0.0, 0.0, 0.0))
+            .border_color(crate::palette::palette(false).transparent)
             .cursor_pointer()
             .text_sm()
             .when(active, |el| el.bg(sidebar_accent))
@@ -4677,7 +4677,9 @@ impl VaultWorkspace {
             .drag_over::<DraggedEntry>(|style, _, _, cx| {
                 let is_dark = cx.theme().is_dark();
                 style
-                    .bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.24 } else { 0.14 }))
+                    .bg(crate::palette::palette(is_dark)
+                        .teal_tint
+                        .opacity(if is_dark { 0.24 } else { 0.14 }))
                     .border_color(cx.theme().primary)
             })
             .on_drop(cx.listener(move |this, drag: &DraggedEntry, window, cx| {
@@ -4807,7 +4809,7 @@ impl VaultWorkspace {
             .py_1p5()
             .rounded_md()
             .border_1()
-            .border_color(hsla(0.0, 0.0, 0.0, 0.0))
+            .border_color(crate::palette::palette(false).transparent)
             .cursor_pointer()
             .text_sm()
             .when(active, |el| el.bg(sidebar_accent))
@@ -4816,7 +4818,9 @@ impl VaultWorkspace {
                 el.drag_over::<DraggedEntry>(|style, _, _, cx| {
                     let is_dark = cx.theme().is_dark();
                     style
-                        .bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.24 } else { 0.14 }))
+                        .bg(crate::palette::palette(is_dark)
+                            .teal_tint
+                            .opacity(if is_dark { 0.24 } else { 0.14 }))
                         .border_color(cx.theme().primary)
                 })
                 .on_drop(cx.listener(
@@ -4889,10 +4893,11 @@ impl VaultWorkspace {
             label = i18n::sort_field_label(self.sort).as_ref()
         )
         .into_owned();
-        let sort_active_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.24 } else { 0.16 });
+        let p = crate::palette::palette(is_dark);
+        let sort_active_bg = p.teal_tint.opacity(if is_dark { 0.24 } else { 0.16 });
         let sort_fg = if self.show_sort_menu {
             if is_dark {
-                hsla(0.475, 0.72, 0.70, 1.0)
+                p.teal_fg_bright
             } else {
                 theme.primary
             }
@@ -5069,12 +5074,9 @@ impl VaultWorkspace {
         let has_trash_bar = !is_searching && is_trash && item_count > 0;
         let editing = self.editor.is_some();
 
-        let search_banner_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.18 } else { 0.11 });
-        let search_banner_fg = if is_dark {
-            hsla(0.475, 0.40, 0.92, 1.0)
-        } else {
-            theme.foreground
-        };
+        let p = crate::palette::palette(is_dark);
+        let search_banner_bg = p.teal_tint.opacity(if is_dark { 0.18 } else { 0.11 });
+        let search_banner_fg = p.search_banner_fg;
         let list_top_pad = if is_searching || has_trash_bar {
             px(38.0)
         } else {
@@ -5146,7 +5148,8 @@ impl VaultWorkspace {
                                     let muted_fg = theme.muted_foreground;
                                     let primary = theme.primary;
                                     let primary_fg = theme.primary_foreground;
-                                    let selected_sub_fg = hsla(0.0, 0.0, 1.0, 0.80);
+                                    let selected_sub_fg =
+                                        crate::palette::palette(is_dark).on_primary_muted;
                                     let list_hover = theme.list_hover;
                                     let compact = this.compact_density;
                                     let row_h = if compact { px(48.0) } else { px(60.0) };
@@ -6291,16 +6294,9 @@ impl VaultWorkspace {
         let border = theme.border;
         let label_color = detail_label_color(is_dark);
 
-        let chip_bg = if is_dark {
-            hsla(0.0, 0.0, 1.0, 0.08)
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.06)
-        };
-        let chip_hover_bg = if is_dark {
-            hsla(0.0, 0.0, 1.0, 0.14)
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.11)
-        };
+        let p = crate::palette::palette(is_dark);
+        let chip_bg = p.editor_tag_chip;
+        let chip_hover_bg = p.editor_tag_chip_hover;
         let suggest_hover_bg = theme.list_hover;
 
         let tag_query = form.tag_input.read(cx).value().trim().to_lowercase();
@@ -6535,7 +6531,11 @@ impl VaultWorkspace {
                         return style;
                     }
                     let dark = cx.theme().is_dark();
-                    let tint = hsla(0.475, 0.65, 0.44, if dark { 0.14 } else { 0.08 });
+                    let tint = crate::palette::palette(dark).teal_tint.opacity(if dark {
+                        0.14
+                    } else {
+                        0.08
+                    });
                     let primary = cx.theme().primary;
                     if idx < drag.from_idx {
                         style
@@ -7069,11 +7069,8 @@ impl VaultWorkspace {
                 (resolved, img)
             }
         };
-        let icon_badge_bg = if is_dark {
-            rgb(0x2a2c33)
-        } else {
-            rgb(0xffffff)
-        };
+        let p = crate::palette::palette(is_dark);
+        let icon_badge_bg = p.input_bg;
         let title_surface = theme.secondary;
 
         let is_editing = form.editing_id.is_some();
@@ -7088,7 +7085,7 @@ impl VaultWorkspace {
                 .into_owned(),
             )
         };
-        let edit_banner_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.14 } else { 0.09 });
+        let edit_banner_bg = p.teal_tint.opacity(if is_dark { 0.14 } else { 0.09 });
 
         let header_actions = div()
             .flex()
@@ -7327,21 +7324,10 @@ impl VaultWorkspace {
 
         let row_colors = DetailRowColors::new(cx);
         let label_color = row_colors.label;
-        let tag_chip_bg: gpui_kit::Hsla = if is_dark {
-            rgb(0x2a2d35).into()
-        } else {
-            rgb(0xf1f3f6).into()
-        };
-        let tag_chip_hover_bg: gpui_kit::Hsla = if is_dark {
-            rgb(0x343843).into()
-        } else {
-            rgb(0xe5e9f0).into()
-        };
-        let tag_chip_active_bg: gpui_kit::Hsla = if is_dark {
-            rgb(0x3e4351).into()
-        } else {
-            rgb(0xd8dfe9).into()
-        };
+        let p = crate::palette::palette(is_dark);
+        let tag_chip_bg = p.tag_chip;
+        let tag_chip_hover_bg = p.tag_chip_hover;
+        let tag_chip_active_bg = p.tag_chip_active;
         let disambig_features = disambiguated_font_features();
         let tabular_features = tabular_font_features();
 
@@ -7938,7 +7924,7 @@ impl VaultWorkspace {
                                         };
                                         let urgent = totp.remaining_secs <= 5;
                                         let accent = if urgent {
-                                            hsla(0.04, 0.85, 0.56, 1.0)
+                                            p.totp_urgent
                                         } else {
                                             theme.primary
                                         };
@@ -8168,7 +8154,7 @@ impl VaultWorkspace {
                                                     .w(px(30.0))
                                                     .h(px(30.0))
                                                     .rounded_lg()
-                                                    .bg(hsla(0.475, 0.62, 0.45, 0.14))
+                                                    .bg(p.teal_tint.opacity(0.14))
                                                     .text_color(label_color)
                                                     .child(
                                                         Icon::new(IconName::UserRoundKey)
@@ -8279,12 +8265,11 @@ impl VaultWorkspace {
                                                         .w(px(30.0))
                                                         .h(px(30.0))
                                                         .rounded_lg()
-                                                        .bg(hsla(
-                                                            0.475,
-                                                            0.62,
-                                                            0.45,
-                                                            if is_dark { 0.16 } else { 0.11 },
-                                                        ))
+                                                        .bg(p.teal_tint.opacity(if is_dark {
+                                                            0.16
+                                                        } else {
+                                                            0.11
+                                                        }))
                                                         .text_color(label_color)
                                                         .child(Icon::new(file_icon).size_4()),
                                                 )
@@ -9170,7 +9155,7 @@ impl VaultWorkspace {
         let hover = theme.list_hover;
         let fg = theme.foreground;
         let check_color = if theme.is_dark() {
-            hsla(0.475, 0.72, 0.66, 1.0)
+            crate::palette::palette(true).teal_fg_check
         } else {
             theme.primary
         };
@@ -9259,7 +9244,7 @@ impl VaultWorkspace {
         let border = theme.border;
         let popover = theme.popover;
         let hover = theme.list_hover;
-        let danger_fg = hsla(0.0, 0.78, 0.56, 1.0);
+        let danger_fg = crate::palette::palette(false).danger;
 
         let Some(entry) = self
             .selected_id
@@ -9440,7 +9425,7 @@ impl VaultWorkspace {
         let border = theme.border;
         let popover = theme.popover;
         let hover = theme.list_hover;
-        let danger_fg = hsla(0.0, 0.78, 0.56, 1.0);
+        let danger_fg = crate::palette::palette(false).danger;
 
         let vp = window.viewport_size();
         let menu_w = 184.0f32;
@@ -9593,7 +9578,7 @@ impl VaultWorkspace {
         let border = theme.border;
         let fg = theme.foreground;
         let muted = theme.muted_foreground;
-        let danger_fg = hsla(0.0, 0.78, 0.56, 1.0);
+        let danger_fg = crate::palette::palette(false).danger;
         let body_text = i18n::t_count(
             "workspace.modal.delete_group_body_one",
             "workspace.modal.delete_group_body_other",
@@ -9609,7 +9594,7 @@ impl VaultWorkspace {
             .items_center()
             .justify_center()
             .p_4()
-            .bg(hsla(0.0, 0.0, 0.0, 0.48))
+            .bg(crate::palette::palette(false).scrim)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -9715,7 +9700,9 @@ impl VaultWorkspace {
         let card_bg = theme.secondary;
         let primary = theme.primary;
         let active_idx = self.new_item_picker_index;
-        let active_bg = hsla(0.475, 0.65, 0.44, if is_dark { 0.18 } else { 0.10 });
+        let active_bg = crate::palette::palette(is_dark)
+            .teal_tint
+            .opacity(if is_dark { 0.18 } else { 0.10 });
         let idle_border = with_alpha(border, 0.72);
 
         let rows: Vec<_> = EntryTemplate::ALL
@@ -9793,7 +9780,7 @@ impl VaultWorkspace {
             .items_center()
             .justify_center()
             .p_4()
-            .bg(hsla(0.0, 0.0, 0.0, 0.48 * progress))
+            .bg(crate::palette::palette(false).scrim.opacity(progress))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -9958,11 +9945,13 @@ impl VaultWorkspace {
                         .cursor_pointer()
                         .border_1()
                         .when(is_active, |el| {
-                            el.bg(hsla(0.475, 0.65, 0.44, if is_dark { 0.20 } else { 0.12 }))
+                            el.bg(crate::palette::palette(is_dark)
+                                .teal_tint
+                                .opacity(if is_dark { 0.20 } else { 0.12 }))
                                 .border_color(primary)
                         })
                         .when(!is_active, |el| {
-                            el.border_color(hsla(0.0, 0.0, 0.0, 0.0))
+                            el.border_color(crate::palette::palette(false).transparent)
                                 .hover(move |s| s.bg(hover_bg))
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -10026,7 +10015,7 @@ impl VaultWorkspace {
             .items_center()
             .justify_center()
             .p_4()
-            .bg(hsla(0.0, 0.0, 0.0, 0.48 * progress))
+            .bg(crate::palette::palette(false).scrim.opacity(progress))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -10286,7 +10275,7 @@ impl VaultWorkspace {
             .items_center()
             .justify_center()
             .p_6()
-            .bg(hsla(0.0, 0.0, 0.0, 0.52))
+            .bg(crate::palette::palette(false).scrim_strong)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -10833,7 +10822,7 @@ impl Render for VaultWorkspace {
                         .items_center()
                         .justify_center()
                         .p_4()
-                        .bg(hsla(0.0, 0.0, 0.0, 0.48 * p))
+                        .bg(crate::palette::palette(false).scrim.opacity(p))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {

@@ -3,9 +3,11 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use gpui_kit::component::theme::{Theme, ThemeMode, ThemeTokens};
 use gpui_kit::{
-    App, Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Window, WindowAppearance, hsla, rgb,
+    App, Font, FontFallbacks, FontFeatures, FontWeight, Hsla, Window, WindowAppearance,
 };
 use keepassz_core::ThemePreference;
+
+use crate::palette::palette;
 
 /// Bundled cross-platform UI font family (`Inter`, static Regular 400 / Medium 500 / SemiBold 600).
 pub const UI_FONT_FAMILY: &str = "Inter";
@@ -58,22 +60,17 @@ pub fn tabular_font_features() -> FontFeatures {
 /// Calm teal-tinted label color for right-pane field headings, echoing 1Password's subtle
 /// accent-colored labels while staying harmonized with KeePassZ's `#34B5A2` brand palette.
 pub fn detail_label_color(dark: bool) -> Hsla {
-    if dark {
-        rgb(0x5ec2b3).into()
-    } else {
-        rgb(0x1f7a6e).into()
-    }
+    palette(dark).detail_label
 }
 
 /// Brand-harmonized filled-star color for Favorite icons across item list rows and the detail
 /// header: calm teal on standard surfaces and translucent white on the teal selection pill.
 pub fn favorite_star_color(dark: bool, on_primary: bool) -> Hsla {
+    let p = palette(dark);
     if on_primary {
-        hsla(0.0, 0.0, 1.0, 0.80)
-    } else if dark {
-        rgb(0x5ec2b3).into()
+        p.on_primary_muted
     } else {
-        rgb(0x188f7e).into()
+        p.favorite_star
     }
 }
 
@@ -303,141 +300,68 @@ pub fn apply_keepassz_theme(pref: ThemePreference, window: Option<&mut Window>, 
     Theme::change(mode, window, cx);
 
     let colors = &mut Theme::global_mut(cx).colors;
+    let p = palette(dark);
+
+    colors.background = p.bg;
+    colors.foreground = p.fg;
+    colors.muted = p.card;
+    colors.muted_foreground = p.muted_fg;
+
+    colors.sidebar = p.sidebar;
+    colors.sidebar_foreground = p.fg;
+    colors.sidebar_border = p.sidebar_border;
+    colors.sidebar_accent = p.sidebar_accent;
+    colors.sidebar_accent_foreground = p.fg;
+
+    colors.secondary = p.card;
+    colors.secondary_hover = p.card_hover;
+    colors.secondary_foreground = p.fg;
+
+    colors.border = p.border;
+    colors.input = p.input_border;
+
+    colors.list = p.bg;
+    colors.list_hover = p.list_hover;
+    colors.list_active = p.list_active;
+    colors.list_active_border = p.ring;
+
+    colors.primary = p.primary;
+    colors.primary_hover = p.primary_hover;
+    colors.primary_active = p.primary_active;
+    colors.primary_foreground = p.white;
+
+    colors.button_primary = p.primary;
+    colors.button_primary_hover = p.primary_hover;
+    colors.button_primary_active = p.primary_active;
+    colors.button_primary_foreground = p.white;
+
+    colors.ring = p.ring;
+    colors.caret = p.ring;
+    colors.link = p.link;
+    colors.link_hover = p.link_hover;
+    colors.scrollbar_thumb = p.scrollbar_thumb;
+    colors.scrollbar_thumb_hover = p.scrollbar_thumb_hover;
 
     if dark {
-        // Warm neutral charcoal hierarchy (avoids harsh pure black / glaring white buttons)
-        let bg: Hsla = rgb(0x1e1f22).into();
-        let sidebar: Hsla = rgb(0x17181b).into();
-        let card: Hsla = rgb(0x26282e).into();
-        let card_hover: Hsla = rgb(0x2f3139).into();
-        let input_bg: Hsla = rgb(0x2a2c33).into();
-        let border: Hsla = rgb(0x343740).into();
-        let sidebar_border: Hsla = rgb(0x2a2c34).into();
-        let fg: Hsla = rgb(0xf0f2f5).into();
-        let muted_fg: Hsla = rgb(0x9499a6).into();
-
-        // Calm teal accent harmonized with the padlock icon (#34B5A2) with strong white contrast
-        let primary: Hsla = rgb(0x229e8d).into();
-        let primary_hover: Hsla = rgb(0x2ab3a0).into();
-        let primary_active: Hsla = rgb(0x1c8476).into();
-        let ring_teal: Hsla = rgb(0x34b5a2).into();
-        let white: Hsla = rgb(0xffffff).into();
-
-        colors.background = bg;
-        colors.foreground = fg;
-        colors.muted = card;
-        colors.muted_foreground = muted_fg;
-
-        colors.sidebar = sidebar;
-        colors.sidebar_foreground = fg;
-        colors.sidebar_border = sidebar_border;
-        colors.sidebar_accent = rgb(0x2b2e37).into();
-        colors.sidebar_accent_foreground = fg;
-        colors.sidebar_primary = primary;
-        colors.sidebar_primary_foreground = white;
-
-        colors.secondary = card;
-        colors.secondary_hover = card_hover;
-        colors.secondary_active = rgb(0x353842).into();
-        colors.secondary_foreground = fg;
-
-        colors.accent = rgb(0x2e313b).into();
-        colors.accent_foreground = fg;
-
-        colors.border = border;
-        colors.input = border;
-        colors.popover = rgb(0x25272d).into();
-        colors.popover_foreground = fg;
-        colors.group_box = card;
-        colors.group_box_foreground = fg;
-
-        colors.list = bg;
-        colors.list_even = bg;
-        colors.list_hover = rgb(0x272930).into();
-        colors.list_active = hsla(0.475, 0.65, 0.44, 0.20);
-        colors.list_active_border = ring_teal;
-
-        colors.primary = primary;
-        colors.primary_hover = primary_hover;
-        colors.primary_active = primary_active;
-        colors.primary_foreground = white;
-
-        colors.button_primary = primary;
-        colors.button_primary_hover = primary_hover;
-        colors.button_primary_active = primary_active;
-        colors.button_primary_foreground = white;
-
-        colors.button = input_bg;
-        colors.button_hover = card_hover;
-        colors.button_active = rgb(0x383b45).into();
-        colors.button_foreground = fg;
-
-        colors.button_secondary = card;
-        colors.button_secondary_hover = card_hover;
-        colors.button_secondary_active = rgb(0x353842).into();
-        colors.button_secondary_foreground = fg;
-
-        colors.ring = ring_teal;
-        colors.caret = ring_teal;
-        colors.selection = hsla(0.475, 0.65, 0.44, 0.28);
-        colors.link = rgb(0x4fd1be).into();
-        colors.link_hover = rgb(0x7be2d3).into();
-        colors.scrollbar_thumb = hsla(0.0, 0.0, 0.65, 0.25);
-        colors.scrollbar_thumb_hover = hsla(0.0, 0.0, 0.75, 0.42);
-    } else {
-        let bg: Hsla = rgb(0xffffff).into();
-        let sidebar: Hsla = rgb(0xf4f5f7).into();
-        let card: Hsla = rgb(0xf8f9fb).into();
-        let card_hover: Hsla = rgb(0xedf0f5).into();
-        let border: Hsla = rgb(0xe1e4ea).into();
-        let fg: Hsla = rgb(0x111827).into();
-        let muted_fg: Hsla = rgb(0x64748b).into();
-
-        // Crisp deep teal for legible white button text on Light surfaces
-        let primary: Hsla = rgb(0x188f7e).into();
-        let primary_hover: Hsla = rgb(0x147a6c).into();
-        let primary_active: Hsla = rgb(0x10665a).into();
-        let white: Hsla = rgb(0xffffff).into();
-
-        colors.background = bg;
-        colors.foreground = fg;
-        colors.muted = card;
-        colors.muted_foreground = muted_fg;
-
-        colors.sidebar = sidebar;
-        colors.sidebar_foreground = fg;
-        colors.sidebar_border = border;
-        colors.sidebar_accent = rgb(0xe4e8f0).into();
-        colors.sidebar_accent_foreground = fg;
-
-        colors.secondary = card;
-        colors.secondary_hover = card_hover;
-        colors.secondary_foreground = fg;
-
-        colors.border = border;
-        colors.input = rgb(0xd5dae2).into();
-
-        colors.list = bg;
-        colors.list_hover = rgb(0xf3f5f9).into();
-        colors.list_active = hsla(0.475, 0.72, 0.34, 0.11);
-        colors.list_active_border = primary;
-
-        colors.primary = primary;
-        colors.primary_hover = primary_hover;
-        colors.primary_active = primary_active;
-        colors.primary_foreground = white;
-
-        colors.button_primary = primary;
-        colors.button_primary_hover = primary_hover;
-        colors.button_primary_active = primary_active;
-        colors.button_primary_foreground = white;
-
-        colors.ring = primary;
-        colors.caret = primary;
-        colors.link = primary;
-        colors.link_hover = primary_hover;
-        colors.scrollbar_thumb = hsla(0.0, 0.0, 0.35, 0.28);
-        colors.scrollbar_thumb_hover = hsla(0.0, 0.0, 0.25, 0.48);
+        colors.sidebar_primary = p.primary;
+        colors.sidebar_primary_foreground = p.white;
+        colors.secondary_active = p.secondary_active;
+        colors.accent = p.card_hover;
+        colors.accent_foreground = p.fg;
+        colors.popover = p.popover;
+        colors.popover_foreground = p.fg;
+        colors.group_box = p.card;
+        colors.group_box_foreground = p.fg;
+        colors.list_even = p.bg;
+        colors.button = p.input_bg;
+        colors.button_hover = p.card_hover;
+        colors.button_active = p.button_active;
+        colors.button_foreground = p.fg;
+        colors.button_secondary = p.card;
+        colors.button_secondary_hover = p.card_hover;
+        colors.button_secondary_active = p.secondary_active;
+        colors.button_secondary_foreground = p.fg;
+        colors.selection = p.selection;
     }
 
     // Apply bundled cross-platform fonts and re-derive ThemeTokens + gpui-base defaults
@@ -450,11 +374,7 @@ pub fn apply_keepassz_theme(pref: ThemePreference, window: Option<&mut Window>, 
         // Native-feeling rounded window corners for Linux client-side decorations;
         // `gpui-kit`'s `WindowBorder` automatically flattens tiled/maximized edges to 0px.
         theme.window_radius = gpui_kit::px(10.0);
-        theme.colors.window_border = if theme.is_dark() {
-            hsla(0.0, 0.0, 1.0, 0.14)
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.14)
-        };
+        theme.colors.window_border = p.window_border;
     }
     theme.tokens = ThemeTokens::from(&theme.colors);
     Theme::sync_base(cx);

@@ -1,3 +1,4 @@
+import { PAGE_COLORS } from "../../shared/palette";
 import type { BorderRgba, IconBundle, IconTile } from "../../shared/types";
 
 interface Props {
@@ -10,26 +11,8 @@ interface Props {
   size?: number;
 }
 
-// Exact match to crates/keepassz/src/ui_helpers.rs::palette_for_title
-const DARK_PALETTES: [string, string][] = [
-  ["hsla(208.8, 65%, 56%, 0.22)", "hsl(208.8, 85%, 76%)"], // Blue
-  ["hsla(147.6, 58%, 48%, 0.22)", "hsl(147.6, 72%, 70%)"], // Emerald
-  ["hsla(273.6, 58%, 60%, 0.22)", "hsl(273.6, 80%, 78%)"], // Violet
-  ["hsla(28.8, 76%, 54%, 0.22)", "hsl(28.8, 90%, 74%)"], // Amber
-  ["hsla(342, 68%, 58%, 0.22)", "hsl(342, 84%, 76%)"], // Rose
-  ["hsla(183.6, 64%, 48%, 0.22)", "hsl(183.6, 78%, 72%)"], // Cyan
-  ["hsla(234, 60%, 60%, 0.22)", "hsl(234, 82%, 78%)"], // Indigo
-];
-
-const LIGHT_PALETTES: [string, string][] = [
-  ["hsla(208.8, 70%, 52%, 0.16)", "hsl(208.8, 72%, 40%)"], // Blue
-  ["hsla(147.6, 62%, 45%, 0.16)", "hsl(147.6, 66%, 32%)"], // Emerald
-  ["hsla(273.6, 58%, 56%, 0.16)", "hsl(273.6, 58%, 42%)"], // Violet
-  ["hsla(25.2, 78%, 52%, 0.16)", "hsl(25.2, 76%, 40%)"], // Amber
-  ["hsla(342, 68%, 54%, 0.16)", "hsl(342, 68%, 42%)"], // Rose
-  ["hsla(183.6, 68%, 46%, 0.16)", "hsl(183.6, 70%, 34%)"], // Cyan
-  ["hsla(234, 62%, 56%, 0.16)", "hsl(234, 62%, 42%)"], // Indigo
-];
+// Avatar colors live in `src/ui/controls.css` (`--kpz-avatar-0..6-{bg,fg}`).
+const AVATAR_PALETTE_COUNT = 7;
 
 // Match the desktop's wrapping usize on 64-bit platforms, even for long titles.
 function paletteIndex(title: string, count: number): number {
@@ -137,7 +120,9 @@ export function EntryBadge({
   const asset = !custom && iconId ? icons?.builtin[iconId] : undefined;
   if (custom || asset) {
     const tile = custom ? icons?.customTile : asset;
-    const background = dark ? tile?.darkBg ?? "#2c2f38" : tile?.lightBg ?? "#ffffff";
+    const background = dark
+      ? tile?.darkBg ?? PAGE_COLORS.tileDarkFallback
+      : tile?.lightBg ?? PAGE_COLORS.tileLightFallback;
     const svg = dark && asset?.darkSvg ? asset.darkSvg : asset?.svg;
     const src = custom || `data:image/svg+xml,${encodeURIComponent(svg ?? "")}`;
     const border = tileBorder(tile, dark, selected);
@@ -154,10 +139,10 @@ export function EntryBadge({
   }
 
   const initials = extractInitials(title);
-  const palettes = dark ? DARK_PALETTES : LIGHT_PALETTES;
+  const idx = paletteIndex(title, AVATAR_PALETTE_COUNT);
   const [bg, fg] = selected
-    ? ["rgba(255, 255, 255, 0.22)", "#ffffff"]
-    : palettes[paletteIndex(title, palettes.length)];
+    ? ["var(--kpz-avatar-sel-bg)", "var(--kpz-on-primary)"]
+    : [`var(--kpz-avatar-${idx}-bg)`, `var(--kpz-avatar-${idx}-fg)`];
 
   return (
     <span

@@ -16,6 +16,7 @@ mod generator;
 mod i18n;
 mod os_auth;
 mod paint_scale;
+mod palette;
 mod quick_unlock_store;
 mod secret_clipboard;
 mod settings_view;
@@ -41,7 +42,7 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AssetSource, Bounds, Context, Entity, Focusable as _,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, QuitMode,
     Render, SharedString, Styled as _, Subscription, Task, Window, WindowBounds, WindowId,
-    WindowOptions, actions, div, hsla, prelude::FluentBuilder as _, px, size,
+    WindowOptions, actions, div, prelude::FluentBuilder as _, px, size,
 };
 #[cfg(target_os = "macos")]
 use gpui_kit::{Global, Menu, MenuItem, OsAction, SystemMenuType};
@@ -3245,7 +3246,7 @@ impl Render for KeePassZRoot {
                     .items_center()
                     .justify_center()
                     .p_4()
-                    .bg(hsla(0.0, 0.0, 0.0, 0.48))
+                    .bg(crate::palette::palette(cx.theme().is_dark()).scrim)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(active.view.clone()),
             );
