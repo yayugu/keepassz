@@ -129,22 +129,17 @@ describe("entry presentation", () => {
 });
 
 describe("toolbar action state", () => {
-  it("shows active color icon with no badge when ready and muted states otherwise", () => {
-    expect(resolveToolbarActionState({ connected: true, vaultUnlocked: true, associated: true }, false)).toMatchObject({
-      icon: "active", badgeText: "", title: "KeePassZ",
-    });
-    expect(resolveToolbarActionState({ connected: true, vaultUnlocked: true, associated: true }, true)).toMatchObject({
-      icon: "muted", badgeText: "off",
-    });
-    expect(resolveToolbarActionState({ connected: true, vaultUnlocked: false, associated: true }, false)).toMatchObject({
-      icon: "muted", badgeText: "", title: "KeePassZ — Locked",
-    });
-    expect(resolveToolbarActionState({ connected: true, vaultUnlocked: true, associated: false }, false)).toMatchObject({
-      icon: "muted", badgeText: "!",
-    });
-    expect(resolveToolbarActionState({ connected: false, vaultUnlocked: false, associated: false }, false)).toMatchObject({
-      icon: "muted", badgeText: "!", title: "KeePassZ — Offline",
-    });
+  it("carries the state in the icon: active, unavailable (offline/locked), connect, off here", () => {
+    const state = (connected: boolean, vaultUnlocked: boolean, associated: boolean, excluded = false) =>
+      resolveToolbarActionState({ connected, vaultUnlocked, associated }, excluded);
+    expect(state(true, true, true)).toEqual({ icon: "active", title: "KeePassZ" });
+    expect(state(true, true, true, true)).toEqual({ icon: "off", title: "KeePassZ — Hidden on this site" });
+    expect(state(true, false, true)).toEqual({ icon: "muted", title: "KeePassZ — Locked" });
+    expect(state(true, true, false)).toEqual({ icon: "connect", title: "KeePassZ — Connect to KeePassZ" });
+    expect(state(false, false, false)).toEqual({ icon: "muted", title: "KeePassZ — Offline" });
+    // Hidden sites only show once everything else is fine.
+    expect(state(false, false, false, true).icon).toBe("muted");
+    expect(state(true, true, false, true).icon).toBe("connect");
   });
   it("uses light/dark PNGs on Chrome and the self-theming SVG on Firefox", () => {
     expect(toolbarIconPaths("active", "dark", "chrome")).toEqual({
@@ -154,6 +149,8 @@ describe("toolbar action state", () => {
     expect(toolbarIconPaths("muted", "dark", "firefox")).toEqual({
       16: "icons/toolbar-muted.svg", 32: "icons/toolbar-muted.svg",
     });
+    expect(toolbarIconPaths("connect", "light", "chrome")[16]).toBe("icons/toolbar-connect-light-16.png");
+    expect(toolbarIconPaths("off", "light", "firefox")[16]).toBe("icons/toolbar-off.svg");
   });
 
   it("puts this site's generated passwords first, newest first", () => {

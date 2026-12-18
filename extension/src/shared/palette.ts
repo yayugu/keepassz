@@ -1,6 +1,5 @@
 /**
- * Colors applied directly to host-page DOM elements (outside the extension's stylesheet)
- * and browser toolbar badge hexes required by the WebExtension `action` API.
+ * Colors applied directly to host-page DOM elements (outside the extension's stylesheet).
  *
  * Extension document & shadow-root UI colors live in `src/ui/controls.css`.
  */
@@ -23,14 +22,4 @@ export const PAGE_COLORS = {
   // Fallback dark background for icon tiles without metadata
   tileDarkFallback: "oklch(0.305 0.015 269.0)",
   tileLightFallback: "oklch(1.000 0.000 0.0)",
-} as const;
-
-/**
- * Hex colors for `chrome.action.setBadgeBackgroundColor` (API requires `#rrggbb` or RGBA tuple,
- * not CSS `oklch()`).
- */
-export const TOOLBAR_BADGE_HEX = {
-  offline: "#ef4444", // oklch(0.637 0.208 25.3)
-  attention: "#f59e0b", // oklch(0.769 0.165 70.1)
-  muted: "#64748b", // oklch(0.554 0.041 257.4)
 } as const;

@@ -1,10 +1,12 @@
-import { TOOLBAR_BADGE_HEX } from "../shared/palette";
 import type { Capabilities, ColorScheme } from "../shared/types";
 
+/**
+ * The state lives in the icon itself (no `action` badge): `active` = ready (teal),
+ * `muted` = unavailable, i.e. offline or locked (grey), `connect` = needs pairing (amber, "!"),
+ * `off` = hidden on this site (grey, "−"). The title tells offline and locked apart.
+ */
 export interface ToolbarActionState {
-  icon: "active" | "muted";
-  badgeText: string;
-  badgeColor: string;
+  icon: "active" | "muted" | "connect" | "off";
   title: string;
 }
 
@@ -41,39 +43,29 @@ export function resolveToolbarActionState(
   if (!cap.connected) {
     return {
       icon: "muted",
-      badgeText: "!",
-      badgeColor: TOOLBAR_BADGE_HEX.offline,
       title: "KeePassZ — Offline",
     };
   }
   if (!cap.vaultUnlocked) {
     return {
       icon: "muted",
-      badgeText: "",
-      badgeColor: TOOLBAR_BADGE_HEX.muted,
       title: "KeePassZ — Locked",
     };
   }
   if (!cap.associated) {
     return {
-      icon: "muted",
-      badgeText: "!",
-      badgeColor: TOOLBAR_BADGE_HEX.attention,
+      icon: "connect",
       title: "KeePassZ — Connect to KeePassZ",
     };
   }
   if (excluded) {
     return {
-      icon: "muted",
-      badgeText: "off",
-      badgeColor: TOOLBAR_BADGE_HEX.muted,
+      icon: "off",
       title: "KeePassZ — Hidden on this site",
     };
   }
   return {
     icon: "active",
-    badgeText: "",
-    badgeColor: TOOLBAR_BADGE_HEX.muted,
     title: "KeePassZ",
   };
 }

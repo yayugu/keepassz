@@ -126,11 +126,7 @@ async function applyActionState(state: ToolbarActionState, tabId?: number): Prom
   const scheme = await currentToolbarScheme();
   await Promise.all([
     chrome.action.setIcon({ ...target, path: toolbarIconPaths(state.icon, scheme) }),
-    chrome.action.setBadgeText({ ...target, text: state.badgeText }),
     chrome.action.setTitle({ ...target, title: state.title }),
-    state.badgeText
-      ? chrome.action.setBadgeBackgroundColor({ ...target, color: state.badgeColor })
-      : Promise.resolve(),
   ]);
 }
 

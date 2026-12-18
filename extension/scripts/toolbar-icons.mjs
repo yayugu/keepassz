@@ -16,7 +16,7 @@ const css = {
 fs.writeFileSync(css.light, ".on-light { display: inline !important } .on-dark { display: none !important }\n");
 fs.writeFileSync(css.dark, ".on-light { display: none !important } .on-dark { display: inline !important }\n");
 try {
-  for (const icon of ["active", "muted"]) {
+  for (const icon of ["active", "muted", "connect", "off"]) {
     for (const scheme of ["light", "dark"]) {
       for (const size of [16, 32]) {
         const out = path.join(icons, `toolbar-${icon}-${scheme}-${size}.png`);
