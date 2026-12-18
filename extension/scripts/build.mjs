@@ -18,7 +18,7 @@ function makeManifest(target, store) {
     short_name: "KeePassZ",
     version: pkg.version,
     description:
-      "Fast, private local KDBX4 autofill, passkeys, and two-pane vault access powered by KeePassZ.",
+      "Fast, open-source password manager — no servers, no telemetry. Autofill logins, 2FA codes, and passkeys with the KeePassZ app.",
     icons: {
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png",
