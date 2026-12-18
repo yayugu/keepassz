@@ -11,10 +11,11 @@ const CHROME_DEV_KEY =
 
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 
-function makeManifest(target) {
+function makeManifest(target, store) {
   const base = {
     manifest_version: 3,
-    name: "KeePassZ Browser",
+    name: "KeePassZ Password Manager",
+    short_name: "KeePassZ",
     version: pkg.version,
     description:
       "Fast, private local KDBX4 autofill, passkeys, and two-pane vault access powered by KeePassZ.",
@@ -110,10 +111,15 @@ function makeManifest(target) {
       gecko: {
         id: "keepassz-browser@keepassz.org",
         strict_min_version: "128.0",
+        data_collection_permissions: {
+          required: ["none"],
+        },
       },
     };
   } else {
-    base.key = CHROME_DEV_KEY;
+    if (!store) {
+      base.key = CHROME_DEV_KEY;
+    }
     // One-shot `prefers-color-scheme` check for the toolbar icon (no install warning).
     base.permissions.push("offscreen");
     base.background = {
@@ -151,7 +157,7 @@ function copyDir(src, dst) {
   }
 }
 
-async function buildTarget(target, watch) {
+async function buildTarget(target, watch, store) {
   const outdir = path.join(root, "dist", target);
   fs.rmSync(outdir, { recursive: true, force: true });
   fs.mkdirSync(outdir, { recursive: true });
@@ -191,7 +197,7 @@ async function buildTarget(target, watch) {
   );
   fs.writeFileSync(
     path.join(outdir, "manifest.json"),
-    JSON.stringify(makeManifest(target), null, 2) + "\n",
+    JSON.stringify(makeManifest(target, store), null, 2) + "\n",
   );
 
   const entryPoints = {
@@ -247,7 +253,8 @@ async function buildTarget(target, watch) {
 
 const args = process.argv.slice(2);
 const watch = args.includes("--watch");
+const store = args.includes("--store");
 const targets = args.filter((a) => a === "chrome" || a === "firefox");
 const toBuild = targets.length > 0 ? targets : ["chrome", "firefox"];
 
-await Promise.all(toBuild.map((t) => buildTarget(t, watch)));
+await Promise.all(toBuild.map((t) => buildTarget(t, watch, store)));

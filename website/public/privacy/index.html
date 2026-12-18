@@ -116,7 +116,7 @@
   <main>
     <h1>KeePassZ Privacy Policy</h1>
 
-    <p>KeePassZ is an open-source, offline-first desktop password manager. Your privacy and security are fundamental to how KeePassZ is designed: <strong>KeePassZ collects no telemetry, analytics, crash reports, or personal data, and operates no backend servers.</strong></p>
+    <p>KeePassZ is an open-source, offline-first password manager. Your privacy and security are fundamental to how KeePassZ is designed: <strong>KeePassZ collects no telemetry, analytics, crash reports, or personal data, and operates no backend servers.</strong></p>
     <p>This Privacy Policy explains what data KeePassZ accesses on your device and when you optionally connect a third-party cloud storage provider for vault synchronization.</p>
 
     <h2>1. Local-First Design &amp; Zero Telemetry</h2>
@@ -177,9 +177,10 @@
       <li><strong>No third-party sharing, advertising, or AI training</strong>: KeePassZ does not sell, rent, share, or disclose your data to any third party, does not use your data for advertising or profiling, and does not use data obtained from Google, Dropbox, Microsoft, or your local vault to train generalized AI or machine learning models.</li>
     </ul>
 
-    <h2>4. Local Features (Browser Integration &amp; Quick Unlock)</h2>
+    <h2>4. Browser Extension &amp; Local Features (Quick Unlock)</h2>
     <ul>
-      <li><strong>Browser integration</strong>: When enabled, KeePassZ communicates with the KeePassXC-Browser extension strictly locally on your machine via a local IPC socket / named pipe. No browser data is transmitted over the internet.</li>
+      <li><strong>Browser extension</strong>: The KeePassZ browser extension inspects web page login/passkey forms and active tab URLs strictly locally in your browser so it can offer autofill, passkeys, and credential saving. It communicates exclusively with your local KeePassZ desktop application over encrypted Native Messaging on your own device. The extension makes <strong>no external network requests</strong> and stores only its local settings and temporary session state in browser storage.</li>
+      <li><strong>KeePassXC-Browser compatibility</strong>: KeePassZ also supports local IPC communication with the KeePassXC-Browser extension strictly on your device. No browser data is transmitted over the internet.</li>
       <li><strong>Quick Unlock</strong>: Fingerprint, Touch ID, and Windows Hello features rely on your operating system's native authentication and keystore mechanisms. Biometric data never leaves your device and is never accessible to KeePassZ.</li>
     </ul>
 

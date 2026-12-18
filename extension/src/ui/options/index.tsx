@@ -115,7 +115,7 @@ function OptionsApp() {
 
   return (
     <main class="kpz-options-shell">
-      <header class="kpz-heading"><KpzLogoMark size={28} /><h1>KeePassZ Browser Settings</h1></header>
+      <header class="kpz-heading"><KpzLogoMark size={28} /><h1>KeePassZ Settings</h1></header>
       <Group title="Appearance">
         <Row title="Theme">
           <Segments label="Theme" value={settings.theme} onChange={(theme) => update({ theme })}

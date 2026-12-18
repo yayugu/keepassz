@@ -2,7 +2,7 @@
 
 *Last updated: 2026*
 
-KeePassZ is an open-source, offline-first desktop password manager. Your privacy and security are fundamental to how KeePassZ is designed: **KeePassZ collects no telemetry, analytics, crash reports, or personal data, and operates no backend servers.**
+KeePassZ is an open-source, offline-first password manager. Your privacy and security are fundamental to how KeePassZ is designed: **KeePassZ collects no telemetry, analytics, crash reports, or personal data, and operates no backend servers.**
 
 This Privacy Policy explains what data KeePassZ accesses on your device and when you optionally connect a third-party cloud storage provider for vault synchronization.
 
@@ -58,9 +58,10 @@ KeePassZ offers optional built-in synchronization with Google Drive, Dropbox, On
 
 ---
 
-## 4. Local Features (Browser Integration & Quick Unlock)
+## 4. Browser Extension & Local Features (Quick Unlock)
 
-- **Browser integration**: When enabled, KeePassZ communicates with the KeePassXC-Browser extension strictly locally on your machine via a local IPC socket / named pipe. No browser data is transmitted over the internet.
+- **Browser extension**: The KeePassZ browser extension inspects web page login/passkey forms and active tab URLs strictly locally in your browser so it can offer autofill, passkeys, and credential saving. It communicates exclusively with your local KeePassZ desktop application over encrypted Native Messaging on your own device. The extension makes **no external network requests** and stores only its local settings and temporary session state in browser storage.
+- **KeePassXC-Browser compatibility**: KeePassZ also supports local IPC communication with the KeePassXC-Browser extension strictly on your device. No browser data is transmitted over the internet.
 - **Quick Unlock**: Fingerprint, Touch ID, and Windows Hello features rely on your operating system's native authentication and keystore mechanisms. Biometric data never leaves your device and is never accessible to KeePassZ.
 
 ---
