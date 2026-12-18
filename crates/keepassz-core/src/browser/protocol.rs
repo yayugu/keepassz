@@ -42,8 +42,12 @@ pub const CHROME_EXTENSION_ORIGINS: [&str; 2] = [
 pub const FIREFOX_EXTENSION_ID: &str = "keepassxc-browser@keepassxc.org";
 
 /// Extension IDs allowed to talk to KeePassZ's dedicated native host (`org.keepassz.keepassz_browser`).
-pub const KPZ_CHROME_EXTENSION_ORIGINS: [&str; 1] =
-    ["chrome-extension://jmnmnjdnpnpckjmgepijpgffkobghkkc/"];
+pub const KPZ_CHROME_EXTENSION_ORIGINS: [&str; 2] = [
+    // Chrome Web Store production extension
+    "chrome-extension://lmadjbefhiocnmhpcjaboejkcdjcfmmh/",
+    // Local unpacked development build (CHROME_DEV_KEY)
+    "chrome-extension://jmnmnjdnpnpckjmgepijpgffkobghkkc/",
+];
 pub const KPZ_FIREFOX_EXTENSION_ID: &str = "keepassz-browser@keepassz.org";
 
 /// Unsolicited broadcast actions.
