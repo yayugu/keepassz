@@ -316,6 +316,7 @@ pub fn apply_keepassz_theme(pref: ThemePreference, window: Option<&mut Window>, 
     colors.secondary_foreground = p.fg;
 
     colors.border = p.border;
+    colors.window_border = p.window_border;
     colors.input = p.input_border;
 
     colors.list = p.bg;
@@ -367,7 +368,6 @@ pub fn apply_keepassz_theme(pref: ThemePreference, window: Option<&mut Window>, 
         // Native-feeling rounded window corners for Linux client-side decorations;
         // `gpui-kit`'s `WindowBorder` automatically flattens tiled/maximized edges to 0px.
         theme.window_radius = gpui_kit::px(10.0);
-        theme.colors.window_border = p.window_border;
     }
     theme.tokens = ThemeTokens::from(&theme.colors);
     Theme::sync_base(cx);

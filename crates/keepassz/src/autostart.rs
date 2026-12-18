@@ -57,7 +57,7 @@ fn render_desktop_entry(exe: &Path) -> String {
          Exec={exec}\n\
          Icon=org.keepassz.KeePassZ\n\
          Terminal=false\n\
-         Categories=Utility;Security;\n\
+         Categories=System;Security;\n\
          StartupWMClass=org.keepassz.KeePassZ\n\
          X-GNOME-Autostart-enabled=true\n"
     )
