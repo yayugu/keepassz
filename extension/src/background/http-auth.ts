@@ -14,8 +14,16 @@ interface PendingAuth {
 }
 
 const pending = new Map<string, PendingAuth>();
-// A second challenge for the same request means the login was rejected.
+// A second challenge for a request we already answered must not open another dialog.
 const answered = new Set<string>();
+// Manual sign-in belongs to the browser until it loads a document. Chrome can finish the
+// original 401 request before showing its dialog, then reload to display the 401 body.
+const manual = new Map<number, Pick<AuthDetails, "url" | "scheme" | "realm">>();
+
+export function finishHttpAuthNavigation(tabId: number): void {
+  manual.delete(tabId);
+}
+
 const USE_BROWSER: Response = {};
 const CANCEL: Response = { cancel: true };
 
@@ -32,8 +40,14 @@ async function candidates(client: NativeClient, url: string): Promise<EntrySumma
 
 async function decide(client: NativeClient, details: AuthDetails): Promise<Response> {
   const { requestId, tabId, scheme, url } = details;
-  if (details.isProxy || details.type !== "main_frame" || tabId < 0 || answered.has(requestId)
+  if (details.isProxy || details.type !== "main_frame" || tabId < 0
     || !/^(basic|digest)$/i.test(scheme)) return USE_BROWSER;
+  if (answered.has(requestId)) return CANCEL;
+  const handoff = manual.get(tabId);
+  if (handoff && handoff.url === url && handoff.scheme === scheme && handoff.realm === details.realm) {
+    return USE_BROWSER;
+  }
+  manual.delete(tabId);
 
   const entries = await candidates(client, url);
   if (!entries.length) return USE_BROWSER;
@@ -50,7 +64,7 @@ async function decide(client: NativeClient, details: AuthDetails): Promise<Respo
       respond: (response) => {
         if (!pending.delete(id)) return;
         clearTimeout(timeout);
-        if (response.authCredentials) answered.add(requestId);
+        if (response.authCredentials || response.cancel) answered.add(requestId);
         resolve(response);
         if (entry.windowId !== undefined) chrome.windows.remove(entry.windowId).catch(() => {});
       },
@@ -96,13 +110,15 @@ export function installHttpAuth(client: NativeClient): void {
       ["blocking"],
     );
   }
-  const done = ({ requestId }: { requestId: string }) => {
-    answered.delete(requestId);
+  const done = ({ requestId, tabId, statusCode }: { requestId: string; tabId: number; statusCode?: number }) => {
     for (const p of pending.values()) if (p.details.requestId === requestId) p.respond(CANCEL);
+    answered.delete(requestId);
+    if (statusCode !== 401) manual.delete(tabId);
   };
   chrome.webRequest.onCompleted.addListener(done, filter);
   chrome.webRequest.onErrorOccurred.addListener(done, filter);
   chrome.tabs.onRemoved.addListener((tabId) => {
+    manual.delete(tabId);
     for (const p of pending.values()) if (p.details.tabId === tabId) p.respond(CANCEL);
   });
   chrome.windows.onRemoved.addListener((windowId) => {
@@ -162,7 +178,12 @@ export async function handleHttpAuthMessage(
       }
     }
     case "http-auth-dismiss":
-      p.respond(msg.cancel === false ? USE_BROWSER : CANCEL);
+      if (msg.cancel === false) {
+        manual.set(p.details.tabId, { url, scheme, realm: p.details.realm });
+        p.respond(USE_BROWSER);
+      } else {
+        p.respond(CANCEL);
+      }
       return { ok: true };
     case "http-auth-ping":
       return { ok: true };

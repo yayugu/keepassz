@@ -29,7 +29,7 @@ import { resolveToolbarActionState, toolbarIconPaths, type ToolbarActionState } 
 import {
   cardFrames, collectClaims, loginFrames, originOf, recordClaim, sameOrigin, senderFrameUrl,
 } from "./frames";
-import { handleHttpAuthMessage, installHttpAuth } from "./http-auth";
+import { finishHttpAuthNavigation, handleHttpAuthMessage, installHttpAuth } from "./http-auth";
 import { NativeClient } from "./native-client";
 import { saveTarget } from "./save-target";
 
@@ -497,6 +497,8 @@ async function handleMessage(
 
   switch (type) {
     case "get-status": {
+      // A top-level content script starts only once a real document replaces the auth prompt.
+      if (sender.frameId === 0 && sender.tab?.id !== undefined) finishHttpAuthNavigation(sender.tab.id);
       // Content scripts' first message carries the mode, from top frames only (see `browserColorScheme`).
       if (!sender.tab || sender.frameId === 0) void noteBrowserColorScheme(msg.colorScheme);
       const [capabilities, settings] = await Promise.all([
