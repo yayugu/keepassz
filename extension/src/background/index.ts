@@ -3,6 +3,7 @@ import {
   getDefaultPmStatus,
   resumePendingDefaultPm,
 } from "../shared/default-pm";
+import { normalizeLoginUrl, suggestSiteTitle } from "../shared/site-title";
 import {
   addIgnoredHost,
   isUrlExcluded,
@@ -344,6 +345,9 @@ async function identitySuggestions(): Promise<IdentitySuggestion[]> {
 interface SubmittedCredentials {
   url: string;
   title: string;
+  ogSiteName?: string;
+  applicationName?: string;
+  appleAppTitle?: string;
   username: string;
   password: string;
 }
@@ -389,11 +393,21 @@ async function prepareCredentialSave(
     return { show: false };
   }
 
+  const saveUrl = normalizeLoginUrl(url);
+  const suggestedTitle = suggestSiteTitle({
+    url,
+    title: creds.title,
+    ogSiteName: creds.ogSiteName,
+    applicationName: creds.applicationName,
+    appleAppTitle: creds.appleAppTitle,
+  });
+
   const pending: PendingCredentialSave = {
     tabId,
     origin: new URL(url).origin,
-    url,
-    title: creds.title || new URL(url).hostname,
+    url: saveUrl,
+    submittedUrl: url,
+    title: suggestedTitle,
     username: username || exactMatch?.login || "",
     password,
     existingUuid: exactMatch?.uuid,
@@ -421,7 +435,7 @@ async function deliverPendingSave(tabId: number, opts: { navigatedOnly?: boolean
   if (tab?.status !== "complete" || !tab.url) return;
   if (normalizeHost(tab.url) !== normalizeHost(pending.url)) return;
   // The submitting page shows the prompt itself while it is still there.
-  if (opts.navigatedOnly && tab.url === pending.url) return;
+  if (opts.navigatedOnly && tab.url === (pending.submittedUrl ?? pending.url)) return;
   setTimeout(() => {
     chrome.tabs.sendMessage(tabId, { type: "kpz-show-save-toast", pending }).catch(() => {});
   }, 350);
@@ -729,9 +743,17 @@ async function handleMessage(
 
     case "queue-credential-save": {
       armedSaveByTab.delete(tabId);
+      const url = String(msg.url ?? sender.url ?? "");
+      const rawTitle = String(msg.title ?? "");
+      const fallbackTitle = !rawTitle && sender.tab?.url && sameOrigin(url, sender.tab.url)
+        ? (sender.tab.title ?? "")
+        : "";
       const res = await prepareCredentialSave(tabId, {
-        url: String(msg.url ?? sender.url ?? ""),
-        title: String(msg.title ?? ""),
+        url,
+        title: rawTitle || fallbackTitle,
+        ogSiteName: typeof msg.ogSiteName === "string" ? msg.ogSiteName : undefined,
+        applicationName: typeof msg.applicationName === "string" ? msg.applicationName : undefined,
+        appleAppTitle: typeof msg.appleAppTitle === "string" ? msg.appleAppTitle : undefined,
         username: String(msg.username ?? ""),
         password: String(msg.password ?? ""),
       });
@@ -747,10 +769,18 @@ async function handleMessage(
     case "arm-credential-save": {
       const password = String(msg.password ?? "");
       if (tabId < 0 || !password) return { ok: false };
+      const url = String(msg.url ?? sender.url ?? "");
+      const rawTitle = String(msg.title ?? "");
+      const fallbackTitle = !rawTitle && sender.tab?.url && sameOrigin(url, sender.tab.url)
+        ? (sender.tab.title ?? "")
+        : "";
       armedSaveByTab.set(tabId, {
         creds: {
-          url: String(msg.url ?? sender.url ?? ""),
-          title: String(msg.title ?? ""),
+          url,
+          title: rawTitle || fallbackTitle,
+          ogSiteName: typeof msg.ogSiteName === "string" ? msg.ogSiteName : undefined,
+          applicationName: typeof msg.applicationName === "string" ? msg.applicationName : undefined,
+          appleAppTitle: typeof msg.appleAppTitle === "string" ? msg.appleAppTitle : undefined,
           username: String(msg.username ?? ""),
           password,
         },

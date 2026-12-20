@@ -4,8 +4,16 @@ import { containsDeep } from "./detector/dom";
 export interface CapturedCredentials {
   url: string;
   title: string;
+  ogSiteName?: string;
+  applicationName?: string;
+  appleAppTitle?: string;
   username: string;
   password: string;
+}
+
+function readMetaContent(selector: string): string | undefined {
+  const value = document.querySelector(selector)?.getAttribute("content")?.trim();
+  return value || undefined;
 }
 
 /**
@@ -120,7 +128,10 @@ export class SubmitWatcher {
     }
     return {
       url: this.pageUrl(),
-      title: document.title || window.location.hostname,
+      title: document.title || "",
+      ogSiteName: readMetaContent('meta[property="og:site_name"]'),
+      applicationName: readMetaContent('meta[name="application-name"]'),
+      appleAppTitle: readMetaContent('meta[name="apple-mobile-web-app-title"]'),
       username,
       password,
     };

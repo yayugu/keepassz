@@ -23,12 +23,24 @@ const press = (id: string) =>
   document.getElementById(id)!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
 
 describe("SubmitWatcher arming", () => {
-  it("hands over credentials as the submit button is pressed", () => {
+  it("hands over credentials and site identity metadata as the submit button is pressed", () => {
+    document.head.innerHTML = `
+      <title>ログイン - Example</title>
+      <meta property="og:site_name" content="Example Cloud">
+      <meta name="application-name" content="ExampleApp">
+    `;
     const { onArm, onCapture } = setup();
     press("go");
     expect(onArm).toHaveBeenCalledTimes(1);
-    expect(onArm.mock.calls[0][0]).toMatchObject({ username: "new@kpz.test", password: "Secret-123" });
+    expect(onArm.mock.calls[0][0]).toMatchObject({
+      username: "new@kpz.test",
+      password: "Secret-123",
+      title: "ログイン - Example",
+      ogSiteName: "Example Cloud",
+      applicationName: "ExampleApp",
+    });
     expect(onCapture).not.toHaveBeenCalled();
+    document.head.innerHTML = "";
   });
 
   it("arms on Enter in a field but not on other buttons", () => {

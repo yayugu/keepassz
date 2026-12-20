@@ -215,7 +215,10 @@ export interface MultiStepMemory {
 export interface PendingCredentialSave {
   tabId: number;
   origin: string;
+  /** Normalized URL to store on the saved login (origin without transient auth query params). */
   url: string;
+  /** Raw page URL where the form was submitted (used to detect post-submit navigation). */
+  submittedUrl?: string;
   title: string;
   username: string;
   password: string;
