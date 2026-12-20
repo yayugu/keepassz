@@ -530,7 +530,24 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
 .kpz-toast-card .kpz-passkey { padding: 4px 0; }
 .kpz-toast-card .kpz-field-card { margin: 0; }
 .kpz-toast-card .kpz-select { width: 100%; }
-.kpz-edit-field { display: flex; align-items: center; gap: 6px; padding: 8px 12px; }
+.kpz-save { gap: 14px; padding: 16px; }
+.kpz-save .kpz-heading .kpz-caption { text-align: right; font-weight: 400; }
+.kpz-save .kpz-actions { justify-content: flex-end; gap: 5px; }
+.kpz-save .kpz-actions .kpz-btn { flex: none; padding-inline: 14px; }
+.kpz-save .kpz-btn-primary { min-width: 80px; }
+.kpz-destinations label {
+  display: flex; align-items: center; gap: 10px; cursor: pointer;
+  padding: 8px 12px; min-height: 38px; font-size: 13px; font-weight: 500;
+}
+.kpz-destinations .kpz-caption { font-weight: 400; }
+.kpz-update-list { overflow-y: auto; max-height: 156px; overscroll-behavior: contain; }
+.kpz-update-list label { height: 52px; border-top: 1px solid var(--kpz-hairline); }
+.kpz-destinations label:hover { background: var(--kpz-list-hover); }
+.kpz-destinations label:has(:checked) { background: var(--kpz-accent-soft); }
+.kpz-destinations input { width: 15px; height: 15px; accent-color: var(--kpz-accent); cursor: pointer; flex: none; }
+.kpz-save .kpz-field-label { line-height: 17px; }
+.kpz-save-title { font-weight: 600; font-size: 15px; }
+.kpz-edit-field { display: flex; align-items: center; gap: 10px; padding: 8px 12px; cursor: text; }
 .kpz-edit-field + .kpz-edit-field { border-top: 1px solid var(--kpz-hairline); }
 .kpz-edit-field:focus-within { box-shadow: inset 3px 0 var(--kpz-ring); background: var(--kpz-row-hover); }
 .kpz-edit-field input { width: 100%; border: none; padding: 0; background: transparent; outline: none; }

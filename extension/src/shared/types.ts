@@ -223,7 +223,7 @@ export interface PendingCredentialSave {
   username: string;
   password: string;
   existingUuid?: string;
-  existingTitle?: string;
+  siteIcons?: IconBundle & { siteIconId?: string };
   existingEntries?: Array<{ uuid: string; title: string; username: string }>;
   createdAt: number;
 }

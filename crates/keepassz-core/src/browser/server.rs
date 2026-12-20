@@ -244,7 +244,7 @@ pub enum HostRequest {
         password: String,
         url: String,
         additional_urls: Vec<String>,
-        notes: String,
+        notes: Option<String>,
         group_uuid: Option<Uuid>,
         favorite: Option<bool>,
     },
@@ -839,7 +839,10 @@ impl Session {
                             .collect()
                     })
                     .unwrap_or_default();
-                let notes = str_field(inner, "notes").to_string();
+                let notes = inner
+                    .get("notes")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 let uuid = uuid_field(inner, "uuid")?;
                 let group_uuid = uuid_field(inner, "groupUuid").unwrap_or(None);
                 let favorite = inner.get("favorite").and_then(Value::as_bool);
@@ -863,7 +866,7 @@ impl Session {
             }
             "kpz-get-icons" => {
                 self.require_associated()?;
-                let icon_ids = inner
+                let mut icon_ids: Vec<String> = inner
                     .get("iconIds")
                     .and_then(Value::as_array)
                     .map(|arr| {
@@ -873,6 +876,11 @@ impl Session {
                             .collect()
                     })
                     .unwrap_or_default();
+                let site_icon = crate::resolve_service_icon_id(str_field(inner, "siteUrl"));
+                if let Some(id) = site_icon {
+                    icon_ids.insert(0, id.to_owned());
+                    icon_ids.truncate(64);
+                }
                 let custom_icon_uuids = inner
                     .get("customIconUuids")
                     .and_then(Value::as_array)
@@ -887,7 +895,12 @@ impl Session {
                     icon_ids,
                     custom_icon_uuids,
                 })? {
-                    HostReply::Json(Value::Object(map)) => Ok(map),
+                    HostReply::Json(Value::Object(mut map)) => {
+                        if let Some(id) = site_icon {
+                            map.insert("siteIconId".into(), json!(id));
+                        }
+                        Ok(map)
+                    }
                     other => Err(unexpected(other)),
                 }
             }
@@ -1711,6 +1724,9 @@ mod tests {
                 HostRequest::GetLogins { .. } => Ok(HostReply::Logins(vec![
                     json!({"login":"alice","password":"pw","name":"GitHub","uuid":"00"}),
                 ])),
+                HostRequest::KpzGetIcons { icon_ids, .. } => {
+                    Ok(HostReply::Json(json!({"requested": icon_ids})))
+                }
                 HostRequest::GeneratePassword => Ok(HostReply::Password("gen-pw".into())),
                 HostRequest::PasskeyGet { origin, keys, .. } => {
                     assert_eq!(origin, "https://x.test");
@@ -1795,6 +1811,14 @@ mod tests {
         assert_eq!(r["count"], 1);
         assert_eq!(r["entries"][0]["login"], "alice");
         assert_eq!(r["id"], "ext");
+
+        let r = ext.request(
+            &s,
+            &h,
+            json!({"action":"kpz-get-icons","siteUrl":"https://github.com/login"}),
+        );
+        assert_eq!(r["siteIconId"], "github");
+        assert_eq!(r["requested"], json!(["github"]));
 
         let r = ext.request(&s, &h, json!({"action":"generate-password"}));
         assert_eq!(r["password"], "gen-pw");

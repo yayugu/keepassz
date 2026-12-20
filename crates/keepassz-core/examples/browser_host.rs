@@ -188,7 +188,7 @@ impl BrowserHost for Headless {
                     &password,
                     &url,
                     additional_urls,
-                    &notes,
+                    notes.as_deref(),
                     group_uuid,
                     favorite,
                 )

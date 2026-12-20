@@ -572,7 +572,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
   function showSaveToast(pending: PendingCredentialSave): void {
     hideInlineUi();
     const t = ensureToastOverlay();
-    t.showTopRight(356, 300);
+    t.showTopRight(364, 300);
     t.post({
       type: "kpz-toast-show",
       kind: "save-credential",
@@ -624,7 +624,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       return;
     }
     if (action === "save-entry") {
-      await sendBg({
+      const result = await sendBg<{ saved: boolean }>({
         type: "save-entry",
         uuid: data.uuid,
         title: data.title,
@@ -632,19 +632,9 @@ type MenuMode = "login" | "generate" | "totp" | "card";
         password: data.password,
         url: data.url,
         groupUuid: data.groupUuid,
-      });
-      toastOverlay?.hide();
-      return;
-    }
-    if (action === "never-site") {
-      const res = await sendBg<{ settings: ExtensionSettings }>({
-        type: "exclude-host",
-        url: frameUrl(),
-      });
-      if (res.settings) settings = res.settings;
-      await sendBg({ type: "dismiss-pending-save" });
-      toastOverlay?.hide();
-      hideInlineUi();
+      }).catch(() => null);
+      if (result?.saved) toastOverlay?.hide();
+      else toastOverlay?.post({ type: "kpz-save-failed" });
       return;
     }
     if (action === "dismiss-save") {

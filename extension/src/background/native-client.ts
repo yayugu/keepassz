@@ -556,6 +556,17 @@ export class NativeClient {
     await this.sendEncrypted("kpz-open-entry", { uuid });
   }
 
+  /** Resolve a site's badge using the desktop catalog, without fetching a favicon. */
+  async getSiteIcons(siteUrl: string): Promise<IconBundle & { siteIconId?: string }> {
+    await this.ensureAssociated();
+    const resp = await this.sendEncrypted("kpz-get-icons", { siteUrl });
+    return {
+      builtin: (resp.builtin ?? {}) as IconBundle["builtin"],
+      custom: {},
+      siteIconId: typeof resp.siteIconId === "string" ? resp.siteIconId : undefined,
+    };
+  }
+
   async getIcons(iconIds: string[], customIconUuids: string[]): Promise<IconBundle> {
     const missingBuiltin = iconIds.filter((id) => id && !this.iconCache.builtin[id]);
     const missingCustom = customIconUuids.filter((u) => u && !this.iconCache.custom[u]);

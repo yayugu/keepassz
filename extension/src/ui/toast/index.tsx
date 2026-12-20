@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { EntrySummary, PendingCredentialSave } from "../../shared/types";
+import { EntryBadge } from "../components/EntryBadge";
 import { IconCheck, IconEye, IconEyeOff, IconGlobe, IconPasskey, IconX, KpzLogoMark } from "../components/Icons";
 import { postParent, useOverlay } from "../overlay";
 
@@ -10,21 +11,20 @@ type Toast =
   | { kind: "passkey-register"; rpName: string; rpId: string; username: string; existingEntries: EntrySummary[] }
   | { kind: "add-url"; uuid: string; title: string; host: string; url: string };
 
-function Destination({ entries, target, onChange, passkey = false }: {
-  entries: Pick<EntrySummary, "uuid" | "title" | "username">[];
+function PasskeyDestination({ entries, target, onChange }: {
+  entries: EntrySummary[];
   target: string;
   onChange: (uuid: string) => void;
-  passkey?: boolean;
 }) {
   if (!entries.length) return null;
   return (
     <label>
       <span class="kpz-field-label">Save destination</span>
       <select class="kpz-select" value={target} onChange={(event) => onChange(event.currentTarget.value)}>
-        <option value="">{passkey ? "Create new passkey entry" : "Save as new login"}</option>
+        <option value="">Create new passkey entry</option>
         {entries.map((entry) => (
           <option key={entry.uuid} value={entry.uuid}>
-            {passkey ? "Attach to" : "Update"}: {entry.title} ({entry.username || "no user"})
+            Attach to: {entry.title} ({entry.username || "no user"})
           </option>
         ))}
       </select>
@@ -36,45 +36,89 @@ function Close({ action }: { action: string }) {
   return <button class="kpz-icon-btn" title="Close" onClick={() => postParent({ action })}><IconX /></button>;
 }
 
-function Credential({ pending }: { pending: PendingCredentialSave }) {
-  const [title, setTitle] = useState(pending.existingTitle || pending.title);
-  const [username, setUsername] = useState(pending.username);
+type SaveState = "idle" | "busy" | "failed";
+
+function Credential({ pending, dark, state, setState }: {
+  pending: PendingCredentialSave;
+  dark: boolean;
+  state: SaveState;
+  setState: (state: SaveState) => void;
+}) {
+  // Keep the suggested update visible beside “Save as new”, even in a long list.
+  const [entries] = useState(() => [...(pending.existingEntries ?? [])].sort((a, b) =>
+    Number(b.uuid === pending.existingUuid) - Number(a.uuid === pending.existingUuid)));
+  const [target, setTarget] = useState(() => entries.find(e => e.uuid === pending.existingUuid)?.uuid ?? "");
+  const [drafts, setDrafts] = useState(() => {
+    const initial = new Map([["", { title: pending.title, username: pending.username }]]);
+    for (const { uuid, title, username } of entries) initial.set(uuid, { title, username });
+    return initial;
+  });
+  const { title, username } = drafts.get(target)!;
+  const edit = (fields: { title?: string; username?: string }) =>
+    setDrafts(prev => new Map(prev).set(target, { ...prev.get(target)!, ...fields }));
   const [password, setPassword] = useState(pending.password);
-  const [target, setTarget] = useState(pending.existingUuid ?? "");
   const [showPw, setShowPw] = useState(false);
-  const entries = pending.existingEntries ?? [];
+  const busy = state === "busy";
+  const dismiss = () => postParent({ action: "dismiss-save" });
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing && !busy) dismiss();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy]);
+  const badge = (name: string, size: number) => <EntryBadge title={name} size={size} dark={dark}
+    iconId={pending.siteIcons?.siteIconId} icons={pending.siteIcons} />;
   return (
-    <div class="kpz-toast-card">
+    <div class="kpz-toast-card kpz-save" inert={busy} aria-busy={busy}>
       <header class="kpz-heading">
-        <KpzLogoMark size={21} /> {target ? "Update password in KeePassZ?" : "Save login to KeePassZ?"}
-        <Close action="dismiss-save" />
+        <KpzLogoMark size={20} /> KeePassZ
+        <span class="kpz-grow kpz-caption kpz-ellipsis" title={pending.origin}>{new URL(pending.origin).host}</span>
       </header>
-      <Destination entries={entries} target={target} onChange={(uuid) => {
-        setTarget(uuid);
-        setTitle(entries.find((entry) => entry.uuid === uuid)?.title ?? pending.title);
-      }} />
+      {entries.length > 0 && (
+        <div class="kpz-field-card kpz-destinations" role="radiogroup" aria-label="Save destination">
+          <label>
+            <input type="radio" name="destination" checked={!target} onChange={() => setTarget("")} />
+            Save as new
+          </label>
+          <div class="kpz-update-list">
+            {entries.map(entry => (
+              <label key={entry.uuid}>
+                <input type="radio" name="destination" checked={target === entry.uuid} onChange={() => setTarget(entry.uuid)} />
+                {badge(entry.title, 28)}
+                <span class="kpz-grow">
+                  <span class="kpz-ellipsis" title={entry.title}>{entry.title || "Untitled"}</span>
+                  <span class="kpz-caption kpz-ellipsis kpz-disambig" title={entry.username}>{entry.username || "No username"}</span>
+                </span>
+                <span class="kpz-caption">Update</span>
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
       <div class="kpz-field-card">
         <label class="kpz-edit-field">
+          {!entries.length && badge(title, 36)}
           <span class="kpz-grow">
             <span class="kpz-field-label">Title</span>
-            <input value={title} onInput={(event) => setTitle(event.currentTarget.value)} />
+            <input class="kpz-save-title" value={title} onInput={(event) => edit({ title: event.currentTarget.value })} />
           </span>
         </label>
         <label class="kpz-edit-field">
           <span class="kpz-grow">
             <span class="kpz-field-label">Username</span>
-            <input class="kpz-disambig" value={username} onInput={(event) => setUsername(event.currentTarget.value)} />
+            <input class="kpz-disambig" autoComplete="off" spellcheck={false} value={username} onInput={(event) => edit({ username: event.currentTarget.value })} />
           </span>
         </label>
         <div class="kpz-edit-field">
           <label class="kpz-grow">
-            <span class="kpz-field-label">Password</span>
+            <span class="kpz-field-label">{target ? "New password" : "Password"}</span>
             {/* Literal `type`s: Preact's input typings are a union keyed on it. Same tag and
                 position, so Preact keeps the one DOM node (and its focus) across toggles. */}
             {showPw
-              ? <input class="kpz-mono" type="text" value={password}
+              ? <input class="kpz-mono" type="text" autoComplete="off" spellcheck={false} value={password}
                   onInput={(event) => setPassword(event.currentTarget.value)} />
-              : <input class="kpz-mono" type="password" value={password}
+              : <input class="kpz-mono" type="password" autoComplete="new-password" value={password}
                   onInput={(event) => setPassword(event.currentTarget.value)} />}
           </label>
           <button class="kpz-icon-btn" onClick={() => setShowPw(!showPw)} title={showPw ? "Hide password" : "Reveal password"}>
@@ -82,11 +126,13 @@ function Credential({ pending }: { pending: PendingCredentialSave }) {
           </button>
         </div>
       </div>
+      {state === "failed" && <div role="alert">Couldn’t save. Check that KeePassZ is unlocked and try again.</div>}
       <div class="kpz-actions">
-        <button class="kpz-btn kpz-btn-ghost" onClick={() => postParent({ action: "never-site" })}>Never on This Site</button>
-        <button class="kpz-btn kpz-btn-primary" onClick={() => postParent({
-          action: "save-entry", uuid: target || undefined, title, username, password, url: pending.url,
-        })}>{target ? "Update" : "Save"}</button>
+        <button class="kpz-btn kpz-btn-ghost" disabled={busy} onClick={dismiss}>Not now</button>
+        <button class="kpz-btn kpz-btn-primary" disabled={busy || !title.trim() || !password} onClick={() => {
+          setState("busy");
+          postParent({ action: "save-entry", uuid: target || undefined, title, username, password, url: target ? "" : pending.url });
+        }}>{target ? "Update login" : entries.length ? "Save as new" : "Save"}</button>
       </div>
     </div>
   );
@@ -107,7 +153,7 @@ function Passkey({ rpName, rpId, username, existingEntries = [] }: Extract<Toast
           <div class="kpz-disambig">{username}</div>
         </div>
       </div>
-      <Destination entries={existingEntries} target={target} onChange={setTarget} passkey />
+      <PasskeyDestination entries={existingEntries} target={target} onChange={setTarget} />
       <div class="kpz-actions">
         <button class="kpz-btn" onClick={() => postParent({ action: "passkey-fallback" })}>Use Browser</button>
         <button class="kpz-btn kpz-btn-primary" onClick={() => postParent({ action: "passkey-confirm", targetEntryUuid: target })}>
@@ -149,7 +195,12 @@ function ToastApp() {
   const [toast, setToast] = useState<Toast | null>(null);
   const [id, setId] = useState(0);
   const [addResult, setAddResult] = useState<boolean | null>(null);
-  useOverlay((msg) => {
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const dark = useOverlay((msg) => {
+    if (msg.type === "kpz-save-failed") {
+      setSaveState("failed");
+      return;
+    }
     if (msg.type === "kpz-add-url-result") {
       setAddResult(Boolean(msg.added));
       return;
@@ -157,6 +208,7 @@ function ToastApp() {
     if (msg.type !== "kpz-toast-show") return;
     setId((prev) => prev + 1);
     setAddResult(null);
+    setSaveState("idle");
     setToast(msg as unknown as Toast);
   });
   useEffect(() => {
@@ -166,7 +218,7 @@ function ToastApp() {
   }, [toast]);
 
   switch (toast?.kind) {
-    case "save-credential": return <Credential key={id} pending={toast.pending} />;
+    case "save-credential": return <Credential key={id} pending={toast.pending} dark={dark} state={saveState} setState={setSaveState} />;
     case "passkey-register": return <Passkey key={id} {...toast} />;
     case "add-url": return <AddUrl key={id} {...toast} result={addResult} />;
     case "undo-hide": return (

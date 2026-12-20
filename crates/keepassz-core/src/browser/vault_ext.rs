@@ -886,7 +886,7 @@ impl Vault {
         password: &str,
         url: &str,
         additional_urls: Vec<String>,
-        notes: &str,
+        notes: Option<&str>,
         group_uuid: Option<Uuid>,
         favorite: Option<bool>,
     ) -> Result<Uuid> {
@@ -915,7 +915,7 @@ impl Vault {
                     additional_urls
                 },
                 totp_uri: existing.totp_uri,
-                notes: notes.to_string(),
+                notes: notes.map(str::to_owned).unwrap_or(existing.notes),
                 custom_fields: existing.custom_fields,
                 tags: existing.tags,
                 favorite: favorite.unwrap_or(existing.favorite),
@@ -937,7 +937,7 @@ impl Vault {
                 password: password.to_string(),
                 url: url.trim().to_string(),
                 additional_urls,
-                notes: notes.to_string(),
+                notes: notes.unwrap_or_default().to_owned(),
                 favorite: favorite.unwrap_or(false),
                 group_id: group_uuid,
                 ..Default::default()
@@ -1642,7 +1642,7 @@ mod tests {
                 "pw-1",
                 "https://example.org",
                 vec![],
-                "hello",
+                Some("hello"),
                 None,
                 Some(true),
             )
@@ -1658,7 +1658,7 @@ mod tests {
             "",
             "https://example.org",
             vec![],
-            "updated note",
+            Some("updated note"),
             None,
             None,
         )
@@ -1667,6 +1667,24 @@ mod tests {
         assert_eq!(updated["title"], "Example Updated");
         assert_eq!(updated["password"], "pw-1"); // preserved when empty
         assert_eq!(updated["favorite"], true);
+
+        // The save prompt edits only the visible fields, not notes or the original URL.
+        v.browser_kpz_save_entry(
+            Some(new_id),
+            "Example Updated",
+            "neo",
+            "pw-2",
+            "",
+            vec![],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let detail = v.get_entry(new_id).unwrap();
+        assert_eq!(detail.notes, "updated note");
+        assert_eq!(detail.url, "https://example.org");
+        assert_eq!(detail.password.expose_secret(), "pw-2");
 
         // Suggested search orders URL matches first, then favorites, then remaining items.
         let ordered =

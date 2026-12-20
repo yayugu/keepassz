@@ -31,6 +31,7 @@ import {
 } from "./frames";
 import { handleHttpAuthMessage, installHttpAuth } from "./http-auth";
 import { NativeClient } from "./native-client";
+import { saveTarget } from "./save-target";
 
 import {
   clearGenerated, loadGeneratedHistory, markGeneratedSaved, recordGenerated, removeGenerated,
@@ -382,14 +383,9 @@ async function prepareCredentialSave(
 
   // Check existing entries on this URL to distinguish New vs Update vs Unchanged.
   const existing = await client.getLogins(url).catch(() => []);
-  const exactMatch =
-    existing.find(
-      (e) =>
-        (username && e.login.toLowerCase() === username.toLowerCase()) ||
-        (!username && existing.length === 1),
-    ) ?? (memValid ? existing.find((e) => e.uuid === mem.entryUuid) : undefined);
-  if (exactMatch && exactMatch.password === password) {
-    await markGeneratedSaved(password, exactMatch.uuid);
+  const { target, unchanged } = saveTarget(existing, username, password, memValid ? mem.entryUuid : undefined);
+  if (unchanged) {
+    await markGeneratedSaved(password, unchanged.uuid);
     return { show: false };
   }
 
@@ -408,10 +404,10 @@ async function prepareCredentialSave(
     url: saveUrl,
     submittedUrl: url,
     title: suggestedTitle,
-    username: username || exactMatch?.login || "",
+    username: username || target?.login || "",
     password,
-    existingUuid: exactMatch?.uuid,
-    existingTitle: exactMatch?.name,
+    existingUuid: target?.uuid,
+    siteIcons: await client.getSiteIcons(saveUrl).catch(() => undefined),
     existingEntries: existing.map((e) => ({
       uuid: e.uuid,
       title: e.name,
@@ -711,7 +707,7 @@ async function handleMessage(
         password: String(msg.password ?? ""),
         url: String(msg.url ?? ""),
         additionalUrls: Array.isArray(msg.additionalUrls) ? (msg.additionalUrls as string[]) : [],
-        notes: typeof msg.notes === "string" ? msg.notes : "",
+        notes: typeof msg.notes === "string" ? msg.notes : undefined,
         groupUuid: typeof msg.groupUuid === "string" && msg.groupUuid ? msg.groupUuid : undefined,
         favorite: typeof msg.favorite === "boolean" ? msg.favorite : undefined,
       });
