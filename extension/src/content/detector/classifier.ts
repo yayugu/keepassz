@@ -618,8 +618,21 @@ function isNonLoginPasswordlessForm(
     return true;
   }
 
-  // Newsletter / search / contact / marketing-automation form markers
-  if (!hasStrongLogin && !hasExplicitUserAc && NON_LOGIN_FORM_META_RE.test(ctx.containerMeta)) {
+  // Newsletter / search / contact / marketing-automation form markers (including CSS-module input/button classes)
+  const controlMeta = [
+    userField?.element.id ?? "",
+    typeof userField?.element.className === "string" ? userField.element.className : "",
+    userField?.element.getAttribute("data-testid") ?? "",
+    submitElement?.id ?? "",
+    typeof submitElement?.className === "string" ? submitElement.className : "",
+    submitElement?.getAttribute("data-testid") ?? "",
+  ].join(" ");
+  if (
+    !hasStrongLogin &&
+    !hasExplicitUserAc &&
+    (NON_LOGIN_FORM_META_RE.test(ctx.containerMeta) ||
+      /newsletter|email[-_]?opt[-_]?in|opt[-_]?in[-_]?email|mailing[-_]?list/i.test(controlMeta))
+  ) {
     return true;
   }
   if (
@@ -908,6 +921,15 @@ function detectAutomatically(doc: Document): DetectedForm[] {
       }
     }
 
+    // Verification codes inside a signup form are email/SMS confirmation codes, not vault TOTP codes.
+    if (intent === "signup") {
+      for (const c of classified) {
+        if (c.kind === "otp-single" || c.kind === "otp-digit") {
+          c.kind = "other";
+        }
+      }
+    }
+
     if (intent === "unknown" && !card) continue;
     if (intent === "unknown") intent = "credit-card";
 
@@ -940,7 +962,7 @@ function detectAutomatically(doc: Document): DetectedForm[] {
       passwordField,
       newPasswordField,
       confirmPasswordField,
-      totpField: otpSingle?.element,
+      totpField: intent === "signup" ? undefined : otpSingle?.element,
       extraFields: extraFields.length ? extraFields : undefined,
       cardFields: card?.fields,
       submitElement,

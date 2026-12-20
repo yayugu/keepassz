@@ -527,4 +527,48 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].intent).toBe("login-multistep-user");
     expect(forms[0].usernameField?.id).toBe("bn");
   });
+
+  it("prefers disabled visible input[type=button] over hidden submit, skips OTP on signup, and rejects CSS-module newsletter inputs", () => {
+    // 1. Disabled visible input[type="button"] beats hidden input[type="submit"]
+    let doc = mount(`
+      <form>
+        <input id="u" type="text" name="username" />
+        <input id="continue-btn" type="button" value="Continue" disabled />
+        <input id="hidden-sub" type="submit" style="display:none" />
+      </form>
+    `);
+    let forms = detectForms(doc, { host: "cloud.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].submitElement?.id).toBe("continue-btn");
+
+    // 2. Signup form keeps signup intent but does not emit email/SMS verification code as TOTP
+    doc = mount(`
+      <form>
+        <h1>Sign up</h1>
+        <input id="em" type="email" name="email" />
+        <input id="code" type="text" name="verification_code" placeholder="Verification code" />
+        <input id="pw1" type="password" autocomplete="new-password" />
+        <input id="pw2" type="password" placeholder="Confirm password" />
+        <button type="submit">Create account</button>
+      </form>
+    `);
+    forms = detectForms(doc, { host: "reg.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("signup");
+    expect(forms[0].totpField).toBeUndefined();
+    expect(forms[0].fields.some((f) => f.kind === "otp-single")).toBe(false);
+
+    // 3. CSS-module newsletter / email opt-in inputs without password fields are rejected
+    doc = mount(`
+      <form>
+        <input id="nl1" type="email" name="email" class="Newsletters_input__BTkfA" placeholder="Enter your email" />
+        <button type="submit" class="Newsletters_button__R1rlj">Sign Up</button>
+      </form>
+      <form>
+        <input id="nl2" type="text" name="Email" class="UYniKq_emailOptInInput" placeholder="Enter your email" />
+        <button type="submit">Continue</button>
+      </form>
+    `);
+    expect(detectForms(doc, { host: "news.example.com" })).toHaveLength(0);
+  });
 });

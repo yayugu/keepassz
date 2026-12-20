@@ -45,7 +45,13 @@ function isFocusableOpacityFadeCardInput(el: HTMLElement): boolean {
 export function isElementVisible(el: HTMLElement): boolean {
   if (!el.isConnected) return false;
   if (el instanceof HTMLInputElement) {
-    if (el.type === "hidden" || el.disabled || el.readOnly) return false;
+    const t = (el.getAttribute("type") ?? el.type ?? "text").toLowerCase();
+    if (t === "hidden") return false;
+    // Submit/button inputs are often disabled until the user fills fields (just like <button disabled>);
+    // keep them visible so findSubmitElement picks them instead of falling back to hidden inputs.
+    if (t !== "submit" && t !== "button" && t !== "image" && (el.disabled || el.readOnly)) {
+      return false;
+    }
   }
   if (el instanceof HTMLSelectElement && el.disabled) return false;
   if (el.getAttribute("aria-hidden") === "true") return false;
