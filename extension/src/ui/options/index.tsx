@@ -144,8 +144,8 @@ function OptionsApp() {
         <Row label title="Show KeePassZ in the right-click menu" description="Autofill or generate passwords from a field’s context menu.">
           <ToggleSwitch checked={settings.showContextMenu} onChange={(showContextMenu) => update({ showContextMenu })} />
         </Row>
-        <Row label title="Sign in to HTTP authentication dialogs"
-          description="Answer a site’s Basic/Digest sign-in with its saved login. With several, KeePassZ asks which one.">
+        <Row label title="Offer saved logins for HTTP authentication"
+          description="Ask before signing in with Basic or Digest authentication.">
           <ToggleSwitch checked={settings.fillHttpAuth} onChange={(fillHttpAuth) => update({ fillHttpAuth })} />
         </Row>
       </Group>

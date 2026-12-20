@@ -610,11 +610,13 @@ impl Vault {
         limit: usize,
         offset: usize,
     ) -> Value {
+        let filter_norm = filter.trim().to_lowercase();
+        let http_auth = filter_norm == "http-auth";
         let matched_order: Vec<Uuid> = if !url.trim().is_empty() {
             let found = self.browser_find_logins(&LoginQuery {
                 site_url: url.to_string(),
                 form_url: String::new(),
-                http_auth: false,
+                http_auth,
                 keys: keys.to_vec(),
             });
             if found.connected {
@@ -634,7 +636,6 @@ impl Vault {
             .collect();
 
         let q = query.trim().to_lowercase();
-        let filter_norm = filter.trim().to_lowercase();
 
         let mut rows: Vec<_> = self
             .search_entries("")
@@ -669,6 +670,7 @@ impl Vault {
                     }
                 }
                 match filter_norm.as_str() {
+                    "http-auth" => matched_set.contains(&s.id),
                     "favorites" => s.favorite,
                     "totp" => s.has_totp,
                     "cards" => s.category == EntryCategory::CreditCard,
@@ -742,6 +744,8 @@ impl Vault {
             "entries": page,
             "total": total,
             "matchedCount": matched_set.len(),
+            // Older hosts ignore unknown filters and return unrelated entries.
+            "httpAuth": http_auth,
         })
     }
 
@@ -1321,6 +1325,31 @@ mod tests {
         let r = v.browser_find_logins(&other);
         assert_eq!(r.logins.len(), 1);
         assert_eq!(r.logins[0].id, ids[2]);
+    }
+
+    #[test]
+    fn http_auth_search_only_returns_eligible_summaries() {
+        let (mut v, ids) = vault_with(&[
+            ("HTTP", "one", "pw", "https://example.com"),
+            ("Form", "two", "pw", "https://example.com"),
+            ("Other", "three", "pw", "https://other.test"),
+        ]);
+        for (id, flag) in [
+            (ids[0], OPTION_ONLY_HTTP_AUTH),
+            (ids[1], OPTION_NOT_HTTP_AUTH),
+        ] {
+            v.db.entry_mut(id.into())
+                .unwrap()
+                .custom_data
+                .insert(flag.into(), now_item("true".into()));
+        }
+        let q = query(&mut v, "https://example.com/");
+        let result = v.browser_kpz_search_entries("", "http-auth", &q.site_url, &q.keys, 50, 0);
+        assert_eq!(result["httpAuth"], true);
+        assert_eq!(result["total"], 1);
+        let row = &result["entries"][0];
+        assert_eq!(row["username"], "one");
+        assert!(row.get("password").is_none());
     }
 
     #[test]

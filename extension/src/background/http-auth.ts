@@ -1,138 +1,85 @@
-/**
- * HTTP Basic/Digest sign-in (the browser's own username/password dialog).
- *
- * `webRequest.onAuthRequired` lets the extension answer the challenge before the dialog shows.
- * With one matching login the answer is immediate; with several, a small KeePassZ window lets
- * the user pick. Anything else (no match, locked vault, a hidden site) leaves the browser's
- * dialog in place.
- *
- * Safety: a page must not get the browser to sign in elsewhere (an intranet box, a router) with
- * saved passwords. Requests a site makes to another origin are left alone, and a navigation
- * another site started needs a click in the KeePassZ window even with a single match.
- */
+/** HTTP authentication pauses navigation until the user signs in, cancels or hands off. */
 import { isUrlExcluded, loadSettings } from "../shared/storage";
-import type { EntrySummary, IconBundle } from "../shared/types";
-import { originOf } from "./frames";
+import type { EntrySummary } from "../shared/types";
 import type { NativeClient } from "./native-client";
 
-interface Login {
-  uuid: string;
-  name: string;
-  login: string;
-  password: string;
-}
-
+type AuthDetails = chrome.webRequest.OnAuthRequiredDetails;
+type Response = chrome.webRequest.BlockingResponse;
 interface PendingAuth {
-  url: string;
-  host: string;
-  realm: string;
-  logins: Login[];
-  respond: (response: chrome.webRequest.BlockingResponse) => void;
+  details: AuthDetails;
+  entries: EntrySummary[];
+  respond: (response: Response) => void;
   windowId?: number;
+  submitting?: boolean;
 }
-
-type AuthDetails = chrome.webRequest.OnAuthRequiredDetails & {
-  /** Firefox: the document that started the request. */
-  originUrl?: string;
-};
 
 const pending = new Map<string, PendingAuth>();
-/** Requests already answered once: a second challenge means the login was wrong. */
-const answered = new Map<string, number>();
-const ANSWERED_TTL_MS = 10 * 60_000;
-const NO_ANSWER: chrome.webRequest.BlockingResponse = {};
+// A second challenge for the same request means the login was rejected.
+const answered = new Set<string>();
+const USE_BROWSER: Response = {};
+const CANCEL: Response = { cancel: true };
 
-function prune(): void {
-  const cutoff = Date.now() - ANSWERED_TTL_MS;
-  for (const [id, at] of answered) if (at < cutoff) answered.delete(id);
+function pickerUrl(id: string): string {
+  return chrome.runtime.getURL(`http-auth.html?id=${encodeURIComponent(id)}`);
 }
 
-function supply(requestId: string, login: Login): chrome.webRequest.BlockingResponse {
-  answered.set(requestId, Date.now());
-  return { authCredentials: { username: login.login, password: login.password } };
-}
-
-async function decide(client: NativeClient, details: AuthDetails): Promise<chrome.webRequest.BlockingResponse> {
-  prune();
-  if (details.isProxy || answered.has(details.requestId)) return NO_ANSWER;
-  const url = details.url;
-  const origin = originOf(url);
-  if (!origin) return NO_ANSWER;
-
+async function candidates(client: NativeClient, url: string): Promise<EntrySummary[]> {
   const settings = await loadSettings();
-  if (!settings.fillHttpAuth || isUrlExcluded(settings, url).excluded) return NO_ANSWER;
-
-  // Chrome gives the initiating origin, Firefox the initiating document's URL. Neither is set
-  // for what the user typed or bookmarked.
-  const initiator = details.initiator ?? details.originUrl;
-  const sameSite = !initiator || originOf(initiator) === origin;
-  if (details.type !== "main_frame" && !sameSite) return NO_ANSWER;
-
-  const cap = await client.getCapabilities();
-  if (!cap.connected || !cap.vaultUnlocked || !cap.associated) return NO_ANSWER;
-  const logins = (await client.getLogins(url, "", true).catch(() => [])) as Login[];
-  if (logins.length === 0) return NO_ANSWER;
-  if (logins.length === 1 && sameSite) return supply(details.requestId, logins[0]);
-  return choose(details, logins);
+  if (!settings.fillHttpAuth || isUrlExcluded(settings, url).excluded) return [];
+  const { entries } = await client.searchEntries({ url, filter: "http-auth", limit: 200 });
+  return entries.filter((e) => e.matchedForUrl);
 }
 
-/** Opens the picker and waits for it. Closing it hands the sign-in back to the browser. */
-function choose(details: AuthDetails, logins: Login[]): Promise<chrome.webRequest.BlockingResponse> {
+async function decide(client: NativeClient, details: AuthDetails): Promise<Response> {
+  const { requestId, tabId, scheme, url } = details;
+  if (details.isProxy || details.type !== "main_frame" || tabId < 0 || answered.has(requestId)
+    || !/^(basic|digest)$/i.test(scheme)) return USE_BROWSER;
+
+  const entries = await candidates(client, url);
+  if (!entries.length) return USE_BROWSER;
+  const tab = await chrome.tabs.get(tabId);
+  if (!tab.active) return USE_BROWSER;
+  const win = await chrome.windows.get(tab.windowId);
+  if (!win.focused) return USE_BROWSER;
+
   return new Promise((resolve) => {
     const id = crypto.randomUUID();
+    const timeout = setTimeout(() => entry.respond(CANCEL), 90_000);
     const entry: PendingAuth = {
-      url: details.url,
-      host: new URL(details.url).host,
-      realm: details.realm ?? "",
-      logins,
+      details, entries,
       respond: (response) => {
-        pending.delete(id);
-        if (response.authCredentials) answered.set(details.requestId, Date.now());
+        if (!pending.delete(id)) return;
+        clearTimeout(timeout);
+        if (response.authCredentials) answered.add(requestId);
         resolve(response);
         if (entry.windowId !== undefined) chrome.windows.remove(entry.windowId).catch(() => {});
       },
     };
     pending.set(id, entry);
-    void openPicker(id, details.tabId).then((windowId) => {
-      if (windowId === undefined) entry.respond(NO_ANSWER);
+    void openPicker(id, win, entries.length).then((windowId) => {
+      if (windowId === undefined) entry.respond(USE_BROWSER);
       else if (pending.has(id)) entry.windowId = windowId;
       else chrome.windows.remove(windowId).catch(() => {});
-    });
+    }).catch(() => entry.respond(USE_BROWSER));
   });
 }
 
-const PICKER_WIDTH = 380;
-const PICKER_HEIGHT = 440;
-
-async function openPicker(id: string, tabId: number): Promise<number | undefined> {
-  let left: number | undefined;
-  let top: number | undefined;
-  if (tabId >= 0) {
-    const tab = await chrome.tabs.get(tabId).catch(() => null);
-    const win = tab ? await chrome.windows.get(tab.windowId).catch(() => null) : null;
-    if (win?.left !== undefined && win.width !== undefined && win.top !== undefined) {
-      left = Math.round(win.left + (win.width - PICKER_WIDTH) / 2);
-      top = win.top + 80;
-    }
-  }
-  const win = await chrome.windows.create({
-    url: chrome.runtime.getURL(`http-auth.html?id=${encodeURIComponent(id)}`),
-    type: "popup",
-    width: PICKER_WIDTH,
-    height: PICKER_HEIGHT,
-    left,
-    top,
-    focused: true,
-  }).catch(() => null);
-  return win?.id;
+async function openPicker(id: string, win: chrome.windows.Window, count: number): Promise<number | undefined> {
+  const width = 380;
+  // Approximate browser decorations; the picker adjusts to its actual content after layout.
+  const height = 220 + Math.min(count - 1, 4) * 60;
+  const left = win.left !== undefined && win.width !== undefined
+    ? Math.round(win.left + (win.width - width) / 2) : undefined;
+  const top = win.top !== undefined ? win.top + 80 : undefined;
+  const popup = await chrome.windows.create({ url: pickerUrl(id), type: "popup", width, height, left, top, focused: true });
+  return popup?.id;
 }
 
 export function installHttpAuth(client: NativeClient): void {
   const event = chrome.webRequest?.onAuthRequired;
   if (!event) return;
-  const filter = { urls: ["http://*/*", "https://*/*"] };
-  const answer = (details: AuthDetails) =>
-    decide(client, details).catch(() => NO_ANSWER);
+  const filter = { urls: ["http://*/*", "https://*/*"], types: ["main_frame" as const] };
+  const answer = (details: AuthDetails) => decide(client, details).catch(() => USE_BROWSER);
   try {
     event.addListener(
       (details, callback) => {
@@ -149,48 +96,73 @@ export function installHttpAuth(client: NativeClient): void {
       ["blocking"],
     );
   }
+  const done = ({ requestId }: { requestId: string }) => {
+    answered.delete(requestId);
+    for (const p of pending.values()) if (p.details.requestId === requestId) p.respond(CANCEL);
+  };
+  chrome.webRequest.onCompleted.addListener(done, filter);
+  chrome.webRequest.onErrorOccurred.addListener(done, filter);
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    for (const p of pending.values()) if (p.details.tabId === tabId) p.respond(CANCEL);
+  });
   chrome.windows.onRemoved.addListener((windowId) => {
     for (const p of pending.values()) {
       if (p.windowId === windowId) {
         p.windowId = undefined;
-        p.respond(NO_ANSWER);
+        p.respond(CANCEL);
       }
+    }
+  });
+  client.onEvent((event) => {
+    if (event === "locked" || event === "disconnected") {
+      for (const p of pending.values()) p.respond(CANCEL);
     }
   });
 }
 
-/** Messages from the picker page (`http-auth.html`). */
 export async function handleHttpAuthMessage(
   client: NativeClient,
   msg: Record<string, unknown>,
+  sender: chrome.runtime.MessageSender,
 ): Promise<unknown> {
-  const p = pending.get(String(msg.id ?? ""));
-  if (!p) return { gone: true };
+  const id = String(msg.id ?? "");
+  const p = pending.get(id);
+  if (!p || sender.url !== pickerUrl(id) || (p.windowId !== undefined && sender.tab?.windowId !== p.windowId)) {
+    return { gone: true };
+  }
+  const { url, scheme } = p.details;
   switch (msg.type) {
     case "http-auth-get": {
-      // Rows like the popup's: icons and subtitles from the regular search.
-      const res = await client.searchEntries({ url: p.url, filter: "suggested", limit: 100 })
-        .catch(() => ({ entries: [] as EntrySummary[] }));
-      const byId = new Map(res.entries.map((e) => [e.uuid, e]));
-      const entries: EntrySummary[] = p.logins.map((l) => byId.get(l.uuid) ?? {
-        uuid: l.uuid, title: l.name, username: l.login, subtitle: "", url: p.url, groupName: "",
-        groupUuid: "", favorite: false, hasTotp: false, hasPasskey: false, iconId: null,
-        customIconUuid: null, matchedForUrl: true,
-      });
+      const entries = p.entries;
       const iconIds = [...new Set(entries.map((e) => e.iconId).filter((x): x is string => Boolean(x)))];
       const customIds = [...new Set(entries.map((e) => e.customIconUuid).filter((x): x is string => Boolean(x)))];
-      const icons: IconBundle = await client.getIcons(iconIds, customIds)
-        .catch(() => ({ builtin: {}, custom: {} }));
-      return { host: p.host, realm: p.realm, entries, icons };
+      const icons = await client.getIcons(iconIds, customIds).catch(() => ({ builtin: {}, custom: {} }));
+      return { host: new URL(url).host, scheme: scheme.toLowerCase(), entries, icons };
     }
     case "http-auth-choose": {
-      const login = p.logins.find((l) => l.uuid === msg.uuid);
-      if (!login) return { ok: false };
-      p.respond({ authCredentials: { username: login.login, password: login.password } });
-      return { ok: true };
+      const selected = p.entries.find((e) => e.uuid === msg.uuid);
+      if (!selected || p.submitting) return { ok: false };
+      p.submitting = true;
+      let response = CANCEL;
+      try {
+        // Recheck site permissions and HTTP eligibility before fetching just the chosen password.
+        const current = await candidates(client, url);
+        if (!pending.has(id) || !current.some((e) => e.uuid === selected.uuid && e.username === selected.username)) {
+          return { ok: false };
+        }
+        const entry = await client.getEntry(selected.uuid, true, url);
+        if (!entry.matchesUrl || entry.username !== selected.username || typeof entry.password !== "string") {
+          return { ok: false };
+        }
+        response = { authCredentials: { username: entry.username, password: entry.password } };
+        return { ok: true };
+      } finally {
+        // No-op if the user canceled or the vault locked during either lookup.
+        p.respond(response);
+      }
     }
     case "http-auth-dismiss":
-      p.respond(msg.cancel ? { cancel: true } : NO_ANSWER);
+      p.respond(msg.cancel === false ? USE_BROWSER : CANCEL);
       return { ok: true };
     case "http-auth-ping":
       return { ok: true };

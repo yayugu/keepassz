@@ -451,6 +451,10 @@ export class NativeClient {
       limit: params.limit ?? 100,
       offset: params.offset ?? 0,
     });
+    // Older apps treat an unknown filter as "all". Leave authentication to the browser.
+    if (params.filter === "http-auth" && resp.httpAuth !== true) {
+      return { entries: [], total: 0, matchedCount: 0 };
+    }
     return {
       entries: Array.isArray(resp.entries) ? (resp.entries as EntrySummary[]) : [],
       total: typeof resp.total === "number" ? resp.total : 0,
@@ -501,8 +505,7 @@ export class NativeClient {
     };
   }
 
-  /** `httpAuth` drops entries kept out of HTTP auth and includes those kept for it only. */
-  async getLogins(url: string, submitUrl = "", httpAuth = false): Promise<Array<{
+  async getLogins(url: string, submitUrl = ""): Promise<Array<{
     uuid: string;
     name: string;
     login: string;
@@ -515,7 +518,6 @@ export class NativeClient {
       const resp = await this.sendEncrypted("get-logins", {
         url,
         submitUrl,
-        ...(httpAuth ? { httpAuth: "true" } : {}),
         keys: keys.map((k) => ({ id: k.id, key: k.key })),
       });
       return Array.isArray(resp.entries) ? (resp.entries as never[]) : [];

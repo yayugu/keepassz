@@ -913,8 +913,7 @@ async function handleMessage(
     case "http-auth-choose":
     case "http-auth-dismiss":
     case "http-auth-ping": {
-      if (!sender.url?.startsWith(chrome.runtime.getURL(""))) return { error: "forbidden" };
-      return handleHttpAuthMessage(client, msg);
+      return handleHttpAuthMessage(client, msg, sender);
     }
 
     case "passkey-candidates": {
