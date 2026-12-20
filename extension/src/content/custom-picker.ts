@@ -1,4 +1,5 @@
 import { resolveEffectiveTheme, type ThemeSetting } from "../shared/browser-api";
+import { resolveLocale, tFor, type LanguageSetting, type Locale } from "../shared/i18n";
 import type { CustomFieldMapping } from "../shared/types";
 import { PAGE_COLORS } from "../shared/palette";
 import controls from "../ui/controls.css";
@@ -28,22 +29,31 @@ export class CustomFieldPicker {
   }
 
   private theme: ThemeSetting = "system";
+  private locale: Locale = resolveLocale("system");
   private readonly appearance = matchMedia("(prefers-color-scheme: dark)");
   private readonly applyTheme = () => {
     if (this.host) this.host.dataset.theme = resolveEffectiveTheme(this.theme);
   };
   private updateButtons?: () => void;
+  private updateLabels?: () => void;
 
   setTheme(theme: ThemeSetting): void {
     this.theme = theme;
     this.applyTheme();
   }
 
-  start(theme: ThemeSetting): void {
+  setLanguage(language: LanguageSetting): void {
+    this.locale = resolveLocale(language);
+    if (this.host) this.host.lang = this.locale;
+    this.updateLabels?.();
+  }
+
+  start(theme: ThemeSetting, language: LanguageSetting = "system"): void {
     if (this.host) return;
     this.host = document.createElement("div");
     this.host.setAttribute("data-kpz-custom-picker", "true");
     this.setTheme(theme);
+    this.setLanguage(language);
     this.appearance.addEventListener("change", this.applyTheme);
     Object.assign(this.host.style, {
       position: "fixed",
@@ -77,23 +87,45 @@ export class CustomFieldPicker {
         [data-action="cancel"] { margin-left: auto; }
       </style>
       <div class="bar">
-        <span class="title">KeePassZ · Map Login Fields</span>
+        <span class="title" data-label="title"></span>
         <div class="kpz-seg-tabs">
-          <button data-role="username" class="kpz-seg-btn">Username</button>
-          <button data-role="password" class="kpz-seg-btn">Password</button>
-          <button data-role="totp" class="kpz-seg-btn">OTP</button>
-          <button data-role="submit" class="kpz-seg-btn">Submit</button>
-          <button data-role="extra" class="kpz-seg-btn" title="A field filled from one of the entry’s own fields">Other Field</button>
+          <button data-role="username" class="kpz-seg-btn"></button>
+          <button data-role="password" class="kpz-seg-btn"></button>
+          <button data-role="totp" class="kpz-seg-btn"></button>
+          <button data-role="submit" class="kpz-seg-btn"></button>
+          <button data-role="extra" class="kpz-seg-btn"></button>
         </div>
-        <input class="kpz-input extra-name" hidden aria-label="Entry field name"
-          placeholder="Entry field name, then click the box" />
-        <button data-action="cancel" class="kpz-btn kpz-btn-ghost">Cancel</button>
-        <button data-action="confirm" class="kpz-btn kpz-btn-primary">Save</button>
+        <input class="kpz-input extra-name" hidden />
+        <button data-action="cancel" class="kpz-btn kpz-btn-ghost"></button>
+        <button data-action="confirm" class="kpz-btn kpz-btn-primary"></button>
       </div>
     `;
 
     // A closed shadow root is not exposed through host.shadowRoot.
     this.extraName = shadow.querySelector<HTMLInputElement>(".extra-name");
+    this.updateLabels = () => {
+      const l = this.locale;
+      const set = (selector: string, text: string) => {
+        const el = shadow.querySelector(selector);
+        if (el) el.textContent = text;
+      };
+      set('[data-label="title"]', tFor(l, "ext.picker.title"));
+      set('button[data-role="username"]', tFor(l, "field.username"));
+      set('button[data-role="password"]', tFor(l, "field.password"));
+      set('button[data-role="totp"]', tFor(l, "ext.picker.otp_short"));
+      set('button[data-role="submit"]', tFor(l, "ext.picker.submit"));
+      const extraBtn = shadow.querySelector<HTMLButtonElement>('button[data-role="extra"]');
+      if (extraBtn) {
+        extraBtn.textContent = tFor(l, "ext.picker.other_field");
+        extraBtn.title = tFor(l, "ext.picker.other_field_tooltip");
+      }
+      if (this.extraName) {
+        this.extraName.setAttribute("aria-label", tFor(l, "ext.picker.entry_field_aria"));
+        this.extraName.placeholder = tFor(l, "ext.picker.entry_field_placeholder");
+      }
+      set('button[data-action="cancel"]', tFor(l, "common.cancel"));
+      set('button[data-action="confirm"]', tFor(l, "common.save"));
+    };
     this.updateButtons = () => {
       shadow.querySelectorAll<HTMLButtonElement>("button[data-role]").forEach((btn) => {
         const r = btn.dataset.role as Role;
@@ -103,6 +135,7 @@ export class CustomFieldPicker {
       if (this.extraName) this.extraName.hidden = this.activeRole !== "extra";
     };
 
+    this.updateLabels();
     this.updateButtons();
     shadow.addEventListener("click", (e) => {
       const btn = (e.target as HTMLElement).closest("button");
@@ -206,6 +239,7 @@ export class CustomFieldPicker {
   stop(): void {
     this.appearance.removeEventListener("change", this.applyTheme);
     this.updateButtons = undefined;
+    this.updateLabels = undefined;
     document.removeEventListener("mouseover", this.onHover, true);
     document.removeEventListener("click", this.onClick, true);
     document.removeEventListener("keydown", this.onKeyDown, true);

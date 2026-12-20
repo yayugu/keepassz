@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { sendBg } from "../../shared/browser-api";
+import { customFieldDisplayLabel, strengthLabel, t } from "../../shared/i18n";
 import type { EntryDetail, IconBundle } from "../../shared/types";
 import { EntryBadge } from "../components/EntryBadge";
 import { Countdown, Password } from "../components/Entry";
@@ -9,16 +10,19 @@ import { fieldTypography, strengthStyle } from "./presentation";
 
 // The primary action floats over the value. A separate button keeps secondary
 // actions keyboard accessible without nesting controls or reflowing long values.
-function Field({ label, children, onClick, action = "Copy", idle, secondary, persistent, trailing }: {
+function Field({ label, children, onClick, action, actionTitle, idle, secondary, persistent, trailing }: {
   label: string;
   children: ComponentChildren;
   onClick?: () => void;
   action?: string;
+  actionTitle?: string;
   idle?: ComponentChildren;
   secondary?: ComponentChildren;
   persistent?: boolean;
   trailing?: ComponentChildren;
 }) {
+  const actionLabel = action ?? t("common.copy");
+  const title = actionTitle ?? t("ext.detail.copy_field_tooltip", { label });
   const content = (
     <span class="kpz-grow">
       <span class="kpz-field-label">{label}</span>
@@ -28,10 +32,10 @@ function Field({ label, children, onClick, action = "Copy", idle, secondary, per
   return (
     <div class="kpz-field-row">
       {onClick ? (
-        <button class="kpz-field" title={`${action} ${label}`} onClick={onClick}>
+        <button class="kpz-field" title={title} onClick={onClick}>
           {content}
           {idle}
-          <span class="kpz-copy-hint">{action}</span>
+          <span class="kpz-copy-hint">{actionLabel}</span>
         </button>
       ) : <div class="kpz-field">{content}</div>}
       {secondary && <div class={`kpz-field-secondary ${persistent ? "persistent" : ""}`}>{secondary}</div>}
@@ -45,11 +49,13 @@ function Website({ url, index, onCopy }: { url: string; index: number; onCopy: (
   const split = pos >= 0 ? pos + 3 : 0;
   const target = split ? url : `https://${url}`;
   const open = /^https?:\/\//i.test(target) ? () => void chrome.tabs.create({ url: target }) : undefined;
+  const label = index ? t("ext.detail.website_numbered", { index: index + 1 }) : t("field.website");
   return (
-    <Field label={index ? `Website ${index + 1}` : "Website"} action={open ? "Open" : "Copy"}
+    <Field label={label} action={open ? t("common.open") : t("common.copy")}
+      actionTitle={open ? t("ext.detail.open_field_tooltip", { label }) : t("ext.detail.copy_field_tooltip", { label })}
       onClick={open ?? onCopy}
       secondary={open && (
-        <button class="kpz-icon-btn" title="Copy URL" onClick={onCopy}><IconCopy size={17} /></button>
+        <button class="kpz-icon-btn" title={t("ext.detail.copy_url")} onClick={onCopy}><IconCopy size={17} /></button>
       )}>
       <span class="kpz-ellipsis" title={url}>
         <span class="kpz-muted">{url.slice(0, split)}</span><span class="kpz-link">{url.slice(split)}</span>
@@ -62,7 +68,7 @@ function Note({ label, value, onCopy }: { label: string; value: string; onCopy: 
   return (
     <div class="kpz-field-card kpz-notes">
       <div class="kpz-field-label">{label}</div>
-      <button class="kpz-icon-btn" title={`Copy ${label}`} onClick={onCopy}><IconCopy size={17} /></button>
+      <button class="kpz-icon-btn" title={t("ext.detail.copy_field_tooltip", { label })} onClick={onCopy}><IconCopy size={17} /></button>
       <div>{value}</div>
     </div>
   );
@@ -129,11 +135,11 @@ export function Detail({ uuid, icons, dark, onFill, copy }: {
   return (
     <section class="kpz-detail">
       <div class="kpz-detail-toolbar">
-        <button class="kpz-btn kpz-compact" title="Show this item in the KeePassZ desktop app" onClick={async () => {
+        <button class="kpz-btn kpz-compact" title={t("ext.detail.open_in_app_tooltip")} onClick={async () => {
           await sendBg({ type: "open-entry", uuid });
           window.close();
-        }}>Open in App</button>
-        {onFill && <button class="kpz-btn kpz-btn-accent kpz-compact" onClick={onFill}>Autofill</button>}
+        }}>{t("ext.detail.open_in_app")}</button>
+        {onFill && <button class="kpz-btn kpz-btn-accent kpz-compact" onClick={onFill}>{t("ext.detail.autofill")}</button>}
       </div>
       <header class="kpz-entry-identity">
         <EntryBadge {...entry} dark={dark} icons={assets} size={48} />
@@ -142,22 +148,22 @@ export function Detail({ uuid, icons, dark, onFill, copy }: {
       {(username || hasPassword || totp) && (
         <div class="kpz-field-card">
           {username && (
-            <Field label="Username" onClick={() => copy(username, "Username copied")}>
+            <Field label={t("field.username")} onClick={() => copy(username, t("ext.detail.username_copied"))}>
               <span class="kpz-disambig kpz-ellipsis" title={username}>{username}</span>
             </Field>
           )}
           {hasPassword && (
             <Field
-              label="Password"
-              onClick={() => void withPassword((pw) => copy(pw, "Password copied"))}
-              idle={revealed === null && rating && (
+              label={t("field.password")}
+              onClick={() => void withPassword((pw) => copy(pw, t("ext.detail.password_copied")))}
+              idle={revealed === null && rating && passwordStrength && (
                 <span class="kpz-strength kpz-caption">
-                  {passwordStrength}<span style={{ borderColor: rating.color }} />
+                  {strengthLabel(passwordStrength)}<span style={{ borderColor: rating.color }} />
                 </span>
               )}
               persistent={revealed !== null || !rating}
               secondary={
-                <button class="kpz-icon-btn" title={revealed === null ? "Reveal password" : "Hide password"}
+                <button class="kpz-icon-btn" title={revealed === null ? t("ext.detail.reveal_password") : t("ext.detail.hide_password")}
                   onClick={() => revealed === null ? void withPassword(setRevealed) : setRevealed(null)}>
                   {revealed === null ? <IconEye size={18} /> : <IconEyeOff size={18} />}
                 </button>
@@ -167,7 +173,7 @@ export function Detail({ uuid, icons, dark, onFill, copy }: {
             </Field>
           )}
           {totp && (
-            <Field label="One-Time Password" onClick={() => copy(totp.code, "One-time password copied")}
+            <Field label={t("field.otp")} onClick={() => copy(totp.code, t("ext.detail.otp_copied"))}
               trailing={<Countdown remaining={totp.remainingSecs} period={totp.periodSecs} />}>
               <span class="kpz-code kpz-tabular">{totp.formatted}</span>
             </Field>
@@ -176,18 +182,21 @@ export function Detail({ uuid, icons, dark, onFill, copy }: {
       )}
       {fields.length > 0 && (
         <div class="kpz-field-card">
-          {fields.map((field, i) => (
-            <Field key={i} label={field.name} onClick={!field.protected && field.value
-              ? () => copy(field.value, `${field.name} copied`) : undefined}>
-              <span class={fieldTypography(field)}>{field.protected ? "••••••••••" : field.value || "—"}</span>
-            </Field>
-          ))}
+          {fields.map((field, i) => {
+            const displayLabel = customFieldDisplayLabel(field.name);
+            return (
+              <Field key={i} label={displayLabel} onClick={!field.protected && field.value
+                ? () => copy(field.value, t("workspace.toast.copied", { label: displayLabel })) : undefined}>
+                <span class={fieldTypography(field)}>{field.protected ? "••••••••••" : field.value || "—"}</span>
+              </Field>
+            );
+          })}
         </div>
       )}
       {urls.length > 0 && (
         <div class="kpz-websites">
           {urls.map((url, index) => (
-            <Website key={index} url={url} index={index} onCopy={() => copy(url, "URL copied")} />
+            <Website key={index} url={url} index={index} onCopy={() => copy(url, t("ext.detail.url_copied"))} />
           ))}
         </div>
       )}
@@ -195,16 +204,19 @@ export function Detail({ uuid, icons, dark, onFill, copy }: {
         <div class="kpz-passkey">
           <span class="kpz-passkey-icon"><IconPasskey size={16} /></span>
           <div class="kpz-grow">
-            <span class="kpz-field-label">Passkey</span>
-            <span class="kpz-ellipsis">{passkey.username || "Passkey"}</span>
+            <span class="kpz-field-label">{t("field.passkey")}</span>
+            <span class="kpz-ellipsis">{passkey.username || t("field.passkey")}</span>
             <div class="kpz-caption kpz-ellipsis">{passkey.rpId}</div>
           </div>
         </div>
       )}
-      {notes.map(({ name, value }, i) => (
-        <Note key={i} label={name} value={value} onCopy={() => copy(value, `${name} copied`)} />
-      ))}
-      {entry.notes && <Note label="Notes" value={entry.notes} onCopy={() => copy(entry.notes, "Notes copied")} />}
+      {notes.map(({ name, value }, i) => {
+        const displayLabel = customFieldDisplayLabel(name);
+        return (
+          <Note key={i} label={displayLabel} value={value} onCopy={() => copy(value, t("workspace.toast.copied", { label: displayLabel }))} />
+        );
+      })}
+      {entry.notes && <Note label={t("field.notes")} value={entry.notes} onCopy={() => copy(entry.notes, t("ext.detail.notes_copied"))} />}
     </section>
   );
 }

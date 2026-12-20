@@ -259,7 +259,13 @@ type MenuMode = "login" | "generate" | "totp" | "card";
         : `0 0 0 1px ${surface.dark ? PAGE_COLORS.inlineFallbackRingDark : PAGE_COLORS.inlineFallbackRingLight}`,
     });
     btn.iframe.style.colorScheme = scheme;
-    btn.post({ type: "kpz-button-state", kind: modeFor(field), theme: scheme, surface: surface.color });
+    btn.post({
+      type: "kpz-button-state",
+      kind: modeFor(field),
+      theme: scheme,
+      language: settings.language,
+      surface: surface.color,
+    });
 
     if (settings.autoOpenInlineOnFocus) {
       await openInlineMenu(input, form, field);
@@ -391,6 +397,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       url: frameUrl(),
       host: frameHost(),
       theme: settings.theme,
+      language: settings.language,
       capabilities: candRes.capabilities,
       entries: candRes.entries,
       icons: candRes.icons,
@@ -566,6 +573,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       host: frameHost(),
       url: frameUrl(),
       theme: settings.theme,
+      language: settings.language,
     });
   }
 
@@ -578,13 +586,20 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       kind: "save-credential",
       pending,
       theme: settings.theme,
+      language: settings.language,
     });
   }
 
   function showAddUrlToast(offer: { uuid: string; title: string; host: string; url: string }): void {
     const t = ensureToastOverlay();
     t.showTopRight(360, 88);
-    t.post({ type: "kpz-toast-show", kind: "add-url", ...offer, theme: settings.theme });
+    t.post({
+      type: "kpz-toast-show",
+      kind: "add-url",
+      ...offer,
+      theme: settings.theme,
+      language: settings.language,
+    });
   }
 
   // Active passkey registration resolver when waiting for user confirmation in toast
@@ -678,7 +693,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
         rescan();
       }
     }, frameHost());
-    customPicker.start(settings.theme);
+    customPicker.start(settings.theme, settings.language);
   }
 
   // ---- Page events ---------------------------------------------------------
@@ -882,6 +897,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
                 username: user.name || user.displayName || "",
                 existingEntries: cand.entries,
                 theme: settings.theme,
+                language: settings.language,
               });
             },
           );
@@ -1057,8 +1073,11 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     if (m.type === "kpz-settings-updated" && m.settings) {
       settings = m.settings as ExtensionSettings;
       customPicker?.setTheme(settings.theme);
-      menuOverlay?.post({ type: "kpz-theme-update", theme: settings.theme });
-      toastOverlay?.post({ type: "kpz-theme-update", theme: settings.theme });
+      customPicker?.setLanguage(settings.language);
+      const appearance = { type: "kpz-theme-update", theme: settings.theme, language: settings.language };
+      buttonOverlay?.post({ type: "kpz-locale-update", language: settings.language });
+      menuOverlay?.post(appearance);
+      toastOverlay?.post(appearance);
       if (isExcludedHere()) {
         hideInlineUi();
       }

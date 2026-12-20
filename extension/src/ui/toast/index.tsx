@@ -1,5 +1,6 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { t, tParts, useDocumentTitle } from "../../shared/i18n";
 import type { EntrySummary, PendingCredentialSave } from "../../shared/types";
 import { EntryBadge } from "../components/EntryBadge";
 import { IconCheck, IconEye, IconEyeOff, IconGlobe, IconPasskey, IconX, KpzLogoMark } from "../components/Icons";
@@ -19,12 +20,15 @@ function PasskeyDestination({ entries, target, onChange }: {
   if (!entries.length) return null;
   return (
     <label>
-      <span class="kpz-field-label">Save destination</span>
+      <span class="kpz-field-label">{t("ext.toast.save_destination")}</span>
       <select class="kpz-select" value={target} onChange={(event) => onChange(event.currentTarget.value)}>
-        <option value="">Create new passkey entry</option>
+        <option value="">{t("ext.toast.create_new_passkey")}</option>
         {entries.map((entry) => (
           <option key={entry.uuid} value={entry.uuid}>
-            Attach to: {entry.title} ({entry.username || "no user"})
+            {t("ext.toast.attach_passkey_to", {
+              title: entry.title,
+              username: entry.username || t("ext.toast.no_user"),
+            })}
           </option>
         ))}
       </select>
@@ -33,7 +37,7 @@ function PasskeyDestination({ entries, target, onChange }: {
 }
 
 function Close({ action }: { action: string }) {
-  return <button class="kpz-icon-btn" title="Close" onClick={() => postParent({ action })}><IconX /></button>;
+  return <button class="kpz-icon-btn" title={t("common.close")} onClick={() => postParent({ action })}><IconX /></button>;
 }
 
 type SaveState = "idle" | "busy" | "failed";
@@ -76,10 +80,10 @@ function Credential({ pending, dark, state, setState }: {
         <span class="kpz-grow kpz-caption kpz-ellipsis" title={pending.origin}>{new URL(pending.origin).host}</span>
       </header>
       {entries.length > 0 && (
-        <div class="kpz-field-card kpz-destinations" role="radiogroup" aria-label="Save destination">
+        <div class="kpz-field-card kpz-destinations" role="radiogroup" aria-label={t("ext.toast.save_destination")}>
           <label>
             <input type="radio" name="destination" checked={!target} onChange={() => setTarget("")} />
-            Save as new
+            {t("ext.toast.save_as_new")}
           </label>
           <div class="kpz-update-list">
             {entries.map(entry => (
@@ -87,10 +91,10 @@ function Credential({ pending, dark, state, setState }: {
                 <input type="radio" name="destination" checked={target === entry.uuid} onChange={() => setTarget(entry.uuid)} />
                 {badge(entry.title, 28)}
                 <span class="kpz-grow">
-                  <span class="kpz-ellipsis" title={entry.title}>{entry.title || "Untitled"}</span>
-                  <span class="kpz-caption kpz-ellipsis kpz-disambig" title={entry.username}>{entry.username || "No username"}</span>
+                  <span class="kpz-ellipsis" title={entry.title}>{entry.title || t("common.untitled")}</span>
+                  <span class="kpz-caption kpz-ellipsis kpz-disambig" title={entry.username}>{entry.username || t("ext.toast.no_username")}</span>
                 </span>
-                <span class="kpz-caption">Update</span>
+                <span class="kpz-caption">{t("ext.toast.update")}</span>
               </label>
             ))}
           </div>
@@ -100,19 +104,19 @@ function Credential({ pending, dark, state, setState }: {
         <label class="kpz-edit-field">
           {!entries.length && badge(title, 36)}
           <span class="kpz-grow">
-            <span class="kpz-field-label">Title</span>
+            <span class="kpz-field-label">{t("field.title")}</span>
             <input class="kpz-save-title" value={title} onInput={(event) => edit({ title: event.currentTarget.value })} />
           </span>
         </label>
         <label class="kpz-edit-field">
           <span class="kpz-grow">
-            <span class="kpz-field-label">Username</span>
+            <span class="kpz-field-label">{t("field.username")}</span>
             <input class="kpz-disambig" autoComplete="off" spellcheck={false} value={username} onInput={(event) => edit({ username: event.currentTarget.value })} />
           </span>
         </label>
         <div class="kpz-edit-field">
           <label class="kpz-grow">
-            <span class="kpz-field-label">{target ? "New password" : "Password"}</span>
+            <span class="kpz-field-label">{target ? t("ext.toast.new_password") : t("field.password")}</span>
             {/* Literal `type`s: Preact's input typings are a union keyed on it. Same tag and
                 position, so Preact keeps the one DOM node (and its focus) across toggles. */}
             {showPw
@@ -121,18 +125,18 @@ function Credential({ pending, dark, state, setState }: {
               : <input class="kpz-mono" type="password" autoComplete="new-password" value={password}
                   onInput={(event) => setPassword(event.currentTarget.value)} />}
           </label>
-          <button class="kpz-icon-btn" onClick={() => setShowPw(!showPw)} title={showPw ? "Hide password" : "Reveal password"}>
+          <button class="kpz-icon-btn" onClick={() => setShowPw(!showPw)} title={showPw ? t("ext.detail.hide_password") : t("ext.detail.reveal_password")}>
             {showPw ? <IconEyeOff /> : <IconEye />}
           </button>
         </div>
       </div>
-      {state === "failed" && <div role="alert">Couldn’t save. Check that KeePassZ is unlocked and try again.</div>}
+      {state === "failed" && <div role="alert">{t("ext.toast.save_failed")}</div>}
       <div class="kpz-actions">
-        <button class="kpz-btn kpz-btn-ghost" disabled={busy} onClick={dismiss}>Not now</button>
+        <button class="kpz-btn kpz-btn-ghost" disabled={busy} onClick={dismiss}>{t("ext.toast.not_now")}</button>
         <button class="kpz-btn kpz-btn-primary" disabled={busy || !title.trim() || !password} onClick={() => {
           setState("busy");
           postParent({ action: "save-entry", uuid: target || undefined, title, username, password, url: target ? "" : pending.url });
-        }}>{target ? "Update login" : entries.length ? "Save as new" : "Save"}</button>
+        }}>{target ? t("ext.toast.update_login") : entries.length ? t("ext.toast.save_as_new") : t("common.save")}</button>
       </div>
     </div>
   );
@@ -144,7 +148,7 @@ function Passkey({ rpName, rpId, username, existingEntries = [] }: Extract<Toast
   )?.uuid ?? "");
   return (
     <div class="kpz-toast-card">
-      <header class="kpz-heading"><KpzLogoMark size={21} /> Save passkey to KeePassZ? <Close action="passkey-fallback" /></header>
+      <header class="kpz-heading"><KpzLogoMark size={21} /> {t("ext.toast.save_passkey_title")} <Close action="passkey-fallback" /></header>
       <div class="kpz-passkey">
         <span class="kpz-passkey-icon"><IconPasskey size={17} /></span>
         <div>
@@ -155,9 +159,9 @@ function Passkey({ rpName, rpId, username, existingEntries = [] }: Extract<Toast
       </div>
       <PasskeyDestination entries={existingEntries} target={target} onChange={setTarget} />
       <div class="kpz-actions">
-        <button class="kpz-btn" onClick={() => postParent({ action: "passkey-fallback" })}>Use Browser</button>
+        <button class="kpz-btn" onClick={() => postParent({ action: "passkey-fallback" })}>{t("ext.toast.use_browser")}</button>
         <button class="kpz-btn kpz-btn-primary" onClick={() => postParent({ action: "passkey-confirm", targetEntryUuid: target })}>
-          Save Passkey
+          {t("ext.toast.save_passkey")}
         </button>
       </div>
     </div>
@@ -172,19 +176,20 @@ function AddUrl({ uuid, title, host, url, result }: Extract<Toast, { kind: "add-
     const timer = setTimeout(() => postParent({ action: "close" }), done ? 1800 : 12_000);
     return () => clearTimeout(timer);
   }, [done]);
+  const messageKey = done
+    ? (result ? "ext.toast.add_url_added" : "ext.toast.add_url_exists")
+    : "ext.toast.add_url_prompt";
   return (
     <div class="kpz-toast-card kpz-undo">
       <span class="kpz-passkey-icon">{done ? <IconCheck size={16} /> : <IconGlobe size={16} />}</span>
       <span class="kpz-grow">
-        {done
-          ? <>{result ? "Added" : "Already saved:"} <strong>{host}</strong> in “{title}”</>
-          : <>Add <strong>{host}</strong> to “{title}”?</>}
+        {tParts(messageKey, { host: <strong>{host}</strong>, title })}
       </span>
       {!done && (
         <button class="kpz-btn kpz-btn-primary kpz-compact" disabled={busy} onClick={() => {
           setBusy(true);
           postParent({ action: "add-url", uuid, url });
-        }}>Add</button>
+        }}>{t("common.add")}</button>
       )}
       <Close action="close" />
     </div>
@@ -192,6 +197,7 @@ function AddUrl({ uuid, title, host, url, result }: Extract<Toast, { kind: "add-
 }
 
 function ToastApp() {
+  useDocumentTitle("ext.page_title.toast");
   const [toast, setToast] = useState<Toast | null>(null);
   const [id, setId] = useState(0);
   const [addResult, setAddResult] = useState<boolean | null>(null);
@@ -224,8 +230,8 @@ function ToastApp() {
     case "undo-hide": return (
       <div class="kpz-toast-card kpz-undo">
         <KpzLogoMark />
-        <span class="kpz-grow">Hidden on <strong>{toast.rule}</strong></span>
-        <button class="kpz-btn kpz-compact" onClick={() => postParent({ action: "undo-hide", rule: toast.rule })}>Undo</button>
+        <span class="kpz-grow">{tParts("ext.popup.hidden_on_host", { host: <strong>{toast.rule}</strong> })}</span>
+        <button class="kpz-btn kpz-compact" onClick={() => postParent({ action: "undo-hide", rule: toast.rule })}>{t("ext.toast.undo")}</button>
         <Close action="close" />
       </div>
     );

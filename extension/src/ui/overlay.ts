@@ -1,5 +1,6 @@
 import { useLayoutEffect, useState } from "preact/hooks";
 import { resolveEffectiveTheme, subscribeEffectiveTheme, type ThemeSetting } from "../shared/browser-api";
+import { applyLocale, isLanguageSetting, useLocale } from "../shared/i18n";
 
 const token = new URLSearchParams(location.search).get("token") ?? "";
 
@@ -17,6 +18,7 @@ export function reportHeight() {
 export function useOverlay(onMessage: (data: Record<string, unknown>) => void, autoSize = true) {
   const [setting, setSetting] = useState<ThemeSetting>("system");
   const [theme, setTheme] = useState(() => resolveEffectiveTheme("system"));
+  useLocale();
   useLayoutEffect(() => subscribeEffectiveTheme(setting, setTheme), [setting]);
   // The host hides unmeasured frames. Hidden cross-origin frames can have
   // ResizeObserver and animation frames suspended, even on a same-size reopen.
@@ -28,6 +30,7 @@ export function useOverlay(onMessage: (data: Record<string, unknown>) => void, a
       const data = event.data;
       if (event.source !== window.parent || !data || data.token !== token) return;
       if (["light", "dark", "system"].includes(data.theme)) setSetting(data.theme);
+      if (isLanguageSetting(data.language)) applyLocale(data.language);
       onMessage(data);
     };
     window.addEventListener("message", receive);

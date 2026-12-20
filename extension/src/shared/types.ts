@@ -1,3 +1,7 @@
+import type { LanguageSetting } from "./i18n.generated";
+
+export type { LanguageSetting };
+
 export interface AssociationKey {
   id: string;
   key: string;
@@ -155,6 +159,7 @@ export type PopupZoom = (typeof POPUP_ZOOM_STEPS)[number];
 export interface ExtensionSettings {
   popupZoom: PopupZoom;
   theme: "system" | "light" | "dark";
+  language: LanguageSetting;
   showInlineIcon: boolean;
   autoOpenInlineOnFocus: boolean;
   showContextMenu: boolean;
@@ -170,6 +175,7 @@ export interface ExtensionSettings {
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   popupZoom: 100,
   theme: "system",
+  language: "system",
   showInlineIcon: true,
   autoOpenInlineOnFocus: true,
   showContextMenu: true,

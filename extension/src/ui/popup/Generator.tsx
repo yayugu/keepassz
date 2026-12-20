@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { sendBg } from "../../shared/browser-api";
 import { type FieldRules, type GeneratedPassword, type GeneratorOptions, generatePassword } from "../../shared/generator";
+import { activeLocale, t } from "../../shared/i18n";
 import type { GeneratedRecord } from "../../shared/types";
 import { GeneratedPreview, GeneratorOptionsForm } from "../components/Generator";
 import { IconArrowLeft, IconCheck, IconCopy, IconEye, IconEyeOff, IconFillArrow, IconX } from "../components/Icons";
@@ -41,8 +42,8 @@ export function GeneratorView({ options, rules, host, onOptions, onCopy, onFill,
   return (
     <main class="kpz-gen-view">
       <header class="kpz-topbar">
-        <button class="kpz-icon-btn" title="Back" onClick={onBack} autoFocus><IconArrowLeft size={17} /></button>
-        <h1 class="kpz-grow">Password Generator</h1>
+        <button class="kpz-icon-btn" title={t("common.back")} onClick={onBack} autoFocus><IconArrowLeft size={17} /></button>
+        <h1 class="kpz-grow">{t("generator.title")}</h1>
       </header>
       <div class="kpz-panes">
         <GeneratorPane options={options} result={result} onOptions={onOptions}
@@ -70,15 +71,15 @@ function GeneratorPane({ options, result, onOptions, onRefresh, onCopy, onFill }
   onFill?: () => void;
 }) {
   return (
-    <section class="kpz-generator" aria-label="Generator">
+    <section class="kpz-generator" aria-label={t("ext.generator.pane_aria")}>
       <GeneratedPreview result={result} onRefresh={onRefresh} />
       <div class="kpz-actions">
         <button class={`kpz-btn ${onFill ? "" : "kpz-btn-primary"}`} disabled={!result.password} onClick={onCopy}>
-          <IconCopy /> Copy
+          <IconCopy /> {t("common.copy")}
         </button>
         {onFill && (
           <button class="kpz-btn kpz-btn-primary" disabled={!result.password} onClick={onFill}>
-            <IconFillArrow /> Autofill
+            <IconFillArrow /> {t("ext.detail.autofill")}
           </button>
         )}
       </div>
@@ -96,6 +97,7 @@ function HistoryPane({ items, host, onCopy, onFill, onRemove, onClear }: {
   onClear: () => void;
 }) {
   const [reveal, setReveal] = useState(false);
+  const locale = activeLocale();
   const { site, other } = splitGeneratedHistory(items, host);
   const rows = (list: GeneratedRecord[], label: string) => list.length > 0 && (
     <>
@@ -103,21 +105,26 @@ function HistoryPane({ items, host, onCopy, onFill, onRemove, onClear }: {
       {list.map((r) => (
         <div key={r.password} class="kpz-gen-record">
           <div class="kpz-gen-record-head">
-            <span class="kpz-ellipsis kpz-grow">{r.host || "No website"}</span>
-            {r.savedUuid && <span class="kpz-saved-badge"><IconCheck size={12} /> Saved</span>}
-            <span class="kpz-caption" title={new Date(r.usedAt).toLocaleString()}>
-              {r.savedUuid ? usedAgo(r.usedAt) : `${r.filled ? "Filled" : "Copied"} · ${usedAgo(r.usedAt)}`}
+            <span class="kpz-ellipsis kpz-grow">{r.host || t("ext.generator.no_website")}</span>
+            {r.savedUuid && <span class="kpz-saved-badge"><IconCheck size={12} /> {t("ext.generator.saved")}</span>}
+            <span class="kpz-caption" title={new Date(r.usedAt).toLocaleString(locale)}>
+              {r.savedUuid
+                ? usedAgo(r.usedAt)
+                : t("ext.generator.used_status", {
+                    action: r.filled ? t("ext.generator.filled") : t("ext.generator.copied"),
+                    time: usedAgo(r.usedAt),
+                  })}
             </span>
           </div>
           <div class="kpz-gen-record-foot">
             <span class="kpz-mono kpz-ellipsis kpz-grow">{reveal ? r.password : "•".repeat(12)}</span>
-            <button class="kpz-icon-btn" title="Copy" onClick={() => onCopy(r.password)}><IconCopy size={14} /></button>
+            <button class="kpz-icon-btn" title={t("common.copy")} onClick={() => onCopy(r.password)}><IconCopy size={14} /></button>
             {onFill && (
-              <button class="kpz-icon-btn" title="Autofill" onClick={() => onFill(r.password)}>
+              <button class="kpz-icon-btn" title={t("ext.detail.autofill")} onClick={() => onFill(r.password)}>
                 <IconFillArrow size={14} />
               </button>
             )}
-            <button class="kpz-icon-btn" title="Remove" onClick={() => onRemove(r.password)}><IconX size={14} /></button>
+            <button class="kpz-icon-btn" title={t("common.remove")} onClick={() => onRemove(r.password)}><IconX size={14} /></button>
           </div>
         </div>
       ))}
@@ -125,26 +132,26 @@ function HistoryPane({ items, host, onCopy, onFill, onRemove, onClear }: {
   );
 
   return (
-    <aside class="kpz-gen-history" aria-label="Recently used">
+    <aside class="kpz-gen-history" aria-label={t("ext.generator.history_aria")}>
       <header class="kpz-heading">
-        <h2 class="kpz-grow">Recently Used</h2>
+        <h2 class="kpz-grow">{t("ext.generator.history_title")}</h2>
         {items.length > 0 && (
           <>
-            <button class="kpz-icon-btn" title={reveal ? "Hide passwords" : "Show passwords"}
+            <button class="kpz-icon-btn" title={reveal ? t("ext.generator.hide_passwords") : t("ext.generator.show_passwords")}
               aria-pressed={reveal} onClick={() => setReveal(!reveal)}>
               {reveal ? <IconEyeOff size={15} /> : <IconEye size={15} />}
             </button>
-            <button class="kpz-btn kpz-btn-ghost kpz-compact" onClick={onClear}>Clear</button>
+            <button class="kpz-btn kpz-btn-ghost kpz-compact" onClick={onClear}>{t("ext.generator.clear")}</button>
           </>
         )}
       </header>
       <div class="kpz-list-scroll">
         {items.length === 0 ? (
-          <p class="kpz-empty">Passwords you copy or fill appear here until you quit the browser.</p>
+          <p class="kpz-empty">{t("ext.generator.history_empty")}</p>
         ) : (
           <>
-            {rows(site, "This Site")}
-            {rows(other, site.length ? "Other Sites" : "All")}
+            {rows(site, t("ext.popup.section_this_site"))}
+            {rows(other, site.length ? t("ext.generator.other_sites") : t("ext.generator.all"))}
           </>
         )}
       </div>

@@ -5,14 +5,15 @@
   "description": "Official KeePassZ browser extension (Chrome & Firefox MV3)",
   "type": "module",
   "scripts": {
+    "i18n": "node scripts/i18n.mjs",
     "build": "node scripts/build.mjs",
     "build:chrome": "node scripts/build.mjs chrome",
     "build:firefox": "node scripts/build.mjs firefox",
     "build:store": "node scripts/build.mjs --store",
     "watch": "node scripts/build.mjs --watch",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "test": "node scripts/i18n.mjs && vitest run",
+    "test:watch": "node scripts/i18n.mjs && vitest",
+    "typecheck": "node scripts/i18n.mjs && tsc --noEmit"
   },
   "dependencies": {
     "lucide-preact": "^1.91.0",

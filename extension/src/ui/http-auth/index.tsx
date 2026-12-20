@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import { sendBg, subscribeEffectiveTheme } from "../../shared/browser-api";
+import { applyLocale, t, useDocumentTitle, useLocale } from "../../shared/i18n";
 import { loadSettings } from "../../shared/storage";
 import type { EntrySummary, IconBundle } from "../../shared/types";
 import { EntryRow } from "../components/Entry";
@@ -21,6 +22,8 @@ function dismiss(cancel: boolean) {
 }
 
 function HttpAuthApp() {
+  useLocale();
+  useDocumentTitle("ext.page_title.http_auth");
   const [dark, setDark] = useState(false);
   const [challenge, setChallenge] = useState<Challenge | null>(null);
   const [selected, setSelected] = useState(0);
@@ -29,6 +32,7 @@ function HttpAuthApp() {
   useLayoutEffect(() => {
     let unsubscribe = () => {};
     void loadSettings().then((s) => {
+      applyLocale(s.language);
       unsubscribe = subscribeEffectiveTheme(s.theme, (theme) => setDark(theme === "dark"));
     });
     return () => unsubscribe();
@@ -82,8 +86,8 @@ function HttpAuthApp() {
       <header class="kpz-heading">
         <KpzLogoMark size={22} />
         <span class="kpz-grow">
-          <span>Sign in to {host}</span>
-          <span class="kpz-caption">{scheme === "basic" ? "Basic" : "Digest"} authentication</span>
+          <span>{t("ext.http_auth.sign_in_to", { host })}</span>
+          <span class="kpz-caption">{scheme === "basic" ? t("ext.http_auth.scheme_basic") : t("ext.http_auth.scheme_digest")}</span>
         </span>
       </header>
       <div class="kpz-list-scroll" inert={submitting}>
@@ -101,10 +105,10 @@ function HttpAuthApp() {
         ))}
       </div>
       <footer class="kpz-actions">
-        <button class="kpz-btn kpz-btn-ghost" title="Open your browser’s sign-in dialog" disabled={submitting}
-          onClick={() => dismiss(false)}>Enter Manually…</button>
-        <button class="kpz-btn" onClick={() => dismiss(true)}>Cancel</button>
-        <button class="kpz-btn kpz-btn-primary" disabled={submitting} onClick={signIn}>Sign In</button>
+        <button class="kpz-btn kpz-btn-ghost" title={t("ext.http_auth.enter_manually_tooltip")} disabled={submitting}
+          onClick={() => dismiss(false)}>{t("ext.http_auth.enter_manually")}</button>
+        <button class="kpz-btn" onClick={() => dismiss(true)}>{t("common.cancel")}</button>
+        <button class="kpz-btn kpz-btn-primary" disabled={submitting} onClick={signIn}>{t("ext.http_auth.sign_in")}</button>
       </footer>
     </main>
   );

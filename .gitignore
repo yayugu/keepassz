@@ -19,6 +19,7 @@ data/macos/*.provisionprofile
 # Browser extension build output
 extension/node_modules/
 extension/dist/
+extension/src/shared/i18n.generated.ts
 
 # Cloudflare CLI build output
 .cloudflare/

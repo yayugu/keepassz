@@ -2,6 +2,7 @@ import * as esbuild from "esbuild";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { LOCALES_DIR, writeGeneratedI18n, writeManifestLocales } from "./i18n.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
@@ -14,11 +15,11 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"))
 function makeManifest(target, store) {
   const base = {
     manifest_version: 3,
-    name: "KeePassZ Password Manager",
-    short_name: "KeePassZ",
+    default_locale: "en",
+    name: "__MSG_extName__",
+    short_name: "__MSG_extShortName__",
     version: pkg.version,
-    description:
-      "Fast, open-source password manager — no servers, no telemetry. Autofill logins, 2FA codes, and passkeys with the KeePassZ app.",
+    description: "__MSG_extDescription__",
     icons: {
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png",
@@ -91,14 +92,14 @@ function makeManifest(target, store) {
           default: "Ctrl+Shift+L",
           mac: "Command+Shift+L",
         },
-        description: "Open KeePassZ popup",
+        description: "__MSG_cmdOpenPopup__",
       },
       autofill: {
         suggested_key: {
           default: "Alt+Shift+U",
           mac: "Alt+Shift+U",
         },
-        description: "Autofill credentials on current page",
+        description: "__MSG_cmdAutofill__",
       },
     },
   };
@@ -157,13 +158,14 @@ function copyDir(src, dst) {
   }
 }
 
-async function buildTarget(target, watch, store) {
+async function buildTarget(target, watch, store, catalogs) {
   const outdir = path.join(root, "dist", target);
   fs.rmSync(outdir, { recursive: true, force: true });
   fs.mkdirSync(outdir, { recursive: true });
 
-  // Static assets, CSS, HTML pages, manifest
+  // Static assets, CSS, HTML pages, manifest, and WebExtension `_locales`
   copyDir(path.join(root, "public"), outdir);
+  writeManifestLocales(outdir, catalogs);
   // Package the desktop typefaces and their licenses, without a network dependency.
   copyDir(path.join(root, "../crates/keepassz/assets/fonts"), path.join(outdir, "fonts"));
   fs.copyFileSync(path.join(root, "node_modules/lucide-preact/LICENSE"), path.join(outdir, "LICENSE-Lucide.txt"));
@@ -257,4 +259,24 @@ const store = args.includes("--store");
 const targets = args.filter((a) => a === "chrome" || a === "firefox");
 const toBuild = targets.length > 0 ? targets : ["chrome", "firefox"];
 
-await Promise.all(toBuild.map((t) => buildTarget(t, watch, store)));
+const catalogs = writeGeneratedI18n();
+await Promise.all(toBuild.map((t) => buildTarget(t, watch, store, catalogs)));
+
+if (watch && fs.existsSync(LOCALES_DIR)) {
+  let timer;
+  fs.watch(LOCALES_DIR, (_event, filename) => {
+    if (filename && !filename.endsWith(".yml")) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      try {
+        const next = writeGeneratedI18n();
+        for (const t of toBuild) {
+          writeManifestLocales(path.join(root, "dist", t), next);
+        }
+        console.log("[i18n] updated translations");
+      } catch (err) {
+        console.error("[i18n] failed to regenerate:", err);
+      }
+    }, 80);
+  });
+}

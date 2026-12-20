@@ -5,6 +5,10 @@ import {
   type DefaultPmStatus, fetchDefaultPmStatus, resumePendingDefaultPm,
   setDefaultPmFromUserGesture, subscribeDefaultPmChanges,
 } from "../../shared/default-pm";
+import {
+  applyLocale, LOCALE_NATIVE_NAMES, SUPPORTED_LOCALES, t, useDocumentTitle, useLocale,
+  type LanguageSetting,
+} from "../../shared/i18n";
 import { DEFAULT_SETTINGS, POPUP_ZOOM_STEPS, type ExtensionSettings } from "../../shared/types";
 import { Segments, ToggleSwitch } from "../components/Controls";
 import { IconMinus, IconPlus, KpzLogoMark } from "../components/Icons";
@@ -12,13 +16,13 @@ import { IconMinus, IconPlus, KpzLogoMark } from "../components/Icons";
 function defaultPmDescription(status: DefaultPmStatus): string {
   switch (status.state) {
     case "controlled_by_other":
-      return "Another password manager controls this setting.";
+      return t("ext.options.default_pm_desc_other");
     case "not_controllable":
-      return "Your browser or organization manages this setting.";
+      return t("ext.options.default_pm_desc_managed");
     case "unsupported":
-      return "This browser doesn’t let extensions control the built-in password manager.";
+      return t("ext.options.default_pm_desc_unsupported");
     default:
-      return "Turn off the browser’s built-in password saving prompts.";
+      return t("ext.options.default_pm_desc_default");
   }
 }
 
@@ -60,6 +64,9 @@ function OptionsApp() {
   const zoomIndex = POPUP_ZOOM_STEPS.indexOf(settings.popupZoom);
   const mappings = Object.values(settings.customFields);
 
+  useLocale(settings.language);
+  useDocumentTitle("ext.page_title.options");
+
   const flash = (msg: string) => {
     setStatusMsg(msg);
     setTimeout(() => setStatusMsg((cur) => cur === msg ? "" : cur), 2500);
@@ -92,8 +99,9 @@ function OptionsApp() {
   const save = async (message: Record<string, unknown>) => {
     const res = await sendBg<{ settings: ExtensionSettings }>(message);
     if (res.settings) {
+      applyLocale(res.settings.language);
       setSettings(res.settings);
-      flash("Settings saved");
+      flash(t("ext.options.saved"));
     }
   };
   const update = (patch: Partial<ExtensionSettings>) => void save({ type: "update-settings", patch });
@@ -105,96 +113,120 @@ function OptionsApp() {
     void setDefaultPmFromUserGesture(enabled, defaultPm.hasPermission)
       .then(({ status, denied }) => {
         setDefaultPm(status);
-        if (denied) flash("Privacy permission was not granted");
-        else if (status.enabled) flash("KeePassZ set as default password manager");
-        else if (!enabled) flash("Built-in password manager control released");
+        if (denied) flash(t("ext.options.default_pm_denied"));
+        else if (status.enabled) flash(t("ext.options.default_pm_enabled"));
+        else if (!enabled) flash(t("ext.options.default_pm_released"));
         else if (!status.canToggle) flash(defaultPmDescription(status));
       })
       .finally(() => setDefaultPmBusy(false));
   };
 
+  const languageChoices: readonly (readonly [LanguageSetting, string])[] = [
+    ["system", t("ext.options.language_browser")],
+    ...SUPPORTED_LOCALES.map((code) => [code, LOCALE_NATIVE_NAMES[code]] as const),
+  ];
+
   return (
     <main class="kpz-options-shell">
-      <header class="kpz-heading"><KpzLogoMark size={28} /><h1>KeePassZ Settings</h1></header>
-      <Group title="Appearance">
-        <Row title="Theme">
-          <Segments label="Theme" value={settings.theme} onChange={(theme) => update({ theme })}
-            choices={[["system", "System"], ["light", "Light"], ["dark", "Dark"]] as const} />
+      <header class="kpz-heading"><KpzLogoMark size={28} /><h1>{t("ext.options.title")}</h1></header>
+      <Group title={t("settings.general.group_appearance")}>
+        <Row title={t("settings.general.theme")}>
+          <Segments label={t("settings.general.theme")} value={settings.theme} onChange={(theme) => update({ theme })}
+            choices={[
+              ["system", t("settings.general.theme_system")],
+              ["light", t("settings.general.theme_light")],
+              ["dark", t("settings.general.theme_dark")],
+            ] as const} />
         </Row>
-        <Row title="Popup zoom" description="On websites, suggestions and save prompts follow page zoom.">
-          <div class="kpz-zoom" role="group" aria-label="Popup zoom">
+        <Row title={t("settings.general.language")}>
+          {languageChoices.length <= 4 ? (
+            <Segments label={t("settings.general.language")} value={settings.language}
+              onChange={(language) => update({ language })} choices={languageChoices} />
+          ) : (
+            <select class="kpz-select" aria-label={t("settings.general.language")} value={settings.language}
+              onChange={(e) => update({ language: e.currentTarget.value as LanguageSetting })}>
+              {languageChoices.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+            </select>
+          )}
+        </Row>
+        <Row title={t("ext.options.popup_zoom")} description={t("ext.options.popup_zoom_desc")}>
+          <div class="kpz-zoom" role="group" aria-label={t("ext.options.popup_zoom")}>
             {settings.popupZoom !== DEFAULT_SETTINGS.popupZoom && (
-              <button class="kpz-btn kpz-btn-ghost kpz-compact" onClick={() => update({ popupZoom: DEFAULT_SETTINGS.popupZoom })}>Reset</button>
+              <button class="kpz-btn kpz-btn-ghost kpz-compact" onClick={() => update({ popupZoom: DEFAULT_SETTINGS.popupZoom })}>
+                {t("settings.general.zoom_reset")}
+              </button>
             )}
-            <button class="kpz-btn kpz-compact" disabled={zoomIndex <= 0} title="Zoom out"
+            <button class="kpz-btn kpz-compact" disabled={zoomIndex <= 0} title={t("settings.general.zoom_out")}
               onClick={() => update({ popupZoom: POPUP_ZOOM_STEPS[zoomIndex - 1] })}><IconMinus size={14} /></button>
             <output class="kpz-tabular">{settings.popupZoom}%</output>
-            <button class="kpz-btn kpz-compact" disabled={zoomIndex >= POPUP_ZOOM_STEPS.length - 1} title="Zoom in"
+            <button class="kpz-btn kpz-compact" disabled={zoomIndex >= POPUP_ZOOM_STEPS.length - 1} title={t("settings.general.zoom_in")}
               onClick={() => update({ popupZoom: POPUP_ZOOM_STEPS[zoomIndex + 1] })}><IconPlus size={14} /></button>
           </div>
         </Row>
       </Group>
-      <Group title="Autofill">
-        <Row label title="Show KeePassZ in login fields">
+      <Group title={t("ext.options.group_autofill")}>
+        <Row label title={t("ext.options.show_inline_icon")}>
           <ToggleSwitch checked={settings.showInlineIcon} onChange={(showInlineIcon) => update({ showInlineIcon })} />
         </Row>
-        <Row label title="Show suggestions when a field gets focus">
+        <Row label title={t("ext.options.auto_open_inline")}>
           <ToggleSwitch checked={settings.autoOpenInlineOnFocus} disabled={!settings.showInlineIcon} onChange={(autoOpenInlineOnFocus) => update({ autoOpenInlineOnFocus })} />
         </Row>
-        <Row label title="Show KeePassZ in the right-click menu" description="Autofill or generate passwords from a field’s context menu.">
+        <Row label title={t("ext.options.show_context_menu")} description={t("ext.options.show_context_menu_desc")}>
           <ToggleSwitch checked={settings.showContextMenu} onChange={(showContextMenu) => update({ showContextMenu })} />
         </Row>
-        <Row label title="Offer saved logins for HTTP authentication"
-          description="Ask before signing in with Basic or Digest authentication.">
+        <Row label title={t("ext.options.fill_http_auth")}
+          description={t("ext.options.fill_http_auth_desc")}>
           <ToggleSwitch checked={settings.fillHttpAuth} onChange={(fillHttpAuth) => update({ fillHttpAuth })} />
         </Row>
       </Group>
-      <Group title="Passwords and Passkeys">
-        <Row label title="Make KeePassZ the default password manager" description={defaultPmDescription(defaultPm)}>
+      <Group title={t("ext.options.group_passwords_passkeys")}>
+        <Row label title={t("ext.options.default_pm_title")} description={defaultPmDescription(defaultPm)}>
           <ToggleSwitch checked={defaultPm.enabled} disabled={!defaultPm.canToggle || defaultPmBusy} onChange={toggleDefaultPm} />
         </Row>
-        <Row label title="Offer to save and update logins">
+        <Row label title={t("ext.options.enable_save_prompt")}>
           <ToggleSwitch checked={settings.enableSavePrompt} onChange={(enableSavePrompt) => update({ enableSavePrompt })} />
         </Row>
-        <Row label title="Offer to save and sign in with passkeys">
+        <Row label title={t("ext.options.enable_passkeys")}>
           <ToggleSwitch checked={settings.enablePasskeys} onChange={(enablePasskeys) => update({ enablePasskeys })} />
         </Row>
       </Group>
-      <Group title="Hidden Websites">
+      <Group title={t("ext.options.group_hidden_sites")}>
         <div class="kpz-options-row">
           <div class="kpz-grow">
-            <p>Hide field icons and save prompts on these sites.</p>
-            <p class="kpz-caption">You can still autofill manually from the popup, context menu or keyboard shortcut.</p>
+            <p>{t("ext.options.hidden_sites_desc")}</p>
+            <p class="kpz-caption">{t("ext.options.hidden_sites_hint")}</p>
             <form onSubmit={async (e) => {
               e.preventDefault();
               if (!newHost.trim()) return;
               await save({ type: "exclude-host", url: newHost.trim() });
               setNewHost("");
             }}>
-              <input class="kpz-input" aria-label="Website" placeholder="example.com" value={newHost}
+              <input class="kpz-input" aria-label={t("field.website")} placeholder="example.com" value={newHost}
                 onInput={(e) => setNewHost(e.currentTarget.value)} />
-              <button type="submit" class="kpz-btn kpz-btn-primary" disabled={!newHost.trim()}>Add Site</button>
+              <button type="submit" class="kpz-btn kpz-btn-primary" disabled={!newHost.trim()}>{t("ext.options.add_site")}</button>
             </form>
           </div>
         </div>
         {settings.ignoredHosts.map((host) => (
           <Row key={host} title={host}>
-            <button class="kpz-btn kpz-compact" onClick={() => void save({ type: "restore-exclusion", rule: host })}>Restore</button>
+            <button class="kpz-btn kpz-compact" onClick={() => void save({ type: "restore-exclusion", rule: host })}>
+              {t("common.restore")}
+            </button>
           </Row>
         ))}
       </Group>
       {mappings.length > 0 && (
-        <Group title="Custom Login Fields">
+        <Group title={t("ext.options.group_custom_fields")}>
           {mappings.map((m) => (
             <Row key={m.host} title={m.host} description={[
-              m.usernameSelector && `Username: ${m.usernameSelector}`,
-              m.passwordSelector && `Password: ${m.passwordSelector}`,
-              m.totpSelector && `OTP: ${m.totpSelector}`,
-              m.submitSelector && `Submit: ${m.submitSelector}`,
-              ...(m.extraFields ?? []).map((x) => `${x.field}: ${x.selector}`),
+              m.usernameSelector && t("ext.options.mapping_item", { label: t("field.username"), selector: m.usernameSelector }),
+              m.passwordSelector && t("ext.options.mapping_item", { label: t("field.password"), selector: m.passwordSelector }),
+              m.totpSelector && t("ext.options.mapping_item", { label: t("ext.picker.otp_short"), selector: m.totpSelector }),
+              m.submitSelector && t("ext.options.mapping_item", { label: t("ext.picker.submit"), selector: m.submitSelector }),
+              ...(m.extraFields ?? []).map((x) => t("ext.options.mapping_item", { label: x.field, selector: x.selector })),
             ].filter(Boolean).join(" · ")}>
               <button class="kpz-btn kpz-btn-danger kpz-compact"
-                onClick={() => void save({ type: "remove-custom-fields", host: m.host })}>Remove</button>
+                onClick={() => void save({ type: "remove-custom-fields", host: m.host })}>{t("common.remove")}</button>
             </Row>
           ))}
         </Group>

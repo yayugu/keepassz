@@ -1,3 +1,4 @@
+import { activeLocale, tFor, type Locale } from "../shared/i18n";
 import type { Capabilities, ColorScheme } from "../shared/types";
 
 /**
@@ -39,29 +40,30 @@ export function toolbarIconPaths(
 export function resolveToolbarActionState(
   cap: Pick<Capabilities, "connected" | "vaultUnlocked" | "associated">,
   excluded: boolean,
+  locale: Locale = activeLocale(),
 ): ToolbarActionState {
   if (!cap.connected) {
     return {
       icon: "muted",
-      title: "KeePassZ — Offline",
+      title: tFor(locale, "ext.toolbar.offline"),
     };
   }
   if (!cap.vaultUnlocked) {
     return {
       icon: "muted",
-      title: "KeePassZ — Locked",
+      title: tFor(locale, "ext.toolbar.locked"),
     };
   }
   if (!cap.associated) {
     return {
       icon: "connect",
-      title: "KeePassZ — Connect to KeePassZ",
+      title: tFor(locale, "ext.toolbar.connect"),
     };
   }
   if (excluded) {
     return {
       icon: "off",
-      title: "KeePassZ — Hidden on this site",
+      title: tFor(locale, "ext.toolbar.hidden"),
     };
   }
   return {

@@ -1,3 +1,4 @@
+import { isLanguageSetting } from "./i18n";
 import {
   type AssociationKey,
   type CustomFieldMapping,
@@ -44,6 +45,7 @@ export async function loadSettings(): Promise<ExtensionSettings> {
     ...raw,
     // Was a "focus" | "always" | "off" select; "always" never differed from "focus".
     showInlineIcon: typeof raw.showInlineIcon === "boolean" ? raw.showInlineIcon : inlineIconMode !== "off",
+    language: isLanguageSetting(raw.language) ? raw.language : DEFAULT_SETTINGS.language,
     popupZoom: POPUP_ZOOM_STEPS.find((zoom) => zoom === raw.popupZoom) ?? DEFAULT_SETTINGS.popupZoom,
     ignoredHosts: Array.isArray(raw.ignoredHosts) ? raw.ignoredHosts : [],
     customFields:

@@ -3,6 +3,7 @@ import {
   getDefaultPmStatus,
   resumePendingDefaultPm,
 } from "../shared/default-pm";
+import { applyLocale, tFor } from "../shared/i18n";
 import { normalizeLoginUrl, suggestSiteTitle } from "../shared/site-title";
 import {
   addIgnoredHost,
@@ -135,8 +136,9 @@ async function applyActionState(state: ToolbarActionState, tabId?: number): Prom
 async function refreshActionStateForTab(tabId: number, url?: string): Promise<void> {
   try {
     const [settings, cap] = await Promise.all([loadSettings(), client.getCapabilities()]);
+    const locale = applyLocale(settings.language);
     const excluded = Boolean(url && isUrlExcluded(settings, url).excluded);
-    await applyActionState(resolveToolbarActionState(cap, excluded), tabId);
+    await applyActionState(resolveToolbarActionState(cap, excluded, locale), tabId);
   } catch {
     // ignore action errors on closed tabs
   }
@@ -150,12 +152,13 @@ async function refreshActionStates(): Promise<void> {
 async function paintActionStates(cap: Capabilities): Promise<void> {
   try {
     const [settings, tabs] = await Promise.all([loadSettings(), chrome.tabs.query({})]);
-    await applyActionState(resolveToolbarActionState(cap, false));
+    const locale = applyLocale(settings.language);
+    await applyActionState(resolveToolbarActionState(cap, false, locale));
     await Promise.all(
       tabs.map((t) => {
         if (t.id === undefined) return Promise.resolve();
         const excluded = Boolean(t.url && isUrlExcluded(settings, t.url).excluded);
-        return applyActionState(resolveToolbarActionState(cap, excluded), t.id).catch(() => {});
+        return applyActionState(resolveToolbarActionState(cap, excluded, locale), t.id).catch(() => {});
       }),
     );
   } catch {
@@ -186,21 +189,22 @@ function scheduleActionRepaint(): void {
 // Context menus — focused on editable fields as a fallback when inline UI is absent or disabled
 async function syncContextMenus(): Promise<void> {
   const settings = await loadSettings();
+  const locale = applyLocale(settings.language);
   chrome.contextMenus.removeAll(() => {
     if (!settings.showContextMenu) return;
     chrome.contextMenus.create({
       id: "kpz-autofill",
-      title: "Autofill with KeePassZ",
+      title: tFor(locale, "ext.context_menu.autofill"),
       contexts: ["editable"],
     });
     chrome.contextMenus.create({
       id: "kpz-generate",
-      title: "Generate & fill password",
+      title: tFor(locale, "ext.context_menu.generate"),
       contexts: ["editable"],
     });
     chrome.contextMenus.create({
       id: "kpz-custom-fields",
-      title: "Choose custom login fields...",
+      title: tFor(locale, "ext.context_menu.custom_fields"),
       contexts: ["editable"],
     });
   });
@@ -834,7 +838,8 @@ async function handleMessage(
     case "update-settings": {
       const patch = (msg.patch ?? {}) as Partial<ExtensionSettings>;
       const settings = await saveSettings(patch);
-      if (typeof patch.showContextMenu === "boolean") {
+      applyLocale(settings.language);
+      if (typeof patch.showContextMenu === "boolean" || patch.language !== undefined) {
         await syncContextMenus();
       }
       void broadcastToTabs({ type: "kpz-settings-updated", settings });

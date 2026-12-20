@@ -1,4 +1,5 @@
 import { type GeneratedPassword, type GeneratorOptions, LENGTH_RANGE, WORDS_RANGE, strengthFromBits } from "../../shared/generator";
+import { strengthLabel, t } from "../../shared/i18n";
 import { strengthStyle } from "../popup/presentation";
 import { ToggleSwitch } from "./Controls";
 import { PasswordPreview } from "./Entry";
@@ -6,18 +7,18 @@ import { PasswordPreview } from "./Entry";
 /** Generated password with its strength bar and any note about the site's requirements. */
 export function GeneratedPreview({ result, onRefresh }: { result: GeneratedPassword; onRefresh: () => void }) {
   const rating = strengthFromBits(result.bits, result.password.length);
+  const ratingText = strengthLabel(rating);
   const strength = strengthStyle[rating];
   return (
     <>
       <PasswordPreview value={result.password} onRefresh={onRefresh} />
-      <div class="kpz-track kpz-gen-strength" title={`Strength: ${rating}`} role="meter" aria-label="Strength"
-        aria-valuenow={strength.ratio} aria-valuetext={rating}>
+      <div class="kpz-track kpz-gen-strength" title={t("ext.generator.strength_tooltip", { strength: ratingText })} role="meter" aria-label={t("ext.generator.strength_label")}
+        aria-valuenow={strength.ratio} aria-valuetext={ratingText}>
         <span style={{ width: `${strength.ratio}%`, background: strength.color }} />
       </div>
       {result.adjusted && (
         <p class="kpz-caption kpz-gen-note">
-          {result.fallback ? "A passphrase doesn’t fit this site’s requirements, so this is a random password."
-            : "Adjusted to this site’s password requirements."}
+          {result.fallback ? t("ext.generator.adjusted_fallback") : t("ext.generator.adjusted_note")}
         </p>
       )}
     </>
@@ -25,10 +26,10 @@ export function GeneratedPreview({ result, onRefresh }: { result: GeneratedPassw
 }
 
 const charsets = [
-  ["upper", "A-Z", "Uppercase letters"],
-  ["lower", "a-z", "Lowercase letters"],
-  ["digits", "0-9", "Digits"],
-  ["symbols", "!@#", "Symbols"],
+  ["upper", "A-Z", "generator.charset_upper"],
+  ["lower", "a-z", "generator.charset_lower"],
+  ["digits", "0-9", "generator.charset_digits"],
+  ["symbols", "!@#", "generator.charset_symbols"],
 ] as const;
 
 /** The desktop generator's options, shared by the popup and the field suggestion. */
@@ -44,11 +45,11 @@ export function GeneratorOptionsForm({ options, onChange }: {
   return (
     <div class="kpz-gen-options">
       <label>
-        Pronounceable
+        {t("generator.pronounceable")}
         <ToggleSwitch checked={phrase} onChange={(checked) => set({ mode: checked ? "passphrase" : "random" })} />
       </label>
       <label>
-        <span>{phrase ? "Words" : "Length"}</span>
+        <span>{phrase ? t("generator.words") : t("generator.length")}</span>
         <input type="range" min={range.min} max={range.max} value={value}
           style={{ "--progress": `${100 * (value - range.min) / (range.max - range.min)}%` }}
           onInput={(e) => set({ [phrase ? "words" : "length"]: e.currentTarget.valueAsNumber })} />
@@ -57,30 +58,30 @@ export function GeneratorOptionsForm({ options, onChange }: {
       {phrase ? (
         <>
           <label>
-            Separator
+            {t("generator.separator")}
             <select class="kpz-select" value={options.separator}
               onChange={(e) => set({ separator: e.currentTarget.value })}>
-              <option value="-">Hyphen (-)</option>
-              <option value="_">Underscore (_)</option>
-              <option value=".">Period (.)</option>
-              <option value=" ">Space</option>
+              <option value="-">{t("generator.sep_hyphen")}</option>
+              <option value="_">{t("generator.sep_underscore")}</option>
+              <option value=".">{t("generator.sep_period")}</option>
+              <option value=" ">{t("generator.sep_space")}</option>
             </select>
           </label>
           <label>
-            Capitalize
+            {t("generator.capitalize")}
             <ToggleSwitch checked={options.capitalize} onChange={(capitalize) => set({ capitalize })} />
           </label>
           <label>
-            Include number
+            {t("generator.include_number")}
             <ToggleSwitch checked={options.wordNumber} onChange={(wordNumber) => set({ wordNumber })} />
           </label>
         </>
       ) : (
         <div>
-          Characters
+          {t("generator.characters")}
           <div class="kpz-charsets">
-            {charsets.map(([key, label, title]) => (
-              <button key={key} title={title} aria-pressed={options[key]}
+            {charsets.map(([key, label, titleKey]) => (
+              <button key={key} title={t(titleKey)} aria-pressed={options[key]}
                 disabled={options[key] && enabled === 1}
                 onClick={() => set({ [key]: !options[key] })}>
                 {label}

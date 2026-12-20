@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import {
   type FieldRules, type GeneratorOptions, generatePassword, loadGeneratorOptions, saveGeneratorOptions,
 } from "../../shared/generator";
+import { t, useDocumentTitle } from "../../shared/i18n";
 import type { Capabilities, EntrySummary, IconBundle, IdentitySuggestion, PasskeyOffer } from "../../shared/types";
 import { Countdown, EntryRow } from "../components/Entry";
 import { GeneratedPreview, GeneratorOptionsForm } from "../components/Generator";
@@ -57,14 +58,14 @@ function useKeyboardRows(resetKey: unknown) {
 function PasskeyRows({ passkeys }: { passkeys: PasskeyOffer[] }) {
   return (
     <>
-      <div class="kpz-section-label"><span>Passkeys</span></div>
+      <div class="kpz-section-label"><span>{t("ext.inline.passkeys_section")}</span></div>
       {passkeys.map((p) => (
         <div class="kpz-entry-wrap" key={p.uuid}>
           <button class="kpz-entry-row" data-kpz-item onClick={() => postParent({ action: "use-passkey", uuid: p.uuid })}>
             <span class="kpz-passkey-icon"><IconPasskey size={17} /></span>
             <span class="kpz-grow">
               <span class="kpz-entry-title"><span class="kpz-ellipsis">{p.username || p.title}</span></span>
-              <span class="kpz-entry-sub kpz-ellipsis">Passkey · {p.title || p.rpId}</span>
+              <span class="kpz-entry-sub kpz-ellipsis">{t("ext.inline.passkey_subtitle", { label: p.title || p.rpId })}</span>
             </span>
           </button>
         </div>
@@ -76,7 +77,7 @@ function PasskeyRows({ passkeys }: { passkeys: PasskeyOffer[] }) {
 function IdentityRows({ identities }: { identities: IdentitySuggestion[] }) {
   return (
     <>
-      <div class="kpz-section-label"><span>Sign up with</span></div>
+      <div class="kpz-section-label"><span>{t("ext.inline.signup_section")}</span></div>
       {identities.map((id) => (
         <div class="kpz-entry-wrap" key={id.value}>
           <button class="kpz-entry-row kpz-identity-row" data-kpz-item
@@ -84,7 +85,9 @@ function IdentityRows({ identities }: { identities: IdentitySuggestion[] }) {
             <span class="kpz-passkey-icon">{id.isEmail ? <IconMail size={16} /> : <IconUser size={16} />}</span>
             <span class="kpz-grow">
               <span class="kpz-entry-title"><span class="kpz-ellipsis">{id.value}</span></span>
-              <span class="kpz-entry-sub">Used in {id.count} {id.count === 1 ? "item" : "items"}</span>
+              <span class="kpz-entry-sub">
+                {id.count === 1 ? t("ext.inline.used_in_one") : t("ext.inline.used_in_other", { count: id.count })}
+              </span>
             </span>
           </button>
         </div>
@@ -107,16 +110,16 @@ function SuggestedPassword({ rules, onUse }: { rules: FieldRules; onUse: (passwo
   if (!options || !result) return null;
   return (
     <div class="kpz-inline-body kpz-inline-generator">
-      <header class="kpz-heading"><KpzLogoMark /> Suggested Password</header>
+      <header class="kpz-heading"><KpzLogoMark /> {t("ext.inline.suggested_password")}</header>
       <div>
         <GeneratedPreview result={result} onRefresh={() => setNonce(nonce + 1)} />
       </div>
       <button class="kpz-btn kpz-btn-primary" data-kpz-item onClick={() => onUse(result.password)}>
-        <IconFillArrow /> Use Password
+        <IconFillArrow /> {t("generator.use_password")}
       </button>
       <button class="kpz-btn kpz-btn-ghost kpz-compact kpz-disclosure" aria-expanded={showOptions}
         onClick={() => setShowOptions(!showOptions)}>
-        Options <IconChevronDown size={14} />
+        {t("ext.inline.options")} <IconChevronDown size={14} />
       </button>
       {showOptions && (
         <GeneratorOptionsForm options={options} onChange={(next) => {
@@ -129,6 +132,7 @@ function SuggestedPassword({ rules, onUse }: { rules: FieldRules; onUse: (passwo
 }
 
 function InlineMenuApp() {
+  useDocumentTitle("ext.page_title.inline_menu");
   const [data, setData] = useState<Suggestions | null>(null);
   const [launching, setLaunching] = useState(false);
   const [query, setQuery] = useState<string | null>(null);
@@ -189,9 +193,9 @@ function InlineMenuApp() {
   const showEntries = !offline && !locked && !unpaired && mode !== "generate" && !totp;
   const passkeys = !searching ? data.passkeys ?? [] : [];
   const identities = !searching ? data.identities ?? [] : [];
-  const empty = searching ? "No matching items"
-    : mode === "card" ? "No saved cards. Add a Credit Card item in KeePassZ."
-    : `No matching logins for ${host}.`;
+  const empty = searching ? t("ext.popup.no_matches")
+    : mode === "card" ? t("ext.inline.no_cards")
+    : t("ext.inline.no_logins_for_host", { host });
 
   return (
     <div class="kpz-inline-card" onKeyDown={(event) => {
@@ -209,17 +213,17 @@ function InlineMenuApp() {
       {offline || locked || unpaired ? (
           <div class="kpz-inline-body">
             <header class="kpz-heading">
-              <KpzLogoMark /> {offline ? "KeePassZ is offline" : locked ? "KeePassZ is locked" : "Connect to KeePassZ"}
+              <KpzLogoMark /> {offline ? t("ext.popup.offline_title") : locked ? t("ext.popup.locked_title") : t("ext.popup.connect_title")}
             </header>
             {unpaired ? (
-              <p class="kpz-caption">Open KeePassZ from the browser toolbar to pair this browser.</p>
+              <p class="kpz-caption">{t("ext.inline.unpaired_hint")}</p>
             ) : (
               <button class="kpz-btn kpz-btn-primary" disabled={launching} onClick={() => {
                 if (offline) setLaunching(true);
                 postParent({ action: offline ? "launch-app" : "request-unlock" });
               }}>
                 {locked && <IconUnlock />}
-                {launching ? "Opening KeePassZ…" : locked ? "Unlock KeePassZ" : "Open KeePassZ"}
+                {launching ? t("ext.inline.opening_app") : locked ? t("ext.popup.unlock") : t("ext.inline.open_app")}
               </button>
             )}
           </div>
@@ -231,9 +235,9 @@ function InlineMenuApp() {
             <button class="kpz-inline-code" data-kpz-item disabled={!remaining}
               onClick={() => postParent({ action: "fill-totp", code: totp.code })}>
               <span class="kpz-grow">
-                <span class="kpz-field-label">One-Time Password · {totp.title}</span>
+                <span class="kpz-field-label">{t("ext.inline.otp_heading", { title: totp.title })}</span>
                 <span class="kpz-code kpz-tabular">
-                  {remaining ? `${totp.code.slice(0, totp.code.length / 2)} ${totp.code.slice(totp.code.length / 2)}` : "Expired"}
+                  {remaining ? `${totp.code.slice(0, totp.code.length / 2)} ${totp.code.slice(totp.code.length / 2)}` : t("ext.inline.otp_expired")}
                 </span>
               </span>
               <Countdown remaining={remaining} period={totp.periodSecs} />
@@ -244,16 +248,16 @@ function InlineMenuApp() {
             {searching && (
               <div class="kpz-search">
                 <IconSearch />
-                <input ref={searchRef} placeholder="Search in All Items…" aria-label="Search items" value={query}
+                <input ref={searchRef} placeholder={t("ext.inline.search_all_placeholder")} aria-label={t("ext.popup.search_aria")} value={query}
                   onInput={(event) => search(event.currentTarget.value)} />
-                <button class="kpz-icon-btn" onClick={() => search(null)} title="Back to this site"><IconX /></button>
+                <button class="kpz-icon-btn" onClick={() => search(null)} title={t("ext.inline.back_to_site")}><IconX /></button>
               </div>
             )}
             <div class="kpz-inline-list">
               {passkeys.length > 0 && <PasskeyRows passkeys={passkeys} />}
               {identities.length > 0 && <IdentityRows identities={identities} />}
               {(passkeys.length > 0 || identities.length > 0) && entries.length > 0 && (
-                <div class="kpz-section-label"><span>{mode === "card" ? "Cards" : "Logins"}</span></div>
+                <div class="kpz-section-label"><span>{mode === "card" ? t("ext.inline.section_cards") : t("ext.inline.section_logins")}</span></div>
               )}
               {entries.length === 0 && !passkeys.length && !identities.length && <p class="kpz-empty">{empty}</p>}
               {entries.map((entry) => (
@@ -266,12 +270,12 @@ function InlineMenuApp() {
       <footer class="kpz-inline-footer">
         {showEntries && (
           <button class="kpz-btn kpz-btn-ghost kpz-compact" onClick={() => search(searching ? null : "")}>
-            <IconSearch size={14} /> {searching ? "This Site" : "Search All"}
+            <IconSearch size={14} /> {searching ? t("ext.popup.section_this_site") : t("ext.inline.search_all")}
           </button>
         )}
         <span class="kpz-grow kpz-ellipsis">{!showEntries && host}</span>
-        <button class="kpz-btn kpz-btn-ghost kpz-compact" title={`Hide KeePassZ on ${host}`}
-          onClick={() => postParent({ action: "exclude-host" })}><IconBan size={14} /> Hide Site</button>
+        <button class="kpz-btn kpz-btn-ghost kpz-compact" title={t("ext.inline.hide_site_tooltip", { host })}
+          onClick={() => postParent({ action: "exclude-host" })}><IconBan size={14} /> {t("ext.inline.hide_site")}</button>
       </footer>
     </div>
   );

@@ -10,6 +10,7 @@ import { loadPopupListWidth, loadSettings, normalizeHost, savePopupListWidth } f
 import {
   DEFAULT_GENERATOR_OPTIONS, type FieldRules, type GeneratorOptions, loadGeneratorOptions, saveGeneratorOptions,
 } from "../../shared/generator";
+import { localizeError, t, useLocale } from "../../shared/i18n";
 import {
   DEFAULT_SETTINGS, type Capabilities, type EntrySummary,
   type ExtensionSettings, type IconBundle, type PopupTransientState,
@@ -92,7 +93,7 @@ function PopupApp() {
       flash(message);
       return true;
     } catch {
-      flash("Copy failed");
+      flash(t("ext.popup.copy_failed"));
       return false;
     }
   };
@@ -146,6 +147,7 @@ function PopupApp() {
     void loadPopupListWidth().then(setListWidth);
     void refresh();
   }, []);
+  useLocale(settings.language);
   useLayoutEffect(() => {
     document.body.style.setProperty("--popup-scale", String(settings.popupZoom / 100));
   }, [settings.popupZoom]);
@@ -275,10 +277,10 @@ function PopupApp() {
     setBusy(true);
     try {
       const res = await sendBg<{ error?: string; unlocked?: boolean }>({ type });
-      if (res?.error) flash(res.error);
+      if (res?.error) flash(localizeError(res.error));
       if (type !== "request-unlock" || res.unlocked) await refresh();
     } catch (e) {
-      flash(e instanceof Error ? e.message : "Connection failed");
+      flash(e instanceof Error ? localizeError(e.message) : t("ext.error.connection_failed"));
     } finally {
       setBusy(false);
     }
@@ -291,7 +293,7 @@ function PopupApp() {
     });
     if (res.settings) setSettings(res.settings);
     setExclusion({ excluded: !exclusion.excluded, rule: res.host });
-    flash(exclusion.excluded ? "Enabled on this site" : `Hidden on ${host}`);
+    flash(exclusion.excluded ? t("ext.popup.enabled_on_site") : t("ext.popup.hidden_on_host", { host }));
   };
 
   const notification = toast && <div class="kpz-mini-toast" role="status">{toast}</div>;
@@ -302,18 +304,18 @@ function PopupApp() {
       <div class="kpz-popup-root">
         <div class="kpz-center-view">
           <KpzLogoMark size={64} />
-          {loading ? "Connecting to KeePassZ…" : (
+          {loading ? t("ext.popup.connecting") : (
             <>
-              <h1>{offline ? "KeePassZ is offline" : locked ? "KeePassZ is locked" : "Connect to KeePassZ"}</h1>
+              <h1>{offline ? t("ext.popup.offline_title") : locked ? t("ext.popup.locked_title") : t("ext.popup.connect_title")}</h1>
               <p class="kpz-muted">
-                {offline ? "Open the desktop app and enable Browser Integration in Settings → Browser."
-                  : locked ? "Unlock your vault in the desktop app to browse and autofill items."
-                  : "Approve this browser in the desktop app to connect."}
+                {offline ? t("ext.popup.offline_desc")
+                  : locked ? t("ext.popup.locked_desc")
+                  : t("ext.popup.connect_desc")}
               </p>
               <button class="kpz-btn kpz-btn-primary" disabled={busy}
                 onClick={() => void connect(offline ? "launch-and-connect" : locked ? "request-unlock" : "associate")}>
                 {locked && <IconUnlock />}
-                {busy ? "Waiting for KeePassZ…" : offline ? "Launch & Reconnect" : locked ? "Unlock KeePassZ" : "Connect to KeePassZ"}
+                {busy ? t("ext.popup.waiting") : offline ? t("ext.popup.launch_reconnect") : locked ? t("ext.popup.unlock") : t("ext.popup.connect")}
               </button>
             </>
           )}
@@ -342,44 +344,44 @@ function PopupApp() {
             setGeneratorOptions(next);
             void saveGeneratorOptions(next);
           }}
-          onCopy={(pw) => copy(pw, "Password copied")}
+          onCopy={(pw) => copy(pw, t("ext.detail.password_copied"))}
           onBack={closeGenerator}
           onFill={tabId && generatorRules ? async (password) => {
             const res = await chrome.tabs.sendMessage(tabId, { type: "kpz-fill-generated", password })
               .catch(() => null) as { ok?: boolean } | null;
-            if (!res?.ok) flash("No password field to fill on this page");
+            if (!res?.ok) flash(t("ext.popup.no_password_field"));
             return Boolean(res?.ok);
           } : undefined} />
       ) : <main>
         <header class="kpz-topbar">
-          <button ref={menuBtnRef} class="kpz-icon-btn" title="Menu" aria-haspopup="menu" aria-expanded={menuOpen}
+          <button ref={menuBtnRef} class="kpz-icon-btn" title={t("ext.popup.menu_tooltip")} aria-haspopup="menu" aria-expanded={menuOpen}
             onClick={() => setMenuOpen((open) => !open)}>
             <IconMoreVertical size={18} />
           </button>
           <div class="kpz-search">
             <IconSearch size={16} />
-            <input ref={searchRef} aria-label="Search items" placeholder="Search…" value={query}
+            <input ref={searchRef} aria-label={t("ext.popup.search_aria")} placeholder={t("ext.popup.search_placeholder")} value={query}
               onInput={(event) => update({ query: event.currentTarget.value, selectedUuid: null })} />
-            {query && <button class="kpz-icon-btn" title="Clear search" onClick={() => {
+            {query && <button class="kpz-icon-btn" title={t("ext.popup.clear_search")} onClick={() => {
               update({ query: "", selectedUuid: null });
               searchRef.current?.focus();
             }}><IconX /></button>}
           </div>
-          <button ref={generatorRef} class="kpz-icon-btn" title="Password Generator"
+          <button ref={generatorRef} class="kpz-icon-btn" title={t("generator.title")}
             onClick={() => update({ generatorOpen: true })}><IconSparkles size={17} /></button>
         </header>
         {!settings.defaultPmPromptDismissed && defaultPm?.canToggle && !defaultPm.enabled && (
           <div class="kpz-banner">
-            <span class="kpz-grow">Make KeePassZ your default password manager?</span>
+            <span class="kpz-grow">{t("ext.popup.default_pm_prompt")}</span>
             <button class="kpz-btn kpz-btn-primary kpz-compact" onClick={async () => {
               const res = await setDefaultPmFromUserGesture(true, defaultPm.hasPermission, {
                 onPermissionPrompt: closeOnceDoorhangerTakesFocus,
               });
               setDefaultPm(res.status);
-              if (res.status.enabled) flash("KeePassZ set as default");
-              else if (res.denied) flash("Permission skipped");
-            }}>Set as Default</button>
-            <button class="kpz-icon-btn" title="Dismiss" onClick={async () => {
+              if (res.status.enabled) flash(t("ext.popup.default_pm_set"));
+              else if (res.denied) flash(t("ext.popup.permission_skipped"));
+            }}>{t("ext.popup.set_as_default")}</button>
+            <button class="kpz-icon-btn" title={t("ext.popup.dismiss")} onClick={async () => {
               const res = await sendBg<{ settings: ExtensionSettings }>({
                 type: "update-settings", patch: { defaultPmPromptDismissed: true },
               });
@@ -391,26 +393,26 @@ function PopupApp() {
           style={listWidth ? { "--kpz-list-width": `${listWidth}px` } as Record<string, string> : undefined}>
           <aside ref={listPaneRef} class="kpz-list">
             <div ref={listRef} class="kpz-list-scroll">
-              {rows(matches, sections ? "This Site" : undefined)}
-              {rows(favorites, "Favorites")}
-              {rows(other, "All Items")}
+              {rows(matches, sections ? t("ext.popup.section_this_site") : undefined)}
+              {rows(favorites, t("workspace.sidebar.favorites"))}
+              {rows(other, t("workspace.sidebar.all_items"))}
               {!ordered.length && !searching && (
-                <p class="kpz-empty">{searchFailed ? "Couldn’t load items" : "No matching items"}</p>
+                <p class="kpz-empty">{searchFailed ? t("ext.popup.load_failed") : t("ext.popup.no_matches")}</p>
               )}
             </div>
           </aside>
-          <div class="kpz-pane-splitter" role="separator" aria-orientation="vertical" aria-label="Resize item list"
+          <div class="kpz-pane-splitter" role="separator" aria-orientation="vertical" aria-label={t("ext.popup.resize_list_aria")}
             data-state={resize} onPointerDown={startResize} />
           {selectedUuid && ordered.some((entry) => entry.uuid === selectedUuid) ? (
             <Detail key={selectedUuid} uuid={selectedUuid} icons={icons} dark={dark} copy={copy}
               onFill={host && tabId ? () => void fill(selectedUuid) : undefined} />
-          ) : !searching && <div class="kpz-center-view kpz-muted">Select an item to view details.</div>}
+          ) : !searching && <div class="kpz-center-view kpz-muted">{t("ext.popup.select_item")}</div>}
         </div>
         {host && tabId && exclusion.excluded && (
           <footer class="kpz-site-bar">
             <IconBan size={14} />
-            <span class="kpz-grow kpz-ellipsis" title={host}>Hidden on {host}</span>
-            <button class="kpz-btn kpz-compact" onClick={() => void toggleSite()}>Enable</button>
+            <span class="kpz-grow kpz-ellipsis" title={host}>{t("ext.popup.hidden_on_host", { host })}</span>
+            <button class="kpz-btn kpz-compact" onClick={() => void toggleSite()}>{t("common.enable")}</button>
           </footer>
         )}
       </main>}
@@ -425,7 +427,7 @@ function PopupApp() {
                   void toggleSite();
                 }}>
                   {exclusion.excluded ? <IconCheck size={16} /> : <IconBan size={16} />}
-                  <span>{exclusion.excluded ? "Enable on This Site" : "Hide on This Site"}</span>
+                  <span>{exclusion.excluded ? t("ext.popup.enable_on_site") : t("ext.popup.hide_on_site")}</span>
                 </button>
                 <button class="kpz-menu-item" role="menuitem" onClick={() => {
                   setMenuOpen(false);
@@ -433,7 +435,7 @@ function PopupApp() {
                   window.close();
                 }}>
                   <IconCrosshair size={16} />
-                  <span>Map Login Fields</span>
+                  <span>{t("ext.popup.map_login_fields")}</span>
                 </button>
                 <div class="kpz-menu-divider" role="separator" />
               </>
@@ -443,7 +445,7 @@ function PopupApp() {
               chrome.runtime.openOptionsPage();
             }}>
               <IconSettings size={16} />
-              <span>Extension Settings</span>
+              <span>{t("ext.popup.extension_settings")}</span>
             </button>
           </div>
         </div>

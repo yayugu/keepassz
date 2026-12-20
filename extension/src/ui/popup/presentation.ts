@@ -1,3 +1,4 @@
+import { activeLocale, tFor, type Locale } from "../../shared/i18n";
 import type { CustomField, EntrySummary, GeneratedRecord, PasswordStrength } from "../../shared/types";
 
 // ui_helpers.rs::strength_color and strength_bar. The native host supplies only
@@ -68,10 +69,10 @@ export function splitGeneratedHistory(items: GeneratedRecord[], host: string) {
   return { site, other: sorted.filter((r) => !site.includes(r)) };
 }
 
-export function usedAgo(time: number, now = Date.now()): string {
+export function usedAgo(time: number, now = Date.now(), locale: Locale = activeLocale()): string {
   const minutes = Math.floor((now - time) / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  if (minutes < 12 * 60) return `${Math.floor(minutes / 60)} h ago`;
-  return new Date(time).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  if (minutes < 1) return tFor(locale, "time.just_now");
+  if (minutes < 60) return tFor(locale, "time.minutes_ago", { count: minutes });
+  if (minutes < 12 * 60) return tFor(locale, "time.hours_ago", { count: Math.floor(minutes / 60) });
+  return new Date(time).toLocaleString(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }

@@ -1,6 +1,7 @@
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyLocale } from "../src/shared/i18n";
 import type { EntrySummary, IconBundle } from "../src/shared/types";
 import { resolveToolbarActionState, toolbarIconPaths } from "../src/background/action-state";
 import { EntryBadge } from "../src/ui/components/EntryBadge";
@@ -9,6 +10,9 @@ import { Detail } from "../src/ui/popup/Detail";
 import { fieldTypography, groupPopupEntries, splitGeneratedHistory, usedAgo } from "../src/ui/popup/presentation";
 
 const root = document.createElement("div");
+beforeEach(() => {
+  applyLocale("en");
+});
 afterEach(() => {
   render(null, root);
   vi.unstubAllGlobals();
@@ -163,8 +167,8 @@ describe("toolbar action state", () => {
 
   it("describes when a generated password was used", () => {
     const now = 10 * 3_600_000;
-    expect(usedAgo(now - 20_000, now)).toBe("just now");
-    expect(usedAgo(now - 5 * 60_000, now)).toBe("5 min ago");
-    expect(usedAgo(now - 3 * 3_600_000, now)).toBe("3 h ago");
+    expect(usedAgo(now - 20_000, now)).toBe("Just now");
+    expect(usedAgo(now - 5 * 60_000, now)).toBe("5m ago");
+    expect(usedAgo(now - 3 * 3_600_000, now)).toBe("3h ago");
   });
 });

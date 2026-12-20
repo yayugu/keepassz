@@ -1,5 +1,6 @@
 import type { EntrySummary, IconBundle } from "../../shared/types";
 import { formatPasswordColored } from "../../shared/browser-api";
+import { t } from "../../shared/i18n";
 import { EntryBadge } from "./EntryBadge";
 import { IconRefresh, IconStar } from "./Icons";
 
@@ -15,7 +16,7 @@ const CARD_BRANDS: Record<string, string> = {
 
 /** "Visa •••• 4242" */
 export function cardSubtitle(card: { last4: string; brand: string }): string {
-  const brand = CARD_BRANDS[card.brand] ?? (card.brand ? card.brand[0].toUpperCase() + card.brand.slice(1) : "Card");
+  const brand = CARD_BRANDS[card.brand] ?? (card.brand ? card.brand[0].toUpperCase() + card.brand.slice(1) : t("ext.entry.card_fallback"));
   return card.last4 ? `${brand} •••• ${card.last4}` : brand;
 }
 
@@ -45,11 +46,11 @@ export function EntryRow({ entry, icons, dark, selected, onSelect, onFill, quick
           </span>
           {subtitle && <span class="kpz-entry-sub kpz-ellipsis">{subtitle}</span>}
         </span>
-        {entry.favorite && <span class="kpz-favorite" title="Favorite"><IconStar size={14} /></span>}
+        {entry.favorite && <span class="kpz-favorite" title={t("ext.entry.favorite")}><IconStar size={14} /></span>}
       </button>
       {quickFill && (
-        <button class="kpz-quick-fill kpz-btn kpz-compact" onClick={onFill} aria-label={`Fill ${entry.title}`}>
-          Fill
+        <button class="kpz-quick-fill kpz-btn kpz-compact" onClick={onFill} aria-label={t("ext.entry.fill_aria", { title: entry.title })}>
+          {t("ext.entry.fill")}
         </button>
       )}
     </div>
@@ -60,7 +61,7 @@ export function Countdown({ remaining, period }: { remaining: number; period: nu
   const ratio = Math.max(0, Math.min(1, remaining / Math.max(1, period)));
   return (
     <span class={`kpz-countdown kpz-tabular ${remaining <= 5 ? "urgent" : ""}`}>
-      {remaining}s
+      {t("ext.entry.seconds_short", { seconds: remaining })}
       <span class="kpz-track"><span style={{ width: `${ratio * 100}%` }} /></span>
     </span>
   );
@@ -78,7 +79,7 @@ export function PasswordPreview({ value, onRefresh }: { value: string; onRefresh
   return (
     <div class="kpz-gen-preview">
       <Password value={value} />
-      <button class="kpz-icon-btn" title="Generate another" onClick={onRefresh}>
+      <button class="kpz-icon-btn" title={t("ext.entry.generate_another")} onClick={onRefresh}>
         <IconRefresh />
       </button>
     </div>
