@@ -1,12 +1,11 @@
 import { render } from "preact";
 import { useState } from "preact/hooks";
-import { t, useDocumentTitle } from "../../shared/i18n";
+import { t } from "../../shared/i18n";
 import { IconCard, IconClock, IconSparkles, KpzLogoMark } from "../components/Icons";
 import { postParent, useOverlay } from "../overlay";
 
 function InlineButtonApp() {
   const [kind, setKind] = useState<"login" | "generate" | "totp" | "card">("login");
-  useDocumentTitle("ext.page_title.inline_button");
   useOverlay(({ type, kind, surface }) => {
     if (type !== "kpz-button-state") return;
     if (kind === "generate" || kind === "totp" || kind === "login" || kind === "card") setKind(kind);

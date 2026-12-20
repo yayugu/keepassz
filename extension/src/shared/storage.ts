@@ -29,13 +29,6 @@ export async function upsertAssociation(entry: AssociationKey): Promise<Associat
   return next;
 }
 
-export async function removeAssociation(id: string): Promise<AssociationKey[]> {
-  const list = await loadAssociations();
-  const next = list.filter((x) => x.id !== id);
-  await saveAssociations(next);
-  return next;
-}
-
 export async function loadSettings(): Promise<ExtensionSettings> {
   const data = await chrome.storage.local.get(KEY_SETTINGS);
   const stored = data[KEY_SETTINGS] as (Partial<ExtensionSettings> & { inlineIconMode?: string }) | undefined;
@@ -80,28 +73,22 @@ export function normalizeHost(urlOrHost: string): string {
   }
 }
 
-export function isUrlExcluded(settings: ExtensionSettings, url: string): {
-  excluded: boolean;
-  rule?: string;
-} {
+export function isSiteDisabled(settings: ExtensionSettings, url: string): boolean {
   const host = normalizeHost(url);
-  if (host && settings.ignoredHosts.includes(host)) {
-    return { excluded: true, rule: host };
-  }
-  return { excluded: false };
+  return Boolean(host && settings.ignoredHosts.includes(host));
 }
 
-export async function addIgnoredHost(urlOrHost: string): Promise<ExtensionSettings> {
+export async function disableSite(urlOrHost: string): Promise<ExtensionSettings> {
   const host = normalizeHost(urlOrHost);
   const s = await loadSettings();
   if (!host || s.ignoredHosts.includes(host)) return s;
   return saveSettings({ ignoredHosts: [...s.ignoredHosts, host].sort() });
 }
 
-export async function removeIgnoredHost(host: string): Promise<ExtensionSettings> {
-  const h = normalizeHost(host);
+export async function enableSite(urlOrHost: string): Promise<ExtensionSettings> {
+  const host = normalizeHost(urlOrHost);
   const s = await loadSettings();
-  return saveSettings({ ignoredHosts: s.ignoredHosts.filter((x) => x !== h) });
+  return saveSettings({ ignoredHosts: s.ignoredHosts.filter((x) => x !== host) });
 }
 
 export async function saveCustomFieldMapping(

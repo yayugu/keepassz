@@ -1,5 +1,5 @@
 import { browserColorScheme, sendBg, watchBrowserColorScheme } from "../shared/browser-api";
-import { isUrlExcluded, normalizeHost } from "../shared/storage";
+import { isSiteDisabled, normalizeHost } from "../shared/storage";
 import { fieldRulesFor, generatePassword, loadGeneratorOptions } from "../shared/generator";
 import {
   DEFAULT_SETTINGS,
@@ -71,9 +71,9 @@ type MenuMode = "login" | "generate" | "totp" | "card";
   } | null = null;
 
 
-  function isExcludedHere(): boolean {
+  function isInlineDisabledHere(): boolean {
     if (!settings.showInlineIcon) return true;
-    return isUrlExcluded(settings, frameUrl()).excluded;
+    return isSiteDisabled(settings, frameUrl());
   }
 
   function rescan(): void {
@@ -237,7 +237,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     form: DetectedForm,
     field: ClassifiedField,
   ): Promise<void> {
-    if (isExcludedHere()) return;
+    if (isInlineDisabledHere()) return;
     activeInput = input;
     activeForm = form;
     activeField = field;
@@ -310,7 +310,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     field: ClassifiedField,
     opts: { force?: boolean } = {},
   ): Promise<void> {
-    if (!opts.force && isExcludedHere()) return;
+    if (!opts.force && isInlineDisabledHere()) return;
     activeInput = input;
     activeForm = form;
     activeField = field;
@@ -326,7 +326,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
 
     // Fetch live candidates; the suggestion card generates passwords itself.
     const candRes = await sendBg<{
-      excluded?: boolean;
+      disabledOnSite?: boolean;
       capabilities?: Capabilities;
       entries: EntrySummary[];
       identities?: IdentitySuggestion[];
@@ -338,14 +338,14 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       kind: mode === "card" ? "card" : "login",
       identities: signup,
     }).catch(() => ({
-      excluded: false,
+      disabledOnSite: false,
       capabilities: undefined,
       entries: [] as EntrySummary[],
       identities: [] as IdentitySuggestion[],
       icons: { builtin: {}, custom: {} } as IconBundle,
     }));
 
-    if (candRes.excluded) {
+    if (candRes.disabledOnSite) {
       hideInlineUi();
       return;
     }
@@ -518,7 +518,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       hideMenu();
       return;
     }
-    if (action === "search-all" && typeof data.query === "string") {
+    if (action === "search-vault" && typeof data.query === "string") {
       const res = await sendBg<{ entries: EntrySummary[]; icons: IconBundle }>({
         type: "search-entries",
         query: data.query,
@@ -549,29 +549,27 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       }
       return;
     }
-    if (action === "exclude-host") {
+    if (action === "disable-site") {
       const res = await sendBg<{ host: string; settings: ExtensionSettings }>({
-        type: "exclude-host",
+        type: "disable-site",
         url: frameUrl(),
       });
       if (res.settings) settings = res.settings;
       hideInlineUi();
-      showUndoHideToast(res.host || frameHost());
+      showSiteDisabledToast(res.host || frameHost());
       return;
     }
   }
 
   // ---- Toasts --------------------------------------------------------------
 
-  function showUndoHideToast(rule: string): void {
+  function showSiteDisabledToast(host: string): void {
     const t = ensureToastOverlay();
     t.showTopRight(340, 88);
     t.post({
       type: "kpz-toast-show",
-      kind: "undo-hide",
-      rule,
-      host: frameHost(),
-      url: frameUrl(),
+      kind: "site-disabled",
+      host,
       theme: settings.theme,
       language: settings.language,
     });
@@ -618,10 +616,10 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       }
       return;
     }
-    if (action === "undo-hide") {
+    if (action === "undo-disable-site") {
       const res = await sendBg<{ settings: ExtensionSettings }>({
-        type: "restore-exclusion",
-        rule: data.rule,
+        type: "enable-site",
+        host: data.host,
         url: frameUrl(),
       });
       if (res.settings) settings = res.settings;
@@ -709,7 +707,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
   );
 
   function onFieldFocus(target: HTMLInputElement): void {
-    if (filling || customPicker || isExcludedHere()) return;
+    if (filling || customPicker || isInlineDisabledHere()) return;
 
     rescan();
     let hit = findFormForInput(forms, target);
@@ -762,7 +760,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       if (!activeInput || target !== activeInput) return;
       if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
         if (!menuOpen) {
-          if (ev.key !== "ArrowDown" || !activeForm || !activeField || isExcludedHere()) return;
+          if (ev.key !== "ArrowDown" || !activeForm || !activeField || isInlineDisabledHere()) return;
           void openInlineMenu(activeInput, activeForm, activeField);
         } else {
           menuOverlay?.post({ type: "kpz-menu-key", key: ev.key });
@@ -1078,7 +1076,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       buttonOverlay?.post({ type: "kpz-locale-update", language: settings.language });
       menuOverlay?.post(appearance);
       toastOverlay?.post(appearance);
-      if (isExcludedHere()) {
+      if (isInlineDisabledHere()) {
         hideInlineUi();
       }
       rescan();
@@ -1125,7 +1123,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
   const submitWatcher = new SubmitWatcher(
     () => forms,
     async (creds) => {
-      if (isExcludedHere()) return;
+      if (isInlineDisabledHere()) return;
       try {
         const res = await sendBg<{ show: boolean; pending?: PendingCredentialSave }>({
           type: "queue-credential-save",
@@ -1139,12 +1137,12 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       }
     },
     (creds) => {
-      if (isExcludedHere()) return;
+      if (isInlineDisabledHere()) return;
       void sendBg({ type: "arm-credential-save", ...creds }).catch(() => {});
     },
     // The username typed on the first page of a multi-step login, for the password page.
     (username) => {
-      if (isExcludedHere()) return;
+      if (isInlineDisabledHere()) return;
       void sendBg({
         type: "record-multistep-username",
         username,

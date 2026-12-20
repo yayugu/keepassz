@@ -1,5 +1,5 @@
 /** HTTP authentication pauses navigation until the user signs in, cancels or hands off. */
-import { isUrlExcluded, loadSettings } from "../shared/storage";
+import { isSiteDisabled, loadSettings } from "../shared/storage";
 import type { EntrySummary } from "../shared/types";
 import type { NativeClient } from "./native-client";
 
@@ -33,7 +33,7 @@ function pickerUrl(id: string): string {
 
 async function candidates(client: NativeClient, url: string): Promise<EntrySummary[]> {
   const settings = await loadSettings();
-  if (!settings.fillHttpAuth || isUrlExcluded(settings, url).excluded) return [];
+  if (!settings.fillHttpAuth || isSiteDisabled(settings, url)) return [];
   const { entries } = await client.searchEntries({ url, filter: "http-auth", limit: 200 });
   return entries.filter((e) => e.matchedForUrl);
 }

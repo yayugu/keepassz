@@ -133,13 +133,6 @@ export function isElementVisible(el: HTMLElement): boolean {
   return true;
 }
 
-/**
- * Traverse Document and Open Shadow DOMs to collect input elements.
- */
-export function collectInputsDeep(root: Document | ShadowRoot | Element): HTMLInputElement[] {
-  return collectFieldsDeep(root).filter((el): el is HTMLInputElement => el instanceof HTMLInputElement);
-}
-
 /** Inputs and selects in document order, through open shadow roots. */
 export function collectFieldsDeep(root: Document | ShadowRoot | Element): FormControl[] {
   const out: FormControl[] = [];

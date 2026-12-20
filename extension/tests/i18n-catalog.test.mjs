@@ -6,6 +6,7 @@ import {
   EXTENSION_ROOT,
   MANIFEST_KEY_MAP,
   extractPlaceholders,
+  isExtensionRuntimeKey,
   loadLocales,
   toWebExtLocaleDir,
   writeManifestLocales,
@@ -56,17 +57,15 @@ describe("i18n catalogs", () => {
     }
   });
 
-  it("uses every ext.* runtime translation key in extension/src", () => {
+  it("uses every bundled extension runtime translation key in extension/src", () => {
     const en = loadLocales().get("en");
-    const extKeys = [...en.keys()].filter(
-      (k) => k.startsWith("ext.") && !k.startsWith("ext.manifest.") && k !== "ext.locale_name",
-    );
+    const bundledKeys = [...en.keys()].filter(isExtensionRuntimeKey);
     const sourceText = walkSourceFiles(path.join(EXTENSION_ROOT, "src"))
       .map((file) => fs.readFileSync(file, "utf8"))
       .join("\n");
 
-    const unused = extKeys.filter((key) => !sourceText.includes(`"${key}"`) && !sourceText.includes(`'${key}'`));
-    expect(unused, "unused ext.* translation keys").toEqual([]);
+    const unused = bundledKeys.filter((key) => !sourceText.includes(`"${key}"`) && !sourceText.includes(`'${key}'`));
+    expect(unused, "unused bundled translation keys").toEqual([]);
   });
 
   it("generates WebExtension _locales/<lang>/messages.json files", () => {

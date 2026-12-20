@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import {
   type FieldRules, type GeneratorOptions, generatePassword, loadGeneratorOptions, saveGeneratorOptions,
 } from "../../shared/generator";
-import { t, useDocumentTitle } from "../../shared/i18n";
+import { t } from "../../shared/i18n";
 import type { Capabilities, EntrySummary, IconBundle, IdentitySuggestion, PasskeyOffer } from "../../shared/types";
 import { Countdown, EntryRow } from "../components/Entry";
 import { GeneratedPreview, GeneratorOptionsForm } from "../components/Generator";
@@ -132,7 +132,6 @@ function SuggestedPassword({ rules, onUse }: { rules: FieldRules; onUse: (passwo
 }
 
 function InlineMenuApp() {
-  useDocumentTitle("ext.page_title.inline_menu");
   const [data, setData] = useState<Suggestions | null>(null);
   const [launching, setLaunching] = useState(false);
   const [query, setQuery] = useState<string | null>(null);
@@ -187,7 +186,7 @@ function InlineMenuApp() {
   const entries = searching ? (results ?? []) : data.entries;
   const search = (text: string | null) => {
     setQuery(text);
-    if (text !== null) postParent({ action: "search-all", query: text });
+    if (text !== null) postParent({ action: "search-vault", query: text });
     else setResults(null);
   };
   const showEntries = !offline && !locked && !unpaired && mode !== "generate" && !totp;
@@ -195,7 +194,7 @@ function InlineMenuApp() {
   const identities = !searching ? data.identities ?? [] : [];
   const empty = searching ? t("ext.popup.no_matches")
     : mode === "card" ? t("ext.inline.no_cards")
-    : t("ext.inline.no_logins_for_host", { host });
+    : t("ext.inline.no_items_for_host", { host });
 
   return (
     <div class="kpz-inline-card" onKeyDown={(event) => {
@@ -213,7 +212,7 @@ function InlineMenuApp() {
       {offline || locked || unpaired ? (
           <div class="kpz-inline-body">
             <header class="kpz-heading">
-              <KpzLogoMark /> {offline ? t("ext.popup.offline_title") : locked ? t("ext.popup.locked_title") : t("ext.popup.connect_title")}
+              <KpzLogoMark /> {offline ? t("ext.popup.offline_title") : locked ? t("ext.popup.locked_title") : t("ext.popup.connect")}
             </header>
             {unpaired ? (
               <p class="kpz-caption">{t("ext.inline.unpaired_hint")}</p>
@@ -248,7 +247,7 @@ function InlineMenuApp() {
             {searching && (
               <div class="kpz-search">
                 <IconSearch />
-                <input ref={searchRef} placeholder={t("ext.inline.search_all_placeholder")} aria-label={t("ext.popup.search_aria")} value={query}
+                <input ref={searchRef} placeholder={t("ext.inline.search_vault_placeholder")} aria-label={t("ext.popup.search_aria")} value={query}
                   onInput={(event) => search(event.currentTarget.value)} />
                 <button class="kpz-icon-btn" onClick={() => search(null)} title={t("ext.inline.back_to_site")}><IconX /></button>
               </div>
@@ -270,12 +269,12 @@ function InlineMenuApp() {
       <footer class="kpz-inline-footer">
         {showEntries && (
           <button class="kpz-btn kpz-btn-ghost kpz-compact" onClick={() => search(searching ? null : "")}>
-            <IconSearch size={14} /> {searching ? t("ext.popup.section_this_site") : t("ext.inline.search_all")}
+            <IconSearch size={14} /> {searching ? t("ext.popup.section_this_site") : t("ext.inline.search_vault")}
           </button>
         )}
         <span class="kpz-grow kpz-ellipsis">{!showEntries && host}</span>
-        <button class="kpz-btn kpz-btn-ghost kpz-compact" title={t("ext.inline.hide_site_tooltip", { host })}
-          onClick={() => postParent({ action: "exclude-host" })}><IconBan size={14} /> {t("ext.inline.hide_site")}</button>
+        <button class="kpz-btn kpz-btn-ghost kpz-compact" title={t("ext.inline.disable_on_site_tooltip", { host })}
+          onClick={() => postParent({ action: "disable-site" })}><IconBan size={14} /> {t("ext.inline.disable_on_site")}</button>
       </footer>
     </div>
   );

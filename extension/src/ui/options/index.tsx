@@ -65,7 +65,7 @@ function OptionsApp() {
   const mappings = Object.values(settings.customFields);
 
   useLocale(settings.language);
-  useDocumentTitle("ext.page_title.options");
+  useDocumentTitle("ext.options.title");
 
   const flash = (msg: string) => {
     setStatusMsg(msg);
@@ -190,15 +190,15 @@ function OptionsApp() {
           <ToggleSwitch checked={settings.enablePasskeys} onChange={(enablePasskeys) => update({ enablePasskeys })} />
         </Row>
       </Group>
-      <Group title={t("ext.options.group_hidden_sites")}>
+      <Group title={t("ext.options.group_disabled_sites")}>
         <div class="kpz-options-row">
           <div class="kpz-grow">
-            <p>{t("ext.options.hidden_sites_desc")}</p>
-            <p class="kpz-caption">{t("ext.options.hidden_sites_hint")}</p>
+            <p>{t("ext.options.disabled_sites_desc")}</p>
+            <p class="kpz-caption">{t("ext.options.disabled_sites_hint")}</p>
             <form onSubmit={async (e) => {
               e.preventDefault();
               if (!newHost.trim()) return;
-              await save({ type: "exclude-host", url: newHost.trim() });
+              await save({ type: "disable-site", url: newHost.trim() });
               setNewHost("");
             }}>
               <input class="kpz-input" aria-label={t("field.website")} placeholder="example.com" value={newHost}
@@ -209,8 +209,8 @@ function OptionsApp() {
         </div>
         {settings.ignoredHosts.map((host) => (
           <Row key={host} title={host}>
-            <button class="kpz-btn kpz-compact" onClick={() => void save({ type: "restore-exclusion", rule: host })}>
-              {t("common.restore")}
+            <button class="kpz-btn kpz-compact" onClick={() => void save({ type: "enable-site", host })}>
+              {t("common.remove")}
             </button>
           </Row>
         ))}

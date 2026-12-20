@@ -6,12 +6,12 @@ import {
 import { applyLocale, tFor } from "../shared/i18n";
 import { normalizeLoginUrl, suggestSiteTitle } from "../shared/site-title";
 import {
-  addIgnoredHost,
-  isUrlExcluded,
+  disableSite,
+  enableSite,
+  isSiteDisabled,
   loadSettings,
   normalizeHost,
   removeCustomFieldMapping,
-  removeIgnoredHost,
   saveCustomFieldMapping,
   saveSettings,
 } from "../shared/storage";
@@ -137,8 +137,8 @@ async function refreshActionStateForTab(tabId: number, url?: string): Promise<vo
   try {
     const [settings, cap] = await Promise.all([loadSettings(), client.getCapabilities()]);
     const locale = applyLocale(settings.language);
-    const excluded = Boolean(url && isUrlExcluded(settings, url).excluded);
-    await applyActionState(resolveToolbarActionState(cap, excluded, locale), tabId);
+    const disabledOnSite = Boolean(url && isSiteDisabled(settings, url));
+    await applyActionState(resolveToolbarActionState(cap, disabledOnSite, locale), tabId);
   } catch {
     // ignore action errors on closed tabs
   }
@@ -157,8 +157,8 @@ async function paintActionStates(cap: Capabilities): Promise<void> {
     await Promise.all(
       tabs.map((t) => {
         if (t.id === undefined) return Promise.resolve();
-        const excluded = Boolean(t.url && isUrlExcluded(settings, t.url).excluded);
-        return applyActionState(resolveToolbarActionState(cap, excluded, locale), t.id).catch(() => {});
+        const disabledOnSite = Boolean(t.url && isSiteDisabled(settings, t.url));
+        return applyActionState(resolveToolbarActionState(cap, disabledOnSite, locale), t.id).catch(() => {});
       }),
     );
   } catch {
@@ -365,7 +365,7 @@ async function prepareCredentialSave(
   const settings = await loadSettings();
   if (!settings.enableSavePrompt) return { show: false };
   const { url, password } = creds;
-  if (!/^https?:/i.test(url) || isUrlExcluded(settings, url).excluded) return { show: false };
+  if (!/^https?:/i.test(url) || isSiteDisabled(settings, url)) return { show: false };
   const mem = tabId >= 0 ? multiStepByTab.get(tabId) : undefined;
   const memValid =
     mem && Date.now() - mem.timestamp < MULTISTEP_TTL_MS && mem.host === normalizeHost(url);
@@ -510,11 +510,11 @@ async function handleMessage(
         loadSettings(),
       ]);
       const url = typeof msg.url === "string" ? msg.url : sender.tab?.url ?? "";
-      const exclusion = url ? isUrlExcluded(settings, url) : { excluded: false };
+      const siteDisabled = Boolean(url && isSiteDisabled(settings, url));
       return {
         capabilities,
         settings,
-        exclusion,
+        siteDisabled,
       };
     }
 
@@ -585,14 +585,14 @@ async function handleMessage(
       const url = typeof msg.url === "string" ? msg.url : sender.url ?? "";
       const force = Boolean(msg.force);
       const settings = await loadSettings();
-      const exclusion = isUrlExcluded(settings, url);
-      if (!force && exclusion.excluded) {
-        return { excluded: true, exclusion, entries: [], icons: { builtin: {}, custom: {} } };
+      const disabledOnSite = isSiteDisabled(settings, url);
+      if (!force && disabledOnSite) {
+        return { disabledOnSite: true, entries: [], icons: { builtin: {}, custom: {} } };
       }
       const cap = await client.getCapabilities();
       if (!cap.connected || !cap.vaultUnlocked || !cap.associated) {
         return {
-          excluded: false,
+          disabledOnSite: false,
           capabilities: cap,
           entries: [],
           icons: { builtin: {}, custom: {} },
@@ -796,24 +796,21 @@ async function handleMessage(
       return { ok: true };
     }
 
-    // Site exclusion (1-click Hide on this site)
-    case "exclude-host": {
+    // Per-site disable / enable
+    case "disable-site": {
       const url = String(msg.url ?? sender.tab?.url ?? "");
-      const settings = await addIgnoredHost(url);
-      if (tabId >= 0) {
-        chrome.tabs.sendMessage(tabId, { type: "kpz-settings-updated", settings }).catch(() => {});
-        await refreshActionStateForTab(tabId, url);
-      }
+      const settings = await disableSite(url);
+      void broadcastToTabs({ type: "kpz-settings-updated", settings });
+      await refreshActionStates();
       return { ok: true, host: normalizeHost(url), settings };
     }
 
-    case "restore-exclusion": {
-      const settings = await removeIgnoredHost(String(msg.rule ?? msg.url ?? ""));
-      if (tabId >= 0) {
-        chrome.tabs.sendMessage(tabId, { type: "kpz-settings-updated", settings }).catch(() => {});
-        await refreshActionStateForTab(tabId, typeof msg.url === "string" ? msg.url : sender.tab?.url);
-      }
-      return { ok: true, settings };
+    case "enable-site": {
+      const target = String(msg.host ?? msg.url ?? sender.tab?.url ?? "");
+      const settings = await enableSite(target);
+      void broadcastToTabs({ type: "kpz-settings-updated", settings });
+      await refreshActionStates();
+      return { ok: true, host: normalizeHost(target), settings };
     }
 
     case "save-custom-fields": {

@@ -23,7 +23,7 @@ function dismiss(cancel: boolean) {
 
 function HttpAuthApp() {
   useLocale();
-  useDocumentTitle("ext.page_title.http_auth");
+  useDocumentTitle("ext.http_auth.window_title");
   const [dark, setDark] = useState(false);
   const [challenge, setChallenge] = useState<Challenge | null>(null);
   const [selected, setSelected] = useState(0);

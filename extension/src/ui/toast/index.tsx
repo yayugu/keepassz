@@ -1,13 +1,13 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { t, tParts, useDocumentTitle } from "../../shared/i18n";
+import { t, tParts } from "../../shared/i18n";
 import type { EntrySummary, PendingCredentialSave } from "../../shared/types";
 import { EntryBadge } from "../components/EntryBadge";
 import { IconCheck, IconEye, IconEyeOff, IconGlobe, IconPasskey, IconX, KpzLogoMark } from "../components/Icons";
 import { postParent, useOverlay } from "../overlay";
 
 type Toast =
-  | { kind: "undo-hide"; rule: string }
+  | { kind: "site-disabled"; host: string }
   | { kind: "save-credential"; pending: PendingCredentialSave }
   | { kind: "passkey-register"; rpName: string; rpId: string; username: string; existingEntries: EntrySummary[] }
   | { kind: "add-url"; uuid: string; title: string; host: string; url: string };
@@ -27,7 +27,7 @@ function PasskeyDestination({ entries, target, onChange }: {
           <option key={entry.uuid} value={entry.uuid}>
             {t("ext.toast.attach_passkey_to", {
               title: entry.title,
-              username: entry.username || t("ext.toast.no_user"),
+              username: entry.username || t("ext.toast.no_username"),
             })}
           </option>
         ))}
@@ -136,7 +136,7 @@ function Credential({ pending, dark, state, setState }: {
         <button class="kpz-btn kpz-btn-primary" disabled={busy || !title.trim() || !password} onClick={() => {
           setState("busy");
           postParent({ action: "save-entry", uuid: target || undefined, title, username, password, url: target ? "" : pending.url });
-        }}>{target ? t("ext.toast.update_login") : entries.length ? t("ext.toast.save_as_new") : t("common.save")}</button>
+        }}>{target ? t("ext.toast.update_item") : entries.length ? t("ext.toast.save_as_new") : t("common.save")}</button>
       </div>
     </div>
   );
@@ -197,7 +197,6 @@ function AddUrl({ uuid, title, host, url, result }: Extract<Toast, { kind: "add-
 }
 
 function ToastApp() {
-  useDocumentTitle("ext.page_title.toast");
   const [toast, setToast] = useState<Toast | null>(null);
   const [id, setId] = useState(0);
   const [addResult, setAddResult] = useState<boolean | null>(null);
@@ -218,7 +217,7 @@ function ToastApp() {
     setToast(msg as unknown as Toast);
   });
   useEffect(() => {
-    if (toast?.kind !== "undo-hide") return;
+    if (toast?.kind !== "site-disabled") return;
     const timer = setTimeout(() => postParent({ action: "close" }), 4500);
     return () => clearTimeout(timer);
   }, [toast]);
@@ -227,11 +226,11 @@ function ToastApp() {
     case "save-credential": return <Credential key={id} pending={toast.pending} dark={dark} state={saveState} setState={setSaveState} />;
     case "passkey-register": return <Passkey key={id} {...toast} />;
     case "add-url": return <AddUrl key={id} {...toast} result={addResult} />;
-    case "undo-hide": return (
+    case "site-disabled": return (
       <div class="kpz-toast-card kpz-undo">
         <KpzLogoMark />
-        <span class="kpz-grow">{tParts("ext.popup.hidden_on_host", { host: <strong>{toast.rule}</strong> })}</span>
-        <button class="kpz-btn kpz-compact" onClick={() => postParent({ action: "undo-hide", rule: toast.rule })}>{t("ext.toast.undo")}</button>
+        <span class="kpz-grow">{tParts("ext.popup.disabled_on_host_toast", { host: <strong>{toast.host}</strong> })}</span>
+        <button class="kpz-btn kpz-compact" onClick={() => postParent({ action: "undo-disable-site", host: toast.host })}>{t("ext.toast.undo")}</button>
         <Close action="close" />
       </div>
     );

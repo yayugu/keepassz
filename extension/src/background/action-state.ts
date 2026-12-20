@@ -4,7 +4,7 @@ import type { Capabilities, ColorScheme } from "../shared/types";
 /**
  * The state lives in the icon itself (no `action` badge): `active` = ready (teal),
  * `muted` = unavailable, i.e. offline or locked (grey), `connect` = needs pairing (amber, "!"),
- * `off` = hidden on this site (grey, "−"). The title tells offline and locked apart.
+ * `off` = disabled on this site (grey, "−"). The title tells offline and locked apart.
  */
 export interface ToolbarActionState {
   icon: "active" | "muted" | "connect" | "off";
@@ -39,7 +39,7 @@ export function toolbarIconPaths(
 
 export function resolveToolbarActionState(
   cap: Pick<Capabilities, "connected" | "vaultUnlocked" | "associated">,
-  excluded: boolean,
+  disabledOnSite: boolean,
   locale: Locale = activeLocale(),
 ): ToolbarActionState {
   if (!cap.connected) {
@@ -60,10 +60,10 @@ export function resolveToolbarActionState(
       title: tFor(locale, "ext.toolbar.connect"),
     };
   }
-  if (excluded) {
+  if (disabledOnSite) {
     return {
       icon: "off",
-      title: tFor(locale, "ext.toolbar.hidden"),
+      title: tFor(locale, "ext.toolbar.disabled_on_site"),
     };
   }
   return {

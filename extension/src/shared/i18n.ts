@@ -210,22 +210,3 @@ export function customFieldDisplayLabel(canonicalName: string, locale: Locale = 
   const key = CUSTOM_FIELD_KEYS[canonicalName];
   return key ? tFor(locale, key) : canonicalName;
 }
-
-const KNOWN_ERROR_KEYS: Record<string, KeysWithoutParams> = {
-  "Disconnected from KeePassZ": "ext.error.disconnected",
-  "Invalid encrypted response from KeePassZ": "ext.error.invalid_response",
-  "Failed to decrypt response from KeePassZ": "ext.error.decrypt_failed",
-  "Missing server public key": "ext.error.missing_key",
-  "Not connected to KeePassZ": "ext.error.not_connected",
-  "No NaCl session": "ext.error.no_session",
-  "Not associated with KeePassZ": "ext.error.not_associated",
-  "Association did not return an ID": "ext.error.missing_association_id",
-};
-
-export function localizeError(message: string, locale: Locale = currentLocale): string {
-  const key = KNOWN_ERROR_KEYS[message];
-  if (key) return tFor(locale, key);
-  const timeoutMatch = /^Timeout waiting for (.+)$/.exec(message);
-  if (timeoutMatch) return tFor(locale, "ext.error.timeout", { action: timeoutMatch[1] });
-  return message;
-}

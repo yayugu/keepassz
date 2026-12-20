@@ -10,7 +10,7 @@ import { loadPopupListWidth, loadSettings, normalizeHost, savePopupListWidth } f
 import {
   DEFAULT_GENERATOR_OPTIONS, type FieldRules, type GeneratorOptions, loadGeneratorOptions, saveGeneratorOptions,
 } from "../../shared/generator";
-import { localizeError, t, useLocale } from "../../shared/i18n";
+import { t, useLocale } from "../../shared/i18n";
 import {
   DEFAULT_SETTINGS, type Capabilities, type EntrySummary,
   type ExtensionSettings, type IconBundle, type PopupTransientState,
@@ -27,7 +27,7 @@ import { clampListWidth, groupPopupEntries } from "./presentation";
 interface Status {
   capabilities: Capabilities;
   settings: ExtensionSettings;
-  exclusion: { excluded: boolean; rule?: string };
+  siteDisabled: boolean;
 }
 
 /**
@@ -63,7 +63,7 @@ function PopupApp() {
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [defaultPm, setDefaultPm] = useState<DefaultPmStatus | null>(null);
-  const [exclusion, setExclusion] = useState<Status["exclusion"]>({ excluded: false });
+  const [siteDisabled, setSiteDisabled] = useState(false);
   const [tabId, setTabId] = useState<number | null>(null);
   const [tabUrl, setTabUrl] = useState("");
   const [pageHasForm, setPageHasForm] = useState(false);
@@ -130,7 +130,7 @@ function PopupApp() {
       ]);
       setCapabilities(status.capabilities);
       setSettings(status.settings);
-      setExclusion(status.exclusion);
+      setSiteDisabled(status.siteDisabled);
       setDefaultPm(pm);
       setState(saved.state ?? initialState);
     } catch {
@@ -274,13 +274,18 @@ function PopupApp() {
   });
 
   const connect = async (type: "launch-and-connect" | "associate" | "request-unlock") => {
+    const failedMessage = () => t(type === "launch-and-connect" ? "ext.popup.launch_failed" : "ext.popup.connect_failed");
     setBusy(true);
     try {
       const res = await sendBg<{ error?: string; unlocked?: boolean }>({ type });
-      if (res?.error) flash(localizeError(res.error));
+      if (res?.error) {
+        console.warn("[KeePassZ]", res.error);
+        flash(failedMessage());
+      }
       if (type !== "request-unlock" || res.unlocked) await refresh();
     } catch (e) {
-      flash(e instanceof Error ? localizeError(e.message) : t("ext.error.connection_failed"));
+      console.warn("[KeePassZ]", e);
+      flash(failedMessage());
     } finally {
       setBusy(false);
     }
@@ -288,12 +293,12 @@ function PopupApp() {
 
   const toggleSite = async () => {
     const res = await sendBg<{ host: string; settings: ExtensionSettings }>({
-      type: exclusion.excluded ? "restore-exclusion" : "exclude-host",
-      rule: exclusion.rule, url: tabUrl, tabId,
+      type: siteDisabled ? "enable-site" : "disable-site",
+      host, url: tabUrl, tabId,
     });
     if (res.settings) setSettings(res.settings);
-    setExclusion({ excluded: !exclusion.excluded, rule: res.host });
-    flash(exclusion.excluded ? t("ext.popup.enabled_on_site") : t("ext.popup.hidden_on_host", { host }));
+    setSiteDisabled(!siteDisabled);
+    flash(siteDisabled ? t("ext.popup.enabled_on_site") : t("ext.popup.disabled_on_host_toast", { host }));
   };
 
   const notification = toast && <div class="kpz-mini-toast" role="status">{toast}</div>;
@@ -306,7 +311,7 @@ function PopupApp() {
           <KpzLogoMark size={64} />
           {loading ? t("ext.popup.connecting") : (
             <>
-              <h1>{offline ? t("ext.popup.offline_title") : locked ? t("ext.popup.locked_title") : t("ext.popup.connect_title")}</h1>
+              <h1>{offline ? t("ext.popup.offline_title") : locked ? t("ext.popup.locked_title") : t("ext.popup.connect")}</h1>
               <p class="kpz-muted">
                 {offline ? t("ext.popup.offline_desc")
                   : locked ? t("ext.popup.locked_desc")
@@ -408,11 +413,11 @@ function PopupApp() {
               onFill={host && tabId ? () => void fill(selectedUuid) : undefined} />
           ) : !searching && <div class="kpz-center-view kpz-muted">{t("ext.popup.select_item")}</div>}
         </div>
-        {host && tabId && exclusion.excluded && (
+        {host && tabId && siteDisabled && (
           <footer class="kpz-site-bar">
             <IconBan size={14} />
-            <span class="kpz-grow kpz-ellipsis" title={host}>{t("ext.popup.hidden_on_host", { host })}</span>
-            <button class="kpz-btn kpz-compact" onClick={() => void toggleSite()}>{t("common.enable")}</button>
+            <span class="kpz-grow kpz-ellipsis" title={host}>{t("ext.popup.disabled_on_host", { host })}</span>
+            <button class="kpz-btn kpz-compact" onClick={() => void toggleSite()}>{t("ext.popup.enable_action")}</button>
           </footer>
         )}
       </main>}
@@ -426,8 +431,8 @@ function PopupApp() {
                   setMenuOpen(false);
                   void toggleSite();
                 }}>
-                  {exclusion.excluded ? <IconCheck size={16} /> : <IconBan size={16} />}
-                  <span>{exclusion.excluded ? t("ext.popup.enable_on_site") : t("ext.popup.hide_on_site")}</span>
+                  {siteDisabled ? <IconCheck size={16} /> : <IconBan size={16} />}
+                  <span>{siteDisabled ? t("ext.popup.enable_on_site") : t("ext.popup.disable_on_site")}</span>
                 </button>
                 <button class="kpz-menu-item" role="menuitem" onClick={() => {
                   setMenuOpen(false);

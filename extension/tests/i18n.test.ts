@@ -4,7 +4,6 @@ import {
   activeLocale,
   applyLocale,
   customFieldDisplayLabel,
-  localizeError,
   normalizeSupportedLocale,
   strengthLabel,
   t,
@@ -33,8 +32,8 @@ describe("i18n runtime", () => {
     expect(applyLocale("ja")).toBe("ja");
     expect(activeLocale()).toBe("ja");
     expect(document.documentElement.lang).toBe("ja");
-    expect(t("ext.popup.hidden_on_host", { host: "example.com" })).toBe("example.comでは非表示");
-    expect(tFor("en", "ext.popup.hidden_on_host", { host: "example.com" })).toBe("Hidden on example.com");
+    expect(t("ext.popup.disabled_on_host", { host: "example.com" })).toBe("example.comではKeePassZをオフにしています");
+    expect(tFor("en", "ext.popup.disabled_on_host", { host: "example.com" })).toBe("KeePassZ is disabled on example.com");
 
     expect(tParts("ext.toast.add_url_prompt", { host: "HOST", title: "TITLE" })).toEqual([
       "「",
@@ -52,14 +51,11 @@ describe("i18n runtime", () => {
     ]);
   });
 
-  it("localizes domain helpers (strength, custom fields, errors, toolbar, relative time)", () => {
+  it("localizes domain helpers (strength, custom fields, toolbar, relative time)", () => {
     applyLocale("ja");
     expect(strengthLabel("Strong")).toBe("強い");
     expect(customFieldDisplayLabel("Card Number")).toBe("カード番号");
     expect(customFieldDisplayLabel("MyCustomField")).toBe("MyCustomField");
-    expect(localizeError("Not connected to KeePassZ")).toBe("KeePassZに接続されていません");
-    expect(localizeError("Timeout waiting for get-logins")).toBe("get-loginsの応答がタイムアウトしました");
-    expect(localizeError("Arbitrary host error")).toBe("Arbitrary host error");
     expect(resolveToolbarActionState({ connected: false, vaultUnlocked: false, associated: false }, false).title).toBe(
       "KeePassZ — オフライン",
     );
