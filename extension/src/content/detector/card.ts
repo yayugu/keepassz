@@ -35,8 +35,9 @@ const AC_KINDS: Record<string, CardFieldKind> = {
 };
 
 const HOLDER_RE =
-  /\b(card ?holder|holder ?name|name ?on ?(the )?card|cc ?name|card ?name|cardholder|owner ?name)\b|カード名義|名義人|名義|カード所有者/i;
+  /\b(card ?holder|holder ?name|name ?on ?(the )?card|cc ?name|card ?name|cardholder|card ?owner|cardowner|owner ?name|karteninhaber)\b|カード名義|名義人|名義|カード所有者/i;
 // CVV words nothing else uses. "Security code" alone is also a one-time-code word.
+const CSC_UNAMBIGUOUS_RE = /\b(cvv2?|cvc2?|csc|cvn)\b/i;
 const CSC_STRONG_RE =
   /\b(cvv2?|cvc2?|csc|cvn|card ?code|card ?verification( ?(code|number|value))?|card ?security ?code)\b|セキュリティ ?コード|セキュリティーコード/i;
 const CSC_WEAK_RE = /\b(security ?code|verification ?(number|value))\b/i;
@@ -48,6 +49,23 @@ const YEAR_RE = /\b(exp\w* ?(year|yy|yyyy)|(cc|card) ?year|year|yy|yyyy)\b|有�
 const EXP_RE = /\b(exp|expiry|expiration|expires|exp ?date|valid ?(thru|through|until))\b|有効期限/i;
 const TYPE_RE = /\b(card ?(type|brand)|cc ?type)\b|カード(の)?(種類|種別)|カードブランド/i;
 const NOT_CARD_RE = /\b(birth|bday|dob|born)\b|生年月日|誕生/i;
+const NOT_CARD_AC_TOKENS = new Set([
+  "bday",
+  "bday-day",
+  "bday-month",
+  "bday-year",
+  "street-address",
+  "address-line1",
+  "address-line2",
+  "address-line3",
+  "address-level1",
+  "address-level2",
+  "address-level3",
+  "address-level4",
+  "postal-code",
+  "country",
+  "country-name",
+]);
 const CARD_CONTEXT_RE = /\b(card|credit|payment|checkout|billing)\b|カード|クレジット|お支払|支払い|決済/i;
 const BRAND_RE = /visa|master|jcb|amex|american express|diners|discover|unionpay/i;
 
@@ -113,6 +131,7 @@ const TEXTISH = new Set(["text", "tel", "number", ""]);
  */
 export function detectCardFields(controls: FormControl[], contextText = ""): CardDetection | null {
   const kinds = new Map<FormControl, CardFieldKind>();
+  const explicitAcControls = new Set<FormControl>();
   const candidates: FormControl[] = [];
   let strong = false;
 
@@ -121,9 +140,13 @@ export function detectCardFields(controls: FormControl[], contextText = ""): Car
       const type = inputType(el);
       if (!TEXTISH.has(type) && type !== "password") continue;
     }
-    const ac = autocompleteTokens(el).map((t) => AC_KINDS[t]).find(Boolean);
+    const tokens = autocompleteTokens(el);
+    if (tokens.some((t) => NOT_CARD_AC_TOKENS.has(t))) continue;
+
+    const ac = tokens.map((t) => AC_KINDS[t]).find(Boolean);
     if (ac) {
       kinds.set(el, refineAutocomplete(ac, el));
+      explicitAcControls.add(el);
       strong = true;
       continue;
     }
@@ -148,8 +171,26 @@ export function detectCardFields(controls: FormControl[], contextText = ""): Car
   }
 
   const hasCsc = [...kinds.values()].includes("cc-csc");
+  const hasName = [...kinds.values()].includes("cc-name");
+  const hasExp =
+    [...kinds.values()].includes("cc-exp") ||
+    ([...kinds.values()].includes("cc-exp-month") && [...kinds.values()].includes("cc-exp-year"));
   const weakCount = candidates.filter((el) => kinds.has(el)).length;
-  const isCardForm = strong || (hasCsc && (weakCount > 0 || CARD_CONTEXT_RE.test(contextText)));
+  // A standalone single-control hosted payment iframe containing only an unambiguous CVV/CVC
+  // input (e.g. Payone / Adyen / Worldpay split iframes, no page headings/buttons) is a card form.
+  const isStandaloneCscFrame =
+    hasCsc &&
+    controls.length === 1 &&
+    !contextText.trim() &&
+    controls.some((el) => CSC_UNAMBIGUOUS_RE.test(fieldSignalsText(el)));
+  // Split-iframe checkout parent frame: card number & CVV live in hosted iframes while
+  // cardholder name + expiry live in the top frame.
+  const isSplitParentCardFrame = hasName && hasExp;
+  const isCardForm =
+    strong ||
+    isStandaloneCscFrame ||
+    isSplitParentCardFrame ||
+    (hasCsc && (weakCount > 0 || CARD_CONTEXT_RE.test(contextText)));
   if (!isCardForm) return null;
 
   // Selects without a telling label next to the expiry: decide by their options.
@@ -163,7 +204,7 @@ export function detectCardFields(controls: FormControl[], contextText = ""): Car
   const fields: CardFields = {};
   const numbers = controls.filter((el): el is HTMLInputElement =>
     el instanceof HTMLInputElement && kinds.get(el) === "cc-number");
-  const first = numbers[0];
+  const first = numbers.find((el) => explicitAcControls.has(el)) ?? numbers[0];
   if (first && first.maxLength >= 3 && first.maxLength <= 6) {
     // Boxes after the labelled first one belong to the number.
     const parts = [first];
@@ -182,7 +223,12 @@ export function detectCardFields(controls: FormControl[], contextText = ""): Car
   }
   if (!fields.numberParts && first) fields.number = first;
 
-  for (const el of controls) {
+  // Assign explicit autocomplete="cc-*" controls first so they beat heuristic guesses
+  const ordered = [
+    ...controls.filter((el) => explicitAcControls.has(el)),
+    ...controls.filter((el) => !explicitAcControls.has(el)),
+  ];
+  for (const el of ordered) {
     const kind = kinds.get(el);
     if (!kind) continue;
     const input = el instanceof HTMLInputElement ? el : undefined;

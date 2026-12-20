@@ -64,4 +64,34 @@ describe("SubmitWatcher multi-step logins", () => {
     expect(onIdentifier).toHaveBeenCalledTimes(1);
     expect(onIdentifier).toHaveBeenCalledWith("me@kpz.test");
   });
+
+  it("captures submit events inside an open ShadowRoot and pointerdown on anchor/div submits", () => {
+    document.body.innerHTML = `<div id="host"></div>`;
+    const sr = document.getElementById("host")!.attachShadow({ mode: "open" });
+    sr.innerHTML = `
+      <form id="sf">
+        <input id="su" type="email" autocomplete="username" value="shadow@kpz.test" />
+        <input id="sp" type="password" autocomplete="current-password" value="ShadowPass!1" />
+        <button type="submit">Log in</button>
+      </form>`;
+    const shadowForms = detectForms(document, { host: "shadow.test" });
+    const onCapture = vi.fn();
+    new SubmitWatcher(() => shadowForms, onCapture).start();
+    sr.getElementById("sf")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(onCapture).toHaveBeenCalledTimes(1);
+    expect(onCapture.mock.calls[0][0]).toMatchObject({ username: "shadow@kpz.test", password: "ShadowPass!1" });
+
+    document.body.innerHTML = `
+      <div class="login-box">
+        <input id="u" type="text" name="username" value="anchor@kpz.test" />
+        <input id="p" type="password" name="password" value="AnchorPass!2" />
+        <a id="go-link" href="#" class="btn btn-login">Sign in</a>
+      </div>`;
+    const anchorForms = detectForms(document, { host: "anchor.test" });
+    const onArm = vi.fn();
+    new SubmitWatcher(() => anchorForms, vi.fn(), onArm).start();
+    document.getElementById("go-link")!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    expect(onArm).toHaveBeenCalledTimes(1);
+    expect(onArm.mock.calls[0][0]).toMatchObject({ username: "anchor@kpz.test", password: "AnchorPass!2" });
+  });
 });

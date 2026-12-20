@@ -375,4 +375,156 @@ describe("Smart Form Detection Engine", () => {
     expect((doc.getElementById("acct") as HTMLInputElement).value).toBe("alice-corp");
     expect((doc.getElementById("em") as HTMLInputElement).value).toBe("");
   });
+
+  it("ignores inputs inside hidden ancestors (display:none, opacity:0, hidden) and prefers visible submit buttons", () => {
+    const doc = mount(`
+      <form>
+        <input id="email" type="email" autocomplete="email" />
+        <div style="display:none"><input id="hidden-pw" type="password" autocomplete="current-password" /></div>
+        <div style="opacity:0"><input id="honeypot" type="text" autocomplete="new-password" name="country" /></div>
+        <input id="hidden-sub" type="submit" style="display:none" value="Hidden" />
+        <button id="vis-sub" type="button">Continue</button>
+      </form>
+    `);
+    const forms = detectForms(doc, { host: "step1.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("login-multistep-user");
+    expect(forms[0].emailField?.id).toBe("email");
+    expect(forms[0].passwordField).toBeUndefined();
+    expect(forms[0].submitElement?.id).toBe("vis-sub");
+  });
+
+  it("ignores anti-autofill autocomplete abuse on search and date inputs", () => {
+    const doc = mount(`
+      <form>
+        <input id="search" type="text" name="header-search-input" autocomplete="new-password" placeholder="Search" />
+        <input id="dep" type="text" id="_departureDate-dt-input" autocomplete="one-time-code" aria-label="Departure date" />
+        <button type="submit">Search</button>
+      </form>
+    `);
+    expect(detectForms(doc, { host: "travel.example.com" })).toHaveLength(0);
+  });
+
+  it("detects multilingual multi-step logins including Cyrillic, accented European, and aria-labelledby submits", () => {
+    for (const [label, html] of [
+      [
+        "Russian (Cyrillic)",
+        `<form><input id="u" type="text" placeholder="Имя ящика" /><button id="s" type="submit">Войти</button></form>`,
+      ],
+      [
+        "Turkish",
+        `<form><input id="u" type="email" placeholder="E-posta adresi" /><button id="s" type="button">Devam Et</button></form>`,
+      ],
+      [
+        "German",
+        `<form><input id="u" type="email" /><button id="s" type="button">Weiter</button></form>`,
+      ],
+      [
+        "Polish",
+        `<form><input id="u" type="email" /><button id="s" type="button">Dalej</button></form>`,
+      ],
+      [
+        "Chinese (TC)",
+        `<form><input id="u" type="text" placeholder="帳號或 Email" /><button id="s" type="button">繼續</button></form>`,
+      ],
+      [
+        "Amazon aria-labelledby submit",
+        `<form><input id="u" type="text" name="email" /><span id="lbl">次に進む</span><input id="s" type="submit" aria-labelledby="lbl" /></form>`,
+      ],
+    ] as const) {
+      const doc = mount(html);
+      const forms = detectForms(doc, { host: "intl.example.com" });
+      expect(forms, label).toHaveLength(1);
+      expect(forms[0].intent, label).toBe("login-multistep-user");
+      expect(forms[0].submitElement?.id, label).toBe("s");
+    }
+  });
+
+  it("groups inputs across nested Shadow DOMs and finds external, anchor, and sibling submit buttons", () => {
+    // 1. External button bound via HTML form="<id>"
+    let doc = mount(`
+      <form id="login-form">
+        <input id="u" type="text" autocomplete="username" />
+        <input id="p" type="password" autocomplete="current-password" />
+      </form>
+      <button id="ext-submit" form="login-form" type="submit">Log In</button>
+    `);
+    let forms = detectForms(doc, { host: "forum.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].submitElement?.id).toBe("ext-submit");
+
+    // 2. Shadow DOM slotted submit button & multi-shadow inputs inside custom form
+    doc = mount(`<faceplate-form id="login"><div id="u-host"></div><div id="p-host"></div><button id="go" type="button">Anmelden</button></faceplate-form>`);
+    const uShadow = doc.getElementById("u-host")!.attachShadow({ mode: "open" });
+    uShadow.innerHTML = `<input id="su" type="text" name="username" autocomplete="username" />`;
+    const pShadow = doc.getElementById("p-host")!.attachShadow({ mode: "open" });
+    pShadow.innerHTML = `<input id="sp" type="password" name="password" autocomplete="current-password" />`;
+    forms = detectForms(doc, { host: "reddit.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("login-standard");
+    expect(forms[0].usernameField?.id).toBe("su");
+    expect(forms[0].passwordField?.id).toBe("sp");
+    expect(forms[0].submitElement?.id).toBe("go");
+
+    // 3. Anchor styled as submit button while skipping tab headers and question links
+    doc = mount(`
+      <form>
+        <button role="tab" id="tab-0" type="button">ログイン</button>
+        <input id="u" type="text" name="userid" />
+        <input id="p" type="password" name="password" />
+        <a id="help" href="#">ログインでお困りですか？</a>
+        <a id="login-a" href="#" class="btn btn-login">ログイン</a>
+      </form>
+    `);
+    forms = detectForms(doc, { host: "bank.example.jp" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].submitElement?.id).toBe("login-a");
+  });
+
+  it("rejects newsletter, password-reset, and search forms without password fields", () => {
+    const doc = mount(`
+      <app-newsletter>
+        <form id="newsletter-form">
+          <h2>Get news</h2>
+          <input id="nl" type="email" name="email" />
+          <button type="submit">Sign Up Now</button>
+        </form>
+      </app-newsletter>
+      <form id="forgot">
+        <input id="fp" type="email" name="loginname" />
+        <input type="submit" value="Reset Password" />
+      </form>
+      <form id="srch">
+        <input id="sw" type="text" placeholder="ユーザー名" />
+        <input type="submit" value="検索" />
+      </form>
+    `);
+    expect(detectForms(doc, { host: "site.example.com" })).toHaveLength(0);
+  });
+
+  it("handles masked type=password username fields and country-code placeholders", () => {
+    let doc = mount(`
+      <form>
+        <input id="login_id" type="password" name="login_id" placeholder="帳號ID或email" />
+        <input id="login_pswd" type="password" name="login_pswd" placeholder="密碼 Password" />
+        <button type="button">登入</button>
+      </form>
+    `);
+    let forms = detectForms(doc, { host: "books.example.tw" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("login-standard");
+    expect(forms[0].usernameField?.id).toBe("login_id");
+    expect(forms[0].passwordField?.id).toBe("login_pswd");
+
+    doc = mount(`
+      <form>
+        <input id="bn" type="text" name="username" placeholder="Email/Phone (without country code)" />
+        <button type="submit">Log In</button>
+      </form>
+    `);
+    forms = detectForms(doc, { host: "exchange.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("login-multistep-user");
+    expect(forms[0].usernameField?.id).toBe("bn");
+  });
 });

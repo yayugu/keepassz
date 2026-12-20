@@ -1,6 +1,47 @@
 /** Form controls KeePassZ fills: inputs, plus selects for card expiry and type. */
 export type FormControl = HTMLInputElement | HTMLSelectElement;
 
+function hasHiddenAncestorCss(el: Element): boolean {
+  let cur: Element | null = el;
+  while (cur) {
+    if (cur.hasAttribute("hidden") || cur.hasAttribute("inert")) return true;
+    const style = window.getComputedStyle(cur);
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.visibility === "collapse"
+    ) {
+      return true;
+    }
+    const parent: Element | null = cur.parentElement;
+    if (parent) {
+      cur = parent;
+    } else {
+      const root = cur.getRootNode();
+      cur = root instanceof ShadowRoot ? root.host : null;
+    }
+  }
+  return false;
+}
+
+/**
+ * Payment widgets (e.g. Stripe Elements) briefly mount focusable `autocomplete="cc-*"` inputs
+ * inside an `opacity: 0` wrapper while fonts/styles fade in, even though the input itself has
+ * normal layout geometry and `display: block; visibility: visible`.
+ */
+function isFocusableOpacityFadeCardInput(el: HTMLElement): boolean {
+  if (!(el instanceof HTMLInputElement)) return false;
+  if (el.getAttribute("tabindex") === "-1") return false;
+  const ac = (el.getAttribute("autocomplete") ?? "").toLowerCase();
+  if (!/\bcc-(number|exp|exp-month|exp-year|csc|name|given-name|family-name)\b/.test(ac)) {
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  if (rect.width < 24 || rect.height < 10) return false;
+  if (rect.right < -50 || rect.bottom < -50) return false;
+  return !hasHiddenAncestorCss(el);
+}
+
 export function isElementVisible(el: HTMLElement): boolean {
   if (!el.isConnected) return false;
   if (el instanceof HTMLInputElement) {
@@ -8,19 +49,78 @@ export function isElementVisible(el: HTMLElement): boolean {
   }
   if (el instanceof HTMLSelectElement && el.disabled) return false;
   if (el.getAttribute("aria-hidden") === "true") return false;
-  if (el.hasAttribute("hidden")) return false;
+  if (el.hasAttribute("hidden") || el.hasAttribute("inert")) return false;
 
-  const style = window.getComputedStyle(el);
-  if (style.display === "none" || style.visibility === "hidden") return false;
-  const opacity = Number.parseFloat(style.opacity || "1");
-  if (!Number.isNaN(opacity) && opacity === 0) return false;
+  // Modern browsers (Chrome 105+, Firefox 106+, Safari 17.4+) expose checkVisibility(),
+  // which checks ancestor display:none, content-visibility:hidden, visibility:hidden,
+  // and opacity:0 natively across Shadow DOM boundaries.
+  let checkedVis = false;
+  if (typeof el.checkVisibility === "function") {
+    try {
+      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+        if (!isFocusableOpacityFadeCardInput(el)) return false;
+      }
+      checkedVis = true;
+    } catch {
+      // Fallback to ancestor walk below
+    }
+  }
 
-  // In jsdom getBoundingClientRect returns all zeros; only enforce geometry checks when layout exists.
+  if (!checkedVis) {
+    // Fallback ancestor walk for environments without checkVisibility() (e.g. jsdom unit tests).
+    // Do NOT check aria-hidden on ancestors: some real sites leave aria-hidden="true" on a wrapper.
+    let cur: Element | null = el;
+    while (cur) {
+      if (cur.hasAttribute("hidden") || cur.hasAttribute("inert")) return false;
+      const style = window.getComputedStyle(cur);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.visibility === "collapse"
+      ) {
+        return false;
+      }
+      const opacity = Number.parseFloat(style.opacity || "1");
+      if (!Number.isNaN(opacity) && opacity === 0) return false;
+
+      const parent: Element | null = cur.parentElement;
+      if (parent) {
+        cur = parent;
+      } else {
+        const root = cur.getRootNode();
+        cur = root instanceof ShadowRoot ? root.host : null;
+      }
+    }
+  } else {
+    const style = window.getComputedStyle(el);
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.visibility === "collapse"
+    ) {
+      return false;
+    }
+    const opacity = Number.parseFloat(style.opacity || "1");
+    if (!Number.isNaN(opacity) && opacity === 0) return false;
+  }
+
+  // Geometry checks when layout exists (real browser or geometry-patched DOM).
+  // In bare jsdom unit tests, getBoundingClientRect() returns all zeros for every element
+  // including <html>/<body>; only enforce geometry checks when layout is active.
   const rect = el.getBoundingClientRect();
+  const docRect = el.ownerDocument?.documentElement?.getBoundingClientRect();
+  const bodyRect = el.ownerDocument?.body?.getBoundingClientRect();
   const hasLayout =
-    rect.width > 0 || rect.height > 0 || el.offsetWidth > 0 || el.offsetHeight > 0;
+    rect.width > 0 ||
+    rect.height > 0 ||
+    el.offsetWidth > 0 ||
+    el.offsetHeight > 0 ||
+    (docRect ? docRect.width > 0 || docRect.height > 0 : false) ||
+    (bodyRect ? bodyRect.width > 0 || bodyRect.height > 0 : false);
   if (hasLayout) {
-    if (rect.width <= 2 || rect.height <= 2) return false;
+    if (rect.width < 2 || rect.height < 2) return false;
+    // Reject tiny 2x2 square sentinel inputs (e.g. StripeField--fake) while allowing wide short iframes (e.g. 299x2)
+    if (rect.width <= 2 && rect.height <= 2) return false;
     // Common off-screen honeypot pattern
     if (rect.right < -50 || rect.bottom < -50) return false;
   }
@@ -61,6 +161,113 @@ export function collectFieldsDeep(root: Document | ShadowRoot | Element): FormCo
   return out;
 }
 
+/** Query all matching elements across `root` and any nested open Shadow DOMs. */
+export function querySelectorAllDeep<T extends Element = Element>(
+  root: Document | ShadowRoot | Element,
+  selector: string,
+): T[] {
+  const out: T[] = [];
+  const visited = new Set<Node>();
+
+  function walk(scope: Document | ShadowRoot | Element): void {
+    if (visited.has(scope)) return;
+    visited.add(scope);
+
+    try {
+      const hits = scope.querySelectorAll<T>(selector);
+      for (let i = 0; i < hits.length; i++) out.push(hits[i]);
+    } catch {
+      // ignore invalid selector in older engines
+    }
+
+    if (scope instanceof Element && scope.shadowRoot) {
+      walk(scope.shadowRoot);
+    }
+
+    const all = scope.querySelectorAll("*");
+    for (let i = 0; i < all.length; i++) {
+      const sr = all[i].shadowRoot;
+      if (sr) walk(sr);
+    }
+  }
+
+  walk(root);
+  return out;
+}
+
+/** Like `ancestor.contains(descendant)`, but crosses open Shadow DOM boundaries. */
+export function containsDeep(ancestor: Node, descendant: Node | null): boolean {
+  let cur: Node | null = descendant;
+  while (cur) {
+    if (cur === ancestor) return true;
+    if (cur.parentNode) {
+      cur = cur.parentNode;
+    } else if (cur instanceof ShadowRoot) {
+      cur = cur.host;
+    } else {
+      return false;
+    }
+  }
+  return false;
+}
+
+function parentCrossingShadow(el: Element): Element | null {
+  if (el.parentElement) return el.parentElement;
+  const root = el.getRootNode();
+  return root instanceof ShadowRoot ? root.host : null;
+}
+
+/** Accessible label/text of a button, link, or submit input (including aria-label / aria-labelledby / img alt). */
+export function getAccessibleElementText(el: Element): string {
+  const parts: string[] = [];
+
+  if (el instanceof HTMLInputElement) {
+    if (el.value?.trim()) parts.push(el.value.trim());
+    const alt = el.getAttribute("alt")?.trim();
+    if (alt) parts.push(alt);
+  } else {
+    const txt = el.textContent?.trim();
+    if (txt) parts.push(txt);
+  }
+
+  const ariaLabel = el.getAttribute("aria-label")?.trim();
+  if (ariaLabel) parts.push(ariaLabel);
+
+  const labelledBy = el.getAttribute("aria-labelledby");
+  if (labelledBy) {
+    const root = el.getRootNode() as Document | ShadowRoot;
+    for (const id of labelledBy.split(/\s+/)) {
+      if (!id) continue;
+      const target =
+        "getElementById" in root
+          ? root.getElementById(id)
+          : el.ownerDocument?.getElementById(id) ?? null;
+      const t = target?.textContent?.trim();
+      if (t) parts.push(t);
+    }
+  }
+
+  const title = el.getAttribute("title")?.trim();
+  if (title) parts.push(title);
+
+  if (parts.length === 0) {
+    const imgAlt = el.querySelector("img[alt]")?.getAttribute("alt")?.trim();
+    if (imgAlt) parts.push(imgAlt);
+  }
+
+  // Web Components (e.g. <ion-button>Log in<#shadow><button><slot></slot></button></#shadow></ion-button>):
+  // when a shadow button renders slotted light-DOM text, fall back to its shadow host's text.
+  if (parts.length === 0 && el.querySelector("slot")) {
+    const root = el.getRootNode();
+    if (root instanceof ShadowRoot) {
+      const hostText = root.host.textContent?.trim();
+      if (hostText && hostText.length <= 80) parts.push(hostText);
+    }
+  }
+
+  return parts.join(" ").replace(/\s+/g, " ").trim();
+}
+
 export function getLabelTextForInput(input: FormControl): string {
   const parts: string[] = [];
 
@@ -97,40 +304,116 @@ export function getLabelTextForInput(input: FormControl): string {
   return parts.join(" ").replace(/\s+/g, " ").trim();
 }
 
-export function getContainerContextText(container: Element): {
+export interface ContainerContextText {
   headings: string;
   firstHeading: string;
   buttons: string;
-} {
+  containerMeta: string;
+}
+
+export function getContainerContextText(container: Element): ContainerContextText {
   const headings: string[] = [];
   const buttons: string[] = [];
 
-  container.querySelectorAll("h1, h2, h3, h4, legend, [role='heading']").forEach((el) => {
+  for (const el of querySelectorAllDeep(container, "h1, h2, h3, h4, legend, [role='heading']")) {
+    if (el instanceof HTMLElement && !isElementVisible(el)) continue;
     const t = el.textContent?.trim();
     if (t && t.length <= 120) headings.push(t);
-  });
-
-  // Also peek at document H1/H2 when container itself has no heading
-  if (headings.length === 0 && container.ownerDocument) {
-    container.ownerDocument.querySelectorAll("h1, h2").forEach((el) => {
-      const t = el.textContent?.trim();
-      if (t && t.length <= 120) headings.push(t);
-    });
   }
 
-  container
-    .querySelectorAll("button, input[type='submit'], input[type='button'], [role='button']")
-    .forEach((el) => {
-      const t =
-        el instanceof HTMLInputElement ? el.value?.trim() : el.textContent?.trim();
-      if (t && t.length <= 60) buttons.push(t);
-    });
+  // Also peek at visible document H1/H2 when container itself has no heading
+  if (headings.length === 0 && container.ownerDocument) {
+    for (const el of querySelectorAllDeep(container.ownerDocument, "h1, h2")) {
+      if (el instanceof HTMLElement && !isElementVisible(el)) continue;
+      const t = el.textContent?.trim();
+      if (t && t.length <= 120) headings.push(t);
+    }
+  }
+
+  for (const el of querySelectorAllDeep(
+    container,
+    "button, input[type='submit'], input[type='button'], [role='button'], a[class*='btn'], a[class*='button'], a[id*='login' i], a[id*='submit' i]",
+  )) {
+    if (el instanceof HTMLElement && !isElementVisible(el)) continue;
+    const t = getAccessibleElementText(el);
+    if (t && t.length <= 80) buttons.push(t);
+  }
+
+  // Also check external buttons bound via form="<id>"
+  if (container instanceof HTMLFormElement && container.id) {
+    const root = container.getRootNode() as Document | ShadowRoot;
+    const esc =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(container.id)
+        : container.id.replace(/([^\w-])/g, "\\$1");
+    for (const el of querySelectorAllDeep(
+      root,
+      `button[form="${esc}"], input[type="submit"][form="${esc}"], input[type="button"][form="${esc}"]`,
+    )) {
+      if (el instanceof HTMLElement && !isElementVisible(el)) continue;
+      const t = getAccessibleElementText(el);
+      if (t && t.length <= 80) buttons.push(t);
+    }
+  }
+
+  const metaParts = [
+    container.tagName,
+    container.getAttribute("id") ?? "",
+    typeof container.className === "string" ? container.className : "",
+    container.getAttribute("name") ?? "",
+    container.getAttribute("action") ?? "",
+    container.getAttribute("data-testid") ?? "",
+  ];
+  let anc = container.parentElement;
+  for (let i = 0; i < 3 && anc && anc.tagName.toLowerCase() !== "body"; i++) {
+    metaParts.push(
+      anc.tagName,
+      anc.getAttribute("id") ?? "",
+      typeof anc.className === "string" ? anc.className : "",
+    );
+    anc = anc.parentElement;
+  }
 
   return {
     headings: headings.join(" ").toLowerCase(),
     firstHeading: (headings[0] ?? "").toLowerCase(),
     buttons: buttons.join(" ").toLowerCase(),
+    containerMeta: metaParts.join(" ").toLowerCase(),
   };
+}
+
+const NON_SUBMIT_BTN_RE =
+  /^(show|hide|reveal|toggle|view|toon|verberg|anzeigen|verbergen|afficher|masquer|mostrar|ocultar|mostra|nascondi|pokaż|ukryj|visa|dölj|göster|gizle|показать|скрыть|보기|숨기기|显示|隐藏|顯示|隱藏|表示|非表示|パスワードを表示|passwort anzeigen|clear|reset|close|cancel|back|forgot\b.*)$|忘れた|お忘れ|vergessen|oubli[eé]|olvid[eé]|dimenticat|esqueci|vergeten|잊으셨|忘记|忘記/i;
+
+function isLikelyFormActionControl(el: Element): boolean {
+  if (!(el instanceof HTMLElement) || !isElementVisible(el)) return false;
+  if (el.getAttribute("role") === "tab" || el.closest("[role='tablist']")) return false;
+  if (el.getAttribute("aria-haspopup") === "true" || el.getAttribute("aria-haspopup") === "dialog") {
+    return false;
+  }
+  if (el instanceof HTMLInputElement && (el.type === "submit" || el.type === "button")) {
+    return true;
+  }
+  const text = getAccessibleElementText(el);
+  if (el instanceof HTMLButtonElement) {
+    if (el.getAttribute("type")?.toLowerCase() === "submit") return true;
+    // Skip icon-only, password-visibility toggle, forgot-link, or question buttons inside field wrappers
+    if (!text) return false;
+    if (NON_SUBMIT_BTN_RE.test(text) || /[?？]$/.test(text)) return false;
+    const idCls = `${el.id} ${typeof el.className === "string" ? el.className : ""}`;
+    if (/visibility[-_]?toggle|show[-_]?pass|hide[-_]?pass|eye|clear|forgot/i.test(idCls)) return false;
+    return true;
+  }
+  if (el.getAttribute("role") === "button") {
+    return text.length > 0 && !NON_SUBMIT_BTN_RE.test(text) && !/[?？]$/.test(text);
+  }
+  if (el.tagName.toLowerCase() === "a") {
+    const clsId = `${el.id} ${typeof el.className === "string" ? el.className : ""}`;
+    return /\b(btn|button|submit|login)\b|btn[-_]|button[-_]/i.test(clsId) && text.length > 0 && !/[?？]$/.test(text);
+  }
+  // Div/span styled as a submit button
+  const cls = typeof el.className === "string" ? el.className : "";
+  return /\b(submit|btn[-_]?primary|btn[-_]?login|login[-_]?btn)\b/i.test(cls) && text.length > 0 && text.length <= 32;
 }
 
 /**
@@ -139,28 +422,53 @@ export function getContainerContextText(container: Element): {
 export function findLogicalContainer(input: FormControl): Element {
   if (input.form) return input.form;
 
-  let cur: Element | null = input.parentElement;
-  let best: Element = input.parentElement ?? input;
+  let cur: Element | null = parentCrossingShadow(input);
+  let best: Element = cur ?? input;
+  let bestMulti: Element | null = null;
   let depth = 0;
-  while (cur && depth < 6) {
+
+  while (cur && depth < 14) {
     const tag = cur.tagName.toLowerCase();
     if (tag === "body" || tag === "html") break;
     const role = cur.getAttribute("role");
-    const hasSubmit = Boolean(
-      cur.querySelector("button[type='submit'], button, input[type='submit'], [role='button']"),
-    );
-    const inputCount = cur.querySelectorAll("input").length;
-    if (role === "dialog" || tag === "dialog" || tag === "main" || tag === "section") {
+
+    if (tag === "form" || role === "form" || tag.endsWith("-form")) {
       return cur;
     }
-    if (hasSubmit && inputCount >= 1 && inputCount <= 12) {
-      best = cur;
-      if (inputCount >= 2) return cur;
+
+    const visibleInputs = collectFieldsDeep(cur).filter(
+      (el) =>
+        el instanceof HTMLInputElement &&
+        !["hidden", "checkbox", "radio", "submit", "button", "reset", "image"].includes(
+          (el.getAttribute("type") ?? el.type ?? "text").toLowerCase(),
+        ) &&
+        isElementVisible(el),
+    ).length;
+
+    const actionEls = querySelectorAllDeep(
+      cur,
+      "button, input[type='submit'], input[type='button'], [role='button'], a[class*='btn'], a[class*='button'], a[id*='login' i], div.submit, div[class*='btn_primary'], div[class*='btn-primary']",
+    );
+    const hasAction = actionEls.some(isLikelyFormActionControl);
+
+    if (role === "dialog" || tag === "dialog" || tag === "main") {
+      return cur;
     }
-    cur = cur.parentElement;
+    if ((tag === "section" || tag === "article") && (hasAction || visibleInputs >= 2)) {
+      return cur;
+    }
+    if (hasAction && visibleInputs >= 1 && visibleInputs <= 12) {
+      best = cur;
+      if (visibleInputs >= 2) return cur;
+    } else if (visibleInputs >= 2 && visibleInputs <= 10) {
+      bestMulti = cur;
+    }
+
+    cur = parentCrossingShadow(cur);
     depth++;
   }
-  return best;
+
+  return best !== (parentCrossingShadow(input) ?? input) ? best : (bestMulti ?? best);
 }
 
 /**

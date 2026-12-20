@@ -195,4 +195,33 @@ describe("payment cards", () => {
     input.maxLength = 4;
     expect(formatExpiry(input, "03", "2031")).toBe("0331");
   });
+
+  it("ignores birthday selects, omits receipt email fields, and detects split-iframe card frames", () => {
+    const year = new Date().getFullYear();
+    const months = Array.from({ length: 12 }, (_, i) => `<option value="${String(i + 1).padStart(2, "0")}">${i + 1}</option>`).join("");
+    const years = Array.from({ length: 10 }, (_, i) => `<option value="${year + i}">${year + i}</option>`).join("");
+
+    // Split parent frame: cardholder + expiry selects + birthday select + receipt email (number & CVV live in iframes)
+    const doc = mount(`<form>
+      <input id="donor-email" type="email" autocomplete="email" />
+      <select id="bday-m" autocomplete="bday-month">${months}</select>
+      <input id="owner" name="payment[credit_card_owner]" />
+      <select id="exp-m" autocomplete="cc-exp-month">${months}</select>
+      <select id="exp-y" autocomplete="cc-exp-year">${years}</select>
+      <button type="submit">Donate</button>
+    </form>`);
+    const [parentForm] = detectForms(doc, { host: "donate.example.de" });
+    expect(parentForm.intent).toBe("credit-card");
+    expect(parentForm.cardFields?.name?.id).toBe("owner");
+    expect(parentForm.cardFields?.expMonth?.id).toBe("exp-m");
+    expect(parentForm.cardFields?.expYear?.id).toBe("exp-y");
+    expect(parentForm.emailField).toBeUndefined();
+    expect(parentForm.fields.some((f) => f.element.id === "donor-email")).toBe(false);
+
+    // Standalone CVV hosted iframe
+    const cvcDoc = mount(`<input id="cvc" name="cvc" type="tel" maxlength="4" />`);
+    const [cvcForm] = detectForms(cvcDoc, { host: "pay.example.de" });
+    expect(cvcForm.intent).toBe("credit-card");
+    expect(cvcForm.cardFields?.csc?.id).toBe("cvc");
+  });
 });

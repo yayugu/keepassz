@@ -1,4 +1,5 @@
 import type { DetectedForm } from "./detector/classifier";
+import { containsDeep } from "./detector/dom";
 
 export interface CapturedCredentials {
   url: string;
@@ -20,6 +21,7 @@ export class SubmitWatcher {
   private pageUrl: () => string;
   private lastIdentifier = "";
   private bound = false;
+  private boundRoots = new WeakSet<Node>();
 
   /**
    * `onArm` gets the credentials a moment before a submit (pointer down on the submit button,
@@ -42,13 +44,44 @@ export class SubmitWatcher {
   }
 
   start(): void {
-    if (this.bound) return;
-    this.bound = true;
-    document.addEventListener("input", this.onInput, true);
-    document.addEventListener("submit", this.onSubmit, true);
-    document.addEventListener("click", this.onClick, true);
-    document.addEventListener("pointerdown", this.onPointerDown, true);
-    document.addEventListener("keydown", this.onKeyDown, true);
+    if (!this.bound) {
+      this.bound = true;
+      this.attachRoot(document);
+    }
+    this.bindFormShadowRoots();
+  }
+
+  private attachRoot(root: Document | ShadowRoot): void {
+    if (this.boundRoots.has(root)) return;
+    this.boundRoots.add(root);
+    root.addEventListener("input", this.onInput, true);
+    root.addEventListener("submit", this.onSubmit, true);
+    root.addEventListener("click", this.onClick as EventListener, true);
+    root.addEventListener("pointerdown", this.onPointerDown as EventListener, true);
+    root.addEventListener("keydown", this.onKeyDown as EventListener, true);
+  }
+
+  /**
+   * Native `submit` events are NOT composed across Shadow DOM boundaries, so forms inside
+   * open ShadowRoots (e.g. Web Components like `<login-page>`) need listeners on their ShadowRoot.
+   */
+  private bindFormShadowRoots(): void {
+    for (const form of this.getForms()) {
+      const nodes: Array<Node | undefined> = [
+        form.container,
+        form.usernameField,
+        form.emailField,
+        form.passwordField,
+        form.newPasswordField,
+        form.submitElement,
+      ];
+      for (const n of nodes) {
+        const root = n?.getRootNode?.();
+        if (root instanceof ShadowRoot) {
+          this.attachRoot(root);
+        }
+      }
+    }
   }
 
   private snapshotForm(form: DetectedForm): { username: string; password: string } {
@@ -60,6 +93,7 @@ export class SubmitWatcher {
   }
 
   private onInput = (): void => {
+    this.bindFormShadowRoots();
     for (const form of this.getForms()) {
       const snap = this.snapshotForm(form);
       if (snap.password.length >= 2) {
@@ -115,14 +149,30 @@ export class SubmitWatcher {
   }
 
   private formFor(el: Element): DetectedForm | undefined {
-    return this.getForms().find((f) => f.container.contains(el) || f.submitElement === el);
+    return this.getForms().find(
+      (f) =>
+        (f.submitElement && containsDeep(f.submitElement, el)) ||
+        containsDeep(f.container, el),
+    );
   }
 
   private onPointerDown = (ev: PointerEvent): void => {
     if (ev.button !== 0) return;
     const target = ev.composedPath?.()[0] ?? ev.target;
     if (!(target instanceof Element)) return;
-    const btn = target.closest("button, input[type='submit'], input[type='image'], [role='button']");
+
+    // First check if target is (or is inside) any detected form's submitElement (including <a> or <div> submit buttons)
+    const directSubmitForm = this.getForms().find(
+      (f) => f.submitElement && containsDeep(f.submitElement, target),
+    );
+    if (directSubmitForm) {
+      this.armFromForm(directSubmitForm);
+      return;
+    }
+
+    const btn = target.closest(
+      "button, input[type='submit'], input[type='button'], input[type='image'], [role='button']",
+    );
     if (!btn) return;
     const form = this.formFor(btn);
     // "Next" on a username-only step is often a plain button.
@@ -144,7 +194,10 @@ export class SubmitWatcher {
     const target = ev.target as Element | null;
     if (!target) return;
     const form = this.getForms().find(
-      (f) => f.container === target || target.contains(f.container) || f.container.contains(target),
+      (f) =>
+        f.container === target ||
+        containsDeep(target, f.container) ||
+        containsDeep(f.container, target),
     );
     if (form) {
       this.noteIdentifier(form);
@@ -153,11 +206,16 @@ export class SubmitWatcher {
   };
 
   private onClick = (ev: MouseEvent): void => {
-    const btn = (ev.target as HTMLElement | null)?.closest(
-      "button, input[type='submit'], [role='button']",
+    const target = ev.composedPath?.()[0] ?? ev.target;
+    if (!(target instanceof Element)) return;
+    const directForm = this.getForms().find(
+      (f) => f.submitElement && containsDeep(f.submitElement, target),
     );
+    const btn = directForm
+      ? directForm.submitElement
+      : target.closest("button, input[type='submit'], input[type='button'], [role='button']");
     if (!btn) return;
-    const form = this.getForms().find((f) => f.container.contains(btn) || f.submitElement === btn);
+    const form = directForm ?? this.formFor(btn);
     if (!form) return;
     const snap = this.snapshotForm(form);
     if (!snap.password) return;
