@@ -69,10 +69,9 @@ mod win_impl {
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-    use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadImageW,
-        SM_CXICON, SM_CXSMICON, SM_CYSMICON, SendMessageW, WM_SETICON,
+        SM_CXSMICON, SM_CYSMICON, SendMessageW, WM_SETICON,
     };
     use windows::core::{PCWSTR, w};
 
@@ -89,15 +88,9 @@ mod win_impl {
             let Ok(module) = GetModuleHandleW(None) else {
                 return;
             };
-            // Query the default ICON_BIG slot in DIPs. LoadImageW still picks the actual
-            // backing resolution, e.g. the compact 64px frame for a 32 DIP slot at 200%.
-            let big_id = if GetSystemMetricsForDpi(SM_CXICON, 96) <= 32 {
-                small_id
-            } else if dark {
-                ICON_RES_DARK
-            } else {
-                ICON_RES_LIGHT
-            };
+            // The taskbar and Alt+Tab use the detailed mark even when ICON_BIG is 32px.
+            // DPI selects the frame within the group, not the artwork.
+            let big_id = if dark { ICON_RES_DARK } else { ICON_RES_LIGHT };
             let res_name = PCWSTR(usize::from(big_id) as *const u16);
 
             if let Ok(big) = LoadImageW(

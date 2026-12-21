@@ -23,7 +23,7 @@ fn main() {
     let rc_path = out_dir.join("keepassz_icons.rc");
     let res_path = out_dir.join("keepassz_icons.res");
 
-    // Separate groups let 32 DIP @ 2x and 64 DIP @ 1x use different artwork.
+    // ICON_BIG and ICON_SMALL need different artwork even at the same pixel size.
     let mut rc_content = String::new();
     for (id, variant) in [
         (1, "light"),

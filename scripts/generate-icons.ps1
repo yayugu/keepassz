@@ -185,7 +185,7 @@ function Write-IcoFile {
 
 try {
     # A small slot on a HiDPI screen can need more pixels than a regular slot at 1x.
-    # Keep separate resource groups; Explorer's default group also gets flat 16/24/32 fallbacks.
+    # Keep the 32px ICON_BIG frame detailed; only the 16/24px shell fallbacks are flat.
     $winSizes = @(16, 24, 32, 48, 64, 128, 256)
     $smallSizes = @(16, 20, 24, 32, 40, 48, 64)
     foreach ($variant in @("light", "dark")) {
@@ -200,7 +200,7 @@ try {
         Write-IcoFile -PngPaths $smallPngs -Sizes $smallSizes -OutIco (Join-Path $winDir "keepassz-small-$variant.ico")
         $pngs = @()
         foreach ($sz in $winSizes) {
-            if ($sz -le 32) {
+            if ($sz -le 24) {
                 $pngs += (Join-Path $tmpDir "small-$variant-$sz.png")
             } else {
                 $p = Join-Path $tmpDir "win-$variant-$sz.png"
