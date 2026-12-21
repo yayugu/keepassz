@@ -9,11 +9,13 @@
     }
   </style>
   <g class="on-light">
-    <path d="M37 60 V39 C37 21 49 11 64 11 C79 11 91 21 91 39 V60" fill="none" stroke="#9AA5B1" stroke-width="17" stroke-linecap="round"/>
-    <path fill="#7B8794" fill-rule="evenodd" d="M34 52 H94 A22 22 0 0 1 116 74 V104 A22 22 0 0 1 94 126 H34 A22 22 0 0 1 12 104 V74 A22 22 0 0 1 34 52 Z M45 80 H83 A5 5 0 0 1 88 85 V91 A5 5 0 0 1 83 96 H45 A5 5 0 0 1 40 91 V85 A5 5 0 0 1 45 80 Z"/>
+    <path d="M33 60V39C33 21 47 11 64 11S95 21 95 39V60" fill="none" stroke="#9AA5B1" stroke-width="17"/>
+    <path fill="#7B8794" fill-rule="evenodd" d="M27 52H101A22 22 0 0 1 123 74V104A22 22 0 0 1 101 126H27A22 22 0 0 1 5 104V74A22 22 0 0 1 27 52Z
+      M45 80 H83 A5 5 0 0 1 88 85 V91 A5 5 0 0 1 83 96 H45 A5 5 0 0 1 40 91 V85 A5 5 0 0 1 45 80 Z"/>
   </g>
   <g class="on-dark">
-    <path d="M37 60 V39 C37 21 49 11 64 11 C79 11 91 21 91 39 V60" fill="none" stroke="#A3AEBA" stroke-width="17" stroke-linecap="round"/>
-    <path fill="#7F8A97" fill-rule="evenodd" d="M34 52 H94 A22 22 0 0 1 116 74 V104 A22 22 0 0 1 94 126 H34 A22 22 0 0 1 12 104 V74 A22 22 0 0 1 34 52 Z M45 80 H83 A5 5 0 0 1 88 85 V91 A5 5 0 0 1 83 96 H45 A5 5 0 0 1 40 91 V85 A5 5 0 0 1 45 80 Z"/>
+    <path d="M33 60V39C33 21 47 11 64 11S95 21 95 39V60" fill="none" stroke="#A3AEBA" stroke-width="17"/>
+    <path fill="#7F8A97" fill-rule="evenodd" d="M27 52H101A22 22 0 0 1 123 74V104A22 22 0 0 1 101 126H27A22 22 0 0 1 5 104V74A22 22 0 0 1 27 52Z
+      M45 80 H83 A5 5 0 0 1 88 85 V91 A5 5 0 0 1 83 96 H45 A5 5 0 0 1 40 91 V85 A5 5 0 0 1 45 80 Z"/>
   </g>
 </svg>

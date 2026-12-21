@@ -68,6 +68,18 @@ describe("entry tiles", () => {
   });
 });
 
+describe("logo artwork", () => {
+  it("uses the flat mark through 32 CSS pixels regardless of pixel density", () => {
+    for (const density of [1, 2, 3]) {
+      vi.stubGlobal("devicePixelRatio", density);
+      for (const size of [16, 24, 28, 32, 33, 48, 64]) {
+        render(h(KpzLogoMark, { size }), root);
+        expect(root.querySelector(".kpz-logo-small") !== null).toBe(size <= 32);
+      }
+    }
+  });
+});
+
 describe("entry presentation", () => {
   it("shows strength, secondary URLs and notes without requesting any secrets", async () => {
     const copy = vi.fn();

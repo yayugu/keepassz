@@ -18,33 +18,24 @@ fn main() {
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let icons_dir = manifest_dir.join("../../data/icons/windows");
-    let light_ico = icons_dir.join("keepassz-light.ico");
-    let dark_ico = icons_dir.join("keepassz-dark.ico");
-
-    println!("cargo:rerun-if-changed={}", light_ico.display());
-    println!("cargo:rerun-if-changed={}", dark_ico.display());
-
-    assert!(
-        light_ico.is_file(),
-        "Missing Windows light icon: {}",
-        light_ico.display()
-    );
-    assert!(
-        dark_ico.is_file(),
-        "Missing Windows dark icon: {}",
-        dark_ico.display()
-    );
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let rc_path = out_dir.join("keepassz_icons.rc");
     let res_path = out_dir.join("keepassz_icons.res");
 
-    let light_rc = rc_escape_path(&light_ico);
-    let dark_rc = rc_escape_path(&dark_ico);
-    // Resource ID 1 is the default executable & GPUI window-class icon (Light palette, legible
-    // on both light and dark backgrounds when unlaunched). Resource ID 2 is the Dark taskbar
-    // variant applied at runtime via WM_SETICON when SystemUsesLightTheme == 0.
-    let rc_content = format!("1 ICON \"{light_rc}\"\n2 ICON \"{dark_rc}\"\n");
+    // Separate groups let 32 DIP @ 2x and 64 DIP @ 1x use different artwork.
+    let mut rc_content = String::new();
+    for (id, variant) in [
+        (1, "light"),
+        (2, "dark"),
+        (3, "small-light"),
+        (4, "small-dark"),
+    ] {
+        let path = icons_dir.join(format!("keepassz-{variant}.ico"));
+        println!("cargo:rerun-if-changed={}", path.display());
+        assert!(path.is_file(), "Missing Windows icon: {}", path.display());
+        rc_content.push_str(&format!("{id} ICON \"{}\"\n", rc_escape_path(&path)));
+    }
     fs::write(&rc_path, rc_content).expect("failed to write keepassz_icons.rc");
 
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();

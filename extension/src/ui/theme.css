@@ -22,6 +22,8 @@ h2 { font-size: 16px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--kpz-scrollbar-thumb-hover); }
 .kpz-logo { flex: none; display: block; background: center / contain no-repeat url(icons/logo-light.svg); }
 [data-theme="dark"] .kpz-logo { background-image: url(icons/logo-dark.svg); }
+.kpz-logo-small { background-image: url(icons/logo-small-light.svg); }
+[data-theme="dark"] .kpz-logo-small { background-image: url(icons/logo-small-dark.svg); }
 .kpz-muted, .kpz-caption, .kpz-section-label, .kpz-empty { color: var(--kpz-text-muted); }
 .kpz-caption, .kpz-section-label { font-size: 12px; }
 .kpz-section-label { display: flex; justify-content: space-between; font-weight: 500; padding: 0 4px; }

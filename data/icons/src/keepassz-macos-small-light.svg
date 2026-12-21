@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>KeePassZ macOS (Small, Light)</title>
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#EBF0F4"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="124%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+  <!-- Apple macOS HIG 824x824 squircle centered in 1024x1024 (100px margin per side) -->
+  <rect x="100" y="100" width="824" height="824" rx="185.4" fill="url(#plate)" filter="url(#shadow)"/>
+  <rect x="103" y="103" width="818" height="818" rx="182.4" fill="none" stroke="rgba(15,23,42,0.08)" stroke-width="6"/>
+  <g transform="translate(189.44 185.4) scale(5.04)">
+    <path d="M33 60V39C33 21 47 11 64 11S95 21 95 39V60" fill="none" stroke="#8595A4" stroke-width="17"/>
+    <rect x="5" y="52" width="118" height="74" rx="22" fill="#34B5A2"/>
+    <path d="M70.8 91.887V102.7A6.8 6.8 0 0 1 57.2 102.7V91.887A12 12 0 1 1 70.8 91.887Z" fill="#1C3030"/>
+  </g>
+</svg>

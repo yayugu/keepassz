@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Generates Windows (.ico), Linux (hicolor PNG/SVG), and macOS (1024px PNG) icon assets
+    Generates Windows (.ico), Linux (hicolor PNG/SVG), and macOS (1024px and 64px PNG) icon assets
     from canonical SVGs under data/icons/src/.
 
 .DESCRIPTION
@@ -184,29 +184,49 @@ function Write-IcoFile {
 }
 
 try {
+    # A small slot on a HiDPI screen can need more pixels than a regular slot at 1x.
+    # Keep separate resource groups; Explorer's default group also gets flat 16/24/32 fallbacks.
     $winSizes = @(16, 24, 32, 48, 64, 128, 256)
+    $smallSizes = @(16, 20, 24, 32, 40, 48, 64)
     foreach ($variant in @("light", "dark")) {
+        $small = Join-Path $srcDir "keepassz-small-$variant.svg"
         $svg = Join-Path $srcDir "keepassz-$variant.svg"
+        $smallPngs = @()
+        foreach ($sz in $smallSizes) {
+            $p = Join-Path $tmpDir "small-$variant-$sz.png"
+            Render-SvgToPng -SvgPath $small -Size $sz -OutPng $p
+            $smallPngs += $p
+        }
+        Write-IcoFile -PngPaths $smallPngs -Sizes $smallSizes -OutIco (Join-Path $winDir "keepassz-small-$variant.ico")
         $pngs = @()
         foreach ($sz in $winSizes) {
-            $p = Join-Path $tmpDir "win-$variant-$sz.png"
-            Render-SvgToPng -SvgPath $svg -Size $sz -OutPng $p
-            $pngs += $p
+            if ($sz -le 32) {
+                $pngs += (Join-Path $tmpDir "small-$variant-$sz.png")
+            } else {
+                $p = Join-Path $tmpDir "win-$variant-$sz.png"
+                Render-SvgToPng -SvgPath $svg -Size $sz -OutPng $p
+                $pngs += $p
+            }
         }
-        $outIco = Join-Path $winDir "keepassz-$variant.ico"
-        Write-IcoFile -PngPaths $pngs -Sizes $winSizes -OutIco $outIco
-        Write-Host "[icons] Wrote $outIco ($((Get-Item $outIco).Length) bytes)"
+        Write-IcoFile -PngPaths $pngs -Sizes $winSizes -OutIco (Join-Path $winDir "keepassz-$variant.ico")
     }
 
     # Linux hicolor (canonical Light SVG + raster PNGs 16..512)
     $scalableDir = Join-Path $linDir "scalable\apps"
     New-Item -ItemType Directory -Force -Path $scalableDir | Out-Null
     Copy-Item (Join-Path $srcDir "keepassz-light.svg") (Join-Path $scalableDir "org.keepassz.KeePassZ.svg") -Force
-    $linSizes = @(16, 24, 32, 48, 64, 128, 256, 512)
-    foreach ($sz in $linSizes) {
+    foreach ($sz in @(16, 24, 32)) {
+        foreach ($scale in @(1, 2)) {
+            $slot = "${sz}x${sz}"
+            if ($scale -eq 2) { $slot += "@2" }
+            $dir = Join-Path $linDir "$slot\apps"
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            Copy-Item (Join-Path $tmpDir "small-light-$($sz * $scale).png") (Join-Path $dir "org.keepassz.KeePassZ.png") -Force
+        }
+    }
+    foreach ($sz in @(48, 64, 128, 256, 512)) {
         $outPng = Join-Path $linDir "${sz}x${sz}\apps\org.keepassz.KeePassZ.png"
         Render-SvgToPng -SvgPath (Join-Path $srcDir "keepassz-light.svg") -Size $sz -OutPng $outPng
-        Write-Host "[icons] Wrote $outPng"
     }
 
     # macOS 1024px renders (Light, Dark, Tinted)
@@ -215,6 +235,11 @@ try {
         $outPng = Join-Path $macDir "keepassz-$variant-1024.png"
         Render-SvgToPng -SvgPath $svg -Size 1024 -OutPng $outPng
         Write-Host "[icons] Wrote $outPng"
+    }
+
+    foreach ($variant in @("light", "dark")) {
+        $svg = Join-Path $srcDir "keepassz-macos-small-$variant.svg"
+        Render-SvgToPng -SvgPath $svg -Size 64 -OutPng (Join-Path $macDir "keepassz-small-$variant-64.png")
     }
 
     # Sanity check transparency & non-empty content
@@ -226,8 +251,11 @@ try {
         if ($checkLight.GetPixel(0,0).A -ne 0 -or $checkDark.GetPixel(0,0).A -ne 0) {
             throw "Corner pixel is not transparent!"
         }
-        if ($checkDark.GetPixel(128,164).A -ne 0) {
-            throw "Dark icon keyhole is not transparent!"
+        foreach ($image in @($checkLight, $checkDark)) {
+            $well = $image.GetPixel(128,164)
+            if ($well.A -lt 250 -or $well.G -ge $image.GetPixel(70,164).G) {
+                throw "The color icon should have a solid, recessed keyhole!"
+            }
         }
         if ($checkLight.GetPixel(70,164).A -lt 250 -or $checkDark.GetPixel(70,164).A -lt 250) {
             throw "Lock body pixel is unexpectedly transparent!"
@@ -235,6 +263,22 @@ try {
     } finally {
         $checkLight.Dispose()
         $checkDark.Dispose()
+    }
+    # The extension and website ship standalone copies outside the desktop asset tree.
+    $extension = Join-Path $repoRoot "extension\public\icons"
+    $web = Join-Path $repoRoot "website\public\assets"
+    foreach ($variant in @("light", "dark")) {
+        $svg = Join-Path $srcDir "keepassz-$variant.svg"
+        Copy-Item $svg (Join-Path $extension "logo-$variant.svg") -Force
+        $small = Join-Path $srcDir "keepassz-small-$variant.svg"
+        Copy-Item $small (Join-Path $extension "logo-small-$variant.svg") -Force
+        Copy-Item $small (Join-Path $web "icon-$variant.svg") -Force
+    }
+    foreach ($sz in @(16, 32)) {
+        Copy-Item (Join-Path $tmpDir "small-light-$sz.png") (Join-Path $extension "icon-$sz.png") -Force
+    }
+    foreach ($sz in @(48, 128)) {
+        Copy-Item (Join-Path $linDir "${sz}x${sz}\apps\org.keepassz.KeePassZ.png") (Join-Path $extension "icon-$sz.png") -Force
     }
     Write-Host "[icons] All icon assets generated and verified successfully!"
 } finally {

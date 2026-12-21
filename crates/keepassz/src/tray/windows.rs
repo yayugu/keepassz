@@ -379,11 +379,7 @@ unsafe fn load_tray_icon(style: TrayIconStyle, theme: TrayIconTheme) -> (HICON, 
         let Ok(module) = GetModuleHandleW(None) else {
             return (HICON::default(), None);
         };
-        let res_id = if for_dark_panel {
-            app_icon::ICON_RES_DARK
-        } else {
-            app_icon::ICON_RES_LIGHT
-        };
+        let res_id = app_icon::small_icon_resource_id(for_dark_panel);
         let res_name = PCWSTR(usize::from(res_id) as *const u16);
         let hicon = LoadImageW(Some(module.into()), res_name, IMAGE_ICON, cx, cy, LR_SHARED)
             .map(|h| HICON(h.0))

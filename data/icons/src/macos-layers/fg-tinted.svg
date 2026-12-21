@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 824 824" width="1024" height="1024">
   <title>KeePassZ macOS Icon Composer Layer - Foreground Tinted / Clear</title>
-  <path d="M366 486 V374 C366 286 426 244 512 244 C598 244 658 286 658 374 V486"
-        fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="92" stroke-linecap="round"/>
-  <path fill="#FFFFFF" fill-opacity="0.96" fill-rule="evenodd"
-        d="M354 446 H670 A114 114 0 0 1 784 560 V708 A114 114 0 0 1 670 822 H354 A114 114 0 0 1 240 708 V560 A114 114 0 0 1 354 446 Z
-           M548 660.915 V720 A36 36 0 0 1 476 720 V660.915 A64 64 0 1 1 548 660.915 Z"/>
+  <g transform="translate(189.44 185.4) scale(2.52)" fill="#FFFFFF" opacity="0.96">
+    <path fill-opacity="0.75" d="M46 112V81C46 37.68 81.26 5 128 5S210 37.68 210 81V112H172V81C172 59.34 153.08 43 128 43S84 59.34 84 81V112Z"/>
+    <path fill-rule="evenodd" d="M64 97H192C225.75 97 246 117.25 246 151V198C246 231.75 225.75 252 192 252H64C30.25 252 10 231.75 10 198V151C10 117.25 30.25 97 64 97Z
+      M128 132A25 25 0 0 1 144.4 175.87Q141.5 178.4 141.5 182.1V200.5A13.5 13.5 0 0 1 114.5 200.5V182.1Q114.5 178.4 111.6 175.87A25 25 0 0 1 128 132Z"/>
+  </g>
 </svg>

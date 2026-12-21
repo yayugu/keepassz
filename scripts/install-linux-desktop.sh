@@ -26,6 +26,11 @@ for size in 16 24 32 48 64 128 256 512; do
     "$DATA_DIR/icons/hicolor/${size}x${size}/apps/org.keepassz.KeePassZ.png"
 done
 
+for size in 16 24 32; do
+  icon="${size}x${size}@2/apps/org.keepassz.KeePassZ.png"
+  install -Dm644 "$REPO_ROOT/data/icons/linux/hicolor/$icon" "$DATA_DIR/icons/hicolor/$icon"
+done
+
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -f -t "$DATA_DIR/icons/hicolor" >/dev/null 2>&1 || true
 fi

@@ -12,11 +12,74 @@
   <!-- Apple macOS HIG 824x824 squircle centered in 1024x1024 (100px margin per side) -->
   <rect x="100" y="100" width="824" height="824" rx="185.4" fill="url(#plate)" filter="url(#shadow)"/>
   <rect x="103" y="103" width="818" height="818" rx="182.4" fill="none" stroke="rgba(15,23,42,0.08)" stroke-width="6"/>
-  <!-- Shackle -->
-  <path d="M366 486 V374 C366 286 426 244 512 244 C598 244 658 286 658 374 V486"
-        fill="none" stroke="#8595A4" stroke-width="92" stroke-linecap="round"/>
-  <!-- Lock body -->
-  <rect x="240" y="446" width="544" height="376" rx="114" fill="#34B5A2"/>
-  <!-- Keyhole -->
-  <path d="M548 660.915 V720 A36 36 0 0 1 476 720 V660.915 A64 64 0 1 1 548 660.915 Z" fill="#1C3030"/>
+  <g transform="translate(189.44 185.4) scale(2.52)">
+    <defs>
+      <linearGradient id="inner" x2="0" y2="1">
+        <stop offset="0" stop-color="#8195a4"/>
+        <stop offset="0.3" stop-color="#788e9e"/>
+        <stop offset="0.48" stop-color="#778d9c"/>
+        <stop offset="0.6" stop-color="#748a9a"/>
+        <stop offset="0.68" stop-color="#708797"/>
+        <stop offset="0.76" stop-color="#698191"/>
+        <stop offset="1" stop-color="#698191"/>
+      </linearGradient>
+      <linearGradient id="arch" x2="0" y2="1">
+        <stop offset="0" stop-color="#91a3b1"/>
+        <stop offset="0.29" stop-color="#8ea0af"/>
+        <stop offset="0.48" stop-color="#899cab"/>
+        <stop offset="0.6" stop-color="#8497a6"/>
+        <stop offset="0.68" stop-color="#7f93a2"/>
+        <stop offset="0.76" stop-color="#788e9d"/>
+        <stop offset="1" stop-color="#778d9c"/>
+      </linearGradient>
+      <linearGradient id="base" x2="0" y2="1">
+        <stop offset="0" stop-color="#2cab96"/>
+        <stop offset="0.8" stop-color="#168e7e"/>
+        <stop offset="1" stop-color="#108676"/>
+      </linearGradient>
+      <linearGradient id="coat" x1=".18" y1="0" x2=".40" y2="1">
+        <stop offset="0" stop-color="#43c5ad"/>
+        <stop offset="0.52" stop-color="#32bba3"/>
+        <stop offset="1" stop-color="#24aa95"/>
+      </linearGradient>
+      <linearGradient id="edge" x2="0" y2="1">
+        <stop offset="0" stop-color="#63cdb6"/>
+        <stop offset="0.25" stop-color="#39bfa8"/>
+        <stop offset="0.65" stop-color="#30b39c"/>
+        <stop offset="1" stop-color="#31b59e"/>
+      </linearGradient>
+      <linearGradient id="cut" x2="0" y2="1">
+        <stop offset="0" stop-color="#126e65"/>
+        <stop offset="0.65" stop-color="#44bfa9"/>
+        <stop offset="1" stop-color="#62cbb3"/>
+      </linearGradient>
+      <linearGradient id="well" x2="0" y2="1">
+        <stop offset="0" stop-color="#0f2328"/>
+        <stop offset="0.24" stop-color="#152f33"/>
+        <stop offset="1" stop-color="#1a363a"/>
+      </linearGradient>
+    </defs>
+    <g id="shackle">
+      <path fill="url(#inner)" d="M46 129V81C46 37.68 81.26 5 128 5S210 37.68 210 81V129H172V81C172 59.34 153.08 43 128 43S84 59.34 84 81V129Z"/>
+      <path fill="url(#arch)" opacity="0.1250" d="M46 129V81C46 37.68 81.26 5 128 5S210 37.68 210 81V129H173V81C173 58.77 153.65 42 128 42S83 58.77 83 81V129Z"/>
+      <path fill="url(#arch)" opacity="0.1429" d="M46 129V81C46 37.68 81.26 5 128 5S210 37.68 210 81V129H174.143V81C174.143 58.119 154.301 40.857 128 40.857S81.857 58.119 81.857 81V129Z"/>
+      <path fill="url(#arch)" opacity="0.1667" d="M46 129V81C46 37.68 81.26 5 128 5S210 37.68 210 81V129H175.286V81C175.286 57.467 154.953 39.714 128 39.714S80.714 57.467 80.714 81V129Z"/>
+      <path fill="url(#arch)" opacity="0.2000" d="M46 129V81C46 37.68 81.26 5 128 5S210 37.68 210 81V129H176.429V81C176.429 56.816 155.604 38.571 128 38.571S79.571 56.816 79.571 81V129Z"/>
+      <path fill="url(#arch)" opacity="0.2500" d="M46 129V81C46 37.68 81.26 5 128 5S210 37.68 210 81V129H177.571V81C177.571 56.164 156.256 37.429 128 37.429S78.429 56.164 78.429 81V129Z"/>
+      <path fill="url(#arch)" opacity="0.3333" d="M46 129V81C46 37.68 81.26 5 128 5S210 37.68 210 81V129H178.714V81C178.714 55.513 156.907 36.286 128 36.286S77.286 55.513 77.286 81V129Z"/>
+      <path fill="url(#arch)" opacity="0.5000" d="M46 129V81C46 37.68 81.26 5 128 5S210 37.68 210 81V129H179.857V81C179.857 54.861 157.559 35.143 128 35.143S76.143 54.861 76.143 81V129Z"/>
+      <path fill="url(#arch)" d="M46 129V81C46 37.68 81.26 5 128 5S210 37.68 210 81V129H181V81C181 54.21 158.21 34 128 34S75 54.21 75 81V129Z"/>
+    </g>
+    <g id="body">
+      <path fill="url(#base)" d="M64 97H192C225.75 97 246 117.25 246 151V198C246 231.75 225.75 252 192 252H64C30.25 252 10 231.75 10 198V151C10 117.25 30.25 97 64 97Z"/>
+      <path fill="url(#coat)" d="M63 97H193C226.125 97 246 116.875 246 150V194.5C246 227.625 226.125 247.5 193 247.5H63C29.875 247.5 10 227.625 10 194.5V150C10 116.875 29.875 97 63 97Z"/>
+      <path fill="none" d="M63 98.2H193C225.375 98.2 244.8 117.625 244.8 150V194.5C244.8 226.875 225.375 246.3 193 246.3H63C30.625 246.3 11.2 226.875 11.2 194.5V150C11.2 117.625 30.625 98.2 63 98.2Z" stroke="url(#edge)" stroke-width="2"/>
+      <g transform="translate(-7.68 -10.1) scale(1.06)">
+        <path fill="url(#cut)" d="M128 133A25 25 0 0 1 144.4 176.87Q141.5 179.4 141.5 183.1V201.5A13.5 13.5 0 0 1 114.5 201.5V183.1Q114.5 179.4 111.6 176.87A25 25 0 0 1 128 133Z"/>
+      </g>
+      <g transform="translate(0 -1)">
+        <path fill="url(#well)" d="M128 133A25 25 0 0 1 144.4 176.87Q141.5 179.4 141.5 183.1V201.5A13.5 13.5 0 0 1 114.5 201.5V183.1Q114.5 179.4 111.6 176.87A25 25 0 0 1 128 133Z"/>
+      </g>
+    </g>
+  </g>
 </svg>

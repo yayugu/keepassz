@@ -5,29 +5,25 @@
 
 use keepassz_core::{TrayIconStyle, TrayIconTheme};
 
-/// Color padlock tuned for a light panel/taskbar (darker shackle, solid dark keyhole).
-const COLOR_LIGHT_SVG: &[u8] = include_bytes!("../../../../data/icons/src/keepassz-light.svg");
+// Tray slots are 16–24 logical pixels. Both SNI densities and the 36px Retina menu-bar
+// raster must use the same flat mark; raster dimensions are not a design breakpoint.
+const COLOR_LIGHT_SVG: &[u8] =
+    include_bytes!("../../../../data/icons/src/keepassz-small-light.svg");
+const COLOR_DARK_SVG: &[u8] = include_bytes!("../../../../data/icons/src/keepassz-small-dark.svg");
 
-/// Color padlock tuned for a dark panel/taskbar (bright shackle, transparent cutout keyhole).
-const COLOR_DARK_SVG: &[u8] = include_bytes!("../../../../data/icons/src/keepassz-dark.svg");
+// Template icons need a transparent keyhole. Keep the stem two pixels wide even at 16px.
+macro_rules! mono_padlock {
+    ($color:literal) => {
+        concat!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill=""#, $color, r#"">
+  <path d="M24.5 60V39C24.5 16 42 2.5 64 2.5S103.5 16 103.5 39V60H86.5V39C86.5 27 76 19.5 64 19.5S41.5 27 41.5 39V60Z"/>
+  <path fill-rule="evenodd" d="M27 52H101A22 22 0 0 1 123 74V104A22 22 0 0 1 101 126H27A22 22 0 0 1 5 104V74A22 22 0 0 1 27 52Z
+    M72 92V102A8 8 0 0 1 56 102V92A13 13 0 1 1 72 92Z"/>
+</svg>"#).as_bytes()
+    };
+}
 
-/// Single-tone charcoal padlock tuned for a light panel/taskbar (transparent cutout keyhole).
-const MONO_LIGHT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <path d="M37 60 V39 C37 21 49 11 64 11 C79 11 91 21 91 39 V60"
-        fill="none" stroke="#1F242B" stroke-width="17" stroke-linecap="round"/>
-  <path fill="#1F242B" fill-rule="evenodd"
-        d="M34 52 H94 A22 22 0 0 1 116 74 V104 A22 22 0 0 1 94 126 H34 A22 22 0 0 1 12 104 V74 A22 22 0 0 1 34 52 Z
-           M70.8 91.887 V102.7 A6.8 6.8 0 0 1 57.2 102.7 V91.887 A12 12 0 1 1 70.8 91.887 Z"/>
-</svg>"##;
-
-/// Single-tone off-white padlock tuned for a dark panel/taskbar (transparent cutout keyhole).
-const MONO_DARK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <path d="M37 60 V39 C37 21 49 11 64 11 C79 11 91 21 91 39 V60"
-        fill="none" stroke="#F2F5F8" stroke-width="17" stroke-linecap="round"/>
-  <path fill="#F2F5F8" fill-rule="evenodd"
-        d="M34 52 H94 A22 22 0 0 1 116 74 V104 A22 22 0 0 1 94 126 H34 A22 22 0 0 1 12 104 V74 A22 22 0 0 1 34 52 Z
-           M70.8 91.887 V102.7 A6.8 6.8 0 0 1 57.2 102.7 V91.887 A12 12 0 1 1 70.8 91.887 Z"/>
-</svg>"##;
+const MONO_LIGHT_SVG: &[u8] = mono_padlock!("#1F242B");
+const MONO_DARK_SVG: &[u8] = mono_padlock!("#F2F5F8");
 
 /// Resolve whether the tray icon should render its dark-panel variant.
 pub fn resolve_for_dark_panel(theme: TrayIconTheme, os_dark: bool) -> bool {
@@ -111,6 +107,25 @@ mod tests {
         assert!(resolve_for_dark_panel(TrayIconTheme::System, true));
         assert!(!resolve_for_dark_panel(TrayIconTheme::Light, true));
         assert!(resolve_for_dark_panel(TrayIconTheme::Dark, false));
+    }
+
+    #[test]
+    fn tray_artwork_stays_flat_at_all_backing_scales() {
+        for dark in [false, true] {
+            for side in [16, 24, 32, 36, 48, 64] {
+                let svg = select_svg(TrayIconStyle::Color, dark);
+                let mark = rasterize_pixmap(svg, side).unwrap();
+                for y in [side / 2, side * 3 / 4] {
+                    let body = mark.pixel(side / 4, y).unwrap();
+                    assert_eq!(
+                        [body.red(), body.green(), body.blue(), body.alpha()],
+                        [0x34, 0xb5, 0xa2, 255]
+                    );
+                }
+                let hole = mark.pixel(side / 2, side * 5 / 8).unwrap();
+                assert_eq!(hole.alpha(), if dark { 0 } else { 255 });
+            }
+        }
     }
 
     #[test]

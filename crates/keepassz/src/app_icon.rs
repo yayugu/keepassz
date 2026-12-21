@@ -1,7 +1,6 @@
 //! Native OS window & taskbar icon synchronization.
 //!
-//! - **Windows**: `build.rs` embeds both `keepassz-light.ico` (resource ID `1`, default executable
-//!   & GPUI class icon) and `keepassz-dark.ico` (resource ID `2`) into `keepassz.exe`. At runtime
+//! - **Windows**: `build.rs` embeds Light/Dark icons in regular and compact groups. At runtime
 //!   we query the Windows taskbar theme (`SystemUsesLightTheme`) and apply the matching icon via
 //!   `WM_SETICON` (`ICON_BIG` and `ICON_SMALL`), updating live whenever OS appearance changes.
 //! - **Linux**: Window icons are resolved by the compositor (Wayland/X11) from
@@ -49,6 +48,12 @@ pub const ICON_RES_LIGHT: u16 = 1;
 #[cfg(windows)]
 pub const ICON_RES_DARK: u16 = 2;
 
+/// ICON_SMALL and notification icons stay compact even at high display scale.
+#[cfg(windows)]
+pub fn small_icon_resource_id(dark: bool) -> u16 {
+    if dark { 4 } else { 3 }
+}
+
 /// Detect whether the Windows taskbar currently uses Dark mode (`SystemUsesLightTheme == 0`).
 #[cfg(windows)]
 pub fn is_taskbar_dark() -> bool {
@@ -64,33 +69,36 @@ mod win_impl {
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadImageW,
-        SM_CXSMICON, SM_CYSMICON, SendMessageW, WM_SETICON,
+        SM_CXICON, SM_CXSMICON, SM_CYSMICON, SendMessageW, WM_SETICON,
     };
     use windows::core::{PCWSTR, w};
 
     use super::{ICON_RES_DARK, ICON_RES_LIGHT};
 
-    pub fn taskbar_icon_resource_id(window: Option<&Window>) -> u16 {
-        if is_windows_taskbar_dark(window) {
-            ICON_RES_DARK
-        } else {
-            ICON_RES_LIGHT
-        }
-    }
-
     pub fn sync_window_icon(window: &Window) {
         let Some(hwnd) = window_hwnd(window) else {
             return;
         };
-        let res_id = taskbar_icon_resource_id(Some(window));
+        let dark = is_windows_taskbar_dark(Some(window));
+        let small_id = super::small_icon_resource_id(dark);
 
         unsafe {
             let Ok(module) = GetModuleHandleW(None) else {
                 return;
             };
-            let res_name = PCWSTR(usize::from(res_id) as *const u16);
+            // Query the default ICON_BIG slot in DIPs. LoadImageW still picks the actual
+            // backing resolution, e.g. the compact 64px frame for a 32 DIP slot at 200%.
+            let big_id = if GetSystemMetricsForDpi(SM_CXICON, 96) <= 32 {
+                small_id
+            } else if dark {
+                ICON_RES_DARK
+            } else {
+                ICON_RES_LIGHT
+            };
+            let res_name = PCWSTR(usize::from(big_id) as *const u16);
 
             if let Ok(big) = LoadImageW(
                 Some(module.into()),
@@ -112,7 +120,7 @@ mod win_impl {
             let sm_cy = GetSystemMetrics(SM_CYSMICON).max(16);
             if let Ok(small) = LoadImageW(
                 Some(module.into()),
-                res_name,
+                PCWSTR(usize::from(small_id) as *const u16),
                 IMAGE_ICON,
                 sm_cx,
                 sm_cy,

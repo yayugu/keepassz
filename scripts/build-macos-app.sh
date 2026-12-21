@@ -81,7 +81,9 @@ done
 
 icon_light="$repo_root/data/icons/macos/keepassz-light-1024.png"
 icon_dark="$repo_root/data/icons/macos/keepassz-dark-1024.png"
-for icon_src in "$icon_light" "$icon_dark"; do
+small_light="$repo_root/data/icons/macos/keepassz-small-light-64.png"
+small_dark="$repo_root/data/icons/macos/keepassz-small-dark-64.png"
+for icon_src in "$icon_light" "$icon_dark" "$small_light" "$small_dark"; do
   if [ ! -f "$icon_src" ]; then
     echo "Missing macOS icon source: $icon_src" >&2
     exit 1
@@ -90,11 +92,10 @@ done
 
 mkdir -p "$work_dir" "$out_dir"
 
-# Generate multi-resolution KeePassZ.icns from the 1024x1024 Apple HIG macOS squircle PNG
-# (reused from $work_dir when newer than the source PNG for fast iterative dev builds).
+# The flat 64px master covers 16pt and 32pt at both 1x and 2x.
 iconset_dir="$work_dir/KeePassZ.iconset"
 icns_path="$work_dir/KeePassZ.icns"
-if [ ! -f "$icns_path" ] || [ "$icon_light" -nt "$icns_path" ]; then
+if [ ! -f "$icns_path" ] || [ "$icon_light" -nt "$icns_path" ] || [ "$small_light" -nt "$icns_path" ]; then
   rm -rf "$iconset_dir" "$icns_path"
   mkdir -p "$iconset_dir"
 
@@ -112,11 +113,12 @@ if [ ! -f "$icns_path" ] || [ "$icon_light" -nt "$icns_path" ]; then
   do
     size="${spec%%:*}"
     name="${spec#*:}"
-    if [ "$size" -eq 1024 ]; then
-      cp "$icon_light" "$iconset_dir/$name"
-    else
-      sips -z "$size" "$size" "$icon_light" --out "$iconset_dir/$name" >/dev/null
-    fi
+    case "$name" in
+      icon_32x32@2x.png) cp "$small_light" "$iconset_dir/$name" ;;
+      icon_16x16*|icon_32x32.png) sips -z "$size" "$size" "$small_light" --out "$iconset_dir/$name" >/dev/null ;;
+      icon_512x512@2x.png) cp "$icon_light" "$iconset_dir/$name" ;;
+      *) sips -z "$size" "$size" "$icon_light" --out "$iconset_dir/$name" >/dev/null ;;
+    esac
   done
   iconutil -c icns "$iconset_dir" -o "$icns_path"
 fi
@@ -128,7 +130,9 @@ assets_car=""
 actool_out="$work_dir/actool-out"
 if [ -f "$actool_out/Assets.car" ] \
    && [ ! "$icon_light" -nt "$actool_out/Assets.car" ] \
-   && [ ! "$icon_dark" -nt "$actool_out/Assets.car" ]; then
+   && [ ! "$icon_dark" -nt "$actool_out/Assets.car" ] \
+   && [ ! "$small_light" -nt "$actool_out/Assets.car" ] \
+   && [ ! "$small_dark" -nt "$actool_out/Assets.car" ]; then
   assets_car="$actool_out/Assets.car"
 elif actool_bin="$(xcrun --find actool 2>/dev/null)" && [ -x "$actool_bin" ]; then
   xcassets_dir="$work_dir/Assets.xcassets"
@@ -137,12 +141,32 @@ elif actool_bin="$(xcrun --find actool 2>/dev/null)" && [ -x "$actool_bin" ]; th
   mkdir -p "$appiconset_dir" "$actool_out"
   cp "$icon_light" "$appiconset_dir/AppIcon-Light-1024.png"
   cp "$icon_dark" "$appiconset_dir/AppIcon-Dark-1024.png"
+  cp "$small_light" "$appiconset_dir/Small-Light-64.png"
+  cp "$small_dark" "$appiconset_dir/Small-Dark-64.png"
+  for theme in Light Dark; do
+    for size in 16 32; do
+      sips -z "$size" "$size" "$appiconset_dir/Small-$theme-64.png" --out "$appiconset_dir/Small-$theme-$size.png" >/dev/null
+    done
+    cp "$appiconset_dir/Small-$theme-32.png" "$appiconset_dir/Small-$theme-16@2x.png"
+  done
   cat > "$xcassets_dir/Contents.json" <<'JSON'
 { "info": { "author": "xcode", "version": 1 } }
 JSON
   cat > "$appiconset_dir/Contents.json" <<'JSON'
 {
   "images": [
+    { "filename": "Small-Light-16.png", "idiom": "mac", "size": "16x16", "scale": "1x" },
+    { "filename": "Small-Light-16@2x.png", "idiom": "mac", "size": "16x16", "scale": "2x" },
+    { "filename": "Small-Light-32.png", "idiom": "mac", "size": "32x32", "scale": "1x" },
+    { "filename": "Small-Light-64.png", "idiom": "mac", "size": "32x32", "scale": "2x" },
+    { "filename": "Small-Dark-16.png", "idiom": "mac", "size": "16x16", "scale": "1x",
+      "appearances": [{ "appearance": "luminosity", "value": "dark" }] },
+    { "filename": "Small-Dark-16@2x.png", "idiom": "mac", "size": "16x16", "scale": "2x",
+      "appearances": [{ "appearance": "luminosity", "value": "dark" }] },
+    { "filename": "Small-Dark-32.png", "idiom": "mac", "size": "32x32", "scale": "1x",
+      "appearances": [{ "appearance": "luminosity", "value": "dark" }] },
+    { "filename": "Small-Dark-64.png", "idiom": "mac", "size": "32x32", "scale": "2x",
+      "appearances": [{ "appearance": "luminosity", "value": "dark" }] },
     {
       "filename": "AppIcon-Light-1024.png",
       "idiom": "mac",

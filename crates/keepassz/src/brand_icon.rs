@@ -1,4 +1,4 @@
-//! KeePassZ geometric padlock brand mark rendered natively at any DPI via GPUI `canvas`.
+//! KeePassZ padlock: SVG artwork and a hinged shackle rendered on a GPUI `canvas`.
 //!
 //! Two purpose-built variants adapt geometry and visual weight to their UI context instead of
 //! blindly scaling a single asset:
@@ -12,25 +12,69 @@
 //! Never wraps the padlock in a rounded-square plate — squircle plates belong strictly to the
 //! macOS app bundle icon.
 
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use gpui_kit::{
-    Hsla, IntoElement, ParentElement as _, PathBuilder, Pixels, Point, Styled as _, canvas, div,
-    hsla, linear_color_stop, linear_gradient, point, px, rgb,
+    Bounds, Hsla, IntoElement, ParentElement as _, PathBuilder, Pixels, Point, RenderImage,
+    Styled as _, canvas, div, hsla, linear_color_stop, linear_gradient, point, px, rgb, size,
 };
 
-/// Subtle upper tint for large hero rendering.
-const BODY_TOP: u32 = 0x3ac1ad;
-/// Subtle lower shade for large hero rendering.
-const BODY_BOT: u32 = 0x2ba391;
-/// Shackle palette on Light surfaces.
-const SHACKLE_LIGHT_TOP: u32 = 0x8d9dab;
-const SHACKLE_LIGHT_BOT: u32 = 0x7b8b9a;
-/// Shackle palette on Dark surfaces.
-const SHACKLE_DARK_TOP: u32 = 0xd3dde8;
-const SHACKLE_DARK_BOT: u32 = 0xbdc9d6;
-/// Keyhole fill on Light surfaces (`#1C3030`).
-const KEYHOLE_LIGHT: u32 = 0x1c3030;
+// Animation units are half the 256-unit SVG viewBox. The legs span x=46..84 and 172..210.
+const LEFT: f32 = 32.5;
+const HINGE: f32 = 95.5;
+const LEG_RADIUS: f32 = 9.5;
+const BODY_TOP: f32 = 48.5;
+const FREE_END: f32 = 50.0;
+const MOTION_WIDTH: f32 = 2.7;
+
+/// The still mark and the moving body share the actual artwork (including the recessed
+/// keyhole). Only the rotating shackle needs a procedural path. Keep the same canvas origin
+/// for both images so the body doesn't shift when the animation starts.
+struct HeroArtwork {
+    closed: Arc<RenderImage>,
+    body: Arc<RenderImage>,
+}
+
+fn hero_artwork(dark: bool) -> &'static HeroArtwork {
+    static LIGHT: OnceLock<HeroArtwork> = OnceLock::new();
+    static DARK: OnceLock<HeroArtwork> = OnceLock::new();
+    let cache = if dark { &DARK } else { &LIGHT };
+    cache.get_or_init(|| {
+        let svg: &[u8] = if dark {
+            include_bytes!("../../../data/icons/src/keepassz-dark.svg")
+        } else {
+            include_bytes!("../../../data/icons/src/keepassz-light.svg")
+        };
+        let tree = resvg::usvg::Tree::from_data(svg, &Default::default()).expect("padlock SVG");
+        let mut pixmap = tiny_skia::Pixmap::new(256, 256).unwrap();
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::identity(),
+            &mut pixmap.as_mut(),
+        );
+        let closed = render_image(&pixmap);
+        pixmap.fill(tiny_skia::Color::TRANSPARENT);
+        let body = tree.node_by_id("body").expect("padlock body layer");
+        // render_node normalizes its bounding box to (0, 0); undo that translation.
+        let bbox = body.abs_layer_bounding_box().unwrap();
+        let offset = tiny_skia::Transform::from_translate(bbox.x(), bbox.y());
+        resvg::render_node(body, offset, &mut pixmap.as_mut()).expect("padlock body bounds");
+        HeroArtwork {
+            closed,
+            body: render_image(&pixmap),
+        }
+    })
+}
+
+fn render_image(pixmap: &tiny_skia::Pixmap) -> Arc<RenderImage> {
+    // tiny-skia stores premultiplied RGBA; GPUI takes straight BGRA.
+    let pixels = image::RgbaImage::from_fn(pixmap.width(), pixmap.height(), |x, y| {
+        let c = pixmap.pixel(x, y).unwrap().demultiply();
+        image::Rgba([c.blue(), c.green(), c.red(), c.alpha()])
+    });
+    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+}
 
 /// Base duration (seconds, `time_scale = 1.0`) for the full mechanical padlock opening sequence
 /// used on cold app launch (full decrypt). Re-unlocks in the same session scale faster (`0.65x`).
@@ -193,7 +237,7 @@ fn fill_ellipse(cx: f32, cy: f32, rx: f32, ry: f32, segs: usize) -> Option<gpui_
     pb.build().ok()
 }
 
-/// Build a smooth rounded rectangle path (fill or stroke) using cubic Bézier corners.
+/// Continuous corners for the small monochrome outline.
 fn build_rounded_rect(
     mut pb: PathBuilder,
     x: f32,
@@ -203,7 +247,7 @@ fn build_rounded_rect(
     r: f32,
 ) -> Option<gpui_kit::Path> {
     let r = r.min(w * 0.5).min(h * 0.5);
-    let k = r * 0.552_284_75;
+    let k = r * 0.625; // Continuous corners of the padlock face.
     let x1 = x + w;
     let y1 = y + h;
 
@@ -237,15 +281,14 @@ fn build_rounded_rect(
 }
 
 /// Project a canonical shackle point `(ux, uy)` as the shackle rotates around the vertical axis of
-/// its right leg (`ux = 91.0`) by `swing_rad` (`0` = closed, `π` = exact 180° open mirror).
+/// its right leg by `swing_rad` (`0` = closed, `π` = exact 180° open mirror).
 fn project_shackle_pt(ux: f32, uy: f32, swing_rad: f32) -> (f32, f32) {
-    const PIVOT_X: f32 = 91.0;
-    let dx = ux - PIVOT_X;
+    let dx = ux - HINGE;
     let cos_a = swing_rad.cos();
     let sin_a = swing_rad.sin();
-    let px_u = PIVOT_X + dx * cos_a;
+    let px_u = HINGE + dx * cos_a;
     // Slight perspective drop while swinging across the front; returns cleanly to 0 at 180°.
-    let py_u = uy + (-dx / 54.0) * sin_a * 4.5;
+    let py_u = uy + (-dx / (HINGE - LEFT)) * sin_a * 4.5;
     (px_u, py_u)
 }
 
@@ -265,11 +308,11 @@ fn build_shackle_path(
         point(px(ox + rx * s), px(oy + ry * s))
     };
     let mut pb = PathBuilder::stroke(px(stroke_w * s));
-    pb.move_to(pt(37.0, left_bottom_y));
-    pb.line_to(pt(37.0, 39.0));
-    pb.cubic_bezier_to(pt(64.0, 11.0), pt(37.0, 21.0), pt(49.0, 11.0));
-    pb.cubic_bezier_to(pt(91.0, 39.0), pt(79.0, 11.0), pt(91.0, 21.0));
-    pb.line_to(pt(91.0, right_bottom_y));
+    pb.move_to(pt(LEFT, left_bottom_y));
+    pb.line_to(pt(LEFT, 40.5));
+    pb.cubic_bezier_to(pt(64.0, 12.0), pt(LEFT, 24.255), pt(46.045, 12.0));
+    pb.cubic_bezier_to(pt(HINGE, 40.5), pt(81.955, 12.0), pt(HINGE, 24.255));
+    pb.line_to(pt(HINGE, right_bottom_y));
     pb.build().ok()
 }
 
@@ -302,7 +345,7 @@ pub fn render_hero_padlock(
     state: HeroPadlockState,
 ) -> impl IntoElement {
     let canvas_w = if with_motion_room {
-        mark_size * 2.7
+        mark_size * MOTION_WIDTH
     } else {
         mark_size
     };
@@ -359,33 +402,40 @@ pub fn render_hero_padlock(
                         };
                     let body_oy = base_oy + pose.body_recoil * s;
 
-                    // 1. Shackle with subtle metallic specular glint as it sweeps across the front
-                    let glint = pose.swing_rad.sin().max(0.0) * 0.08;
-                    let brighten = |hex: u32, delta_l: f32| -> Hsla {
-                        let c: Hsla = rgb(hex).into();
-                        hsla(c.h, c.s, (c.l + delta_l).clamp(0.0, 0.96), c.a)
-                    };
-                    let shackle_top_c = if is_dark {
-                        brighten(SHACKLE_DARK_TOP, glint)
-                    } else {
-                        brighten(SHACKLE_LIGHT_TOP, glint)
-                    };
-                    let shackle_bot_c = if is_dark {
-                        brighten(SHACKLE_DARK_BOT, glint * 0.7)
-                    } else {
-                        brighten(SHACKLE_LIGHT_BOT, glint * 0.7)
-                    };
+                    let artwork = hero_artwork(is_dark);
+                    let image_bounds = Bounds::new(
+                        point(px(ox), px(body_oy)),
+                        size(px(mark_size), px(mark_size)),
+                    );
+                    if pose.lift == 0.0 && pose.swing_rad == 0.0 && pose.body_recoil == 0.0 {
+                        let _ = window.paint_image(
+                            image_bounds,
+                            image_bounds,
+                            Default::default(),
+                            artwork.closed.clone(),
+                            0,
+                            false,
+                        );
+                        return;
+                    }
 
+                    // Keep the shaft matte while it turns. The hinge stays inside the body even
+                    // at the peak of the spring bounce; the shorter left leg clears the socket.
+                    let (shackle_top_c, shackle_bot_c) = if is_dark {
+                        (rgb(0xb5c6d2), rgb(0x8fa6b5))
+                    } else {
+                        (rgb(0x91a3b1), rgb(0x788e9d))
+                    };
                     let shackle_oy = base_oy - pose.lift * s;
-                    let left_end_y = 58.0;
-                    let right_end_y = 78.0;
+                    let travel = pose.lift + pose.body_recoil;
+                    let right_end_y = BODY_TOP + 5.0 + travel;
                     if let Some(p) = build_shackle_path(
                         ox,
                         shackle_oy,
                         s,
-                        left_end_y,
+                        FREE_END,
                         right_end_y,
-                        17.0,
+                        LEG_RADIUS * 2.0,
                         pose.swing_rad,
                     ) {
                         window.paint_path(
@@ -393,32 +443,32 @@ pub fn render_hero_padlock(
                             linear_gradient(
                                 180.0,
                                 linear_color_stop(shackle_top_c, 0.0),
-                                linear_color_stop(shackle_bot_c, 1.0),
+                                linear_color_stop(shackle_bot_c, 0.72),
                             ),
                         );
                     }
-                    // Rounded bottom cap on the free shackle leg once it clears the lock body
-                    if pose.lift > 4.0 {
-                        let (cap_ux, cap_uy) = project_shackle_pt(37.0, left_end_y, pose.swing_rad);
-                        if let Some(cap) =
-                            fill_circle(ox + cap_ux * s, shackle_oy + cap_uy * s, 8.5 * s, 18)
-                        {
-                            window.paint_path(cap, shackle_bot_c);
-                        }
+                    // Draw the cap behind the body even during anticipation: the body dips
+                    // before the shackle releases, and must not expose a square, detached end.
+                    let (cap_ux, cap_uy) = project_shackle_pt(LEFT, FREE_END, pose.swing_rad);
+                    if let Some(cap) =
+                        fill_circle(ox + cap_ux * s, shackle_oy + cap_uy * s, LEG_RADIUS * s, 24)
+                    {
+                        window.paint_path(cap, shackle_bot_c);
                     }
 
                     // Machined wedge latch notch with soft, icon-matched rounded contours on the
                     // inner side of the free shackle leg. Hidden inside the body when closed,
                     // revealed as the shackle pops up, and mirroring cleanly to the inner side at 180°.
-                    if pose.lift > 2.5 {
-                        let notch_uy = 52.0;
-                        let (leg_ux, leg_uy) = project_shackle_pt(37.0, notch_uy, pose.swing_rad);
+                    let release = ((travel - 5.0) / 6.0).clamp(0.0, 1.0);
+                    if release > 0.0 {
+                        let notch_uy = FREE_END - 5.0;
+                        let (leg_ux, leg_uy) = project_shackle_pt(LEFT, notch_uy, pose.swing_rad);
                         let cos_a = pose.swing_rad.cos();
-                        let vis = cos_a.abs();
+                        let vis = cos_a.abs() * release;
                         if vis > 0.12 {
                             let side = cos_a.signum(); // +1 inner-right at 0°, -1 inner-left at 180°
                             let inward = -side;
-                            let edge_x = ox + leg_ux * s + side * 8.55 * s;
+                            let edge_x = ox + leg_ux * s + side * (LEG_RADIUS + 0.05) * s;
                             let out_x = edge_x + side * 1.5 * s;
                             let cy = shackle_oy + leg_uy * s;
                             let depth = (5.4 * vis + 0.5) * s;
@@ -458,35 +508,26 @@ pub fn render_hero_padlock(
                         }
                     }
 
-                    // 2. Padlock body (moves subtly with mechanical recoil)
-                    let body_x = ox + 12.0 * s;
-                    let body_y = body_oy + 52.0 * s;
-                    let body_w = 104.0 * s;
-                    let body_h = 74.0 * s;
-                    let body_r = 22.0 * s;
-                    if let Some(p) = build_rounded_rect(
-                        PathBuilder::fill(),
-                        body_x,
-                        body_y,
-                        body_w,
-                        body_h,
-                        body_r,
-                    ) {
-                        window.paint_path(
-                            p,
-                            linear_gradient(
-                                180.0,
-                                linear_color_stop(rgb(BODY_TOP), 0.0),
-                                linear_color_stop(rgb(BODY_BOT), 1.0),
-                            ),
-                        );
-                    }
+                    let _ = window.paint_image(
+                        image_bounds,
+                        image_bounds,
+                        Default::default(),
+                        artwork.body.clone(),
+                        0,
+                        false,
+                    );
+                    let body_y = body_oy + BODY_TOP * s;
 
                     // Exposed dark shackle socket on the top edge once the left leg pulls free
-                    let socket_vis = ((pose.lift - 6.0) / 8.0).clamp(0.0, 1.0);
+                    let socket_vis = ((travel - 8.0) / 7.0).clamp(0.0, 1.0);
                     if socket_vis > 0.01
-                        && let Some(p) =
-                            fill_ellipse(ox + 37.0 * s, body_y + 1.8 * s, 8.6 * s, 2.4 * s, 20)
+                        && let Some(p) = fill_ellipse(
+                            ox + LEFT * s,
+                            body_y + 1.8 * s,
+                            LEG_RADIUS * s,
+                            2.4 * s,
+                            20,
+                        )
                     {
                         window.paint_path(
                             p,
@@ -497,49 +538,6 @@ pub fn render_hero_padlock(
                                 socket_vis * if is_dark { 0.42 } else { 0.28 },
                             ),
                         );
-                    }
-
-                    // Subtle top-edge inner highlight for large hero crispness
-                    if mark_size >= 40.0 {
-                        let mut hl = PathBuilder::stroke(px(1.0));
-                        hl.move_to(point(px(body_x + body_r * 0.85), px(body_y + 0.75)));
-                        hl.line_to(point(
-                            px(body_x + body_w - body_r * 0.85),
-                            px(body_y + 0.75),
-                        ));
-                        if let Ok(p) = hl.build() {
-                            window.paint_path(
-                                p,
-                                hsla(0.0, 0.0, 1.0, if is_dark { 0.16 } else { 0.24 }),
-                            );
-                        }
-                    }
-
-                    // 3. Keyhole (exact geometry matching the canonical SVG; cutout in Dark mode)
-                    let kh_color: Hsla = if is_dark {
-                        surface_bg
-                    } else {
-                        rgb(KEYHOLE_LIGHT).into()
-                    };
-                    let kh_cx = ox + 64.0 * s;
-                    let kh_head_y = body_oy + 82.0 * s;
-                    if let Some(p) = fill_circle(kh_cx, kh_head_y, 12.0 * s, 32) {
-                        window.paint_path(p, kh_color);
-                    }
-                    let stem_w = 13.6 * s;
-                    let stem_top = body_oy + 86.0 * s;
-                    let stem_bot = body_oy + 102.7 * s;
-                    let mut stem = PathBuilder::fill();
-                    stem.move_to(point(px(kh_cx - stem_w * 0.5), px(stem_top)));
-                    stem.line_to(point(px(kh_cx + stem_w * 0.5), px(stem_top)));
-                    stem.line_to(point(px(kh_cx + stem_w * 0.5), px(stem_bot)));
-                    stem.line_to(point(px(kh_cx - stem_w * 0.5), px(stem_bot)));
-                    stem.close();
-                    if let Ok(p) = stem.build() {
-                        window.paint_path(p, kh_color);
-                    }
-                    if let Some(p) = fill_circle(kh_cx, stem_bot, 6.8 * s, 20) {
-                        window.paint_path(p, kh_color);
                     }
                 },
             )
@@ -569,26 +567,67 @@ pub fn render_outline_padlock(size_px: f32, color: Hsla) -> impl IntoElement {
                     let stroke_px = (dim * 0.088).clamp(1.25, 1.75);
                     let stroke_u = stroke_px / s;
 
-                    if let Some(p) = build_shackle_path(ox, oy, s, 54.0, 54.0, stroke_u, 0.0) {
+                    if let Some(p) = build_shackle_path(ox, oy, s, 50.0, 50.0, stroke_u, 0.0) {
                         window.paint_path(p, color);
                     }
 
                     if let Some(p) = build_rounded_rect(
                         PathBuilder::stroke(px(stroke_px)),
-                        ox + 16.0 * s,
-                        oy + 54.0 * s,
-                        96.0 * s,
-                        64.0 * s,
-                        20.0 * s,
+                        ox + 11.0 * s,
+                        oy + 50.0 * s,
+                        106.0 * s,
+                        68.0 * s,
+                        22.0 * s,
                     ) {
                         window.paint_path(p, color);
                     }
 
-                    if let Some(p) = fill_circle(ox + 64.0 * s, oy + 86.0 * s, 8.5 * s, 16) {
+                    if let Some(p) = fill_circle(ox + 64.0 * s, oy + 84.0 * s, 8.5 * s, 16) {
                         window.paint_path(p, color);
                     }
                 },
             )
             .size_full(),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_body_matches_the_closed_svg_in_both_themes() {
+        for dark in [false, true] {
+            let artwork = hero_artwork(dark);
+            let closed = artwork.closed.as_bytes(0).unwrap();
+            let body = artwork.body.as_bytes(0).unwrap();
+            // Below the sockets the entire face, keyhole and lower rim must match.
+            let start = 130 * 256 * 4;
+            assert!(closed[start..] == body[start..]);
+            let alpha = |pixels: &[u8], x: usize, y: usize| pixels[(256 * y + x) * 4 + 3];
+            assert_eq!(alpha(closed, 128, 20), 255);
+            assert_eq!(alpha(body, 128, 20), 0);
+            assert_eq!(alpha(body, 128, 159), 255);
+        }
+    }
+
+    #[test]
+    fn free_end_clears_the_body_before_swinging_and_hinge_stays_fixed() {
+        for ms in 0..=740 {
+            let pose = eval_open_pose(ms as f32 / 1000.0, 1.0);
+            let (x, y) = project_shackle_pt(LEFT, FREE_END, pose.swing_rad);
+            let bottom = y + LEG_RADIUS - pose.lift;
+            let top = BODY_TOP + pose.body_recoil;
+            if ms <= 75 {
+                assert!(bottom > top);
+            } else if pose.swing_rad > 0.0 {
+                assert!(bottom < top);
+            }
+            assert_eq!(
+                project_shackle_pt(HINGE, FREE_END, pose.swing_rad),
+                (HINGE, FREE_END)
+            );
+            assert!(x + LEG_RADIUS < 64.0 + 128.0 * MOTION_WIDTH / 2.0);
+        }
+    }
 }

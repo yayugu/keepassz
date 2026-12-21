@@ -39,6 +39,7 @@ export const IconUser = icon(User);
 export const IconGlobe = icon(Globe);
 
 export function KpzLogoMark({ size = 18 }: { size?: number }) {
-  // Preact 11 sets numeric style values as-is (no implicit `px`), so give lengths their unit.
-  return <span aria-hidden="true" class="kpz-logo" style={{ width: `${size}px`, height: `${size}px` }} />;
+  // Choose by CSS pixels, not the backing bitmap size on HiDPI displays.
+  const cls = size <= 32 ? "kpz-logo kpz-logo-small" : "kpz-logo";
+  return <span aria-hidden="true" class={cls} style={{ width: `${size}px`, height: `${size}px` }} />;
 }
