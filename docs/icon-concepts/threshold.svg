@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="512" height="512">
+  <defs>
+    <linearGradient id="night" x2="0" y2="1"><stop stop-color="#34b5a2"/><stop offset="1" stop-color="#0c373b"/></linearGradient>
+    <linearGradient id="hall" x2=".25" y2="1"><stop stop-color="#24625f"/><stop offset="1" stop-color="#06191c"/></linearGradient>
+    <linearGradient id="day" x2="0" y2="1"><stop stop-color="#41d7b9"/><stop offset="1" stop-color="#ffffeb"/></linearGradient>
+  </defs>
+  <path d="M41 62V46a39 39 0 0 1 78 0v16h-14V46a25 25 0 0 0-50 0v16Z" fill="url(#night)"/>
+  <path fill="url(#hall)" d="M21 54h118v95H21Z"/>
+  <path fill="#071b20" d="m21 54 59 47 59-47Z"/>
+  <path fill="url(#day)" d="M51 149 69 99a20 20 0 1 1 22 0l18 50Z"/>
+  <circle cx="86" cy="78" r="7" fill="#fffde9"/>
+  <path d="m62 92 11-10 14 11 9-6-6 12H70Z" fill="#77d6bf"/>
+  <path d="m67 96 12-6 14 7-13 10Z" fill="#38a697"/>
+  <path fill="#0d3839" d="M68 100h24v4H68zm-2 7h28v5H66zm-4 9h36v6H62zm-5 11h46v7H57zm-5 13h56v9H52Z"/>
+  <path d="M21 54h118" stroke="#5ce2c1" stroke-width="2"/>
+</svg>

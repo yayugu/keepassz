@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="512" height="512">
+  <defs>
+    <radialGradient id="bubble" cx=".39" cy=".34" r=".68">
+      <stop stop-color="#e7fff9"/><stop offset=".32" stop-color="#9ff4e1"/><stop offset=".66" stop-color="#34b5a2"/><stop offset=".86" stop-color="#097774"/><stop offset=".96" stop-color="#72f3d0"/><stop offset="1" stop-color="#effffa"/>
+    </radialGradient>
+    <linearGradient id="glass" x2=".95" y2=".2"><stop stop-color="#117876"/><stop offset=".09" stop-color="#a2fae6"/><stop offset=".24" stop-color="#47c3b0"/><stop offset=".47" stop-color="#efffff"/><stop offset=".8" stop-color="#1d998c"/><stop offset="1" stop-color="#8afae4"/></linearGradient>
+    <linearGradient id="glint" x2=".1" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></linearGradient>
+    <radialGradient id="drop" cx=".59" cy=".8" r=".8"><stop stop-color="#31baa3"/><stop offset="1" stop-color="#013f45"/></radialGradient>
+  </defs>
+  <g transform="rotate(14 80 87)">
+    <path d="M48 74V47a32 32 0 0 1 64 0v27" fill="none" stroke="url(#glass)" stroke-width="21"/>
+    <path d="M42 65V47a38 38 0 0 1 66-26" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round"/>
+    <rect x="17" y="49" width="126" height="101" rx="48" fill="url(#bubble)" stroke="#279c91"/>
+    <ellipse cx="72" cy="77" rx="44" ry="24" fill="url(#glint)"/>
+    <path d="M34 81q9-21 32-22" stroke="white" stroke-width="7" fill="none" stroke-linecap="round"/>
+    <path d="M67 116q-3 10 13 10t13-10l-5-15a17 17 0 1 0-16 0Z" stroke="#afffee" stroke-width="3" fill="url(#drop)"/>
+    <path d="M80 139q38 1 51-30-6 36-51 30" fill="#bbfff0"/>
+    <circle cx="120" cy="73" r="5" fill="white"/>
+  </g>
+</svg>
