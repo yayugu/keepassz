@@ -10,15 +10,62 @@ const root = path.resolve(__dirname, "..");
 const CHROME_DEV_KEY =
   "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmmHElusDQufDEUNPudpCsGnKqByHTlpl2j8v3W7XNL8hW1lQnu5N2kYb3i94697HKRfNvHlMVS7uB1cfaB88qNkmE4FBooTUHncd5ehIZUVNDl2v461lctRtpGgwt1SDj8buWVCvO4AyE31+kJYZG6D65YMcNJ0goTwDshPNF/a7LbUgrGJy6hICzEWDpbBeABnfv++xmRJfbvB1Vf8psTKONH0XL3ONfun1ippRBO029SVmvqPJqW1egOusOCX9fO8qktLuWwX+7Mst6XAgh1vZGT0touDEqWBP0hv1fYzLHb4D4kTtHITlh9BtThJ4BFvLTtQHYFcweBxEBEeHMQIDAQAB";
 
-const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+const WORKSPACE_CARGO_TOML = path.resolve(root, "../Cargo.toml");
 
-function makeManifest(target, store) {
+/**
+ * Single source of truth for the extension version: root `Cargo.toml`
+ * `[workspace.package].version`, overridable via `KEEPASSZ_VERSION`.
+ */
+function readWorkspaceVersion() {
+  const override = process.env.KEEPASSZ_VERSION?.trim();
+  if (override) return override.replace(/^v/, "");
+
+  const toml = fs.readFileSync(WORKSPACE_CARGO_TOML, "utf8");
+  let inWorkspacePkg = false;
+  for (const rawLine of toml.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith("[")) {
+      inWorkspacePkg = line === "[workspace.package]";
+      continue;
+    }
+    if (inWorkspacePkg) {
+      const m = line.match(/^version\s*=\s*"([^"]+)"/);
+      if (m) return m[1];
+    }
+  }
+  throw new Error(`Could not find [workspace.package].version in ${WORKSPACE_CARGO_TOML}`);
+}
+
+function resolveVersions(rawVersion, store) {
+  const numericPart = rawVersion.split("-", 1)[0];
+  const isStrictNumeric = /^\d+(\.\d+){0,3}$/.test(rawVersion);
+  if (store && !isStrictNumeric) {
+    throw new Error(
+      `Store builds require a numeric version (1-4 dot-separated integers); got "${rawVersion}"`,
+    );
+  }
+  if (!/^\d+(\.\d+){0,3}$/.test(numericPart)) {
+    throw new Error(`Invalid manifest version derived from "${rawVersion}"`);
+  }
+  for (const seg of numericPart.split(".")) {
+    const n = Number(seg);
+    if (!Number.isInteger(n) || n < 0 || n > 65535) {
+      throw new Error(`Version segment out of range (0..65535): "${rawVersion}"`);
+    }
+  }
+  return {
+    manifestVersion: store ? rawVersion : numericPart,
+    displayVersion: rawVersion,
+  };
+}
+
+function makeManifest(target, store, manifestVersion) {
   const base = {
     manifest_version: 3,
     default_locale: "en",
     name: "__MSG_extName__",
     short_name: "__MSG_extShortName__",
-    version: pkg.version,
+    version: manifestVersion,
     description: "__MSG_extDescription__",
     icons: {
       "16": "icons/icon-16.png",
@@ -158,7 +205,7 @@ function copyDir(src, dst) {
   }
 }
 
-async function buildTarget(target, watch, store, catalogs) {
+async function buildTarget(target, watch, store, catalogs, versions) {
   const outdir = path.join(root, "dist", target);
   fs.rmSync(outdir, { recursive: true, force: true });
   fs.mkdirSync(outdir, { recursive: true });
@@ -199,7 +246,7 @@ async function buildTarget(target, watch, store, catalogs) {
   );
   fs.writeFileSync(
     path.join(outdir, "manifest.json"),
-    JSON.stringify(makeManifest(target, store), null, 2) + "\n",
+    JSON.stringify(makeManifest(target, store, versions.manifestVersion), null, 2) + "\n",
   );
 
   const entryPoints = {
@@ -234,7 +281,7 @@ async function buildTarget(target, watch, store, catalogs) {
     sourcemap: watch ? "inline" : false,
     define: {
       __KPZ_TARGET__: JSON.stringify(target),
-      __KPZ_VERSION__: JSON.stringify(pkg.version),
+      __KPZ_VERSION__: JSON.stringify(versions.displayVersion),
     },
     logLevel: "info",
   });
@@ -258,9 +305,10 @@ const watch = args.includes("--watch");
 const store = args.includes("--store");
 const targets = args.filter((a) => a === "chrome" || a === "firefox");
 const toBuild = targets.length > 0 ? targets : ["chrome", "firefox"];
+const versions = resolveVersions(readWorkspaceVersion(), store);
 
 const catalogs = writeGeneratedI18n();
-await Promise.all(toBuild.map((t) => buildTarget(t, watch, store, catalogs)));
+await Promise.all(toBuild.map((t) => buildTarget(t, watch, store, catalogs, versions)));
 
 if (watch && fs.existsSync(LOCALES_DIR)) {
   let timer;
