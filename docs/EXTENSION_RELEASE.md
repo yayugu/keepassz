@@ -14,7 +14,7 @@ KeePassZ's browser extension shares its version with the desktop app (root `Carg
 3. `.github/workflows/extension.yml` runs automatically:
    - Installs the pinned `BUN_VERSION`, runs `typecheck` and `test`, and builds both store packages plus the full-repo source ZIP (`git archive HEAD`) for AMO reviewers.
    - Checks whether anything under `extension/`, `crates/keepassz/locales/`, or `crates/keepassz/assets/fonts/` changed since the previous stable `v*` tag.
-   - If changed (and the tag is not a prerelease containing `-`), runs `publish-chrome` and `publish-firefox` in parallel inside the `store-publish` GitHub Environment.
+   - If changed (and the tag is not a prerelease containing `-`), runs `publish-chrome` and `publish-firefox` in parallel inside the `extension-store-publish` GitHub Environment.
    - If unchanged, builds and verifies the extension but skips store submission so desktop-only hotfixes don't churn store reviews.
 4. **Manual submission / retry**: Open **Actions → Extension → Run workflow**, select the release tag (or `main`), and tick `publish_chrome` and/or `publish_firefox`.
 
@@ -22,7 +22,7 @@ KeePassZ's browser extension shares its version with the desktop app (root `Carg
 
 ## One-Time Credential Setup
 
-Store credentials live in a dedicated GitHub Environment (`store-publish`), never in repository-wide secrets.
+Store credentials live in a dedicated GitHub Environment (`extension-store-publish`), never in repository-wide secrets.
 
 ### 1. Firefox Add-ons (AMO) Credentials (~1 minute)
 
@@ -85,7 +85,7 @@ Store credentials live in a dedicated GitHub Environment (`store-publish`), neve
 
 ### 3. Configure the GitHub Environment & Secrets
 
-1. In your GitHub repository, go to **Settings → Environments → New environment** and name it **`store-publish`**.
+1. In your GitHub repository, go to **Settings → Environments → New environment** and name it **`extension-store-publish`**.
 2. Under **Deployment branches and tags**, choose **Selected branches and tags** and add deployment branch/tag rules:
    - Tag pattern: `v*`
    - *(Optional)* Branch: `main` (only if you want to trigger manual publishes from `main`)

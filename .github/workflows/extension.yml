@@ -2,7 +2,7 @@ name: Extension
 
 # Intentionally restricted to trusted pushes (`main` and release tags `v*`) and manual runs.
 # Never add `pull_request` or `pull_request_target` to this workflow: store publishing secrets
-# live in the `store-publish` GitHub Environment and must never be reachable from PR code.
+# live in the `extension-store-publish` GitHub Environment and must never be reachable from PR code.
 on:
   push:
     branches: [main]
@@ -171,7 +171,7 @@ jobs:
   publish-chrome:
     name: Publish to Chrome Web Store
     needs: [build]
-    # Isolated from build dependencies; only runs on trusted refs and guarded by `store-publish`.
+    # Isolated from build dependencies; only runs on trusted refs and guarded by `extension-store-publish`.
     if: >-
       github.event_name != 'pull_request' &&
       github.event_name != 'pull_request_target' &&
@@ -181,7 +181,7 @@ jobs:
           (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
       )
     runs-on: ubuntu-24.04
-    environment: store-publish
+    environment: extension-store-publish
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -213,7 +213,7 @@ jobs:
           (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
       )
     runs-on: ubuntu-24.04
-    environment: store-publish
+    environment: extension-store-publish
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
