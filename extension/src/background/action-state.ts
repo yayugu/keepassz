@@ -71,7 +71,7 @@ export function resolveToolbarActionState(
   if (!cap.associated) {
     return {
       icon: "connect",
-      title: tFor(locale, "ext.toolbar.connect"),
+      title: tFor(locale, "ext.toolbar.unpaired"),
     };
   }
   if (disabledOnSite) {

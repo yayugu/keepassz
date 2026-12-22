@@ -408,9 +408,9 @@ impl Render for BrowserPromptView {
                         .child(Self::header(
                             IconName::Plug,
                             p.browser_associate,
-                            ts("browser_prompt.associate_title"),
+                            ts("browser_prompt.pair_title"),
                             rust_i18n::t!(
-                                "browser_prompt.associate_subtitle",
+                                "browser_prompt.pair_subtitle",
                                 browser = browser_label(browser),
                                 extension = self.extension,
                                 vault = &self.vault_name
@@ -429,7 +429,7 @@ impl Render for BrowserPromptView {
                                             .text_xs()
                                             .font_medium()
                                             .text_color(muted)
-                                            .child(tr("browser_prompt.connection_name")),
+                                            .child(tr("browser_prompt.pairing_name")),
                                     )
                                     .child(Input::new(&input)),
                             )

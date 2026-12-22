@@ -81,7 +81,7 @@ pub enum GeneratorEvent {
 }
 
 pub struct GeneratorDrawer {
-    pronounceable: bool,
+    passphrase: bool,
     pw_opts: PasswordOptions,
     phrase_opts: PassphraseOptions,
     current: String,
@@ -140,7 +140,7 @@ impl GeneratorDrawer {
         });
 
         Self {
-            pronounceable: false,
+            passphrase: false,
             pw_opts,
             phrase_opts,
             current,
@@ -166,7 +166,7 @@ impl GeneratorDrawer {
     }
 
     pub fn regenerate(&mut self, cx: &mut Context<Self>) {
-        self.current = if self.pronounceable {
+        self.current = if self.passphrase {
             generate_passphrase(&self.phrase_opts)
         } else {
             generate_password(&self.pw_opts)
@@ -460,37 +460,37 @@ impl GeneratorDrawer {
         let muted_fg = theme.muted_foreground;
         let border = theme.border;
         let primary = theme.primary;
-        let pronounceable = self.pronounceable;
+        let passphrase = self.passphrase;
 
-        let slider_label = if pronounceable {
+        let slider_label = if passphrase {
             tr("generator.words")
         } else {
             tr("generator.length")
         };
-        let slider_value = if pronounceable {
+        let slider_value = if passphrase {
             self.phrase_opts.word_count
         } else {
             self.pw_opts.length
         };
-        let slider_state = if pronounceable {
+        let slider_state = if passphrase {
             &self.words_slider
         } else {
             &self.length_slider
         };
 
         // Borderless 1Password-style hairline rows directly on the modal surface;
-        // `Pronounceable` sits at the top so everything that depends on it follows below.
+        // `Passphrase` sits at the top so everything that depends on it follows below.
         let mut rows = div()
             .flex()
             .flex_col()
             .w_full()
             .child(popover_switch_row(
-                "gen-pronounceable",
-                tr("generator.pronounceable"),
-                pronounceable,
+                "gen-passphrase",
+                tr("generator.passphrase"),
+                passphrase,
                 muted_fg,
                 cx.listener(|this, v: &bool, _, cx| {
-                    this.pronounceable = *v;
+                    this.passphrase = *v;
                     this.show_separator_menu = false;
                     this.regenerate(cx);
                 }),
@@ -518,7 +518,7 @@ impl GeneratorDrawer {
                     ),
             );
 
-        if !pronounceable {
+        if !passphrase {
             rows = rows
                 .child(grouped_divider(border))
                 .child(self.render_charset_row(window, cx));

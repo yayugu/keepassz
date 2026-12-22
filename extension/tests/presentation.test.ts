@@ -151,7 +151,7 @@ describe("toolbar action state", () => {
     expect(state(true, true, true)).toEqual({ icon: "active", title: "KeePassZ" });
     expect(state(true, true, true, true)).toEqual({ icon: "off", title: "KeePassZ — Disabled on this site" });
     expect(state(true, false, true)).toEqual({ icon: "muted", title: "KeePassZ — Locked" });
-    expect(state(true, true, false)).toEqual({ icon: "connect", title: "KeePassZ — Connect to KeePassZ" });
+    expect(state(true, true, false)).toEqual({ icon: "connect", title: "KeePassZ — Not paired" });
     expect(state(false, false, false)).toEqual({ icon: "muted", title: "KeePassZ — Offline" });
     // Disabled sites only show once everything else is fine.
     expect(state(false, false, false, true).icon).toBe("muted");

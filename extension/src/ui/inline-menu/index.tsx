@@ -225,7 +225,7 @@ function InlineMenuApp() {
       {!ready ? (
           <div class="kpz-inline-body">
             <header class="kpz-heading">
-              <KpzLogoMark /> {offline ? t("ext.popup.offline_title") : locked ? t("ext.popup.locked_title") : t("ext.popup.connect")}
+              <KpzLogoMark /> {offline ? t("ext.popup.offline_title") : locked ? t("ext.popup.locked_title") : t("ext.popup.pair")}
             </header>
             {unpaired ? (
               <p class="kpz-caption">{t("ext.inline.unpaired_hint")}</p>

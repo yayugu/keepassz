@@ -69,7 +69,7 @@ impl VaultWorkspace {
     pub fn remove_browser_association(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.unlocked.vault.browser_remove_association(id) {
             self.persist_vault(
-                Some(rust_i18n::t!("workspace.toast.disconnected_browser", id = id).into_owned()),
+                Some(rust_i18n::t!("workspace.toast.unpaired_browser", id = id).into_owned()),
                 cx,
             );
         }
@@ -614,8 +614,7 @@ impl VaultWorkspace {
                     .browser_store_association(&name, &id_key);
                 self.persist_vault(
                     Some(
-                        rust_i18n::t!("workspace.toast.connected_browser", name = &name)
-                            .into_owned(),
+                        rust_i18n::t!("workspace.toast.paired_browser", name = &name).into_owned(),
                     ),
                     cx,
                 );

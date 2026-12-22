@@ -274,7 +274,11 @@ function PopupApp() {
   });
 
   const connect = async (type: "launch-and-connect" | "associate" | "request-unlock") => {
-    const failedMessage = () => t(type === "launch-and-connect" ? "ext.popup.launch_failed" : "ext.popup.connect_failed");
+    const failedMessage = () => t(
+      type === "launch-and-connect" ? "ext.popup.launch_failed"
+        : type === "associate" ? "ext.popup.pair_failed"
+        : "ext.popup.connect_failed",
+    );
     setBusy(true);
     try {
       const res = await sendBg<{ error?: string; unlocked?: boolean }>({ type });
@@ -311,16 +315,16 @@ function PopupApp() {
           <KpzLogoMark size={64} />
           {loading ? t("ext.popup.connecting") : (
             <>
-              <h1>{offline ? t("ext.popup.offline_title") : locked ? t("ext.popup.locked_title") : t("ext.popup.connect")}</h1>
+              <h1>{offline ? t("ext.popup.offline_title") : locked ? t("ext.popup.locked_title") : t("ext.popup.pair")}</h1>
               <p class="kpz-muted">
                 {offline ? t("ext.popup.offline_desc")
                   : locked ? t("ext.popup.locked_desc")
-                  : t("ext.popup.connect_desc")}
+                  : t("ext.popup.pair_desc")}
               </p>
               <button class="kpz-btn kpz-btn-primary" disabled={busy}
                 onClick={() => void connect(offline ? "launch-and-connect" : locked ? "request-unlock" : "associate")}>
                 {locked && <IconUnlock />}
-                {busy ? t("ext.popup.waiting") : offline ? t("ext.popup.launch_reconnect") : locked ? t("ext.popup.unlock") : t("ext.popup.connect")}
+                {busy ? t("ext.popup.waiting") : offline ? t("ext.popup.launch_reconnect") : locked ? t("ext.popup.unlock") : t("ext.popup.pair")}
               </button>
             </>
           )}

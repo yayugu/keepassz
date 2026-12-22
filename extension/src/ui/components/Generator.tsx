@@ -57,7 +57,7 @@ export function GeneratorOptionsForm({ options, onChange }: {
   return (
     <div class="kpz-gen-options">
       <label>
-        {t("generator.pronounceable")}
+        {t("generator.passphrase")}
         <ToggleSwitch checked={phrase} onChange={(checked) => set({ mode: checked ? "passphrase" : "random" })} />
       </label>
       <label>

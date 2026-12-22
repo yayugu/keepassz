@@ -68,7 +68,7 @@ const SHARED_EXACT_KEYS = new Set([
   "field.security_question",
   "field.security_answer",
   "generator.title",
-  "generator.pronounceable",
+  "generator.passphrase",
   "generator.words",
   "generator.length",
   "generator.characters",
