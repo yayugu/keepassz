@@ -24,7 +24,7 @@ import {
 import { computeFieldSelector } from "./detector/dom";
 import { autocompleteTokens } from "./detector/signals";
 import { PAGE_COLORS } from "../shared/palette";
-import { fieldSurface } from "./field-surface";
+import { iconSurface, isProbe, schemeAt } from "./surface";
 import { fillCard, fillFormCredentials, fillNewPassword, setInputValueSafely } from "./filler";
 import { deepActiveElement, frameHasFocus, frameHost, frameUrl, isTopFrame } from "./frames";
 import { IframeOverlay } from "./overlay-host";
@@ -169,6 +169,32 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     }
   }
 
+  /** In-page UI suits what it covers; the theme setting is for KeePassZ's own pages. */
+  function overlayTheme(overlay: IframeOverlay, anchor?: Element | null): "light" | "dark" {
+    const theme = schemeAt(overlay.bounds(), anchor);
+    overlay.setScheme(theme);
+    return theme;
+  }
+
+  /** Reads the page again for whatever is open. */
+  function retheme(): void {
+    if (activeInput && activeField && buttonOverlay?.isVisible()) paintButton(buttonOverlay, activeInput, activeField);
+    for (const overlay of [menuOverlay, toastOverlay]) {
+      if (!overlay?.isVisible()) continue;
+      const anchor = overlay === menuOverlay ? activeInput : null;
+      overlay.post({ type: "kpz-theme-update", theme: overlayTheme(overlay, anchor) });
+    }
+    customPicker?.applyTheme();
+  }
+
+  let rethemeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** After the page's own colour transitions. */
+  function scheduleRetheme(): void {
+    clearTimeout(rethemeTimer);
+    rethemeTimer = setTimeout(retheme, 400);
+  }
+
   // ---- Overlays ------------------------------------------------------------
 
   function ensureButtonOverlay(): IframeOverlay {
@@ -232,6 +258,31 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     if (menuOpen) menuOverlay?.showMenu(r);
   }
 
+  /** The icon sits on the field's own colour. */
+  function paintButton(btn: IframeOverlay, input: HTMLInputElement, field: ClassifiedField): void {
+    // Painting the host (page pixels) and the frame both avoids edge gaps at fractional zoom;
+    // matching color-schemes keeps Chrome from backing the frame with an opaque canvas.
+    const bb = btn.bounds();
+    const surface = iconSurface(input, { x: bb.left + bb.width / 2, y: bb.top + bb.height / 2 });
+    const scheme = surface.dark ? "dark" : "light";
+    Object.assign(btn.host.style, {
+      background:
+        surface.color ??
+        (surface.dark ? PAGE_COLORS.inlineFallbackBgDark : PAGE_COLORS.inlineFallbackBgLight),
+      boxShadow: surface.color
+        ? "none"
+        : `0 0 0 1px ${surface.dark ? PAGE_COLORS.inlineFallbackRingDark : PAGE_COLORS.inlineFallbackRingLight}`,
+    });
+    btn.setScheme(scheme);
+    btn.post({
+      type: "kpz-button-state",
+      kind: modeFor(field),
+      theme: scheme,
+      language: settings.language,
+      surface: surface.color,
+    });
+  }
+
   async function showInlineButtonFor(
     input: HTMLInputElement,
     form: DetectedForm,
@@ -245,27 +296,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     const btn = ensureButtonOverlay();
     repositionOverlays();
 
-    // The icon follows the page, not the extension theme: it sits on the field's own colour.
-    // Painting the host (page pixels) and the frame both avoids edge gaps at fractional zoom;
-    // matching color-schemes keeps Chrome from backing the frame with an opaque canvas.
-    const surface = fieldSurface(input);
-    const scheme = surface.dark ? "dark" : "light";
-    Object.assign(btn.host.style, {
-      background:
-        surface.color ??
-        (surface.dark ? PAGE_COLORS.inlineFallbackBgDark : PAGE_COLORS.inlineFallbackBgLight),
-      boxShadow: surface.color
-        ? "none"
-        : `0 0 0 1px ${surface.dark ? PAGE_COLORS.inlineFallbackRingDark : PAGE_COLORS.inlineFallbackRingLight}`,
-    });
-    btn.iframe.style.colorScheme = scheme;
-    btn.post({
-      type: "kpz-button-state",
-      kind: modeFor(field),
-      theme: scheme,
-      language: settings.language,
-      surface: surface.color,
-    });
+    paintButton(btn, input, field);
 
     if (settings.autoOpenInlineOnFocus) {
       await openInlineMenu(input, form, field);
@@ -396,7 +427,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       mode,
       url: frameUrl(),
       host: frameHost(),
-      theme: settings.theme,
+      theme: overlayTheme(menu, input),
       language: settings.language,
       capabilities: candRes.capabilities,
       entries: candRes.entries,
@@ -570,7 +601,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       type: "kpz-toast-show",
       kind: "site-disabled",
       host,
-      theme: settings.theme,
+      theme: overlayTheme(t),
       language: settings.language,
     });
   }
@@ -583,7 +614,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       type: "kpz-toast-show",
       kind: "save-credential",
       pending,
-      theme: settings.theme,
+      theme: overlayTheme(t),
       language: settings.language,
     });
   }
@@ -595,7 +626,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       type: "kpz-toast-show",
       kind: "add-url",
       ...offer,
-      theme: settings.theme,
+      theme: overlayTheme(t),
       language: settings.language,
     });
   }
@@ -691,7 +722,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
         rescan();
       }
     }, frameHost());
-    customPicker.start(settings.theme, settings.language);
+    customPicker.start(settings.language);
   }
 
   // ---- Page events ---------------------------------------------------------
@@ -894,7 +925,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
                 rpName: rp.name || window.location.hostname,
                 username: user.name || user.displayName || "",
                 existingEntries: cand.entries,
-                theme: settings.theme,
+                theme: overlayTheme(t),
                 language: settings.language,
               });
             },
@@ -1070,12 +1101,10 @@ type MenuMode = "login" | "generate" | "totp" | "card";
 
     if (m.type === "kpz-settings-updated" && m.settings) {
       settings = m.settings as ExtensionSettings;
-      customPicker?.setTheme(settings.theme);
       customPicker?.setLanguage(settings.language);
-      const appearance = { type: "kpz-theme-update", theme: settings.theme, language: settings.language };
-      buttonOverlay?.post({ type: "kpz-locale-update", language: settings.language });
-      menuOverlay?.post(appearance);
-      toastOverlay?.post(appearance);
+      for (const overlay of [buttonOverlay, menuOverlay, toastOverlay]) {
+        overlay?.post({ type: "kpz-locale-update", language: settings.language });
+      }
       if (isInlineDisabledHere()) {
         hideInlineUi();
       }
@@ -1154,8 +1183,15 @@ type MenuMode = "login" | "generate" | "totp" | "card";
   submitWatcher.start();
 
   // Observe dynamic SPA DOM updates
-  const mo = new MutationObserver(() => scheduleRescan());
+  const mo = new MutationObserver((records) => {
+    if (records.some((r) => [...r.addedNodes, ...r.removedNodes].some((n) => !isProbe(n)))) scheduleRescan();
+  });
   mo.observe(document.documentElement, { childList: true, subtree: true });
+
+  // Sites switch between light and dark with the browser, or by marking <html> or <body>.
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", scheduleRetheme);
+  const marks = new MutationObserver(scheduleRetheme);
+  for (const el of [document.documentElement, document.body]) if (el) marks.observe(el, { attributes: true });
 
   // Bootstrap initial settings
   void (async () => {

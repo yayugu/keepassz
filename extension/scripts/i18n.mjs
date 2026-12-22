@@ -86,7 +86,6 @@ const SHARED_EXACT_KEYS = new Set([
   "generator.use_password",
   "settings.general.group_appearance",
   "settings.general.theme",
-  "settings.general.theme_system",
   "settings.general.theme_light",
   "settings.general.theme_dark",
   "settings.general.language",

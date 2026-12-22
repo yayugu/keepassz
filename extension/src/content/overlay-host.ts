@@ -153,6 +153,17 @@ export class IframeOverlay {
     if (this.host.hidePopover && this.host.matches(":popover-open")) this.host.hidePopover();
   }
 
+  /** Viewport box, for reading what is behind it. */
+  bounds(): Bounds {
+    const r = this.host.getBoundingClientRect();
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  }
+
+  /** Frame and document agree on the scheme, so Chrome does not back the frame with an opaque canvas. */
+  setScheme(scheme: "light" | "dark"): void {
+    this.iframe.style.colorScheme = scheme;
+  }
+
   isVisible(): boolean {
     return this.host.style.display !== "none";
   }

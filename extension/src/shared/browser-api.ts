@@ -22,6 +22,7 @@ export async function getActiveTab(): Promise<chrome.tabs.Tab | null> {
   return tabs[0] ?? null;
 }
 
+/** `system` is "Browser" in the settings: the light or dark mode the browser gives its pages. */
 export type ThemeSetting = "system" | "light" | "dark";
 
 export function resolveEffectiveTheme(setting: ThemeSetting): "light" | "dark" {

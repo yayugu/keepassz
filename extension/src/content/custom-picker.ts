@@ -1,9 +1,9 @@
-import { resolveEffectiveTheme, type ThemeSetting } from "../shared/browser-api";
 import { resolveLocale, tFor, type LanguageSetting, type Locale } from "../shared/i18n";
 import type { CustomFieldMapping } from "../shared/types";
 import { PAGE_COLORS } from "../shared/palette";
 import controls from "../ui/controls.css";
 import { computeFieldSelector } from "./detector/dom";
+import { schemeAt } from "./surface";
 
 type Role = "username" | "password" | "totp" | "submit" | "extra";
 
@@ -28,18 +28,13 @@ export class CustomFieldPicker {
     this.mappingHost = host.toLowerCase();
   }
 
-  private theme: ThemeSetting = "system";
   private locale: Locale = resolveLocale("system");
-  private readonly appearance = matchMedia("(prefers-color-scheme: dark)");
-  private readonly applyTheme = () => {
-    if (this.host) this.host.dataset.theme = resolveEffectiveTheme(this.theme);
-  };
   private updateButtons?: () => void;
   private updateLabels?: () => void;
 
-  setTheme(theme: ThemeSetting): void {
-    this.theme = theme;
-    this.applyTheme();
+  /** Light or dark, to suit the page behind the bar. */
+  applyTheme(): void {
+    if (this.host) this.host.dataset.theme = schemeAt(this.host.getBoundingClientRect());
   }
 
   setLanguage(language: LanguageSetting): void {
@@ -48,13 +43,11 @@ export class CustomFieldPicker {
     this.updateLabels?.();
   }
 
-  start(theme: ThemeSetting, language: LanguageSetting = "system"): void {
+  start(language: LanguageSetting = "system"): void {
     if (this.host) return;
     this.host = document.createElement("div");
     this.host.setAttribute("data-kpz-custom-picker", "true");
-    this.setTheme(theme);
     this.setLanguage(language);
-    this.appearance.addEventListener("change", this.applyTheme);
     Object.assign(this.host.style, {
       position: "fixed",
       top: "12px",
@@ -165,6 +158,7 @@ export class CustomFieldPicker {
     });
 
     (document.documentElement ?? document.body).appendChild(this.host);
+    this.applyTheme();
     document.addEventListener("mouseover", this.onHover, true);
     document.addEventListener("click", this.onClick, true);
     document.addEventListener("keydown", this.onKeyDown, true);
@@ -237,7 +231,6 @@ export class CustomFieldPicker {
   };
 
   stop(): void {
-    this.appearance.removeEventListener("change", this.applyTheme);
     this.updateButtons = undefined;
     this.updateLabels = undefined;
     document.removeEventListener("mouseover", this.onHover, true);

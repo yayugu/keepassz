@@ -1041,6 +1041,8 @@ ext:
   options:
     title: "KeePassZ設定"
     saved: "設定を保存しました"
+    theme_browser: "ブラウザ"
+    theme_desc: "Webサイト上の表示は、この設定ではなくページの背景に合わせます。"
     language_browser: "ブラウザ"
     popup_zoom: "ポップアップの表示サイズ"
     popup_zoom_desc: "Webサイト上の候補や保存プロンプトはページの拡大率に従います。"

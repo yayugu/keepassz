@@ -1032,6 +1032,8 @@ ext:
   options:
     title: "KeePassZ Settings"
     saved: "Settings saved"
+    theme_browser: "Browser"
+    theme_desc: "On websites, KeePassZ matches the page instead."
     language_browser: "Browser"
     popup_zoom: "Popup zoom"
     popup_zoom_desc: "On websites, suggestions and save prompts follow page zoom."

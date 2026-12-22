@@ -130,10 +130,10 @@ function OptionsApp() {
     <main class="kpz-options-shell">
       <header class="kpz-heading"><KpzLogoMark size={28} /><h1>{t("ext.options.title")}</h1></header>
       <Group title={t("settings.general.group_appearance")}>
-        <Row title={t("settings.general.theme")}>
+        <Row title={t("settings.general.theme")} description={t("ext.options.theme_desc")}>
           <Segments label={t("settings.general.theme")} value={settings.theme} onChange={(theme) => update({ theme })}
             choices={[
-              ["system", t("settings.general.theme_system")],
+              ["system", t("ext.options.theme_browser")],
               ["light", t("settings.general.theme_light")],
               ["dark", t("settings.general.theme_dark")],
             ] as const} />
