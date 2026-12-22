@@ -37,6 +37,20 @@ export function toolbarIconPaths(
   };
 }
 
+/**
+ * Chrome's mode after its offscreen document measured `device`. That document sees the device's
+ * mode, not a Light / Dark picked in Chrome, so it only counts when no page has reported yet, or
+ * when the device changed and Chrome followed it before.
+ */
+export function schemeAfterDeviceProbe(
+  known: ColorScheme | undefined,
+  previousDevice: ColorScheme | undefined,
+  device: ColorScheme,
+): ColorScheme {
+  if (!known) return device;
+  return previousDevice && previousDevice !== device && known === previousDevice ? device : known;
+}
+
 export function resolveToolbarActionState(
   cap: Pick<Capabilities, "connected" | "vaultUnlocked" | "associated">,
   disabledOnSite: boolean,

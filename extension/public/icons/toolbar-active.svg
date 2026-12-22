@@ -14,7 +14,7 @@
     <path d="M70.8 91.887V102.7A6.8 6.8 0 0 1 57.2 102.7V91.887A12 12 0 1 1 70.8 91.887Z" fill="#1C3030"/>
   </g>
   <g class="on-dark">
-    <path d="M33 60V39C33 21 47 11 64 11S95 21 95 39V60" fill="none" stroke="#CBD6E2" stroke-width="17"/>
+    <path d="M33 60V39C33 21 47 11 64 11S95 21 95 39V60" fill="none" stroke="#A3AEBA" stroke-width="17"/>
     <path fill="#34B5A2" fill-rule="evenodd" d="M27 52H101A22 22 0 0 1 123 74V104A22 22 0 0 1 101 126H27A22 22 0 0 1 5 104V74A22 22 0 0 1 27 52Z
       M70.8 91.887V102.7A6.8 6.8 0 0 1 57.2 102.7V91.887A12 12 0 1 1 70.8 91.887Z"/>
   </g>

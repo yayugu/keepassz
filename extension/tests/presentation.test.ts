@@ -3,7 +3,7 @@ import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyLocale } from "../src/shared/i18n";
 import type { EntrySummary, IconBundle } from "../src/shared/types";
-import { resolveToolbarActionState, toolbarIconPaths } from "../src/background/action-state";
+import { resolveToolbarActionState, schemeAfterDeviceProbe, toolbarIconPaths } from "../src/background/action-state";
 import { EntryBadge } from "../src/ui/components/EntryBadge";
 import { KpzLogoMark } from "../src/ui/components/Icons";
 import { Detail } from "../src/ui/popup/Detail";
@@ -156,6 +156,14 @@ describe("toolbar action state", () => {
     // Disabled sites only show once everything else is fine.
     expect(state(false, false, false, true).icon).toBe("muted");
     expect(state(true, true, false, true).icon).toBe("connect");
+  });
+  it("lets the device's mode count only where Chrome follows it", () => {
+    expect(schemeAfterDeviceProbe(undefined, undefined, "dark")).toBe("dark");
+    // Dark picked in Chrome on a light device: a restart keeps it.
+    expect(schemeAfterDeviceProbe("dark", "light", "light")).toBe("dark");
+    expect(schemeAfterDeviceProbe("dark", undefined, "light")).toBe("dark");
+    // Chrome followed the device, which changed while Chrome was closed.
+    expect(schemeAfterDeviceProbe("light", "light", "dark")).toBe("dark");
   });
   it("uses light/dark PNGs on Chrome and the self-theming SVG on Firefox", () => {
     expect(toolbarIconPaths("active", "dark", "chrome")).toEqual({

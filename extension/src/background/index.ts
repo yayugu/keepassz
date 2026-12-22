@@ -26,7 +26,7 @@ import {
   type PendingCredentialSave,
   type PopupTransientState,
 } from "../shared/types";
-import { resolveToolbarActionState, toolbarIconPaths, type ToolbarActionState } from "./action-state";
+import { resolveToolbarActionState, schemeAfterDeviceProbe, toolbarIconPaths, type ToolbarActionState } from "./action-state";
 import {
   cardFrames, collectClaims, loginFrames, originOf, recordClaim, sameOrigin, senderFrameUrl,
 } from "./frames";
@@ -84,9 +84,10 @@ client.onEvent((ev) => {
   void client.getCapabilities();
 });
 
-// Chrome's light/dark mode as last reported by a page (see `browserColorScheme`), kept across
-// browser restarts so the icon is right before any page reports.
+// Chrome's light/dark mode as last reported by a page, and the device's mode as last measured
+// off screen. Both are kept across browser restarts.
 const KEY_TOOLBAR_SCHEME = "kpz_toolbar_scheme";
+const KEY_DEVICE_SCHEME = "kpz_device_scheme";
 const OFFSCREEN_URL = "offscreen.html";
 let toolbarScheme: ColorScheme | undefined;
 
@@ -101,14 +102,23 @@ async function currentToolbarScheme(): Promise<ColorScheme> {
 
 async function noteBrowserColorScheme(scheme: unknown): Promise<void> {
   if (__KPZ_TARGET__ !== "chrome" || (scheme !== "light" && scheme !== "dark")) return;
-  if ((await currentToolbarScheme()) === scheme) return;
+  const changed = (await currentToolbarScheme()) !== scheme;
   toolbarScheme = scheme;
   await chrome.storage.local.set({ [KEY_TOOLBAR_SCHEME]: scheme });
-  await refreshActionStates();
+  if (changed) await refreshActionStates();
+}
+
+async function noteDeviceColorScheme(device: unknown): Promise<void> {
+  if (device !== "light" && device !== "dark") return;
+  const stored = await chrome.storage.local.get([KEY_TOOLBAR_SCHEME, KEY_DEVICE_SCHEME]);
+  await chrome.storage.local.set({ [KEY_DEVICE_SCHEME]: device });
+  const known = stored[KEY_TOOLBAR_SCHEME] as ColorScheme | undefined;
+  const scheme = schemeAfterDeviceProbe(known, stored[KEY_DEVICE_SCHEME] as ColorScheme | undefined, device);
+  if (scheme !== known) await noteBrowserColorScheme(scheme); // A page may have reported meanwhile.
 }
 
 /**
- * Measures the mode once, without waiting for a page: the mode may have changed while the
+ * Measures the device's mode once, without waiting for a page: it may have changed while the
  * browser was closed, and a new install has no stored value. The offscreen document reports
  * with a `color-scheme` message and is closed then. (It is never drawn, so it would not see
  * later changes; open pages report those.)
@@ -126,7 +136,10 @@ async function probeBrowserColorScheme(): Promise<void> {
 
 async function applyActionState(state: ToolbarActionState, tabId?: number): Promise<void> {
   const target = tabId !== undefined ? { tabId } : {};
-  const scheme = await currentToolbarScheme();
+  // Incognito windows are always dark, and their pages report the device's mode.
+  const incognito = __KPZ_TARGET__ === "chrome" && tabId !== undefined
+    && (await chrome.tabs.get(tabId).catch(() => null))?.incognito;
+  const scheme = incognito ? "dark" : await currentToolbarScheme();
   await Promise.all([
     chrome.action.setIcon({ ...target, path: toolbarIconPaths(state.icon, scheme) }),
     chrome.action.setTitle({ ...target, title: state.title }),
@@ -504,7 +517,7 @@ async function handleMessage(
       // A top-level content script starts only once a real document replaces the auth prompt.
       if (sender.frameId === 0 && sender.tab?.id !== undefined) finishHttpAuthNavigation(sender.tab.id);
       // Content scripts' first message carries the mode, from top frames only (see `browserColorScheme`).
-      if (!sender.tab || sender.frameId === 0) void noteBrowserColorScheme(msg.colorScheme);
+      if (!sender.tab || (sender.frameId === 0 && !sender.tab.incognito)) void noteBrowserColorScheme(msg.colorScheme);
       const [capabilities, settings] = await Promise.all([
         client.getCapabilities(),
         loadSettings(),
@@ -519,10 +532,12 @@ async function handleMessage(
     }
 
     case "color-scheme": {
-      if (sender.tab && sender.frameId !== 0) return { ok: false };
-      await noteBrowserColorScheme(msg.scheme);
+      if (sender.tab && (sender.frameId !== 0 || sender.tab.incognito)) return { ok: false };
       if (sender.url === chrome.runtime.getURL(OFFSCREEN_URL)) {
+        await noteDeviceColorScheme(msg.scheme);
         await chrome.offscreen.closeDocument().catch(() => {});
+      } else {
+        await noteBrowserColorScheme(msg.scheme);
       }
       return { ok: true };
     }
