@@ -503,13 +503,22 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
 .kpz-inline-list .kpz-entry-row { height: 52px; }
 .kpz-inline-card .kpz-search { margin: 8px 8px 0; }
 .kpz-inline-body, .kpz-toast-card { display: flex; flex-direction: column; gap: 12px; padding: 14px; }
-.kpz-inline-body .kpz-gen-preview .kpz-password { font-size: 14px; }
-.kpz-inline-generator { gap: 10px; }
-.kpz-inline-generator .kpz-gen-note { margin-top: 6px; }
-.kpz-disclosure { align-self: flex-start; margin: -4px 0 -4px -6px; color: var(--kpz-text-muted); }
+.kpz-inline-generator { padding: 5px; }
+.kpz-inline-suggestion { position: relative; }
+.kpz-inline-suggestion .kpz-inline-code { padding-right: 44px; }
+.kpz-inline-suggestion .kpz-password { display: block; font-size: 15px; line-height: 22px; }
+.kpz-inline-suggestion .kpz-icon-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  translate: 0 -50%;
+  color: var(--kpz-text-muted);
+}
+.kpz-inline-generator .kpz-gen-note { margin: 0; padding: 4px 9px 6px; }
+.kpz-inline-generator .kpz-gen-strength { margin: 2px 9px 0; }
 .kpz-disclosure svg { transition: transform 140ms; }
 .kpz-disclosure[aria-expanded="true"] svg { transform: rotate(180deg); }
-.kpz-inline-generator .kpz-gen-options { margin: -4px 0 0; }
+.kpz-inline-generator .kpz-gen-options { margin: 4px 5px 0; }
 .kpz-inline-generator .kpz-gen-options > div { flex-wrap: wrap; gap: 6px; padding-block: 8px; }
 .kpz-inline-generator .kpz-charsets { width: 100%; }
 .kpz-inline-footer { position: sticky; bottom: 0; padding: 4px 6px; gap: 2px; flex-wrap: wrap; }
@@ -529,7 +538,6 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
 }
 .kpz-inline-code:hover { background: var(--kpz-list-hover); }
 .kpz-entry-row.kpz-kbd-active, .kpz-inline-code.kpz-kbd-active { background: var(--kpz-list-hover); box-shadow: inset 0 0 0 1.5px var(--kpz-ring); }
-.kpz-btn.kpz-kbd-active { box-shadow: 0 0 0 2px var(--kpz-ring); }
 .kpz-inline-list .kpz-section-label { padding: 4px 6px 3px; }
 .kpz-inline-list .kpz-entry-wrap + .kpz-section-label { margin-top: 6px; }
 .kpz-inline-list .kpz-passkey-icon { width: 36px; height: 36px; }

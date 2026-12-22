@@ -5,10 +5,10 @@ import {
 } from "../../shared/generator";
 import { t } from "../../shared/i18n";
 import type { Capabilities, EntrySummary, IconBundle, IdentitySuggestion, PasskeyOffer } from "../../shared/types";
-import { Countdown, EntryRow } from "../components/Entry";
-import { GeneratedPreview, GeneratorOptionsForm } from "../components/Generator";
+import { Countdown, EntryRow, Password } from "../components/Entry";
+import { AdjustedNote, GeneratorOptionsForm, StrengthBar } from "../components/Generator";
 import {
-  IconBan, IconChevronDown, IconFillArrow, IconMail, IconPasskey, IconSearch, IconUnlock, IconUser, IconX, KpzLogoMark,
+  IconBan, IconChevronDown, IconMail, IconPasskey, IconRefresh, IconSearch, IconUnlock, IconUser, IconX, KpzLogoMark,
 } from "../components/Icons";
 import { postParent, reportHeight, useOverlay } from "../overlay";
 
@@ -96,36 +96,44 @@ function IdentityRows({ identities }: { identities: IdentitySuggestion[] }) {
   );
 }
 
-/** Suggested password for a new-password field, with the popup's options one click away. */
-function SuggestedPassword({ rules, onUse }: { rules: FieldRules; onUse: (password: string) => void }) {
+/** Suggested password for a new-password field: a row to click, like the one-time code. */
+function SuggestedPassword({ rules, showOptions, onUse }: {
+  rules: FieldRules;
+  showOptions: boolean;
+  onUse: (password: string) => void;
+}) {
   const [options, setOptions] = useState<GeneratorOptions | null>(null);
-  const [showOptions, setShowOptions] = useState(false);
   const [nonce, setNonce] = useState(0);
   useEffect(() => { void loadGeneratorOptions().then(setOptions); }, []);
   // Reopening posts equal rules in a new object; that alone must not change the password.
   const rulesKey = JSON.stringify(rules);
   const result = useMemo(() => options && generatePassword(options, rules), [options, rulesKey, nonce]);
-  // Loading options and opening Options resize the card without re-rendering the menu.
+  // Loading and changing options resize the card without re-rendering the menu.
   useLayoutEffect(reportHeight);
   if (!options || !result) return null;
   return (
-    <div class="kpz-inline-body kpz-inline-generator">
-      <header class="kpz-heading"><KpzLogoMark /> {t("ext.inline.suggested_password")}</header>
-      <div>
-        <GeneratedPreview result={result} onRefresh={() => setNonce(nonce + 1)} />
+    <div class="kpz-inline-generator">
+      <div class="kpz-inline-suggestion">
+        <button class="kpz-inline-code" data-kpz-item title={t("generator.use_password")}
+          onClick={() => onUse(result.password)}>
+          <span class="kpz-grow">
+            <span class="kpz-field-label">{t("ext.inline.suggested_password")}</span>
+            <Password value={result.password} />
+          </span>
+        </button>
+        <button class="kpz-icon-btn" title={t("ext.entry.generate_another")} onClick={() => setNonce(nonce + 1)}>
+          <IconRefresh />
+        </button>
       </div>
-      <button class="kpz-btn kpz-btn-primary" data-kpz-item onClick={() => onUse(result.password)}>
-        <IconFillArrow /> {t("generator.use_password")}
-      </button>
-      <button class="kpz-btn kpz-btn-ghost kpz-compact kpz-disclosure" aria-expanded={showOptions}
-        onClick={() => setShowOptions(!showOptions)}>
-        {t("ext.inline.options")} <IconChevronDown size={14} />
-      </button>
+      <AdjustedNote result={result} />
       {showOptions && (
-        <GeneratorOptionsForm options={options} onChange={(next) => {
-          setOptions(next);
-          void saveGeneratorOptions(next);
-        }} />
+        <>
+          <StrengthBar result={result} />
+          <GeneratorOptionsForm options={options} onChange={(next) => {
+            setOptions(next);
+            void saveGeneratorOptions(next);
+          }} />
+        </>
       )}
     </div>
   );
@@ -134,6 +142,8 @@ function SuggestedPassword({ rules, onUse }: { rules: FieldRules; onUse: (passwo
 function InlineMenuApp() {
   const [data, setData] = useState<Suggestions | null>(null);
   const [launching, setLaunching] = useState(false);
+  /** The field whose generator options are open; another field starts with them closed. */
+  const [optionsField, setOptionsField] = useState<number | null>(null);
   const [query, setQuery] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const searching = query !== null;
@@ -189,7 +199,10 @@ function InlineMenuApp() {
     if (text !== null) postParent({ action: "search-vault", query: text });
     else setResults(null);
   };
-  const showEntries = !offline && !locked && !unpaired && mode !== "generate" && !totp;
+  const ready = !offline && !locked && !unpaired;
+  const generating = ready && mode === "generate";
+  const showOptions = optionsField === data.fieldId;
+  const showEntries = ready && mode !== "generate" && !totp;
   const passkeys = !searching ? data.passkeys ?? [] : [];
   const identities = !searching ? data.identities ?? [] : [];
   const empty = searching ? t("ext.popup.no_matches")
@@ -209,7 +222,7 @@ function InlineMenuApp() {
       if (searching) search(null);
       else postParent({ action: "close" });
     }}>
-      {offline || locked || unpaired ? (
+      {!ready ? (
           <div class="kpz-inline-body">
             <header class="kpz-heading">
               <KpzLogoMark /> {offline ? t("ext.popup.offline_title") : locked ? t("ext.popup.locked_title") : t("ext.popup.connect")}
@@ -226,8 +239,8 @@ function InlineMenuApp() {
               </button>
             )}
           </div>
-        ) : mode === "generate" ? (
-          <SuggestedPassword key={data.fieldId} rules={data.generatorRules ?? {}}
+        ) : generating ? (
+          <SuggestedPassword key={data.fieldId} rules={data.generatorRules ?? {}} showOptions={showOptions}
             onUse={(password) => postParent({ action: "fill-generated", password })} />
         ) : totp ? (
           <div class="kpz-inline-list">
@@ -272,7 +285,13 @@ function InlineMenuApp() {
             <IconSearch size={14} /> {searching ? t("ext.popup.section_this_site") : t("ext.inline.search_vault")}
           </button>
         )}
-        <span class="kpz-grow kpz-ellipsis">{!showEntries && host}</span>
+        {generating && (
+          <button class="kpz-btn kpz-btn-ghost kpz-compact kpz-disclosure" aria-expanded={showOptions}
+            onClick={() => setOptionsField(showOptions ? null : data.fieldId)}>
+            {t("ext.inline.options")} <IconChevronDown size={14} />
+          </button>
+        )}
+        <span class="kpz-grow kpz-ellipsis">{!showEntries && !generating && host}</span>
         <button class="kpz-btn kpz-btn-ghost kpz-compact" title={t("ext.inline.disable_on_site_tooltip", { host })}
           onClick={() => postParent({ action: "disable-site" })}><IconBan size={14} /> {t("ext.inline.disable_on_site")}</button>
       </footer>

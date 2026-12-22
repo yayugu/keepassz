@@ -4,23 +4,35 @@ import { strengthStyle } from "../popup/presentation";
 import { ToggleSwitch } from "./Controls";
 import { PasswordPreview } from "./Entry";
 
-/** Generated password with its strength bar and any note about the site's requirements. */
-export function GeneratedPreview({ result, onRefresh }: { result: GeneratedPassword; onRefresh: () => void }) {
+export function StrengthBar({ result }: { result: GeneratedPassword }) {
   const rating = strengthFromBits(result.bits, result.password.length);
   const ratingText = strengthLabel(rating);
   const strength = strengthStyle[rating];
   return (
+    <div class="kpz-track kpz-gen-strength" title={t("ext.generator.strength_tooltip", { strength: ratingText })} role="meter" aria-label={t("ext.generator.strength_label")}
+      aria-valuenow={strength.ratio} aria-valuetext={ratingText}>
+      <span style={{ width: `${strength.ratio}%`, background: strength.color }} />
+    </div>
+  );
+}
+
+/** Says when the site's requirements changed what the options asked for. */
+export function AdjustedNote({ result }: { result: GeneratedPassword }) {
+  if (!result.adjusted) return null;
+  return (
+    <p class="kpz-caption kpz-gen-note">
+      {result.fallback ? t("ext.generator.adjusted_fallback") : t("ext.generator.adjusted_note")}
+    </p>
+  );
+}
+
+/** Generated password with its strength bar and any note about the site's requirements. */
+export function GeneratedPreview({ result, onRefresh }: { result: GeneratedPassword; onRefresh: () => void }) {
+  return (
     <>
       <PasswordPreview value={result.password} onRefresh={onRefresh} />
-      <div class="kpz-track kpz-gen-strength" title={t("ext.generator.strength_tooltip", { strength: ratingText })} role="meter" aria-label={t("ext.generator.strength_label")}
-        aria-valuenow={strength.ratio} aria-valuetext={ratingText}>
-        <span style={{ width: `${strength.ratio}%`, background: strength.color }} />
-      </div>
-      {result.adjusted && (
-        <p class="kpz-caption kpz-gen-note">
-          {result.fallback ? t("ext.generator.adjusted_fallback") : t("ext.generator.adjusted_note")}
-        </p>
-      )}
+      <StrengthBar result={result} />
+      <AdjustedNote result={result} />
     </>
   );
 }
