@@ -122,6 +122,8 @@ gpui_kit::assets::icon_assets!(
 
 /// Optically centered Lucide folder icon (`y: 3.5..20.5`, center `12.0` in `24x24`).
 const CENTERED_FOLDER_SVG: &[u8] = include_bytes!("../assets/icons/folder.svg");
+/// Windows Hello's smile (Lucide has none); drawn through [`ui_helpers::auth_method_icon`].
+const WINDOWS_HELLO_SVG: &[u8] = include_bytes!("../assets/icons/windows-hello.svg");
 
 struct AppAssets;
 
@@ -129,6 +131,9 @@ impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         if path == "icons/folder.svg" {
             return Ok(Some(Cow::Borrowed(CENTERED_FOLDER_SVG)));
+        }
+        if path == ui_helpers::WINDOWS_HELLO_ICON_PATH {
+            return Ok(Some(Cow::Borrowed(WINDOWS_HELLO_SVG)));
         }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
@@ -139,6 +144,9 @@ impl AssetSource for AppAssets {
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
+        if ui_helpers::WINDOWS_HELLO_ICON_PATH.starts_with(path) {
+            paths.push(ui_helpers::WINDOWS_HELLO_ICON_PATH.into());
+        }
         paths.sort();
         paths.dedup();
         Ok(paths)

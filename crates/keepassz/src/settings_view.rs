@@ -8,8 +8,8 @@ use crate::browser::BrowserServerStatus;
 use crate::i18n::{self, tr, ts};
 use crate::theme::{MONO_FONT_FAMILY, MONO_FONT_WEIGHT, detail_label_color, tabular_font_features};
 use crate::ui_helpers::{
-    OAUTH_RETRY_COOLDOWN, grouped_card, grouped_divider, open_browser_url, segmented_option,
-    segmented_track, setting_row, settings_group_label, strength_indicator,
+    OAUTH_RETRY_COOLDOWN, auth_method_icon, grouped_card, grouped_divider, open_browser_url,
+    segmented_option, segmented_track, setting_row, settings_group_label, strength_indicator,
 };
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 use crate::workspace::CloseSettings;
@@ -28,7 +28,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use keepassz_auth::Availability;
+use keepassz_auth::{Availability, Method};
 use keepassz_core::browser::install::{self, default_proxy_path};
 use keepassz_core::browser::{BrowserAssociation, BrowserSlotState, ManifestStatus};
 use keepassz_core::{
@@ -1138,6 +1138,12 @@ impl SettingsView {
             .as_ref()
             .and_then(Availability::method);
         let available = method.is_some();
+        // Without a method, the icon of what the label below names.
+        let icon_method = method.unwrap_or(if cfg!(windows) {
+            Method::WindowsHello
+        } else {
+            Method::Fingerprint
+        });
         // While probing, the card reads as available with its switches waiting.
         let unavailable_reason = match &self.auth_availability {
             Some(Availability::Unavailable(reason)) => Some(reason.clone()),
@@ -1190,12 +1196,19 @@ impl SettingsView {
                             })
                             .text_color(if disabled_card { muted_fg } else { accent })
                             .child(
-                                Icon::new(if method.is_none_or(|m| m.is_biometric()) {
-                                    IconName::FingerprintPattern
-                                } else {
-                                    IconName::KeyRound
-                                })
-                                .size_4(),
+                                // The frameless smile reads smaller and higher than the other
+                                // icons do in this tile, so it is drawn larger and lower.
+                                div()
+                                    .when(icon_method == Method::WindowsHello, |d| {
+                                        d.relative().top(px(1.0))
+                                    })
+                                    .child(auth_method_icon(icon_method).size(px(
+                                        if icon_method == Method::WindowsHello {
+                                            20.0
+                                        } else {
+                                            16.0
+                                        },
+                                    ))),
                             ),
                     )
                     .child(

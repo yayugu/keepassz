@@ -18,9 +18,22 @@ use gpui_kit::{
     Pixels, Rgba, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window, canvas, div, px, relative,
 };
+use keepassz_auth::Method;
 use keepassz_core::PasswordStrength;
 
 use crate::entry_icon::build_apple_squircle_gpui_path;
+
+/// Asset path of the bundled Windows Hello icon (served by the app's `AssetSource`).
+pub const WINDOWS_HELLO_ICON_PATH: &str = "icons/windows-hello.svg";
+
+/// Icon for an OS authentication [`Method`], wherever the UI names it.
+pub fn auth_method_icon(method: Method) -> Icon {
+    match method {
+        Method::WindowsHello => Icon::default().path(WINDOWS_HELLO_ICON_PATH),
+        m if m.is_biometric() => Icon::new(IconName::FingerprintPattern),
+        _ => Icon::new(IconName::KeyRound),
+    }
+}
 
 /// Short anti-double-click cooldown after launching the browser for OAuth, before the button
 /// re-enables so the user can reopen the sign-in page if the browser missed the URL or closed it.

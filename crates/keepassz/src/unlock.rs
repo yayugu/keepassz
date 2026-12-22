@@ -48,7 +48,9 @@ use crate::i18n::{self, tr, ts};
 use crate::os_auth;
 use crate::paint_scale::{ScaleOrigin, paint_scale};
 use crate::quick_unlock_store::StoredQuickUnlock;
-use crate::ui_helpers::{OAUTH_RETRY_COOLDOWN, open_browser_url, strength_badge, strength_bar};
+use crate::ui_helpers::{
+    OAUTH_RETRY_COOLDOWN, auth_method_icon, open_browser_url, strength_badge, strength_bar,
+};
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 
 fn ease_out_cubic(t: f32) -> f32 {
@@ -59,14 +61,6 @@ fn ease_out_cubic(t: f32) -> f32 {
 const HERO_MARK_SIZE: f32 = 68.0;
 /// The fingerprint view's fingerprint (circle).
 const FINGERPRINT_HERO_SIZE: f32 = 88.0;
-
-fn method_icon(method: Method) -> IconName {
-    if method.is_biometric() {
-        IconName::FingerprintPattern
-    } else {
-        IconName::KeyRound
-    }
-}
 
 /// Mismatches before the lock screen stops waiting for a finger (as `pam_fprintd`), so the
 /// reader's own attempts aren't used up: Touch ID then wants the login password.
@@ -2413,14 +2407,14 @@ impl UnlockView {
     /// Links to polkit's dialog for what it offers besides the fingerprint.
     fn fingerprint_dialog_links(
         &self,
-        link: &dyn Fn(&'static str, Option<IconName>, String) -> gpui_kit::Stateful<gpui_kit::Div>,
+        link: &dyn Fn(&'static str, Option<Icon>, String) -> gpui_kit::Stateful<gpui_kit::Div>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some((_, dialog)) = &self.fingerprint.probe else {
             return Vec::new();
         };
         let open_dialog = |id: &'static str, icon: IconName, label: String| {
-            link(id, Some(icon), label)
+            link(id, Some(icon.into()), label)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.start_quick_unlock(window, cx);
                 }))
@@ -2607,7 +2601,7 @@ impl UnlockView {
         let busy = self.unlocking;
         let shake_gen = self.error_shake_gen;
 
-        let link = move |id: &'static str, icon: Option<IconName>, label: String| {
+        let link = move |id: &'static str, icon: Option<Icon>, label: String| {
             div()
                 .id(id)
                 .self_center()
@@ -2619,7 +2613,7 @@ impl UnlockView {
                 .rounded_md()
                 .text_sm()
                 .text_color(muted_fg)
-                .when_some(icon, |d, icon| d.child(Icon::new(icon).size_3p5()))
+                .when_some(icon, |d, icon| d.child(icon.size_3p5()))
                 .child(SharedString::from(label))
                 .when(busy, |d| d.opacity(0.5))
                 .when(!busy, |d| {
@@ -2658,7 +2652,7 @@ impl UnlockView {
                         .primary()
                         .large()
                         .w_full()
-                        .icon(Icon::new(method_icon(method)).size_4())
+                        .icon(auth_method_icon(method).size_4())
                         .label(if busy {
                             self.unlock_status.clone()
                         } else {
@@ -2740,9 +2734,12 @@ impl UnlockView {
                     )
                     .when_some(back, |col, method| {
                         let (icon, label) = if in_app_fingerprint {
-                            (IconName::FingerprintPattern, self.fingerprint_name())
+                            (
+                                auth_method_icon(Method::Fingerprint),
+                                self.fingerprint_name(),
+                            )
                         } else {
-                            (method_icon(method), i18n::auth_method_label(method))
+                            (auth_method_icon(method), i18n::auth_method_label(method))
                         };
                         // An OS dialog opens right away; inline biometric views just wait.
                         let prompt = !in_app_fingerprint && !embedded_touch_id;
@@ -2821,7 +2818,7 @@ impl UnlockView {
     /// and open polkit's dialog, which asks for it.
     fn render_password_required(
         &self,
-        link: &dyn Fn(&'static str, Option<IconName>, String) -> gpui_kit::Stateful<gpui_kit::Div>,
+        link: &dyn Fn(&'static str, Option<Icon>, String) -> gpui_kit::Stateful<gpui_kit::Div>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted_fg = cx.theme().muted_foreground;
