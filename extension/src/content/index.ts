@@ -633,7 +633,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
 
   // Active passkey registration resolver when waiting for user confirmation in toast
   let passkeyToastResolver:
-    | ((choice: { action: "save" | "fallback"; targetEntryUuid?: string }) => void)
+    | ((choice: { action: "save" | "fallback" | "cancel"; targetEntryUuid?: string }) => void)
     | null = null;
 
   async function handleToastAction(data: Record<string, unknown>): Promise<void> {
@@ -643,7 +643,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       if (passkeyToastResolver) {
         const r = passkeyToastResolver;
         passkeyToastResolver = null;
-        r({ action: "fallback" });
+        r({ action: "cancel" });
       }
       return;
     }
@@ -697,6 +697,13 @@ type MenuMode = "login" | "generate" | "totp" | "card";
             ? data.targetEntryUuid
             : undefined,
       });
+      return;
+    }
+    if (action === "passkey-cancel" && passkeyToastResolver) {
+      const r = passkeyToastResolver;
+      passkeyToastResolver = null;
+      toastOverlay?.hide();
+      r({ action: "cancel" });
       return;
     }
     if (action === "passkey-fallback" && passkeyToastResolver) {
@@ -912,7 +919,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
           // Show sleek right-top card allowing attach-to-existing or save-as-new (Bitwarden-style!)
           const rp = (publicKey.rp as { id?: string; name?: string } | undefined) ?? {};
           const user = (publicKey.user as { name?: string; displayName?: string } | undefined) ?? {};
-          const choice = await new Promise<{ action: "save" | "fallback"; targetEntryUuid?: string }>(
+          const choice = await new Promise<{ action: "save" | "fallback" | "cancel"; targetEntryUuid?: string }>(
             (resolve) => {
               passkeyToastResolver = resolve;
               hideInlineUi();
@@ -930,6 +937,10 @@ type MenuMode = "login" | "generate" | "totp" | "card";
               });
             },
           );
+          if (choice.action === "cancel") {
+            reply({ cancel: true });
+            return;
+          }
           if (choice.action === "fallback") {
             reply({ fallback: true });
             return;

@@ -544,6 +544,11 @@ input::placeholder { color: var(--kpz-text-muted); opacity: 1; }
 .kpz-toast-card .kpz-passkey { padding: 4px 0; }
 .kpz-toast-card .kpz-field-card { margin: 0; }
 .kpz-toast-card .kpz-select { width: 100%; }
+.kpz-passkey-fallback { font-size: 11.5px; line-height: 1.4; }
+.kpz-toast-card label:has(.kpz-select) + .kpz-passkey-fallback { margin-top: 6px; }
+.kpz-inline-link { display: inline; font: inherit; color: var(--kpz-link); border-radius: 3px; }
+.kpz-inline-link:hover { text-decoration: underline; }
+.kpz-inline-link:focus-visible { outline-offset: 2px; }
 .kpz-save { gap: 14px; padding: 16px; }
 .kpz-save .kpz-heading .kpz-caption { text-align: right; font-weight: 400; }
 .kpz-save .kpz-actions { justify-content: flex-end; gap: 5px; }

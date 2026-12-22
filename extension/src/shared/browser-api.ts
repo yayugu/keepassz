@@ -79,6 +79,24 @@ export function browserColorScheme(): ColorScheme | null {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+export type PasskeyFallbackEnv = "windows" | "macos" | "linux-browser" | "linux-security-key";
+
+/** Picks the passkey fallback target description for the current OS and browser. */
+export function passkeyFallbackEnv(
+  platform = typeof navigator !== "undefined"
+    ? ((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform
+        || navigator.platform
+        || navigator.userAgent
+        || "")
+    : "",
+  target: "chrome" | "firefox" = __KPZ_TARGET__,
+): PasskeyFallbackEnv {
+  const p = platform.toLowerCase();
+  if (p.includes("win")) return "windows";
+  if (p.includes("mac")) return "macos";
+  return target === "firefox" ? "linux-security-key" : "linux-browser";
+}
+
 /** Reports the browser's light/dark mode to the background (now, if asked) and on every change. */
 export function watchBrowserColorScheme(reportNow = true): () => void {
   if (browserColorScheme() === null) return () => {};

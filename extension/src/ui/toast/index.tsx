@@ -1,5 +1,6 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { type PasskeyFallbackEnv, passkeyFallbackEnv } from "../../shared/browser-api";
 import { t, tParts } from "../../shared/i18n";
 import type { EntrySummary, PendingCredentialSave } from "../../shared/types";
 import { EntryBadge } from "../components/EntryBadge";
@@ -142,13 +143,28 @@ function Credential({ pending, dark, state, setState }: {
   );
 }
 
+const PASSKEY_FALLBACK_KEY = {
+  windows: "ext.toast.save_elsewhere_windows",
+  macos: "ext.toast.save_elsewhere_macos",
+  "linux-browser": "ext.toast.save_elsewhere_browser",
+  "linux-security-key": "ext.toast.save_elsewhere_security_key",
+} as const satisfies Record<PasskeyFallbackEnv, string>;
+
 function Passkey({ rpName, rpId, username, existingEntries = [] }: Extract<Toast, { kind: "passkey-register" }>) {
   const [target, setTarget] = useState(() => existingEntries.find((entry) =>
     username && entry.username.toLowerCase() === username.toLowerCase(),
   )?.uuid ?? "");
+  const cancel = () => postParent({ action: "passkey-cancel" });
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing) cancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   return (
     <div class="kpz-toast-card">
-      <header class="kpz-heading"><KpzLogoMark size={21} /> {t("ext.toast.save_passkey_title")} <Close action="passkey-fallback" /></header>
+      <header class="kpz-heading"><KpzLogoMark size={21} /> {t("ext.toast.save_passkey_title")} <Close action="passkey-cancel" /></header>
       <div class="kpz-passkey">
         <span class="kpz-passkey-icon"><IconPasskey size={17} /></span>
         <div>
@@ -158,8 +174,13 @@ function Passkey({ rpName, rpId, username, existingEntries = [] }: Extract<Toast
         </div>
       </div>
       <PasskeyDestination entries={existingEntries} target={target} onChange={setTarget} />
+      <p class="kpz-passkey-fallback">
+        <button class="kpz-inline-link" onClick={() => postParent({ action: "passkey-fallback" })}>
+          {t(PASSKEY_FALLBACK_KEY[passkeyFallbackEnv()])}
+        </button>
+      </p>
       <div class="kpz-actions">
-        <button class="kpz-btn" onClick={() => postParent({ action: "passkey-fallback" })}>{t("ext.toast.use_browser")}</button>
+        <button class="kpz-btn" onClick={cancel}>{t("common.cancel")}</button>
         <button class="kpz-btn kpz-btn-primary" onClick={() => postParent({ action: "passkey-confirm", targetEntryUuid: target })}>
           {t("ext.toast.save_passkey")}
         </button>

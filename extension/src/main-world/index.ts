@@ -138,7 +138,7 @@
     document.dispatchEvent(new CustomEvent("kpz:content-ping"));
   }
 
-  type ExtensionReply = { fallback?: boolean; response?: Record<string, unknown>; error?: string };
+  type ExtensionReply = { fallback?: boolean; cancel?: boolean; response?: Record<string, unknown>; error?: string };
 
   function parseReply(ev: Event): (ExtensionReply & { reqId?: string }) | null {
     const rawDetail = (ev as CustomEvent).detail;
@@ -246,6 +246,12 @@
         "create",
         options.publicKey as unknown as Record<string, unknown>,
       );
+      if (res.cancel) {
+        throw new DOMException(
+          "The operation either timed out or was not allowed.",
+          "NotAllowedError",
+        );
+      }
       if (res.fallback || !res.response || res.response.errorCode !== undefined) {
         return origCreate(options);
       }
