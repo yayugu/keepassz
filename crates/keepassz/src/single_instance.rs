@@ -214,8 +214,8 @@ mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use windows::Win32::Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_WRITE,
-        GetLastError, HANDLE,
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+        GENERIC_WRITE, GetLastError, HANDLE,
     };
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
@@ -245,11 +245,10 @@ mod imp {
         }
     }
 
-    fn create_pipe(wide_name: &[u16], first: bool) -> io::Result<OwnedHandle> {
-        let mut open_mode = PIPE_ACCESS_DUPLEX;
-        if first {
-            open_mode |= FILE_FLAGS_AND_ATTRIBUTES(FILE_FLAG_FIRST_PIPE_INSTANCE);
-        }
+    /// Create the pipe, failing with [`io::ErrorKind::AddrInUse`] while another instance has it.
+    fn create_pipe(wide_name: &[u16]) -> io::Result<OwnedHandle> {
+        let open_mode =
+            PIPE_ACCESS_DUPLEX | FILE_FLAGS_AND_ATTRIBUTES(FILE_FLAG_FIRST_PIPE_INSTANCE);
         let handle = unsafe {
             CreateNamedPipeW(
                 PCWSTR(wide_name.as_ptr()),
@@ -264,7 +263,7 @@ mod imp {
         };
         if handle.is_invalid() {
             let err = unsafe { GetLastError() };
-            if first && (err == ERROR_ACCESS_DENIED || err == ERROR_PIPE_BUSY) {
+            if err == ERROR_ACCESS_DENIED || err == ERROR_PIPE_BUSY {
                 return Err(io::Error::new(
                     io::ErrorKind::AddrInUse,
                     "another KeePassZ instance is running",
@@ -320,7 +319,7 @@ mod imp {
     impl SingleInstance {
         pub fn acquire_at(path: &Path, command: &InstanceCommand) -> io::Result<AcquireOutcome> {
             let wide_name = wide_null(&path.to_string_lossy());
-            let first = match create_pipe(&wide_name, true) {
+            let pipe = match create_pipe(&wide_name) {
                 Ok(h) => h,
                 Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
                     if try_forward(&wide_name, command) {
@@ -334,42 +333,41 @@ mod imp {
             let (tx, rx) = async_channel::unbounded();
             let stopped = Arc::new(AtomicBool::new(false));
             let stopped_bg = Arc::clone(&stopped);
-            let wide_bg = wide_name.clone();
             let _ = thread::Builder::new()
                 .name("kpz-single-instance".into())
                 .spawn(move || {
-                    let mut current = Some(first);
+                    // Capture the `Send` wrapper, not just the raw handle in it.
+                    let pipe = pipe;
+                    // One pipe serves every client: closing it between clients would free the
+                    // name, letting a launch at that moment become a second primary.
                     while !stopped_bg.load(Ordering::Relaxed) {
-                        let pipe = match current.take() {
-                            Some(p) => p,
-                            None => match create_pipe(&wide_bg, false) {
-                                Ok(p) => p,
-                                Err(_) => break,
-                            },
-                        };
-                        let connected = match unsafe { ConnectNamedPipe(pipe.0, None) } {
-                            Ok(()) => true,
-                            Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => true,
-                            Err(_) => false,
-                        };
+                        match unsafe { ConnectNamedPipe(pipe.0, None) } {
+                            Ok(()) => {}
+                            // The client got here first. With `ERROR_NO_DATA` it has already
+                            // written its command and closed; the command is still readable.
+                            Err(e)
+                                if e.code() == ERROR_PIPE_CONNECTED.to_hresult()
+                                    || e.code() == ERROR_NO_DATA.to_hresult() => {}
+                            Err(e) => {
+                                eprintln!("keepassz: single-instance listener stopped: {e}");
+                                break;
+                            }
+                        }
                         if stopped_bg.load(Ordering::Relaxed) {
                             let _ = unsafe { DisconnectNamedPipe(pipe.0) };
                             break;
                         }
-                        if connected {
-                            let mut buf = [0u8; 4096];
-                            let mut read = 0u32;
-                            if unsafe { ReadFile(pipe.0, Some(&mut buf), Some(&mut read), None) }
-                                .is_ok()
-                                && read > 0
-                                && let Ok(text) = std::str::from_utf8(&buf[..read as usize])
-                                && let Ok(cmd) =
-                                    serde_json::from_str::<InstanceCommand>(text.trim())
-                            {
-                                let _ = tx.send_blocking(cmd);
-                            }
-                            let _ = unsafe { DisconnectNamedPipe(pipe.0) };
+                        let mut buf = [0u8; 4096];
+                        let mut read = 0u32;
+                        if unsafe { ReadFile(pipe.0, Some(&mut buf), Some(&mut read), None) }
+                            .is_ok()
+                            && read > 0
+                            && let Ok(text) = std::str::from_utf8(&buf[..read as usize])
+                            && let Ok(cmd) = serde_json::from_str::<InstanceCommand>(text.trim())
+                        {
+                            let _ = tx.send_blocking(cmd);
                         }
+                        let _ = unsafe { DisconnectNamedPipe(pipe.0) };
                     }
                 });
 
@@ -409,9 +407,7 @@ impl SingleInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use std::time::Duration;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     fn unique_test_endpoint(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -434,6 +430,18 @@ mod tests {
         }
     }
 
+    /// The next command, failing instead of hanging when it was lost.
+    fn recv(rx: &async_channel::Receiver<InstanceCommand>) -> InstanceCommand {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match rx.try_recv() {
+                Ok(cmd) => return cmd,
+                Err(err) if Instant::now() >= deadline => panic!("no command received: {err}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+    }
+
     #[test]
     fn secondary_forwards_activate_and_noop_to_primary() {
         let path = unique_test_endpoint("forward");
@@ -451,7 +459,7 @@ mod tests {
         .unwrap();
         assert!(matches!(second, AcquireOutcome::Forwarded));
 
-        let cmd = rx.recv_blocking().unwrap();
+        let cmd = recv(&rx);
         assert_eq!(
             cmd,
             InstanceCommand::Activate {
@@ -461,11 +469,33 @@ mod tests {
 
         let third = SingleInstance::acquire_at(&path, &InstanceCommand::Noop).unwrap();
         assert!(matches!(third, AcquireOutcome::Forwarded));
-        assert_eq!(rx.recv_blocking().unwrap(), InstanceCommand::Noop);
+        assert_eq!(recv(&rx), InstanceCommand::Noop);
 
         guard.shutdown();
         #[cfg(unix)]
         assert!(!path.exists());
+    }
+
+    /// Launches racing the listener (not started yet, or between two clients) neither lose their
+    /// command nor become a second primary.
+    #[test]
+    fn rapid_launches_all_reach_the_one_primary() {
+        for round in 0..50 {
+            let path = unique_test_endpoint(&format!("rapid{round}"));
+            let primary = SingleInstance::acquire_at(&path, &InstanceCommand::Noop).unwrap();
+            let AcquireOutcome::Primary { mut guard, rx } = primary else {
+                panic!("expected primary");
+            };
+            for launch in 0..5 {
+                let command = InstanceCommand::Activate {
+                    vault_path: Some(PathBuf::from(format!("/tmp/{launch}.kdbx"))),
+                };
+                let outcome = SingleInstance::acquire_at(&path, &command).unwrap();
+                assert!(matches!(outcome, AcquireOutcome::Forwarded));
+                assert_eq!(recv(&rx), command);
+            }
+            guard.shutdown();
+        }
     }
 
     #[cfg(unix)]
