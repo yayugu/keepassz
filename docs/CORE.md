@@ -33,14 +33,6 @@ KeePassZ vaults are standard KDBX4 files shared with **KeePassXC**, **KeePassium
   - `UsageCount` / `LastAccessTime` take the higher / later value.
   - Duplicate Recycle Bin or Archive groups resolve to the older one (tie-break: smaller UUID), moving entries over and deleting the duplicate.
 
-## Browser Integration Invariants
-
-- **Dedicated host & IPC**: KeePassZ registers only its own native messaging host (`org.keepassz.keepassz_browser`) and IPC endpoint (`org.keepassz.KeePassZ.BrowserServer`), never touching other password managers' manifests or sockets.
-- **Matching & security**:
-  - Never offer Archive, Trash, expired, or hidden entries. Allow `http` → `https` scheme upgrade, never `https` → `http` downgrade.
-  - For `userVerification: "required"` passkeys, core must reject requests unless `verified` is true (verified via OS auth or master password prompt).
-- **Headless testing**: `cargo run -p keepassz-core --example browser_host -- <vault> <password> --socket <path>`
-
 ## Authentication, Memory & Clipboard Security
 
 - **OS auth (`keepassz-auth`)**:

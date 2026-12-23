@@ -1,19 +1,15 @@
 # KeePassZ
 
-A fast, open-source KDBX4 desktop password manager built in Rust.
+A fast, open-source KDBX4 password manager built in Rust.
 
 ## Highlights
 
-- **Modern Desktop UI**: Clean, familiar interface like mainstream password managers, across Linux, macOS, and Windows.
+- **Modern Desktop UI**: Clean, familiar interface across Linux, macOS, and Windows.
+- **Browser Extension**: Autofill logins, 2FA codes, cards, and passkeys with the KeePassZ extension ([Chrome Web Store](https://chromewebstore.google.com/detail/keepassz-password-manager/lmadjbefhiocnmhpcjaboejkcdjcfmmh) / [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/keepassz-password-manager/)).
 - **Built-in Sync**: Native Google Drive, Dropbox, OneDrive, and WebDAV sync with conflict-safe KDBX merging, plus live reload for locally synced folders. See [docs/SYNC_GUIDE.md](docs/SYNC_GUIDE.md).
 - **Fast & Lightweight**: Native Rust with GPU-accelerated rendering and low memory usage.
-- **Quick Unlock**: Fingerprint, Touch ID, and Windows Hello support after initial unlock. On Windows with TPM 2.0, Windows Hello keeps working after a restart.
-- **Open & Interoperable**: MIT-licensed, standard KDBX4 format, zero vendor lock-in.
-
-## Ecosystem
-
-- **Browser Extension**: Autofill logins, 2FA codes, cards, and passkeys with the KeePassZ extension ([Chrome Web Store](https://chromewebstore.google.com/detail/keepassz-password-manager/lmadjbefhiocnmhpcjaboejkcdjcfmmh) / [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/keepassz-password-manager/)).
-- **Smartphones**: Uses standard KDBX4 vaults, so you can pair it with any KDBX-compatible mobile app (e.g., KeePassium or Strongbox on iOS, Keepass2Android or KeePassDX on Android).
+- **Quick Unlock**: Fingerprint, Touch ID, and Windows Hello support. On macOS and Windows, Touch ID and Windows Hello keep working across restarts.
+- **Open & Interoperable**: MIT-licensed, standard KDBX4 format with zero vendor lock-in — pairs cleanly with mobile KeePass apps (KeePassium, Strongbox, Keepass2Android, KeePassDX).
 
 ## Tech Stack
 
