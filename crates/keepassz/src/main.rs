@@ -599,7 +599,7 @@ struct BrowserUnlockSession {
 /// Application-wide state that persists while the window is closed into the system tray.
 ///
 /// Owns the unlocked [`VaultWorkspace`] (so auto-lock, periodic sync, and browser integration
-/// keep running in the background), the KeePassXC-Browser IPC server, the Quick Unlock sealed
+/// keep running in the background), the browser IPC server, the Quick Unlock sealed
 /// ticket, and the platform [`SystemTray`].
 struct KeePassZApp {
     config: AppConfig,
@@ -619,7 +619,7 @@ struct KeePassZApp {
     // Browser integration (IPC server + native messaging manifests + pending prompts)
     browser_server: Option<BrowserServer>,
     browser_status: BrowserServerStatus,
-    active_browsers: Vec<String>,
+    has_browser: bool,
     browser_error: Option<String>,
     browser_queue: VecDeque<PendingPrompt>,
     pending_unlock_calls: Vec<PendingUnlockCall>,
@@ -692,7 +692,7 @@ impl KeePassZApp {
             _workspace_sub: None,
             browser_server: None,
             browser_status: BrowserServerStatus::Disabled,
-            active_browsers: Vec::new(),
+            has_browser: false,
             browser_error: None,
             browser_queue: VecDeque::new(),
             pending_unlock_calls: Vec::new(),
@@ -1081,8 +1081,8 @@ impl KeePassZApp {
     fn sync_browser_manifests(&mut self) {
         self.browser_error = None;
         if let Some(proxy) = install::default_proxy_path() {
-            let (active, errors) = install::ensure_manifests(&proxy);
-            self.active_browsers = active;
+            let (any, errors) = install::ensure_manifests(&proxy);
+            self.has_browser = any;
             if let Some((label, err)) = errors.into_iter().last() {
                 let msg = rust_i18n::t!("app_browser.setup_error", label = label, error = err)
                     .into_owned();
@@ -1090,7 +1090,7 @@ impl KeePassZApp {
                 self.browser_error = Some(msg);
             }
         } else {
-            self.active_browsers = install::active_browsers();
+            self.has_browser = install::has_installed_browser();
         }
     }
 
@@ -1116,7 +1116,7 @@ impl KeePassZApp {
             }
             Err(msg) => {
                 self.browser_status = BrowserServerStatus::Error(msg);
-                self.active_browsers = install::active_browsers();
+                self.has_browser = install::has_installed_browser();
             }
         }
         self.push_browser_state_to_window(cx);
@@ -1141,17 +1141,17 @@ impl KeePassZApp {
                 );
             }
         }
-        self.active_browsers = install::active_browsers();
+        self.has_browser = install::has_installed_browser();
         self.browser_status = BrowserServerStatus::Disabled;
         if let Some(win) = &self.active_window {
             let root = win.root.clone();
             let status = self.browser_status.clone();
-            let active = self.active_browsers.clone();
+            let has_browser = self.has_browser;
             let error = self.browser_error.clone();
             cx.defer(move |cx| {
                 root.update(cx, |r, cx| {
                     r.clear_browser_prompt(cx);
-                    r.push_browser_state(status, active, error, cx);
+                    r.push_browser_state(status, has_browser, error, cx);
                 });
             });
         }
@@ -1161,7 +1161,7 @@ impl KeePassZApp {
         if self.browser_server.is_some() {
             self.sync_browser_manifests();
         } else {
-            self.active_browsers = install::active_browsers();
+            self.has_browser = install::has_installed_browser();
         }
         self.push_browser_state_to_window(cx);
     }
@@ -1172,11 +1172,11 @@ impl KeePassZApp {
         };
         let root = win.root.clone();
         let status = self.browser_status.clone();
-        let active = self.active_browsers.clone();
+        let has_browser = self.has_browser;
         let error = self.browser_error.clone();
         cx.defer(move |cx| {
             root.update(cx, |r, cx| {
-                r.push_browser_state(status, active, error, cx);
+                r.push_browser_state(status, has_browser, error, cx);
             });
         });
     }
@@ -2023,7 +2023,7 @@ struct KeePassZRoot {
     _settings_sub: Option<Subscription>,
     /// Active post-unlock zoom-through.
     unlock_reveal: Option<UnlockReveal>,
-    /// Active KeePassXC-Browser modal prompt shown above every screen.
+    /// Active browser modal prompt shown above every screen.
     browser_prompt: Option<ActivePrompt>,
     /// Window appearance / activation / bounds subscriptions.
     _window_subs: Vec<Subscription>,
@@ -2329,13 +2329,13 @@ impl KeePassZRoot {
     fn push_browser_state(
         &mut self,
         status: BrowserServerStatus,
-        active_browsers: Vec<String>,
+        has_browser: bool,
         error: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if let Some(settings) = &self.settings {
             settings.update(cx, |s, cx| {
-                s.set_browser_state(status, active_browsers, error, cx);
+                s.set_browser_state(status, has_browser, error, cx);
             });
         }
     }
@@ -2534,14 +2534,14 @@ impl KeePassZRoot {
                 if app.browser_server.is_some() {
                     app.sync_browser_manifests();
                 } else {
-                    app.active_browsers = install::active_browsers();
+                    app.has_browser = install::has_installed_browser();
                 }
             });
         }
         let (
             config,
             browser_status,
-            active_browsers,
+            has_browser,
             browser_error,
             auth_availability,
             tray_available,
@@ -2551,7 +2551,7 @@ impl KeePassZRoot {
             (
                 app.config.clone(),
                 app.browser_status.clone(),
-                app.active_browsers.clone(),
+                app.has_browser,
                 app.browser_error.clone(),
                 app.auth_availability.clone(),
                 app.tray_available,
@@ -2573,7 +2573,7 @@ impl KeePassZRoot {
                 cx,
             );
             sv.set_sync_status(configured, syncing, state, err, cx);
-            sv.set_browser_state(browser_status, active_browsers, browser_error, cx);
+            sv.set_browser_state(browser_status, has_browser, browser_error, cx);
             sv.set_browser_associations(associations, cx);
             sv.set_auth_availability(auth_availability, cx);
             sv.set_tray_available(tray_available, cx);
@@ -2923,7 +2923,7 @@ impl Render for KeePassZRoot {
             })
             .child(base);
 
-        // KeePassXC-Browser prompt above every screen (workspace or settings)
+        // Browser prompt above every screen (workspace or settings)
         if let Some(active) = &self.browser_prompt {
             root = root.child(
                 div()

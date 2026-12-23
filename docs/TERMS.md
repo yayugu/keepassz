@@ -2,7 +2,7 @@
 
 *Last updated: 2026*
 
-These Terms of Service ("Terms") govern your use of **KeePassZ**, an open-source desktop password manager, along with its documentation and official website. By downloading or using KeePassZ, you agree to these Terms.
+These Terms of Service ("Terms") govern your use of **KeePassZ**, an open-source desktop password manager and browser extension, along with its documentation and official website. By downloading or using KeePassZ, you agree to these Terms.
 
 ---
 

@@ -204,7 +204,7 @@ pub struct SettingsView {
     quick_unlock_keep_after_restart: bool,
     /// `None` while being probed.
     auth_availability: Option<Availability>,
-    active_browsers: Vec<String>,
+    has_browser: bool,
     browser_associations: Vec<BrowserAssociation>,
     browser_error: Option<String>,
     proxy_path: Option<PathBuf>,
@@ -540,7 +540,7 @@ impl SettingsView {
             quick_unlock: app_config.quick_unlock,
             quick_unlock_keep_after_restart: app_config.quick_unlock_keep_after_restart,
             auth_availability: None,
-            active_browsers: Vec::new(),
+            has_browser: false,
             browser_associations: Vec::new(),
             browser_error: None,
             proxy_path: default_proxy_path(),
@@ -592,12 +592,12 @@ impl SettingsView {
     pub fn set_browser_state(
         &mut self,
         status: BrowserServerStatus,
-        active_browsers: Vec<String>,
+        has_browser: bool,
         error: Option<String>,
         cx: &mut Context<Self>,
     ) {
         self.browser_status = status;
-        self.active_browsers = active_browsers;
+        self.has_browser = has_browser;
         self.browser_error = error;
         self.proxy_path = default_proxy_path();
         cx.notify();
@@ -1329,7 +1329,6 @@ impl SettingsView {
         let muted_fg = theme.muted_foreground;
         let fg = theme.foreground;
         let p = crate::palette::palette(theme.is_dark());
-        let ok = p.success;
         let err = p.danger;
 
         let card = || {
@@ -1345,47 +1344,35 @@ impl SettingsView {
         };
 
         let enabled = self.browser_enabled;
-        let no_browsers_detected = enabled
-            && !matches!(self.browser_status, BrowserServerStatus::Error(_))
-            && self.proxy_path.is_some()
-            && self.active_browsers.is_empty();
-
-        let (summary_text, summary_color, summary_bg, summary_border) = if !enabled {
-            (
-                ts("settings.browser.status_off"),
-                muted_fg,
-                p.status_neutral_bg,
-                border,
-            )
+        // Only show a status banner when integration is on and something needs attention.
+        let issue: Option<(String, Hsla, Hsla, Hsla, bool)> = if !enabled {
+            None
         } else if let BrowserServerStatus::Error(e) = &self.browser_status {
-            (
+            Some((
                 rust_i18n::t!("settings.browser.status_server_error", error = e).into_owned(),
                 err,
                 err.opacity(0.10),
                 err.opacity(0.30),
-            )
+                false,
+            ))
         } else if self.proxy_path.is_none() {
-            (
+            Some((
                 ts("settings.browser.status_no_proxy"),
                 err,
                 err.opacity(0.10),
                 err.opacity(0.30),
-            )
-        } else if !self.active_browsers.is_empty() {
-            let active = join_names(&self.active_browsers);
-            (
-                rust_i18n::t!("settings.browser.status_ready", active = active).into_owned(),
-                ok,
-                ok.opacity(0.10),
-                ok.opacity(0.30),
-            )
-        } else {
-            (
+                false,
+            ))
+        } else if !self.has_browser {
+            Some((
                 ts("settings.browser.status_no_browsers"),
                 muted_fg,
                 p.status_neutral_bg,
                 border,
-            )
+                true,
+            ))
+        } else {
+            None
         };
 
         let integration = card()
@@ -1425,46 +1412,43 @@ impl SettingsView {
                         ),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .bg(summary_bg)
-                    .border_1()
-                    .border_color(summary_border)
-                    .text_xs()
-                    .text_color(summary_color)
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(7.0))
-                            .h(px(7.0))
-                            .rounded_full()
-                            .bg(summary_color),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(SharedString::from(summary_text)),
-                    )
-                    .when(no_browsers_detected, |el| {
-                        el.child(
-                            Button::new("browser-refresh")
-                                .xsmall()
-                                .ghost()
-                                .icon(IconName::RefreshCw)
-                                .label(tr("common.refresh"))
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(SettingsEvent::RefreshBrowsers);
-                                })),
+            .when_some(issue, |c, (text, color, bg, bdr, can_refresh)| {
+                c.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .bg(bg)
+                        .border_1()
+                        .border_color(bdr)
+                        .text_xs()
+                        .text_color(color)
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(7.0))
+                                .h(px(7.0))
+                                .rounded_full()
+                                .bg(color),
                         )
-                    }),
-            )
+                        .child(div().flex_1().min_w_0().child(SharedString::from(text)))
+                        .when(can_refresh, |el| {
+                            el.child(
+                                Button::new("browser-refresh")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::RefreshCw)
+                                    .label(tr("common.refresh"))
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(SettingsEvent::RefreshBrowsers);
+                                    })),
+                            )
+                        }),
+                )
+            })
             .when_some(self.browser_error.clone(), |c, e| {
                 c.child(div().text_xs().text_color(err).child(SharedString::from(e)))
             })
@@ -5626,15 +5610,6 @@ impl SettingsView {
                             )),
                     ),
             )
-    }
-}
-
-fn join_names(names: &[String]) -> String {
-    match names.len() {
-        0 => String::new(),
-        1 => names[0].clone(),
-        2 => rust_i18n::t!("settings.browser.join_two", a = &names[0], b = &names[1]).into_owned(),
-        n => rust_i18n::t!("settings.browser.join_many", count = n).into_owned(),
     }
 }
 

@@ -11,10 +11,10 @@ Browser extension for KeePassZ targeting Chromium-based browsers and Firefox.
 
 ```bash
 cd extension
-npm install
-npm run typecheck
-npm run build        # outputs dist/chrome and dist/firefox
-npm test             # runs Vitest unit tests
+bun install
+bun run typecheck
+bun run build        # outputs dist/chrome and dist/firefox
+bun run test         # runs Vitest unit tests
 ```
 
 ### Loading Unpacked
