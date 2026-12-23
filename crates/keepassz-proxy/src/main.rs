@@ -185,22 +185,10 @@ fn browser_label(comm: &str) -> Option<&'static str> {
         .map(|(_, label)| *label)
 }
 
-/// The extension that launched us, as the browser reports it: Chromium passes the caller
-/// origin (`chrome-extension://<id>/`, plus `--parent-window=` on Windows), Firefox the
-/// manifest path followed by the add-on id.
-fn caller_extension(args: &[String]) -> String {
-    args.iter()
-        .find(|a| a.starts_with("chrome-extension://"))
-        .or(args.get(1))
-        .cloned()
-        .unwrap_or_default()
-}
-
 fn hello_frame(args: &[String]) -> String {
     format!(
-        "{{\"action\":\"keepassz-proxy-hello\",\"browser\":\"{}\",\"extension\":\"{}\",\"proxyVersion\":\"{}\"}}",
+        "{{\"action\":\"keepassz-proxy-hello\",\"browser\":\"{}\",\"proxyVersion\":\"{}\"}}",
         json_escape(&detect_browser(args)),
-        json_escape(&caller_extension(args)),
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -883,33 +871,6 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn strings(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn caller_extension_from_browser_args() {
-        assert_eq!(
-            caller_extension(&strings(&["chrome-extension://abcdefghijklmnop/"])),
-            "chrome-extension://abcdefghijklmnop/"
-        );
-        assert_eq!(
-            caller_extension(&strings(&[
-                "chrome-extension://abcdefghijklmnop/",
-                "--parent-window=0"
-            ])),
-            "chrome-extension://abcdefghijklmnop/"
-        );
-        assert_eq!(
-            caller_extension(&strings(&[
-                "/home/u/.mozilla/native-messaging-hosts/org.keepassz.keepassz_browser.json",
-                "keepassz-browser@keepassz.org"
-            ])),
-            "keepassz-browser@keepassz.org"
-        );
-        assert_eq!(caller_extension(&[]), "");
-    }
 
     #[test]
     fn frames_roundtrip() {

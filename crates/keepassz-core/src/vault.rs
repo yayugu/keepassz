@@ -5146,8 +5146,18 @@ mod tests {
         );
 
         // Browser password update preserves additional URLs.
-        v2.browser_update_login(id, "alice@example.com", "new-secret")
-            .unwrap();
+        v2.browser_kpz_save_entry(
+            Some(id),
+            "",
+            "alice@example.com",
+            "new-secret",
+            "",
+            vec![],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let after_browser = v2.get_entry(id).unwrap();
         assert_eq!(after_browser.url, "https://aws.amazon.com");
         assert_eq!(

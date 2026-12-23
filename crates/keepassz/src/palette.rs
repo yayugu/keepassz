@@ -122,7 +122,6 @@ pub struct Palette {
     pub success_bright: Hsla,
     pub info: Hsla,
     pub totp_urgent: Hsla,
-    pub sync_muted_pill: Hsla,
     pub status_neutral_bg: Hsla,
     pub keyfile_badge_bg: Hsla,
     pub keyfile_badge_fg: Hsla,
@@ -140,7 +139,6 @@ pub struct Palette {
     // ── Browser Prompt Header Accents (bg, fg) ───────────────────────────────
     pub browser_associate: (Hsla, Hsla),
     pub browser_access: (Hsla, Hsla),
-    pub browser_delete: (Hsla, Hsla),
 
     // ── Settings Navigation Icon Badges (bg, fg) ─────────────────────────────
     pub settings_nav_general: (Hsla, Hsla),
@@ -256,7 +254,6 @@ impl Palette {
             success_bright:    oklch(0.762, 0.190, 152.7),
             info,
             totp_urgent:       oklch(0.661, 0.189,  37.4),
-            sync_muted_pill:   oklcha(0.591, 0.044, 246.5, 0.12),
             status_neutral_bg: oklcha(0.599, 0.000,   0.0, 0.06),
             keyfile_badge_bg:  oklcha(0.684, 0.123, 225.5, 0.14),
             keyfile_badge_fg:  pick(oklch(0.541, 0.099, 225.9), oklch(0.828, 0.090, 220.3)),
@@ -274,7 +271,6 @@ impl Palette {
             // ── Browser Prompt Header Accents (bg, fg) ───────────────────────
             browser_associate: (oklcha(0.618, 0.159, 250.9, 0.16), oklch(0.648, 0.155, 250.2)),
             browser_access:    (oklcha(0.802, 0.187, 155.6, 0.16), oklch(0.826, 0.186, 156.4)),
-            browser_delete:    (oklcha(0.587, 0.217,  27.2, 0.16), oklch(0.610, 0.215,  26.4)),
 
             // ── Settings Navigation Icon Badges ──────────────────────────────
             // Light: crisp original hues; Dark: uniform L=0.750 across all 6 icons.

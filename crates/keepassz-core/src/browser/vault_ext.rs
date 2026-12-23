@@ -1,16 +1,15 @@
-//! Vault operations backing the KeePassXC-Browser protocol.
+//! Vault operations backing the KeePassZ browser extension.
 //!
-//! Storage is byte-compatible with KeePassXC so one vault works with either app:
+//! KDBX4 storage stays compatible with KeePassXC so one vault works across KeePass apps:
 //! - Browser associations: `Meta/CustomData["KPXC_BROWSER_<name>"] = <base64 id public key>`
 //!   (+ `"_CREATED_<name>"` timestamp).
-//! - No per-site confirmation: associated browsers get every matching login. KeePassXC's
-//!   per-entry `"KeePassXC-Browser Settings"` Allow/Deny custom data is preserved untouched.
 //! - Additional URLs: `KP2A_URL*` string fields; per-entry/per-group `Browser*` options.
+//! - KeePassXC's per-entry `"KeePassXC-Browser Settings"` custom data is preserved untouched.
 
 use std::collections::{HashMap, HashSet};
 
 use chrono::Utc;
-use keepass::db::{CustomDataItem, CustomDataValue, Database, EntryId, GroupId, GroupRef, fields};
+use keepass::db::{CustomDataItem, CustomDataValue, Database, EntryId, GroupId, fields};
 use secrecy::ExposeSecret as _;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -68,20 +67,6 @@ pub struct LoginSearch {
     /// Whether one of the extension's keys is associated with this vault.
     pub connected: bool,
     pub logins: Vec<LoginCandidate>,
-}
-
-/// What a `set-login` with a UUID would do.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoginUpdateCheck {
-    /// Unknown UUID → KeePassXC falls back to adding a new entry.
-    NotFound,
-    /// KeePassXC refuses to update entries without a username.
-    NoUsername,
-    Unchanged,
-    Changed {
-        title: String,
-        username: String,
-    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -347,9 +332,6 @@ impl Vault {
         form_url: &str,
         omit_www: bool,
     ) -> bool {
-        if let Some(hex_id) = site_url.strip_prefix("keepassxc://by-uuid/") {
-            return Uuid::parse_str(hex_id).is_ok_and(|u| u == entry.id().uuid());
-        }
         let (main, extra) = entry_urls(entry);
         handle_url(&main, site_url, form_url, omit_www, false)
             || extra
@@ -357,7 +339,7 @@ impl Vault {
                 .any(|u| handle_url(u, site_url, form_url, omit_www, true))
     }
 
-    /// Order entry ids by KeePassXC match priority (best first), keeping input order on ties.
+    /// Order entry ids by match priority (best first), keeping input order on ties.
     pub fn browser_sort_logins(&self, ids: &[Uuid], site_url: &str, form_url: &str) -> Vec<Uuid> {
         let mut scored: Vec<(i32, usize, Uuid)> = ids
             .iter()
@@ -439,119 +421,6 @@ impl Vault {
             .collect();
         obj.insert("stringFields".into(), Value::Array(string_fields));
         Some(Value::Object(obj))
-    }
-
-    /// Group to file a new browser login under: the requested one if it is a live group.
-    fn browser_target_group(&self, group_uuid: Option<Uuid>) -> Option<Uuid> {
-        let gid = group_uuid?;
-        let bin = self.recycle_bin_id();
-        let archive = self.archive_group_id();
-        let mut current = Some(GroupId::from_uuid(gid));
-        self.db.group(GroupId::from_uuid(gid))?;
-        while let Some(id) = current {
-            if Some(id) == bin || Some(id) == archive {
-                return None;
-            }
-            current = self.db.group(id).and_then(|g| g.parent().map(|p| p.id()));
-        }
-        Some(gid)
-    }
-
-    /// Add a login saved from the browser; title is the page host (plus explicit port).
-    pub fn browser_add_login(
-        &mut self,
-        site_url: &str,
-        login: &str,
-        password: &str,
-        group_uuid: Option<Uuid>,
-    ) -> Result<Uuid> {
-        let mut title = url_host_with_port(site_url);
-        if title.is_empty() {
-            title = site_url.to_string();
-        }
-        let group_id = self.browser_target_group(group_uuid);
-        self.add_entry(EntryDraft {
-            title,
-            username: login.to_string(),
-            password: password.to_string(),
-            url: site_url.to_string(),
-            group_id,
-            ..Default::default()
-        })
-    }
-
-    pub fn browser_check_update(&self, id: Uuid, login: &str, password: &str) -> LoginUpdateCheck {
-        let Some(entry) = self.db.entry(id.into()) else {
-            return LoginUpdateCheck::NotFound;
-        };
-        let username = entry.get(fields::USERNAME).unwrap_or_default().to_string();
-        if username.is_empty() {
-            return LoginUpdateCheck::NoUsername;
-        }
-        if username == login && entry.get(fields::PASSWORD).unwrap_or_default() == password {
-            return LoginUpdateCheck::Unchanged;
-        }
-        LoginUpdateCheck::Changed {
-            title: entry.get(fields::TITLE).unwrap_or_default().to_string(),
-            username,
-        }
-    }
-
-    /// Update username/password of an existing login, recording the old version in history.
-    pub fn browser_update_login(&mut self, id: Uuid, login: &str, password: &str) -> Result<()> {
-        let detail = self.get_entry(id)?;
-        let draft = EntryDraft {
-            title: detail.title,
-            username: login.to_string(),
-            password: password.to_string(),
-            url: detail.url,
-            additional_urls: detail.additional_urls,
-            totp_uri: detail.totp_uri,
-            notes: detail.notes,
-            custom_fields: detail.custom_fields,
-            tags: detail.tags,
-            favorite: detail.favorite,
-            group_id: None,
-            ..Default::default()
-        };
-        self.update_entry(id, draft)
-    }
-
-    /// `get-database-groups` tree: `{"groups":[{name, uuid, children:[...]}]}` without
-    /// Trash and Archive.
-    pub fn browser_groups_json(&self) -> Value {
-        let bin = self.recycle_bin_id();
-        let archive = self.archive_group_id();
-        fn walk(g: GroupRef<'_>, bin: Option<GroupId>, archive: Option<GroupId>) -> Value {
-            let mut children: Vec<GroupRef<'_>> = g
-                .groups()
-                .filter(|c| Some(c.id()) != bin && Some(c.id()) != archive)
-                .collect();
-            children.sort_by_key(|c| c.name.to_lowercase());
-            json!({
-                "name": g.name.clone(),
-                "uuid": g.id().uuid().simple().to_string(),
-                "children": children.into_iter().map(|c| walk(c, bin, archive)).collect::<Vec<_>>(),
-            })
-        }
-        json!({ "groups": [walk(self.db.root(), bin, archive)] })
-    }
-
-    /// Existing group at a `/`-separated path below the root (case-sensitive like KeePassXC).
-    pub fn browser_find_group_path(&self, path: &str) -> Option<(String, Uuid)> {
-        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
-        if parts.is_empty() {
-            return None;
-        }
-        let mut current = self.db.root().id();
-        for part in parts {
-            let group = self.db.group(current)?;
-            current = group
-                .group_ids()
-                .find(|cid| self.db.group(*cid).is_some_and(|c| c.name == part))?;
-        }
-        let group = self.db.group(current)?;
-        Some((group.name.clone(), current.uuid()))
     }
 
     /// Create every missing group along `path`; returns the deepest group.
@@ -1430,43 +1299,11 @@ mod tests {
     }
 
     #[test]
-    fn add_update_and_groups() {
+    fn create_group_path_is_idempotent() {
         let mut v = Vault::new("x");
         let (gname, gid) = v.browser_create_group_path("Web/Shopping").unwrap();
         assert_eq!(gname, "Shopping");
-        assert_eq!(v.browser_find_group_path("Web/Shopping").unwrap().1, gid);
-        // idempotent
         assert_eq!(v.browser_create_group_path("Web/Shopping").unwrap().1, gid);
-
-        let id = v
-            .browser_add_login("http://localhost:8765/login", "me", "pw1", Some(gid))
-            .unwrap();
-        let d = v.get_entry(id).unwrap();
-        assert_eq!(d.title, "localhost:8765");
-        assert_eq!(d.group_id, gid);
-
-        assert_eq!(
-            v.browser_check_update(id, "me", "pw1"),
-            LoginUpdateCheck::Unchanged
-        );
-        assert!(matches!(
-            v.browser_check_update(id, "me", "pw2"),
-            LoginUpdateCheck::Changed { .. }
-        ));
-        v.browser_update_login(id, "me", "pw2").unwrap();
-        use secrecy::ExposeSecret as _;
-        assert_eq!(v.get_entry(id).unwrap().password.expose_secret(), "pw2");
-        assert_eq!(
-            v.browser_check_update(Uuid::new_v4(), "a", "b"),
-            LoginUpdateCheck::NotFound
-        );
-
-        let groups = v.browser_groups_json();
-        assert_eq!(groups["groups"][0]["children"][0]["name"], "Web");
-        assert_eq!(
-            groups["groups"][0]["children"][0]["children"][0]["name"],
-            "Shopping"
-        );
     }
 
     #[test]

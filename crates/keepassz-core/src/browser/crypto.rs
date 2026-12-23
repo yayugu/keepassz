@@ -1,4 +1,4 @@
-//! NaCl `crypto_box` (X25519 + XSalsa20-Poly1305) helpers for the KeePassXC-Browser protocol.
+//! NaCl `crypto_box` (X25519 + XSalsa20-Poly1305) helpers for the browser extension protocol.
 //!
 //! The extension uses TweetNaCl's `nacl.box`, which is byte-compatible with libsodium's
 //! `crypto_box_easy` (16-byte Poly1305 tag prepended to the ciphertext). Keys, nonces, and

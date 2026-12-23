@@ -1,4 +1,4 @@
-//! Headless KeePassXC-Browser host for protocol testing without the GUI.
+//! Headless KeePassZ browser host for protocol testing without the GUI.
 //!
 //! ```bash
 //! cargo run -p keepassz-core --example browser_host -- Vault.kdbx demo1234 [--socket PATH] [--list]
@@ -9,11 +9,11 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use keepassz_core::Vault;
 use keepassz_core::browser::{
     BrowserHost, BrowserServer, CallContext, ErrorCode, HostReply, HostRequest, HostResult,
-    KPZ_FEATURES, KPZ_PROTOCOL_VERSION, LoginQuery, LoginUpdateCheck, socket_path,
+    KPZ_FEATURES, KPZ_PROTOCOL_VERSION, LoginQuery, socket_path,
 };
-use keepassz_core::{PasswordOptions, Vault, generate_password};
 use secrecy::SecretString;
 use serde_json::json;
 
@@ -62,38 +62,7 @@ impl BrowserHost for Headless {
                         .collect(),
                 ))
             }
-            HostRequest::SetLogin {
-                url,
-                login,
-                password,
-                uuid,
-                group_uuid,
-                ..
-            } => {
-                let ok = match uuid.map(|id| (id, v.browser_check_update(id, &login, &password))) {
-                    Some((id, LoginUpdateCheck::Changed { .. })) => {
-                        v.browser_update_login(id, &login, &password).is_ok()
-                    }
-                    Some((_, LoginUpdateCheck::NoUsername | LoginUpdateCheck::Unchanged)) => false,
-                    _ => v
-                        .browser_add_login(&url, &login, &password, group_uuid)
-                        .is_ok(),
-                };
-                Ok(HostReply::Saved(ok))
-            }
-            HostRequest::GeneratePassword => Ok(HostReply::Password(generate_password(
-                &PasswordOptions::default(),
-            ))),
             HostRequest::GetTotp { uuid } => Ok(HostReply::Totp(v.browser_totp(uuid))),
-            HostRequest::LockDatabase => Ok(HostReply::Ok),
-            HostRequest::GetGroups => Ok(HostReply::Groups(v.browser_groups_json())),
-            HostRequest::CreateGroup { path } => v
-                .browser_create_group_path(&path)
-                .map(|(name, uuid)| HostReply::Group { name, uuid })
-                .map_err(|_| ErrorCode::CannotCreateNewGroup),
-            HostRequest::DeleteEntry { uuid } => {
-                Ok(HostReply::Deleted(v.move_to_trash(uuid).is_ok()))
-            }
             HostRequest::PasskeyRegister {
                 public_key,
                 origin,

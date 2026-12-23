@@ -51,9 +51,7 @@ use keepassz_core::browser::install;
 use keepassz_core::browser::protocol::{
     ACTION_DATABASE_LOCKED, ACTION_DATABASE_UNLOCKED, broadcast,
 };
-use keepassz_core::browser::{
-    BrowserServer, BrowserSlotState, ClientInfo, EnsureOutcome, ErrorCode, HostResult,
-};
+use keepassz_core::browser::{BrowserServer, ErrorCode, HostResult};
 use keepassz_core::passkey::PasskeyError;
 use keepassz_core::{
     AppConfig, DEFAULT_UI_ZOOM_PERCENT, SavedWindowBounds, ThemePreference, TrayIconStyle,
@@ -621,7 +619,7 @@ struct KeePassZApp {
     // Browser integration (IPC server + native messaging manifests + pending prompts)
     browser_server: Option<BrowserServer>,
     browser_status: BrowserServerStatus,
-    browser_slots: Vec<BrowserSlotState>,
+    active_browsers: Vec<String>,
     browser_error: Option<String>,
     browser_queue: VecDeque<PendingPrompt>,
     pending_unlock_calls: Vec<PendingUnlockCall>,
@@ -694,7 +692,7 @@ impl KeePassZApp {
             _workspace_sub: None,
             browser_server: None,
             browser_status: BrowserServerStatus::Disabled,
-            browser_slots: install::browser_slot_states(),
+            active_browsers: Vec::new(),
             browser_error: None,
             browser_queue: VecDeque::new(),
             pending_unlock_calls: Vec::new(),
@@ -1080,29 +1078,20 @@ impl KeePassZApp {
 
     // ----------------------------------------------------------------- browser integration
 
-    fn reconcile_browser_manifests(&mut self) {
+    fn sync_browser_manifests(&mut self) {
         self.browser_error = None;
-        let mut failed_slot: Option<(&'static str, String)> = None;
         if let Some(proxy) = install::default_proxy_path() {
-            for (slot, outcome) in install::ensure_manifests(&proxy) {
-                if let EnsureOutcome::Failed(err) = outcome {
-                    failed_slot = Some((slot.id, err.to_string()));
-                }
+            let (active, errors) = install::ensure_manifests(&proxy);
+            self.active_browsers = active;
+            if let Some((label, err)) = errors.into_iter().last() {
+                let msg = rust_i18n::t!("app_browser.setup_error", label = label, error = err)
+                    .into_owned();
+                eprintln!("keepassz: {msg}");
+                self.browser_error = Some(msg);
             }
+        } else {
+            self.active_browsers = install::active_browsers();
         }
-        let fresh = install::browser_slot_states();
-        if let Some((slot_id, err)) = failed_slot {
-            let label = fresh
-                .iter()
-                .find(|s| s.slot.id == slot_id)
-                .map(BrowserSlotState::display_label)
-                .unwrap_or_else(|| slot_id.to_string());
-            let msg =
-                rust_i18n::t!("app_browser.setup_error", label = label, error = err).into_owned();
-            eprintln!("keepassz: {msg}");
-            self.browser_error = Some(msg);
-        }
-        self.browser_slots = fresh;
     }
 
     fn start_browser(&mut self, cx: &mut Context<Self>) {
@@ -1111,7 +1100,7 @@ impl KeePassZApp {
         }
         match browser::start_server() {
             Ok((server, rx)) => {
-                self.reconcile_browser_manifests();
+                self.sync_browser_manifests();
                 self.browser_status = BrowserServerStatus::Listening(server.path().to_path_buf());
                 self.browser_server = Some(server);
                 self._browser_task = Some(cx.spawn(async move |this, cx| {
@@ -1127,7 +1116,7 @@ impl KeePassZApp {
             }
             Err(msg) => {
                 self.browser_status = BrowserServerStatus::Error(msg);
-                self.browser_slots = install::browser_slot_states();
+                self.active_browsers = install::active_browsers();
             }
         }
         self.push_browser_state_to_window(cx);
@@ -1145,38 +1134,34 @@ impl KeePassZApp {
         self.cancel_browser_unlock_auto_hide(cx);
         self.browser_error = None;
         if uninstall_manifests {
-            for (slot, err) in install::uninstall_all() {
+            for (label, err) in install::uninstall_all() {
                 self.browser_error = Some(
-                    rust_i18n::t!(
-                        "app_browser.remove_error",
-                        label = slot.primary.label(),
-                        error = err
-                    )
-                    .into_owned(),
+                    rust_i18n::t!("app_browser.remove_error", label = label, error = err)
+                        .into_owned(),
                 );
             }
         }
-        self.browser_slots = install::browser_slot_states();
+        self.active_browsers = install::active_browsers();
         self.browser_status = BrowserServerStatus::Disabled;
         if let Some(win) = &self.active_window {
             let root = win.root.clone();
             let status = self.browser_status.clone();
-            let slots = self.browser_slots.clone();
+            let active = self.active_browsers.clone();
             let error = self.browser_error.clone();
             cx.defer(move |cx| {
                 root.update(cx, |r, cx| {
                     r.clear_browser_prompt(cx);
-                    r.push_browser_state(status, slots, error, cx);
+                    r.push_browser_state(status, active, error, cx);
                 });
             });
         }
     }
 
-    fn refresh_browser_slots(&mut self, cx: &mut Context<Self>) {
+    fn refresh_browsers(&mut self, cx: &mut Context<Self>) {
         if self.browser_server.is_some() {
-            self.reconcile_browser_manifests();
+            self.sync_browser_manifests();
         } else {
-            self.browser_slots = install::browser_slot_states();
+            self.active_browsers = install::active_browsers();
         }
         self.push_browser_state_to_window(cx);
     }
@@ -1187,11 +1172,11 @@ impl KeePassZApp {
         };
         let root = win.root.clone();
         let status = self.browser_status.clone();
-        let slots = self.browser_slots.clone();
+        let active = self.active_browsers.clone();
         let error = self.browser_error.clone();
         cx.defer(move |cx| {
             root.update(cx, |r, cx| {
-                r.push_browser_state(status, slots, error, cx);
+                r.push_browser_state(status, active, error, cx);
             });
         });
     }
@@ -1333,7 +1318,7 @@ impl KeePassZApp {
             reply,
         } = call;
         let step = ws.update(cx, |w, cx| w.browser_request(request, &ctx, cx));
-        self.handle_step(step, vec![reply], ctx.client, cx);
+        self.handle_step(step, vec![reply], cx);
     }
 
     /// Route the next step of a browser request: reply, queue a prompt, or verify the user.
@@ -1341,7 +1326,6 @@ impl KeePassZApp {
         &mut self,
         step: BrowserStep,
         replies: Vec<std::sync::mpsc::Sender<HostResult>>,
-        client: ClientInfo,
         cx: &mut Context<Self>,
     ) {
         match step {
@@ -1350,8 +1334,8 @@ impl KeePassZApp {
                     let _ = reply.send(result.clone());
                 }
             }
-            BrowserStep::Prompt(kind) => self.enqueue_prompt(kind, replies, client, cx),
-            BrowserStep::Verify(pending) => self.verify_user(pending, replies, client, cx),
+            BrowserStep::Prompt(kind) => self.enqueue_prompt(kind, replies, cx),
+            BrowserStep::Verify(pending) => self.verify_user(pending, replies, cx),
         }
     }
 
@@ -1359,15 +1343,11 @@ impl KeePassZApp {
         &mut self,
         kind: PromptKind,
         replies: Vec<std::sync::mpsc::Sender<HostResult>>,
-        client: ClientInfo,
         cx: &mut Context<Self>,
     ) {
         self._auto_hide_task = None;
-        self.browser_queue.push_back(PendingPrompt {
-            kind,
-            replies,
-            client,
-        });
+        self.browser_queue
+            .push_back(PendingPrompt { kind, replies });
         let app = cx.entity().clone();
         cx.defer(move |cx| present_next_browser_prompt(&app, cx));
     }
@@ -1379,7 +1359,6 @@ impl KeePassZApp {
         &mut self,
         pending: PendingPasskey,
         replies: Vec<std::sync::mpsc::Sender<HostResult>>,
-        client: ClientInfo,
         cx: &mut Context<Self>,
     ) {
         self._auto_hide_task = None;
@@ -1390,7 +1369,7 @@ impl KeePassZApp {
             return;
         };
         let Some(method) = self.os_auth_method() else {
-            self.enqueue_prompt(PromptKind::VerifyPassword { pending }, replies, client, cx);
+            self.enqueue_prompt(PromptKind::VerifyPassword { pending }, replies, cx);
             return;
         };
         let ws_id = ws.entity_id();
@@ -1427,7 +1406,7 @@ impl KeePassZApp {
                         let step = ws.update(cx, |w, cx| {
                             BrowserStep::Done(w.browser_passkey_finish(pending, true, cx))
                         });
-                        this.handle_step(step, replies, client, cx);
+                        this.handle_step(step, replies, cx);
                     }
                     Err(AuthError::Cancelled | AuthError::Denied) => {
                         ws.update(cx, |w, cx| {
@@ -1439,12 +1418,7 @@ impl KeePassZApp {
                     }
                     Err(err) => {
                         eprintln!("keepassz: system authentication unavailable: {err}");
-                        this.enqueue_prompt(
-                            PromptKind::VerifyPassword { pending },
-                            replies,
-                            client,
-                            cx,
-                        );
+                        this.enqueue_prompt(PromptKind::VerifyPassword { pending }, replies, cx);
                     }
                 }
             });
@@ -1621,7 +1595,7 @@ impl KeePassZApp {
                 reply,
             } = pending.call;
             let step = ws.update(cx, |w, cx| w.browser_request(request, &ctx, cx));
-            self.handle_step(step, vec![reply], ctx.client, cx);
+            self.handle_step(step, vec![reply], cx);
         }
 
         self.browser_broadcast(ACTION_DATABASE_UNLOCKED);
@@ -2355,13 +2329,13 @@ impl KeePassZRoot {
     fn push_browser_state(
         &mut self,
         status: BrowserServerStatus,
-        slots: Vec<BrowserSlotState>,
+        active_browsers: Vec<String>,
         error: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if let Some(settings) = &self.settings {
             settings.update(cx, |s, cx| {
-                s.set_browser_state(status, slots, error, cx);
+                s.set_browser_state(status, active_browsers, error, cx);
             });
         }
     }
@@ -2451,8 +2425,7 @@ impl KeePassZRoot {
             }
         };
         let kind = pending.kind.clone();
-        let extension = browser::extension_name(&pending.client);
-        let view = cx.new(|cx| BrowserPromptView::new(kind, vault_name, extension, window, cx));
+        let view = cx.new(|cx| BrowserPromptView::new(kind, vault_name, window, cx));
         let sub = cx.subscribe_in(
             &view,
             window,
@@ -2489,17 +2462,13 @@ impl KeePassZRoot {
         let Some(active) = self.browser_prompt.take() else {
             return;
         };
-        let PendingPrompt {
-            kind,
-            replies,
-            client,
-        } = active.pending;
+        let PendingPrompt { kind, replies } = active.pending;
         let step = match &workspace {
             Some(ws) => ws.update(cx, |w, cx| w.browser_resolve(kind, decision, cx)),
             None => BrowserStep::Done(Err(ErrorCode::DatabaseNotOpened)),
         };
         self.app
-            .update(cx, |app, cx| app.handle_step(step, replies, client, cx));
+            .update(cx, |app, cx| app.handle_step(step, replies, cx));
 
         let queue_empty = self.app.read(cx).browser_queue.is_empty();
         if self.browser_prompt.is_some() {
@@ -2560,10 +2529,19 @@ impl KeePassZRoot {
         let detected_sync_folder = ws.read(cx).detected_sync_folder();
         let associations = ws.read(cx).browser_associations();
 
+        if section == SettingsSection::Browser {
+            self.app.update(cx, |app, _| {
+                if app.browser_server.is_some() {
+                    app.sync_browser_manifests();
+                } else {
+                    app.active_browsers = install::active_browsers();
+                }
+            });
+        }
         let (
             config,
             browser_status,
-            browser_slots,
+            active_browsers,
             browser_error,
             auth_availability,
             tray_available,
@@ -2573,7 +2551,7 @@ impl KeePassZRoot {
             (
                 app.config.clone(),
                 app.browser_status.clone(),
-                install::browser_slot_states(),
+                app.active_browsers.clone(),
                 app.browser_error.clone(),
                 app.auth_availability.clone(),
                 app.tray_available,
@@ -2595,7 +2573,7 @@ impl KeePassZRoot {
                 cx,
             );
             sv.set_sync_status(configured, syncing, state, err, cx);
-            sv.set_browser_state(browser_status, browser_slots, browser_error, cx);
+            sv.set_browser_state(browser_status, active_browsers, browser_error, cx);
             sv.set_browser_associations(associations, cx);
             sv.set_auth_availability(auth_availability, cx);
             sv.set_tray_available(tray_available, cx);
@@ -2605,9 +2583,6 @@ impl KeePassZRoot {
 
         if needs_auth_probe {
             self.app.update(cx, |app, cx| app.probe_os_auth(cx));
-        }
-        if section == SettingsSection::Browser {
-            self.app.update(cx, |app, cx| app.refresh_browser_slots(cx));
         }
 
         let sub = cx.subscribe_in(&view, window, move |this, sv, ev, window, cx| match ev {
@@ -2747,8 +2722,8 @@ impl KeePassZRoot {
                     }
                 });
             }
-            SettingsEvent::RefreshBrowserSlots => {
-                this.app.update(cx, |app, cx| app.refresh_browser_slots(cx));
+            SettingsEvent::RefreshBrowsers => {
+                this.app.update(cx, |app, cx| app.refresh_browsers(cx));
             }
             SettingsEvent::SetQuickUnlock(enabled) => {
                 let creds = (*enabled).then(|| {

@@ -29,8 +29,8 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 use keepassz_auth::{Availability, Method};
-use keepassz_core::browser::install::{self, default_proxy_path};
-use keepassz_core::browser::{BrowserAssociation, BrowserSlotState};
+use keepassz_core::browser::BrowserAssociation;
+use keepassz_core::browser::install::default_proxy_path;
 use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DetectedSyncFolder, DropboxBackend, GoogleDriveBackend,
     ONEDRIVE_REDIRECT_URI, OneDriveBackend, RemoteBrowserItem, RemoteVaultFile, SYNC_GUIDE_URL,
@@ -112,7 +112,7 @@ pub enum SettingsEvent {
         onedrive_client_id: String,
     },
     SetBrowserIntegration(bool),
-    RefreshBrowserSlots,
+    RefreshBrowsers,
     RemoveBrowserAssociation(String),
     SetQuickUnlock(bool),
     /// Windows: keep Quick Unlock after a restart.
@@ -204,7 +204,7 @@ pub struct SettingsView {
     quick_unlock_keep_after_restart: bool,
     /// `None` while being probed.
     auth_availability: Option<Availability>,
-    browser_slots: Vec<BrowserSlotState>,
+    active_browsers: Vec<String>,
     browser_associations: Vec<BrowserAssociation>,
     browser_error: Option<String>,
     proxy_path: Option<PathBuf>,
@@ -540,7 +540,7 @@ impl SettingsView {
             quick_unlock: app_config.quick_unlock,
             quick_unlock_keep_after_restart: app_config.quick_unlock_keep_after_restart,
             auth_availability: None,
-            browser_slots: install::browser_slot_states(),
+            active_browsers: Vec::new(),
             browser_associations: Vec::new(),
             browser_error: None,
             proxy_path: default_proxy_path(),
@@ -592,12 +592,12 @@ impl SettingsView {
     pub fn set_browser_state(
         &mut self,
         status: BrowserServerStatus,
-        slots: Vec<BrowserSlotState>,
+        active_browsers: Vec<String>,
         error: Option<String>,
         cx: &mut Context<Self>,
     ) {
         self.browser_status = status;
-        self.browser_slots = slots;
+        self.active_browsers = active_browsers;
         self.browser_error = error;
         self.proxy_path = default_proxy_path();
         cx.notify();
@@ -1322,72 +1322,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn render_store_row(
-        &self,
-        id: &'static str,
-        title: SharedString,
-        subtitle: SharedString,
-        url: &'static str,
-        fg: Hsla,
-        muted_fg: Hsla,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let p = crate::palette::palette(cx.theme().is_dark());
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .py_1()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_1()
-                    .gap_3()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .w(px(28.0))
-                            .h(px(28.0))
-                            .rounded_md()
-                            .bg(p.sync_muted_pill)
-                            .text_color(fg)
-                            .child(Icon::new(IconName::Globe).size_4()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .child(div().text_sm().text_color(fg).truncate().child(title))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .truncate()
-                                    .child(subtitle),
-                            ),
-                    ),
-            )
-            .child(
-                div().flex_shrink_0().child(
-                    Button::new(id)
-                        .small()
-                        .outline()
-                        .icon(IconName::ExternalLink)
-                        .label(tr("common.open"))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            let _ = open_browser_url(url, cx);
-                        })),
-                ),
-            )
-    }
-
     fn render_browser_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let secondary = theme.secondary;
@@ -1411,16 +1345,10 @@ impl SettingsView {
         };
 
         let enabled = self.browser_enabled;
-        let active_names: Vec<String> = self
-            .browser_slots
-            .iter()
-            .filter(|s| s.is_installed())
-            .flat_map(|s| s.detected_labels())
-            .collect();
-
-        let can_refresh = enabled
+        let no_browsers_detected = enabled
             && !matches!(self.browser_status, BrowserServerStatus::Error(_))
-            && self.proxy_path.is_some();
+            && self.proxy_path.is_some()
+            && self.active_browsers.is_empty();
 
         let (summary_text, summary_color, summary_bg, summary_border) = if !enabled {
             (
@@ -1443,8 +1371,8 @@ impl SettingsView {
                 err.opacity(0.10),
                 err.opacity(0.30),
             )
-        } else if !active_names.is_empty() {
-            let active = join_names(&active_names);
+        } else if !self.active_browsers.is_empty() {
+            let active = join_names(&self.active_browsers);
             (
                 rust_i18n::t!("settings.browser.status_ready", active = active).into_owned(),
                 ok,
@@ -1524,65 +1452,72 @@ impl SettingsView {
                             .min_w_0()
                             .child(SharedString::from(summary_text)),
                     )
-                    .when(can_refresh, |el| {
+                    .when(no_browsers_detected, |el| {
                         el.child(
                             Button::new("browser-refresh")
                                 .xsmall()
                                 .ghost()
                                 .icon(IconName::RefreshCw)
+                                .label(tr("common.refresh"))
                                 .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(SettingsEvent::RefreshBrowserSlots);
+                                    cx.emit(SettingsEvent::RefreshBrowsers);
                                 })),
                         )
                     }),
             )
             .when_some(self.browser_error.clone(), |c, e| {
                 c.child(div().text_xs().text_color(err).child(SharedString::from(e)))
-            });
-
-        let extension = card()
+            })
+            .child(div().h(px(1.0)).w_full().bg(border).my_0p5())
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_0p5()
+                    .gap_2p5()
                     .child(
                         div()
-                            .text_sm()
-                            .font_medium()
-                            .child(tr("settings.browser.extension_title")),
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .child(tr("settings.browser.extension_title")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(tr("settings.browser.extension_hint")),
+                            ),
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .child(tr("settings.browser.extension_desc")),
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                Button::new("browser-store-chrome")
+                                    .small()
+                                    .outline()
+                                    .icon(IconName::ExternalLink)
+                                    .label(tr("settings.browser.store_chrome"))
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        let _ = open_browser_url(CHROME_STORE_URL, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("browser-store-firefox")
+                                    .small()
+                                    .outline()
+                                    .icon(IconName::ExternalLink)
+                                    .label(tr("settings.browser.store_firefox"))
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        let _ = open_browser_url(FIREFOX_STORE_URL, cx);
+                                    })),
+                            ),
                     ),
-            )
-            .child(self.render_store_row(
-                "browser-store-chrome",
-                tr("settings.browser.store_chrome"),
-                tr("settings.browser.store_chrome_browsers"),
-                CHROME_STORE_URL,
-                fg,
-                muted_fg,
-                cx,
-            ))
-            .child(self.render_store_row(
-                "browser-store-firefox",
-                tr("settings.browser.store_firefox"),
-                tr("settings.browser.store_firefox_browsers"),
-                FIREFOX_STORE_URL,
-                fg,
-                muted_fg,
-                cx,
-            ))
-            .child(div().h(px(1.0)).w_full().bg(border).my_0p5())
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted_fg)
-                    .child(tr("settings.browser.pair_hint")),
             );
 
         let assoc_rows: Vec<_> = self
@@ -1705,7 +1640,6 @@ impl SettingsView {
                     ),
             )
             .child(integration)
-            .child(extension)
             .child(connections)
     }
 
@@ -2782,7 +2716,7 @@ impl SettingsView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.section = section;
                 if section == SettingsSection::Browser {
-                    cx.emit(SettingsEvent::RefreshBrowserSlots);
+                    cx.emit(SettingsEvent::RefreshBrowsers);
                 }
                 cx.notify();
             }))

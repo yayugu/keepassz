@@ -1,4 +1,4 @@
-//! URL matching and result ordering for the KeePassXC-Browser protocol.
+//! URL matching and result ordering for browser autofill.
 //!
 //! Uses Public Suffix List registrable ("base") domain matching (`eTLD+1`, like 1Password /
 //! Bitwarden) so logins saved on `www.`, `login.`, or regional subdomains match sibling

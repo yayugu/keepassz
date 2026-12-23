@@ -1,18 +1,11 @@
 //! Browser extension protocol constants and plain (unencrypted) message builders.
-//! Wire-compatible with KeePassXC-Browser (`keepassxc-protocol.md`) plus `kpz-*` extensions.
 
 use serde_json::{Map, Value, json};
 
-/// KeePassXC version we report. The extension gates features on it (`2.6.1` new TOTP,
-/// `2.7.0` password generator & favicon, `2.7.10` passkey default group). Passkeys stay
-/// opt-in inside the extension and we answer them with a cancellation.
-pub const COMPAT_VERSION: &str = "2.7.10";
-
-/// Native messaging host name for KeePassZ's browser extension
-/// (dedicated host name so it coexists cleanly with KeePassXC).
+/// Native messaging host name for the KeePassZ browser extension.
 pub const KPZ_NATIVE_HOST_NAME: &str = "org.keepassz.keepassz_browser";
 
-/// Protocol version for KeePassZ-specific (`kpz-*`) browser extension commands.
+/// Protocol version for KeePassZ browser extension commands (`kpz-*`).
 pub const KPZ_PROTOCOL_VERSION: u32 = 1;
 
 /// `kpz-capabilities` feature flags the desktop app supports.
@@ -55,22 +48,14 @@ pub enum ErrorCode {
     DatabaseHashNotReceived = 2,
     ClientPublicKeyNotReceived = 3,
     CannotDecryptMessage = 4,
-    TimeoutOrNotConnected = 5,
     ActionCancelledOrDenied = 6,
     CannotEncryptMessage = 7,
     AssociationFailed = 8,
-    KeyChangeFailed = 9,
-    EncryptionKeyUnrecognized = 10,
-    NoSavedDatabasesFound = 11,
     IncorrectAction = 12,
     EmptyMessageReceived = 13,
     NoUrlProvided = 14,
     NoLoginsFound = 15,
-    NoGroupsFound = 16,
-    CannotCreateNewGroup = 17,
     NoValidUuidProvided = 18,
-    AccessToAllEntriesDenied = 19,
-    PasskeysRequestCanceled = 22,
     CannotUseReferences = 34,
 }
 
@@ -82,28 +67,20 @@ impl ErrorCode {
             ErrorCode::DatabaseHashNotReceived => "Database hash not available",
             ErrorCode::ClientPublicKeyNotReceived => "Client public key not received",
             ErrorCode::CannotDecryptMessage => "Cannot decrypt message",
-            ErrorCode::TimeoutOrNotConnected => "Timeout or not connected to KeePassZ",
             ErrorCode::ActionCancelledOrDenied => "Action cancelled or denied",
             ErrorCode::CannotEncryptMessage => "Message encryption failed.",
             ErrorCode::AssociationFailed => "KeePassZ association failed, try again",
-            ErrorCode::KeyChangeFailed => "Key change was not successful",
-            ErrorCode::EncryptionKeyUnrecognized => "Encryption key is not recognized",
-            ErrorCode::NoSavedDatabasesFound => "No saved databases found",
             ErrorCode::IncorrectAction => "Incorrect action",
             ErrorCode::EmptyMessageReceived => "Empty message received",
             ErrorCode::NoUrlProvided => "No URL provided",
             ErrorCode::NoLoginsFound => "No logins found",
-            ErrorCode::NoGroupsFound => "No groups found",
-            ErrorCode::CannotCreateNewGroup => "Cannot create new group",
             ErrorCode::NoValidUuidProvided => "No valid UUID provided",
-            ErrorCode::AccessToAllEntriesDenied => "Access to all entries is denied",
-            ErrorCode::PasskeysRequestCanceled => "Passkeys request canceled",
             ErrorCode::CannotUseReferences => "Username or password cannot contain references",
         }
     }
 }
 
-/// `{"action", "errorCode": "<n>", "error": "<msg>"}` — sent unencrypted, like KeePassXC.
+/// `{"action", "errorCode": "<n>", "error": "<msg>"}` — sent unencrypted.
 pub fn error_reply(action: &str, code: ErrorCode) -> Value {
     json!({
         "action": action,
@@ -117,10 +94,9 @@ pub fn broadcast(action: &str) -> Value {
     json!({ "action": action })
 }
 
-/// Inner (to-be-encrypted) success payload: `{version, success: "true", nonce, ...params}`.
+/// Inner (to-be-encrypted) success payload: `{success: "true", nonce, ...params}`.
 pub fn success_payload(nonce: &str, params: Map<String, Value>) -> Value {
     let mut msg = Map::new();
-    msg.insert("version".into(), Value::String(COMPAT_VERSION.into()));
     msg.insert("success".into(), Value::String("true".into()));
     msg.insert("nonce".into(), Value::String(nonce.into()));
     for (k, v) in params {
@@ -129,7 +105,7 @@ pub fn success_payload(nonce: &str, params: Map<String, Value>) -> Value {
     Value::Object(msg)
 }
 
-/// KeePassXC rejects field references / placeholders sent by the browser.
+/// Reject KeePass field references / placeholders sent by the browser.
 pub fn contains_placeholder(s: &str) -> bool {
     let upper = s.to_ascii_uppercase();
     upper.contains("{REF:") || (s.starts_with('{') && s.ends_with('}') && s.len() > 2)

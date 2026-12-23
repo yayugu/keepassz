@@ -12,7 +12,7 @@ A fast, open-source KDBX4 desktop password manager built in Rust.
 
 ## Ecosystem
 
-- **Browser Extension**: Official **KeePassZ Password Manager** extension for autofill, 2FA codes, cards, and passkeys — available on the [Chrome Web Store](https://chromewebstore.google.com/detail/keepassz-password-manager/lmadjbefhiocnmhpcjaboejkcdjcfmmh) (Chrome, Edge, Brave, Vivaldi, Chromium) and [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/keepassz-password-manager/) (Firefox, LibreWolf).
+- **Browser Extension**: Autofill logins, 2FA codes, cards, and passkeys with the KeePassZ extension ([Chrome Web Store](https://chromewebstore.google.com/detail/keepassz-password-manager/lmadjbefhiocnmhpcjaboejkcdjcfmmh) / [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/keepassz-password-manager/)).
 - **Smartphones**: Uses standard KDBX4 vaults, so you can pair it with any KDBX-compatible mobile app (e.g., KeePassium or Strongbox on iOS, Keepass2Android or KeePassDX on Android).
 
 ## Tech Stack

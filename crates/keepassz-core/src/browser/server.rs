@@ -1,7 +1,7 @@
-//! Local IPC server speaking the KeePassXC-Browser protocol with `keepassz-proxy`.
+//! Local IPC server speaking the KeePassZ browser extension protocol with `keepassz-proxy`.
 //!
-//! Transport: a Unix domain socket carrying the same 4-byte little-endian length-prefixed
-//! JSON frames Chrome/Firefox native messaging uses, so the proxy is a dumb byte pump.
+//! Transport: a local IPC socket/pipe carrying the same 4-byte little-endian length-prefixed
+//! JSON frames Chrome/Firefox native messaging uses, so the proxy is a thin byte pump.
 //! Each connection is one browser extension instance with its own ephemeral NaCl session.
 //! Vault access and user prompts are delegated to a [`BrowserHost`] (the GUI).
 
@@ -16,11 +16,10 @@ use uuid::Uuid;
 
 use super::crypto::{KeyPair, SessionBox, increment_nonce};
 use super::protocol::{
-    ACTION_PROXY_HELLO, COMPAT_VERSION, ErrorCode, KPZ_CHROME_EXTENSION_ORIGINS,
-    KPZ_FIREFOX_EXTENSION_ID, contains_placeholder, error_reply, success_payload,
+    ACTION_PROXY_HELLO, ErrorCode, contains_placeholder, error_reply, success_payload,
 };
 
-/// Socket file name (deliberately different from KeePassXC's so both apps can coexist).
+/// IPC endpoint name.
 pub const SOCKET_NAME: &str = "org.keepassz.KeePassZ.BrowserServer";
 #[cfg(not(windows))]
 const APP_DIR: &str = "org.keepassz.KeePassZ";
@@ -115,17 +114,6 @@ pub fn write_frame(w: &mut impl Write, body: &[u8]) -> io::Result<()> {
 pub struct ClientInfo {
     /// Human-readable browser name, e.g. `Chromium`, `Firefox` (empty if unknown).
     pub browser: String,
-    /// Caller the browser passed to the native host: `chrome-extension://<id>/` or the Firefox
-    /// add-on id.
-    pub extension: String,
-}
-
-impl ClientInfo {
-    /// The KeePassZ extension; every other client speaks plain KeePassXC-Browser.
-    pub fn is_keepassz_extension(&self) -> bool {
-        self.extension == KPZ_FIREFOX_EXTENSION_ID
-            || KPZ_CHROME_EXTENSION_ORIGINS.contains(&self.extension.as_str())
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -155,25 +143,7 @@ pub enum HostRequest {
         http_auth: bool,
         keys: Vec<(String, String)>,
     },
-    SetLogin {
-        url: String,
-        submit_url: String,
-        login: String,
-        password: String,
-        uuid: Option<Uuid>,
-        group: String,
-        group_uuid: Option<Uuid>,
-    },
-    GeneratePassword,
     GetTotp {
-        uuid: Uuid,
-    },
-    LockDatabase,
-    GetGroups,
-    CreateGroup {
-        path: String,
-    },
-    DeleteEntry {
         uuid: Uuid,
     },
     /// `navigator.credentials.create()` (options with base64url binary fields).
@@ -181,9 +151,9 @@ pub enum HostRequest {
         public_key: Value,
         origin: String,
         related_origins: Vec<String>,
-        /// Extension's default passkey group (may be empty).
+        /// Optional passkey group name (may be empty).
         group_name: String,
-        /// Optional existing entry UUID to attach the new passkey to (KeePassZ extension).
+        /// Optional existing entry UUID to attach the new passkey to.
         target_entry_uuid: Option<Uuid>,
         keys: Vec<(String, String)>,
     },
@@ -264,15 +234,7 @@ pub enum HostReply {
     Ok,
     /// Prepared entry objects, best match first.
     Logins(Vec<Value>),
-    Saved(bool),
-    Password(String),
     Totp(String),
-    Groups(Value),
-    Group {
-        name: String,
-        uuid: Uuid,
-    },
-    Deleted(bool),
     /// `PublicKeyCredential` JSON, or `{"errorCode": n}` on a passkey error.
     Passkey(Value),
     /// Arbitrary JSON object merged into the encrypted success payload (`kpz-*` actions).
@@ -405,7 +367,6 @@ impl Session {
                 if !self.hello_seen.swap(true, Ordering::SeqCst) {
                     *self.client.lock().unwrap() = ClientInfo {
                         browser: str_field(msg, "browser").trim().to_string(),
-                        extension: str_field(msg, "extension").trim().to_string(),
                     };
                 }
                 None
@@ -441,7 +402,6 @@ impl Session {
         };
         json!({
             "action": action,
-            "version": COMPAT_VERSION,
             "success": "true",
             "nonce": inc,
             "publicKey": public,
@@ -458,11 +418,7 @@ impl Session {
         };
         let explicit_unlock_action = matches!(
             action,
-            "passkeys-get"
-                | "passkeys-register"
-                | "kpz-passkey-register"
-                | "kpz-request-unlock"
-                | "associate"
+            "passkeys-get" | "kpz-passkey-register" | "kpz-request-unlock" | "associate"
         );
         let ctx = CallContext {
             trigger_unlock: str_field(msg, "triggerUnlock") == "true" || explicit_unlock_action,
@@ -478,7 +434,7 @@ impl Session {
                 _ => String::new(),
             }
         } else {
-            // Every action below needs an unlocked database (KeePassXC `isDatabaseOpened`).
+            // Every action below needs an unlocked vault.
             match host.call(HostRequest::DatabaseHash, &ctx) {
                 Ok(HostReply::Hash(h)) if !h.is_empty() => h,
                 Ok(_) => return error_reply(action, ErrorCode::DatabaseHashNotReceived),
@@ -528,12 +484,6 @@ impl Session {
         let call = |req: HostRequest| host.call(req, ctx);
         let unexpected = |_| ErrorCode::UnknownError;
         match action {
-            "get-databasehash" => {
-                if str_field(inner, "action") != action {
-                    return Err(ErrorCode::CannotDecryptMessage);
-                }
-                Ok(params(vec![("hash", json!(hash))]))
-            }
             "associate" => {
                 let key = str_field(inner, "key");
                 if key.is_empty() || key != client_pk {
@@ -591,68 +541,6 @@ impl Session {
                     other => Err(unexpected(other)),
                 }
             }
-            "generate-password" => match call(HostRequest::GeneratePassword)? {
-                HostReply::Password(pw) => Ok(params(vec![("password", json!(pw))])),
-                other => Err(unexpected(other)),
-            },
-            "set-login" => {
-                self.require_associated()?;
-                let url = str_field(inner, "url");
-                if url.is_empty() {
-                    return Err(ErrorCode::NoUrlProvided);
-                }
-                let login = str_field(inner, "login");
-                let password = str_field(inner, "password");
-                if contains_placeholder(login) || contains_placeholder(password) {
-                    return Err(ErrorCode::CannotUseReferences);
-                }
-                let uuid = uuid_field(inner, "uuid")?;
-                let group_uuid = uuid_field(inner, "groupUuid").unwrap_or(None);
-                match call(HostRequest::SetLogin {
-                    url: url.to_string(),
-                    submit_url: str_field(inner, "submitUrl").to_string(),
-                    login: login.to_string(),
-                    password: password.to_string(),
-                    uuid,
-                    group: str_field(inner, "group").to_string(),
-                    group_uuid,
-                })? {
-                    HostReply::Saved(ok) => Ok(params(vec![
-                        ("count", Value::Null),
-                        ("entries", Value::Null),
-                        ("error", json!(if ok { "success" } else { "error" })),
-                        ("hash", json!(hash)),
-                    ])),
-                    other => Err(unexpected(other)),
-                }
-            }
-            "lock-database" => {
-                call(HostRequest::LockDatabase)?;
-                Ok(Map::new())
-            }
-            "get-database-groups" => {
-                self.require_associated()?;
-                match call(HostRequest::GetGroups)? {
-                    HostReply::Groups(g) => Ok(params(vec![("groups", g)])),
-                    other => Err(unexpected(other)),
-                }
-            }
-            "create-new-group" => {
-                self.require_associated()?;
-                let path = str_field(inner, "groupName").trim();
-                if path.is_empty() {
-                    return Err(ErrorCode::CannotCreateNewGroup);
-                }
-                match call(HostRequest::CreateGroup {
-                    path: path.to_string(),
-                }) {
-                    Ok(HostReply::Group { name, uuid }) => Ok(params(vec![
-                        ("name", json!(name)),
-                        ("uuid", json!(uuid.simple().to_string())),
-                    ])),
-                    _ => Err(ErrorCode::CannotCreateNewGroup),
-                }
-            }
             "get-totp" => {
                 self.require_associated()?;
                 let uuid = uuid_field(inner, "uuid")?.ok_or(ErrorCode::NoValidUuidProvided)?;
@@ -661,22 +549,7 @@ impl Session {
                     other => Err(unexpected(other)),
                 }
             }
-            "delete-entry" => {
-                self.require_associated()?;
-                let uuid = uuid_field(inner, "uuid")?.ok_or(ErrorCode::NoValidUuidProvided)?;
-                match call(HostRequest::DeleteEntry { uuid })? {
-                    HostReply::Deleted(ok) => Ok(params(vec![(
-                        "success",
-                        json!(if ok { "true" } else { "false" }),
-                    )])),
-                    other => Err(unexpected(other)),
-                }
-            }
-            "get-database-entries" => Err(ErrorCode::AccessToAllEntriesDenied),
-            "passkeys-get"
-            | "passkeys-register"
-            | "kpz-passkey-register"
-            | "kpz-passkey-candidates" => {
+            "passkeys-get" | "kpz-passkey-register" | "kpz-passkey-candidates" => {
                 self.require_associated()?;
                 let public_key = inner.get("publicKey").cloned().unwrap_or(Value::Null);
                 let origin = str_field(inner, "origin").to_string();
@@ -904,7 +777,6 @@ impl Session {
                     other => Err(unexpected(other)),
                 }
             }
-            "request-autotype" => Err(ErrorCode::ActionCancelledOrDenied),
             _ => Err(ErrorCode::IncorrectAction),
         }
     }
@@ -1635,7 +1507,7 @@ mod tests {
     use super::super::crypto::{KeyPair, random_nonce};
     use super::*;
 
-    /// Minimal stand-in for the KeePassXC-Browser extension's crypto side.
+    /// Minimal stand-in for the browser extension's crypto side.
     struct FakeExtension {
         keys: KeyPair,
         sbox: Option<SessionBox>,
@@ -1727,7 +1599,7 @@ mod tests {
                 HostRequest::KpzGetIcons { icon_ids, .. } => {
                     Ok(HostReply::Json(json!({"requested": icon_ids})))
                 }
-                HostRequest::GeneratePassword => Ok(HostReply::Password("gen-pw".into())),
+                HostRequest::KpzCapabilities => Ok(HostReply::Json(json!({"vaultUnlocked": true}))),
                 HostRequest::PasskeyGet { origin, keys, .. } => {
                     assert_eq!(origin, "https://x.test");
                     assert_eq!(keys.len(), 1);
@@ -1755,16 +1627,16 @@ mod tests {
         // Encrypted action before key exchange
         let early = s
             .handle(
-                &json!({"action":"get-databasehash","message":"x","nonce":"y"}),
+                &json!({"action":"kpz-capabilities","message":"x","nonce":"y"}),
                 &h,
             )
             .unwrap();
         assert_eq!(early["errorCode"], "3");
 
         ext.handshake(&s, &h);
-        let r = ext.request(&s, &h, json!({"action":"get-databasehash"}));
+        let r = ext.request(&s, &h, json!({"action":"kpz-capabilities"}));
         assert_eq!(r["hash"], "abc123");
-        assert_eq!(r["version"], COMPAT_VERSION);
+        assert_eq!(r["vaultUnlocked"], true);
 
         // get-logins before association is refused
         let r = ext.request(
@@ -1820,21 +1692,18 @@ mod tests {
         assert_eq!(r["siteIconId"], "github");
         assert_eq!(r["requested"], json!(["github"]));
 
-        let r = ext.request(&s, &h, json!({"action":"generate-password"}));
-        assert_eq!(r["password"], "gen-pw");
-
         let r = ext.request(
             &s,
             &h,
-            json!({"action":"set-login","url":"https://x.test/",
-                                            "login":"{REF:U@I:1}","password":"p"}),
+            json!({"action":"kpz-save-entry","url":"https://x.test/",
+                                            "username":"{REF:U@I:1}","password":"p"}),
         );
         assert_eq!(r["errorCode"], "34");
         let r = ext.request(
             &s,
             &h,
-            json!({"action":"set-login","url":"https://x.test/",
-                                            "login":"a","password":"p","uuid":"nope"}),
+            json!({"action":"kpz-save-entry","url":"https://x.test/",
+                                            "username":"a","password":"p","uuid":"nope"}),
         );
         assert_eq!(r["errorCode"], "18");
 
@@ -1863,15 +1732,19 @@ mod tests {
         let s = Session::new();
         let mut ext = FakeExtension::new();
         ext.handshake(&s, &h);
-        let r = ext.request(&s, &h, json!({"action":"get-databasehash"}));
+        let r = ext.request(
+            &s,
+            &h,
+            json!({"action":"get-logins","url":"https://x.test/"}),
+        );
         assert_eq!(r["errorCode"], "1");
-        assert_eq!(r["action"], "get-databasehash");
+        assert_eq!(r["action"], "get-logins");
 
         let h = host(true);
         let nonce = random_nonce();
         let r = s
             .handle(
-                &json!({"action":"get-databasehash","message":"AAAA","nonce":nonce}),
+                &json!({"action":"get-logins","message":"AAAA","nonce":nonce}),
                 &h,
             )
             .unwrap();
@@ -1880,41 +1753,22 @@ mod tests {
     }
 
     #[test]
-    fn hello_sets_client_name() {
+    fn hello_sets_client_browser_once() {
         let s = Session::new();
         assert!(
             s.handle(
-                &json!({"action":ACTION_PROXY_HELLO,"browser":"Chromium"}),
+                &json!({"action":ACTION_PROXY_HELLO,"browser":"Firefox"}),
                 &host(true)
             )
             .is_none()
         );
-        assert_eq!(s.client().browser, "Chromium");
-    }
-
-    #[test]
-    fn hello_identifies_extension_once() {
-        let s = Session::new();
-        s.handle(
-            &json!({
-                "action": ACTION_PROXY_HELLO,
-                "browser": "Firefox",
-                "extension": "keepassz-browser@keepassz.org",
-            }),
-            &host(true),
-        );
-        assert!(s.client().is_keepassz_extension());
+        assert_eq!(s.client().browser, "Firefox");
         // A second hello can only come from the extension itself: ignored.
         s.handle(
-            &json!({
-                "action": ACTION_PROXY_HELLO,
-                "browser": "Spoofed",
-                "extension": "keepassxc-browser@keepassxc.org",
-            }),
+            &json!({"action":ACTION_PROXY_HELLO,"browser":"Spoofed"}),
             &host(true),
         );
         assert_eq!(s.client().browser, "Firefox");
-        assert!(s.client().is_keepassz_extension());
     }
 
     #[cfg(unix)]
@@ -1995,13 +1849,13 @@ mod tests {
         };
 
         // Background poll without triggerUnlock must stay silent.
-        send("get-databasehash", None);
+        send("get-logins", None);
         send("get-logins", Some("false"));
         // Explicit triggerUnlock flag, associate, and passkey actions all trigger unlock.
-        send("get-databasehash", Some("true"));
+        send("get-logins", Some("true"));
         send("associate", None);
         send("passkeys-get", None);
-        send("passkeys-register", None);
+        send("kpz-passkey-register", None);
 
         assert_eq!(
             *host.triggers.lock().unwrap(),

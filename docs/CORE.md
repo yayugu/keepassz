@@ -35,9 +35,8 @@ KeePassZ vaults are standard KDBX4 files shared with **KeePassXC**, **KeePassium
 
 ## Browser Integration Invariants
 
-- **Coexistence with KeePassXC**: Never reuse KeePassXC's IPC socket/pipe name or `org.keepassxc.keepassxc_browser` manifest. Install only KeePassZ's dedicated `org.keepassz.keepassz_browser` manifest for detected browsers so KeePassZ coexists cleanly with KeePassXC.
-- **Protocol & matching**:
-  - Database hash is the 32-char lowercase hex SHA-256 of the root group UUID (byte-identical to KeePassXC).
+- **Dedicated host & IPC**: KeePassZ registers only its own native messaging host (`org.keepassz.keepassz_browser`) and IPC endpoint (`org.keepassz.KeePassZ.BrowserServer`), never touching other password managers' manifests or sockets.
+- **Matching & security**:
   - Never offer Archive, Trash, expired, or hidden entries. Allow `http` → `https` scheme upgrade, never `https` → `http` downgrade.
   - For `userVerification: "required"` passkeys, core must reject requests unless `verified` is true (verified via OS auth or master password prompt).
 - **Headless testing**: `cargo run -p keepassz-core --example browser_host -- <vault> <password> --socket <path>`

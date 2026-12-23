@@ -1,19 +1,16 @@
-//! Vault-side handling of KeePassXC-Browser requests for the unlocked workspace.
+//! Vault-side handling of browser extension requests for the unlocked workspace.
 //!
-//! Policy: an associated browser is trusted. Filling, saving/updating logins (already confirmed
-//! in the extension's own banner), creating groups, and passkeys never ask in the app. Only
-//! connecting a new browser and the (extension-UI-less) delete request show a prompt — plus,
-//! for passkeys, an account chooser when several match and user verification (OS
-//! authentication or master password) when the site requires it.
+//! Policy: a paired browser is trusted. Filling, saving/updating logins, and routine passkeys
+//! never ask in the app. Only pairing a new browser shows a prompt — plus, for passkeys, an
+//! account chooser when several match and user verification (OS authentication or master
+//! password) when the site requires it.
 
 use base64::Engine as _;
 use gpui_kit::Context;
 use keepassz_core::browser::{
     BrowserAssociation, BrowserPasskeyOutcome, CallContext, ErrorCode, HostReply, HostRequest,
-    HostResult, KPZ_FEATURES, KPZ_PROTOCOL_VERSION, LoginQuery, LoginUpdateCheck,
-    matching::url_host,
+    HostResult, KPZ_FEATURES, KPZ_PROTOCOL_VERSION, LoginQuery, matching::url_host,
 };
-use keepassz_core::{PasswordOptions, generate_password};
 use serde_json::{Map, json};
 use uuid::Uuid;
 
@@ -31,8 +28,8 @@ const BROWSER_USAGE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 /// Rate limit for usage counted from browser requests.
 ///
-/// The KeePassXC-Browser protocol has no "filled" message: the extension sends `get-logins` on
-/// every page load with login fields and fills from its per-tab cache. Counting each request
+/// The extension sends `get-logins` on every page load with login fields and fills from its
+/// per-tab cache. Counting each request
 /// would measure page loads, so an entry counts at most once per [`BROWSER_USAGE_INTERVAL`]
 /// (one login visit, including a following `get-totp`).
 #[derive(Default)]
@@ -128,19 +125,6 @@ impl VaultWorkspace {
                     Ok(HostReply::Logins(logins))
                 }
             }
-            HostRequest::SetLogin {
-                url,
-                login,
-                password,
-                uuid,
-                group_uuid,
-                ..
-            } => Ok(HostReply::Saved(self.browser_set_login(
-                &url, &login, &password, uuid, group_uuid, cx,
-            ))),
-            HostRequest::GeneratePassword => Ok(HostReply::Password(generate_password(
-                &PasswordOptions::default(),
-            ))),
             HostRequest::GetTotp { uuid } => {
                 // Sent only when the user actually fills a TOTP field.
                 let totp = self.unlocked.vault.browser_totp(uuid);
@@ -149,45 +133,6 @@ impl VaultWorkspace {
                 }
                 Ok(HostReply::Totp(totp))
             }
-            HostRequest::LockDatabase => {
-                cx.emit(WorkspaceEvent::Lock);
-                Ok(HostReply::Ok)
-            }
-            HostRequest::GetGroups => {
-                Ok(HostReply::Groups(self.unlocked.vault.browser_groups_json()))
-            }
-            HostRequest::CreateGroup { path } => {
-                let existing = self.unlocked.vault.browser_find_group_path(&path);
-                match existing.map(Ok).unwrap_or_else(|| {
-                    self.unlocked
-                        .vault
-                        .browser_create_group_path(&path)
-                        .inspect(|(name, _)| {
-                            self.persist_vault(
-                                Some(
-                                    rust_i18n::t!(
-                                        "workspace.toast.created_group_named",
-                                        name = name
-                                    )
-                                    .into_owned(),
-                                ),
-                                cx,
-                            );
-                        })
-                }) {
-                    Ok((name, uuid)) => Ok(HostReply::Group { name, uuid }),
-                    Err(_) => Err(ErrorCode::CannotCreateNewGroup),
-                }
-            }
-            HostRequest::DeleteEntry { uuid } => match self.unlocked.vault.get_entry(uuid) {
-                Ok(detail) if !detail.in_trash => {
-                    return BrowserStep::Prompt(PromptKind::DeleteEntry {
-                        id: uuid,
-                        title: detail.title,
-                    });
-                }
-                _ => Ok(HostReply::Deleted(false)),
-            },
             HostRequest::PasskeyRegister {
                 public_key,
                 origin,
@@ -552,53 +497,6 @@ impl VaultWorkspace {
                 == 0
     }
 
-    /// `set-login`: the extension's banner already asked the user, so save right away.
-    fn browser_set_login(
-        &mut self,
-        url: &str,
-        login: &str,
-        password: &str,
-        uuid: Option<Uuid>,
-        group_uuid: Option<Uuid>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let vault = &mut self.unlocked.vault;
-        if let Some(id) = uuid {
-            match vault.browser_check_update(id, login, password) {
-                LoginUpdateCheck::NotFound => {}
-                LoginUpdateCheck::NoUsername | LoginUpdateCheck::Unchanged => return false,
-                LoginUpdateCheck::Changed { title, .. } => {
-                    if vault.browser_update_login(id, login, password).is_err() {
-                        return false;
-                    }
-                    self.selected_id = Some(id);
-                    self.persist_vault(
-                        Some(
-                            rust_i18n::t!("workspace.toast.updated_item", title = title)
-                                .into_owned(),
-                        ),
-                        cx,
-                    );
-                    return true;
-                }
-            }
-        }
-        match vault.browser_add_login(url, login, password, group_uuid) {
-            Ok(id) => {
-                self.selected_id = Some(id);
-                self.persist_vault(
-                    Some(
-                        rust_i18n::t!("workspace.toast.saved_login", host = url_host(url))
-                            .into_owned(),
-                    ),
-                    cx,
-                );
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
     /// Apply the user's answer to a prompt and produce the next step for the browser request.
     pub fn browser_resolve(
         &mut self,
@@ -621,23 +519,6 @@ impl VaultWorkspace {
                 cx.emit(WorkspaceEvent::BrowserAssociationsChanged);
                 Ok(HostReply::Associated { id: name })
             }
-            (PromptKind::DeleteEntry { id, title }, PromptDecision::Confirm) => {
-                let ok = self.unlocked.vault.move_to_trash(id).is_ok();
-                if ok {
-                    if self.selected_id == Some(id) {
-                        self.selected_id = None;
-                    }
-                    self.persist_vault(
-                        Some(
-                            rust_i18n::t!("workspace.toast.moved_named_to_trash", title = title)
-                                .into_owned(),
-                        ),
-                        cx,
-                    );
-                }
-                Ok(HostReply::Deleted(ok))
-            }
-            (PromptKind::DeleteEntry { .. }, _) => Ok(HostReply::Deleted(false)),
             (PromptKind::Associate { .. }, _) => Err(ErrorCode::ActionCancelledOrDenied),
             (
                 PromptKind::ChoosePasskey {

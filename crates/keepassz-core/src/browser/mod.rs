@@ -21,10 +21,8 @@ pub mod protocol;
 pub mod server;
 mod vault_ext;
 
-pub use install::{BrowserSlot, BrowserSlotState, EnsureOutcome, ManifestStatus, SupportedBrowser};
-pub use protocol::{
-    COMPAT_VERSION, ErrorCode, KPZ_FEATURES, KPZ_NATIVE_HOST_NAME, KPZ_PROTOCOL_VERSION,
-};
+pub use install::SupportedBrowser;
+pub use protocol::{ErrorCode, KPZ_FEATURES, KPZ_NATIVE_HOST_NAME, KPZ_PROTOCOL_VERSION};
 #[cfg(any(unix, windows))]
 pub use server::BrowserServer;
 pub use server::{
@@ -32,5 +30,5 @@ pub use server::{
 };
 pub use vault_ext::{
     BrowserAssociation, BrowserPasskeyOutcome, LoginCandidate, LoginQuery, LoginSearch,
-    LoginUpdateCheck, PasskeyAccount, PasskeyPlan,
+    PasskeyAccount, PasskeyPlan,
 };
