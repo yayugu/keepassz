@@ -116,7 +116,6 @@ pub struct Palette {
 
     // ── Semantic / Status ────────────────────────────────────────────────────
     pub danger: Hsla,
-    pub warning: Hsla,
     pub success: Hsla,
     pub success_tint: Hsla,
     pub success_mint: Hsla,
@@ -184,7 +183,6 @@ impl Palette {
 
         // Mode-matched semantic colors.
         let danger  = pick(oklch(0.580, 0.210,  26.5), oklch(0.710, 0.175,  24.0));
-        let warning = oklch(0.720, 0.163,  60.9);
         let success = pick(oklch(0.688, 0.152, 156.7), oklch(0.750, 0.165, 152.0));
         let info    = oklch(0.665, 0.135, 239.1);
 
@@ -252,7 +250,6 @@ impl Palette {
 
             // ── Semantic / Status                   Light                          Dark
             danger,
-            warning,
             success,
             success_tint:      oklch(0.706, 0.168, 153.6),
             success_mint:      oklch(0.745, 0.170, 156.1),

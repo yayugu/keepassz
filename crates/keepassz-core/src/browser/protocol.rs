@@ -1,5 +1,5 @@
-//! KeePassXC-Browser protocol constants and plain (unencrypted) message builders.
-//! Reference: keepassxc-browser `keepassxc-protocol.md` and KeePassXC `BrowserAction.cpp`.
+//! Browser extension protocol constants and plain (unencrypted) message builders.
+//! Wire-compatible with KeePassXC-Browser (`keepassxc-protocol.md`) plus `kpz-*` extensions.
 
 use serde_json::{Map, Value, json};
 
@@ -8,11 +8,8 @@ use serde_json::{Map, Value, json};
 /// opt-in inside the extension and we answer them with a cancellation.
 pub const COMPAT_VERSION: &str = "2.7.10";
 
-/// Native messaging host name for KeePassXC-Browser compatibility.
-pub const NATIVE_HOST_NAME: &str = "org.keepassxc.keepassxc_browser";
-
-/// Dedicated native messaging host name for KeePassZ's own browser extension
-/// (coexists cleanly with KeePassXC without replacing its manifest).
+/// Native messaging host name for KeePassZ's browser extension
+/// (dedicated host name so it coexists cleanly with KeePassXC).
 pub const KPZ_NATIVE_HOST_NAME: &str = "org.keepassz.keepassz_browser";
 
 /// Protocol version for KeePassZ-specific (`kpz-*`) browser extension commands.
@@ -34,14 +31,7 @@ pub const KPZ_FEATURES: &[&str] = &[
     "http-auth",
 ];
 
-/// Extension IDs allowed to talk to the KeePassXC-compatible native host.
-pub const CHROME_EXTENSION_ORIGINS: [&str; 2] = [
-    "chrome-extension://pdffhmdngciaglkoonimfcmckehcpafo/",
-    "chrome-extension://oboonakemofpalcgghocfoadofidjkkk/",
-];
-pub const FIREFOX_EXTENSION_ID: &str = "keepassxc-browser@keepassxc.org";
-
-/// Extension IDs allowed to talk to KeePassZ's dedicated native host (`org.keepassz.keepassz_browser`).
+/// Extension IDs allowed to talk to KeePassZ's native host (`org.keepassz.keepassz_browser`).
 pub const KPZ_CHROME_EXTENSION_ORIGINS: [&str; 2] = [
     // Chrome Web Store production extension
     "chrome-extension://lmadjbefhiocnmhpcjaboejkcdjcfmmh/",

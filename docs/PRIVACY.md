@@ -61,7 +61,6 @@ KeePassZ offers optional built-in synchronization with Google Drive, Dropbox, On
 ## 4. Browser Extension & Local Features (Quick Unlock)
 
 - **Browser extension**: The KeePassZ browser extension inspects web page login/passkey forms and active tab URLs strictly locally in your browser so it can offer autofill, passkeys, and credential saving. It communicates exclusively with your local KeePassZ desktop application over encrypted Native Messaging on your own device. The extension makes **no external network requests** and stores only its local settings and temporary session state in browser storage.
-- **KeePassXC-Browser compatibility**: KeePassZ also supports local IPC communication with the KeePassXC-Browser extension strictly on your device. No browser data is transmitted over the internet.
 - **Quick Unlock**: Fingerprint, Touch ID, and Windows Hello features rely on your operating system's native authentication and keystore mechanisms. Biometric data never leaves your device and is never accessible to KeePassZ.
 
 ---

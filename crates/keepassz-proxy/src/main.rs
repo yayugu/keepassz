@@ -1,8 +1,8 @@
-//! `keepassz-proxy` — native messaging host for the KeePassXC-Browser extension.
+//! `keepassz-proxy` — native messaging host for the KeePassZ browser extension.
 //!
-//! The browser spawns this process (via the `org.keepassxc.keepassxc_browser` host manifest)
+//! The browser spawns this process (via the `org.keepassz.keepassz_browser` host manifest)
 //! and talks length-prefixed JSON over stdin/stdout. We relay those frames unchanged to the
-//! running KeePassZ app over a Unix domain socket, and relay replies (plus unsolicited
+//! running KeePassZ app over a local IPC socket/pipe, and relay replies (plus unsolicited
 //! `database-locked`/`database-unlocked` broadcasts) back. All protocol logic, encryption,
 //! and user prompts live in the app; this binary is a dependency-free byte pump.
 //!

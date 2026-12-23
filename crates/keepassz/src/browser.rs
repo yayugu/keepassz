@@ -1,4 +1,4 @@
-//! Desktop side of KeePassXC-Browser integration: bridges the core IPC server (worker
+//! Desktop side of KeePassZ browser integration: bridges the core IPC server (worker
 //! threads) to the GPUI thread, and renders the prompts (connect a browser, delete an item,
 //! choose a passkey account, verify the user with the master password).
 

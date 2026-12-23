@@ -22,7 +22,7 @@ KeePassZ is free and open-source software distributed under the **MIT License**.
 
 ## 3. Third-Party Services & Cloud Sync
 
-KeePassZ provides optional integration with third-party cloud storage services (including Google Drive, Dropbox, OneDrive, and WebDAV servers) and third-party browser extensions (such as KeePassXC-Browser).
+KeePassZ provides optional integration with third-party cloud storage services (including Google Drive, Dropbox, OneDrive, and WebDAV servers).
 
 - Your use of any third-party service is subject to that provider's own terms of service and privacy policy.
 - KeePassZ is not responsible for the availability, security, data retention, or policies of third-party cloud storage providers.

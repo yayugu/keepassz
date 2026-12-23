@@ -2,6 +2,11 @@
 
 Browser extension for KeePassZ targeting Chromium-based browsers and Firefox.
 
+## Install
+
+- **Chrome / Edge / Brave / Vivaldi / Chromium**: [Chrome Web Store](https://chromewebstore.google.com/detail/keepassz-password-manager/lmadjbefhiocnmhpcjaboejkcdjcfmmh)
+- **Firefox / LibreWolf**: [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/keepassz-password-manager/)
+
 ## Development
 
 ```bash

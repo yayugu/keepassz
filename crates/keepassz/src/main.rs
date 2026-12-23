@@ -52,7 +52,7 @@ use keepassz_core::browser::protocol::{
     ACTION_DATABASE_LOCKED, ACTION_DATABASE_UNLOCKED, broadcast,
 };
 use keepassz_core::browser::{
-    BrowserServer, BrowserSlotState, ClientInfo, ErrorCode, HostResult, ManifestSyncPolicy,
+    BrowserServer, BrowserSlotState, ClientInfo, EnsureOutcome, ErrorCode, HostResult,
 };
 use keepassz_core::passkey::PasskeyError;
 use keepassz_core::{
@@ -618,18 +618,16 @@ struct KeePassZApp {
     workspace: Option<Entity<VaultWorkspace>>,
     _workspace_sub: Option<Subscription>,
 
-    // KeePassXC-Browser integration (IPC server + manifest sync + pending prompts)
+    // Browser integration (IPC server + native messaging manifests + pending prompts)
     browser_server: Option<BrowserServer>,
     browser_status: BrowserServerStatus,
     browser_slots: Vec<BrowserSlotState>,
-    browser_notice: Option<String>,
     browser_error: Option<String>,
     browser_queue: VecDeque<PendingPrompt>,
     pending_unlock_calls: Vec<PendingUnlockCall>,
     browser_unlock_session: Option<BrowserUnlockSession>,
     os_auth_verifying: usize,
     _browser_task: Option<Task<()>>,
-    _browser_watch_task: Option<Task<()>>,
     _unlock_hold_timeout_task: Option<Task<()>>,
     _browser_unlock_expiry_task: Option<Task<()>>,
     _auto_hide_task: Option<Task<()>>,
@@ -697,14 +695,12 @@ impl KeePassZApp {
             browser_server: None,
             browser_status: BrowserServerStatus::Disabled,
             browser_slots: install::browser_slot_states(),
-            browser_notice: None,
             browser_error: None,
             browser_queue: VecDeque::new(),
             pending_unlock_calls: Vec::new(),
             browser_unlock_session: None,
             os_auth_verifying: 0,
             _browser_task: None,
-            _browser_watch_task: None,
             _unlock_hold_timeout_task: None,
             _browser_unlock_expiry_task: None,
             _auto_hide_task: None,
@@ -1086,168 +1082,27 @@ impl KeePassZApp {
 
     fn reconcile_browser_manifests(&mut self) {
         self.browser_error = None;
-        let mut config_changed = false;
-        let mut restored_slot_ids: Vec<&'static str> = Vec::new();
         let mut failed_slot: Option<(&'static str, String)> = None;
         if let Some(proxy) = install::default_proxy_path() {
-            let policy = ManifestSyncPolicy {
-                enabled_slots: &self.config.browser_enabled_slots,
-                disabled_slots: &self.config.browser_disabled_slots,
-                auto_restore: self.config.browser_auto_restore,
-            };
-            let outcomes = install::sync_manifests(&proxy, policy);
-            for (slot, outcome) in outcomes {
-                match outcome {
-                    install::EnsureOutcome::Installed => {
-                        config_changed |= self.config.enable_browser_slot(slot.id);
-                    }
-                    install::EnsureOutcome::Updated => {}
-                    install::EnsureOutcome::Restored => {
-                        restored_slot_ids.push(slot.id);
-                    }
-                    install::EnsureOutcome::Failed(err) => {
-                        failed_slot = Some((slot.id, err.to_string()));
-                    }
+            for (slot, outcome) in install::ensure_manifests(&proxy) {
+                if let EnsureOutcome::Failed(err) = outcome {
+                    failed_slot = Some((slot.id, err.to_string()));
                 }
             }
         }
         let fresh = install::browser_slot_states();
-        let label_for = |id: &str| {
-            fresh
-                .iter()
-                .find(|s| s.slot.id == id)
-                .map(BrowserSlotState::display_label)
-                .unwrap_or_else(|| id.to_string())
-        };
         if let Some((slot_id, err)) = failed_slot {
-            let msg = rust_i18n::t!(
-                "app_browser.setup_error",
-                label = label_for(slot_id),
-                error = err
-            )
-            .into_owned();
+            let label = fresh
+                .iter()
+                .find(|s| s.slot.id == slot_id)
+                .map(BrowserSlotState::display_label)
+                .unwrap_or_else(|| slot_id.to_string());
+            let msg =
+                rust_i18n::t!("app_browser.setup_error", label = label, error = err).into_owned();
             eprintln!("keepassz: {msg}");
             self.browser_error = Some(msg);
         }
-        // Record any already-active KeePassZ slot so existing users get auto-restore protection too.
-        for state in &fresh {
-            if state.is_keepassz()
-                && !self
-                    .config
-                    .browser_disabled_slots
-                    .iter()
-                    .any(|s| s == state.slot.id)
-            {
-                config_changed |= self.config.enable_browser_slot(state.slot.id);
-            }
-        }
-        if config_changed {
-            let _ = self.config.save();
-        }
-        if !restored_slot_ids.is_empty() {
-            let names: Vec<String> = restored_slot_ids.into_iter().map(label_for).collect();
-            self.browser_notice = Some(
-                rust_i18n::t!("app_browser.restored_notice", names = names.join(", ")).into_owned(),
-            );
-        }
         self.browser_slots = fresh;
-    }
-
-    fn start_browser_watcher(&mut self, cx: &mut Context<Self>) {
-        self._browser_watch_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(4)).await;
-                let Ok((enabled_slots, disabled_slots, auto_restore)) =
-                    this.read_with(cx, |app, _| {
-                        (
-                            app.config.browser_enabled_slots.clone(),
-                            app.config.browser_disabled_slots.clone(),
-                            app.config.browser_auto_restore,
-                        )
-                    })
-                else {
-                    break;
-                };
-                let (fresh, installed_ids, restored_labels, err_msg) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let mut installed_ids: Vec<&'static str> = Vec::new();
-                        let mut restored_ids: Vec<&'static str> = Vec::new();
-                        let mut failed: Option<(&'static str, String)> = None;
-                        if let Some(proxy) = install::default_proxy_path() {
-                            let policy = ManifestSyncPolicy {
-                                enabled_slots: &enabled_slots,
-                                disabled_slots: &disabled_slots,
-                                auto_restore,
-                            };
-                            for (slot, outcome) in install::sync_manifests(&proxy, policy) {
-                                match outcome {
-                                    install::EnsureOutcome::Installed => {
-                                        installed_ids.push(slot.id);
-                                    }
-                                    install::EnsureOutcome::Restored => {
-                                        restored_ids.push(slot.id);
-                                    }
-                                    install::EnsureOutcome::Failed(err) => {
-                                        failed = Some((slot.id, err.to_string()));
-                                    }
-                                    install::EnsureOutcome::Updated => {}
-                                }
-                            }
-                        }
-                        let fresh = install::browser_slot_states();
-                        let label_for = |id: &str| {
-                            fresh
-                                .iter()
-                                .find(|s| s.slot.id == id)
-                                .map(BrowserSlotState::display_label)
-                                .unwrap_or_else(|| id.to_string())
-                        };
-                        let restored: Vec<String> =
-                            restored_ids.into_iter().map(label_for).collect();
-                        let err_msg = failed.map(|(id, err)| {
-                            rust_i18n::t!(
-                                "app_browser.restore_error",
-                                label = label_for(id),
-                                error = err
-                            )
-                            .into_owned()
-                        });
-                        (fresh, installed_ids, restored, err_msg)
-                    })
-                    .await;
-                let updated = this.update(cx, |app, cx| {
-                    let mut config_changed = false;
-                    for id in installed_ids {
-                        config_changed |= app.config.enable_browser_slot(id);
-                    }
-                    if config_changed {
-                        let _ = app.config.save();
-                    }
-                    let changed = fresh != app.browser_slots
-                        || !restored_labels.is_empty()
-                        || (err_msg.is_some() && err_msg != app.browser_error);
-                    if !changed {
-                        return;
-                    }
-                    app.browser_slots = fresh;
-                    if let Some(err) = err_msg {
-                        app.browser_error = Some(err);
-                    }
-                    if !restored_labels.is_empty() {
-                        let names = restored_labels.join(", ");
-                        app.browser_notice = Some(
-                            rust_i18n::t!("app_browser.restored_notice", names = names)
-                                .into_owned(),
-                        );
-                    }
-                    app.push_browser_state_to_window(cx);
-                });
-                if updated.is_err() {
-                    break;
-                }
-            }
-        }));
     }
 
     fn start_browser(&mut self, cx: &mut Context<Self>) {
@@ -1269,7 +1124,6 @@ impl KeePassZApp {
                         }
                     }
                 }));
-                self.start_browser_watcher(cx);
             }
             Err(msg) => {
                 self.browser_status = BrowserServerStatus::Error(msg);
@@ -1284,28 +1138,22 @@ impl KeePassZApp {
             server.stop();
         }
         self._browser_task = None;
-        self._browser_watch_task = None;
         while let Some(pending) = self.browser_queue.pop_front() {
             pending.answer(Err(ErrorCode::ActionCancelledOrDenied));
         }
         self.reject_pending_unlock_calls(ErrorCode::DatabaseNotOpened);
         self.cancel_browser_unlock_auto_hide(cx);
         self.browser_error = None;
-        self.browser_notice = None;
         if uninstall_manifests {
-            for state in install::browser_slot_states() {
-                if state.is_keepassz()
-                    && let Err(err) = install::uninstall(state.slot.primary)
-                {
-                    self.browser_error = Some(
-                        rust_i18n::t!(
-                            "app_browser.remove_error",
-                            label = state.display_label(),
-                            error = err
-                        )
-                        .into_owned(),
-                    );
-                }
+            for (slot, err) in install::uninstall_all() {
+                self.browser_error = Some(
+                    rust_i18n::t!(
+                        "app_browser.remove_error",
+                        label = slot.primary.label(),
+                        error = err
+                    )
+                    .into_owned(),
+                );
             }
         }
         self.browser_slots = install::browser_slot_states();
@@ -1314,136 +1162,14 @@ impl KeePassZApp {
             let root = win.root.clone();
             let status = self.browser_status.clone();
             let slots = self.browser_slots.clone();
-            let notice = self.browser_notice.clone();
             let error = self.browser_error.clone();
             cx.defer(move |cx| {
                 root.update(cx, |r, cx| {
                     r.clear_browser_prompt(cx);
-                    r.push_browser_state(status, slots, notice, error, cx);
+                    r.push_browser_state(status, slots, error, cx);
                 });
             });
         }
-    }
-
-    fn set_browser_slot_enabled(
-        &mut self,
-        slot_id: &'static str,
-        enabled: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.browser_error = None;
-        let Some(slot) = install::slot_by_id(slot_id) else {
-            return;
-        };
-        let prev_state = self
-            .browser_slots
-            .iter()
-            .find(|s| s.slot.id == slot_id)
-            .cloned();
-        let label = prev_state
-            .as_ref()
-            .map(BrowserSlotState::display_label)
-            .unwrap_or_else(|| slot.primary.label().to_string());
-        if enabled {
-            let Some(proxy) = install::default_proxy_path() else {
-                self.browser_error = Some(i18n::ts("app_browser.proxy_not_found"));
-                self.push_browser_state_to_window(cx);
-                return;
-            };
-            let was_other = prev_state.as_ref().is_some_and(BrowserSlotState::is_other);
-            match install::install(slot.primary, &proxy) {
-                Ok(_) => {
-                    self.config.enable_browser_slot(slot_id);
-                    let _ = self.config.save();
-                    self.browser_notice = if was_other {
-                        Some(
-                            rust_i18n::t!("app_browser.switched_notice", names = label)
-                                .into_owned(),
-                        )
-                    } else {
-                        None
-                    };
-                }
-                Err(err) => {
-                    self.browser_error = Some(
-                        rust_i18n::t!("app_browser.setup_error", label = label, error = err)
-                            .into_owned(),
-                    );
-                }
-            }
-        } else {
-            let had_backup = install::has_backup(slot.primary);
-            match install::uninstall(slot.primary) {
-                Ok(_) => {
-                    self.config.disable_browser_slot(slot_id);
-                    let _ = self.config.save();
-                    self.browser_notice = if had_backup {
-                        Some(format!("Restored KeePassXC Desktop app for {label}."))
-                    } else {
-                        None
-                    };
-                }
-                Err(err) => {
-                    self.browser_error = Some(
-                        rust_i18n::t!("app_browser.disable_error", label = label, error = err)
-                            .into_owned(),
-                    );
-                }
-            }
-        }
-        self.browser_slots = install::browser_slot_states();
-        self.push_browser_state_to_window(cx);
-    }
-
-    fn claim_all_conflict_slots(&mut self, cx: &mut Context<Self>) {
-        self.browser_error = None;
-        let Some(proxy) = install::default_proxy_path() else {
-            self.browser_error =
-                Some("keepassz-proxy was not found next to the KeePassZ executable.".into());
-            self.push_browser_state_to_window(cx);
-            return;
-        };
-        let mut switched = Vec::new();
-        for state in install::browser_slot_states() {
-            if state.is_detected() && state.is_other() {
-                match install::install(state.slot.primary, &proxy) {
-                    Ok(_) => {
-                        self.config.enable_browser_slot(state.slot.id);
-                        switched.push(state.display_label());
-                    }
-                    Err(err) => {
-                        self.browser_error = Some(
-                            rust_i18n::t!(
-                                "app_browser.switch_error",
-                                label = state.display_label(),
-                                error = err
-                            )
-                            .into_owned(),
-                        );
-                    }
-                }
-            }
-        }
-        if !switched.is_empty() {
-            let _ = self.config.save();
-            self.browser_notice = Some(
-                rust_i18n::t!("app_browser.switched_notice", names = switched.join(", "))
-                    .into_owned(),
-            );
-        }
-        self.browser_slots = install::browser_slot_states();
-        self.push_browser_state_to_window(cx);
-    }
-
-    fn set_browser_auto_restore(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.config.browser_auto_restore = enabled;
-        let _ = self.config.save();
-        if enabled && self.browser_server.is_some() {
-            self.reconcile_browser_manifests();
-        } else {
-            self.browser_slots = install::browser_slot_states();
-        }
-        self.push_browser_state_to_window(cx);
     }
 
     fn refresh_browser_slots(&mut self, cx: &mut Context<Self>) {
@@ -1462,11 +1188,10 @@ impl KeePassZApp {
         let root = win.root.clone();
         let status = self.browser_status.clone();
         let slots = self.browser_slots.clone();
-        let notice = self.browser_notice.clone();
         let error = self.browser_error.clone();
         cx.defer(move |cx| {
             root.update(cx, |r, cx| {
-                r.push_browser_state(status, slots, notice, error, cx);
+                r.push_browser_state(status, slots, error, cx);
             });
         });
     }
@@ -2631,13 +2356,12 @@ impl KeePassZRoot {
         &mut self,
         status: BrowserServerStatus,
         slots: Vec<BrowserSlotState>,
-        notice: Option<String>,
         error: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if let Some(settings) = &self.settings {
             settings.update(cx, |s, cx| {
-                s.set_browser_state(status, slots, notice, error, cx);
+                s.set_browser_state(status, slots, error, cx);
             });
         }
     }
@@ -2840,7 +2564,6 @@ impl KeePassZRoot {
             config,
             browser_status,
             browser_slots,
-            browser_notice,
             browser_error,
             auth_availability,
             tray_available,
@@ -2851,7 +2574,6 @@ impl KeePassZRoot {
                 app.config.clone(),
                 app.browser_status.clone(),
                 install::browser_slot_states(),
-                app.browser_notice.clone(),
                 app.browser_error.clone(),
                 app.auth_availability.clone(),
                 app.tray_available,
@@ -2873,13 +2595,7 @@ impl KeePassZRoot {
                 cx,
             );
             sv.set_sync_status(configured, syncing, state, err, cx);
-            sv.set_browser_state(
-                browser_status,
-                browser_slots,
-                browser_notice,
-                browser_error,
-                cx,
-            );
+            sv.set_browser_state(browser_status, browser_slots, browser_error, cx);
             sv.set_browser_associations(associations, cx);
             sv.set_auth_availability(auth_availability, cx);
             sv.set_tray_available(tray_available, cx);
@@ -2889,6 +2605,9 @@ impl KeePassZRoot {
 
         if needs_auth_probe {
             self.app.update(cx, |app, cx| app.probe_os_auth(cx));
+        }
+        if section == SettingsSection::Browser {
+            self.app.update(cx, |app, cx| app.refresh_browser_slots(cx));
         }
 
         let sub = cx.subscribe_in(&view, window, move |this, sv, ev, window, cx| match ev {
@@ -3027,19 +2746,6 @@ impl KeePassZRoot {
                         app.stop_browser(true, cx);
                     }
                 });
-            }
-            SettingsEvent::SetBrowserAutoRestore(enabled) => {
-                this.app
-                    .update(cx, |app, cx| app.set_browser_auto_restore(*enabled, cx));
-            }
-            SettingsEvent::SetBrowserSlotEnabled { slot_id, enabled } => {
-                this.app.update(cx, |app, cx| {
-                    app.set_browser_slot_enabled(slot_id, *enabled, cx);
-                });
-            }
-            SettingsEvent::ClaimAllConflictSlots => {
-                this.app
-                    .update(cx, |app, cx| app.claim_all_conflict_slots(cx));
             }
             SettingsEvent::RefreshBrowserSlots => {
                 this.app.update(cx, |app, cx| app.refresh_browser_slots(cx));
