@@ -11,6 +11,8 @@
   <p>
     <a href="https://keepassz.yayugu.net">Website</a>
     &nbsp;·&nbsp;
+    <a href="https://keepassz.yayugu.net/docs">Docs</a>
+    &nbsp;·&nbsp;
     <a href="https://keepassz.yayugu.net/#download">Download</a>
     &nbsp;·&nbsp;
     <a href="https://github.com/yayugu/keepassz/releases">Releases</a>
@@ -23,8 +25,8 @@
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/public/assets/workspace-dark.webp" />
-    <img src="site/public/assets/workspace-light.webp" width="860" alt="KeePassZ desktop workspace" />
+    <source media="(prefers-color-scheme: dark)" srcset="site/public/assets/hero-dark.webp" />
+    <img src="site/public/assets/hero-light.webp" width="860" alt="KeePassZ desktop app and browser autofill extension" />
   </picture>
 </div>
 
@@ -88,7 +90,7 @@ And most practically: **Bitwarden locks built-in TOTP (2FA codes) behind a paid 
 
 ### Can I trust this software?
 
-You should be skeptical of any password manager. Every official KeePassZ release — both the desktop binaries and the browser extensions — is compiled and published automatically by GitHub Actions ([`build.yml`](.github/workflows/build.yml), [`extension.yml`](.github/workflows/extension.yml)) straight from this repository, never uploaded from a developer machine. Building from source is also straightforward on Windows, macOS, and Linux if you prefer to run your own build.
+You should be skeptical of any password manager. Every official KeePassZ release — both the desktop binaries and the browser extensions — is compiled and published automatically by GitHub Actions ([`build.yml`](.github/workflows/build.yml), [`extension.yml`](.github/workflows/extension.yml)) straight from this repository, never uploaded from a developer machine. [Building from source](docs/build.md) is also straightforward on Windows, macOS, and Linux if you prefer to run your own build.
 
 ### Is there an iOS or Android app?
 

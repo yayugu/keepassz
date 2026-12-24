@@ -39,7 +39,7 @@ And most practically: **Bitwarden locks built-in TOTP (2FA codes) behind a paid 
 
 You should be skeptical of any password manager. Every official KeePassZ release — both the desktop binaries and the browser extensions — is compiled and published automatically by GitHub Actions ([`build.yml`](https://github.com/yayugu/keepassz/blob/main/.github/workflows/build.yml) and [`extension.yml`](https://github.com/yayugu/keepassz/blob/main/.github/workflows/extension.yml)) straight from the public repository, never uploaded from a developer machine.
 
-Building from source is also kept intentionally straightforward on Windows, macOS, and Linux if you prefer to audit and run your own build.
+[Building from source](https://github.com/yayugu/keepassz/blob/main/docs/build.md) is also kept intentionally straightforward on Windows, macOS, and Linux if you prefer to audit and run your own build.
 
 ## Is there an iOS or Android app?
 

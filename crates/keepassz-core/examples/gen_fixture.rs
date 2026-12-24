@@ -3,7 +3,8 @@
 //! Usage:
 //!   cargo run -p keepassz-core --example gen_fixture -- /tmp/Personal.kdbx [count] [password]
 //!
-//! When `count` is omitted, generates the curated showcase set (23 active + 1 archived).
+//! When `count` is omitted, generates the curated showcase set (23 active + 1 archived)
+//! with realistic usage counts so sorting by "Frequently Used" surfaces everyday favorites.
 //! Pass a larger `count` (e.g. `500`) to pad the vault for scrolling and search benchmarks.
 
 use std::path::PathBuf;
@@ -14,6 +15,12 @@ use keepassz_core::{
     generate_password,
 };
 use secrecy::SecretString;
+
+fn record_uses(vault: &mut Vault, id: uuid::Uuid, uses: usize) {
+    for _ in 0..uses {
+        vault.record_entry_usage(id);
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -26,11 +33,11 @@ fn main() {
 
     let mut vault = Vault::new("Personal");
 
-    let g_dev = vault.add_group("Developer");
-    let g_work = vault.add_group("Work");
-    let g_finance = vault.add_group("Finance");
     let g_personal = vault.add_group("Personal");
-    let g_travel = vault.add_group("Travel");
+    let g_entertainment = vault.add_group("Entertainment");
+    let g_finance = vault.add_group("Finance");
+    let g_work = vault.add_group("Work");
+    let g_dev = vault.add_group("Developer");
 
     let pw = PasswordOptions {
         length: 22,
@@ -78,8 +85,9 @@ fn main() {
             Some(g_dev),
         )
         .expect("store GitHub passkey");
+    record_uses(&mut vault, github_id, 38);
 
-    // Curated daily logins with crisp brand icons
+    // Everyday familiar logins with crisp brand icons and natural usage counts
     let logins: Vec<(
         &str,
         &str,
@@ -90,7 +98,188 @@ fn main() {
         uuid::Uuid,
         &str,
         bool,
+        usize,
     )> = vec![
+        (
+            "Google",
+            "alex@rivera.dev",
+            "https://accounts.google.com",
+            Some("otpauth://totp/Google:alex@rivera.dev?secret=ONSWG4TFOQ======&issuer=Google"),
+            &["personal", "2fa"],
+            true,
+            g_personal,
+            "Primary Google account, Gmail, YouTube, and Drive.",
+            true,
+            46,
+        ),
+        (
+            "Amazon",
+            "alex@rivera.dev",
+            "https://www.amazon.com",
+            Some("otpauth://totp/Amazon:alex@rivera.dev?secret=MFRGGZDFMZTWQ2LK&issuer=Amazon"),
+            &["personal", "2fa"],
+            true,
+            g_personal,
+            "",
+            false,
+            32,
+        ),
+        (
+            "Discord",
+            "alex.rivera",
+            "https://discord.com/login",
+            Some("otpauth://totp/Discord:alex.rivera?secret=JBSWY3DPEHPK3PXP&issuer=Discord"),
+            &["personal", "2fa"],
+            true,
+            g_personal,
+            "",
+            false,
+            28,
+        ),
+        (
+            "Netflix",
+            "alex@rivera.dev",
+            "https://www.netflix.com/login",
+            None,
+            &["streaming"],
+            false,
+            g_entertainment,
+            "",
+            false,
+            24,
+        ),
+        (
+            "Spotify",
+            "alex@rivera.dev",
+            "https://accounts.spotify.com/login",
+            None,
+            &["streaming"],
+            false,
+            g_entertainment,
+            "",
+            false,
+            20,
+        ),
+        (
+            "Apple Account",
+            "alex@rivera.dev",
+            "https://account.apple.com",
+            None,
+            &["personal"],
+            true,
+            g_personal,
+            "",
+            true,
+            17,
+        ),
+        (
+            "Reddit",
+            "alex_rivera",
+            "https://www.reddit.com/login",
+            None,
+            &["personal"],
+            false,
+            g_personal,
+            "",
+            false,
+            15,
+        ),
+        (
+            "Steam",
+            "alexrivera",
+            "https://store.steampowered.com/login",
+            Some("otpauth://totp/Steam:alexrivera?secret=KRSXG5CTMVRXEZLU&issuer=Steam"),
+            &["gaming", "2fa"],
+            false,
+            g_entertainment,
+            "",
+            false,
+            13,
+        ),
+        (
+            "Dropbox",
+            "alex@rivera.dev",
+            "https://www.dropbox.com/login",
+            Some("otpauth://totp/Dropbox:alex@rivera.dev?secret=NB2HI4DTHIXS653X&issuer=Dropbox"),
+            &["cloud", "2fa"],
+            false,
+            g_personal,
+            "",
+            false,
+            11,
+        ),
+        (
+            "PayPal",
+            "alex@rivera.dev",
+            "https://www.paypal.com/signin",
+            Some("otpauth://totp/PayPal:alex@rivera.dev?secret=ORSXG5A=&issuer=PayPal"),
+            &["finance", "2fa"],
+            true,
+            g_finance,
+            "",
+            false,
+            9,
+        ),
+        (
+            "ChatGPT",
+            "alex@rivera.dev",
+            "https://chatgpt.com",
+            None,
+            &["work"],
+            false,
+            g_work,
+            "",
+            false,
+            8,
+        ),
+        (
+            "Instagram",
+            "alex.rivera",
+            "https://www.instagram.com/accounts/login/",
+            None,
+            &["personal"],
+            false,
+            g_personal,
+            "",
+            false,
+            7,
+        ),
+        (
+            "X",
+            "@alexrivera",
+            "https://x.com/i/flow/login",
+            Some("otpauth://totp/X:alexrivera?secret=JBSWY3DPEHPK3PXP&issuer=X"),
+            &["personal", "2fa"],
+            false,
+            g_personal,
+            "",
+            false,
+            6,
+        ),
+        (
+            "Slack",
+            "alex@northstar.studio",
+            "https://slack.com/signin",
+            None,
+            &["work"],
+            false,
+            g_work,
+            "",
+            false,
+            4,
+        ),
+        (
+            "Twitch",
+            "alexrivera",
+            "https://www.twitch.tv/login",
+            None,
+            &["streaming"],
+            false,
+            g_entertainment,
+            "",
+            false,
+            3,
+        ),
         (
             "Cloudflare",
             "alex@rivera.dev",
@@ -98,112 +287,12 @@ fn main() {
             Some(
                 "otpauth://totp/Cloudflare:alex@rivera.dev?secret=KRSXG5CTMVRXEZLU&issuer=Cloudflare",
             ),
-            &["infra", "2fa"],
-            true,
-            g_dev,
-            "DNS & Workers for rivera.dev and personal projects.",
-            false,
-        ),
-        (
-            "Linear",
-            "alex@northstar.studio",
-            "https://linear.app",
-            None,
-            &["work"],
-            true,
-            g_work,
-            "Product roadmap & sprint tracking.",
-            true,
-        ),
-        (
-            "AWS Console",
-            "alex-admin",
-            "https://console.aws.amazon.com",
-            Some("otpauth://totp/AWS:alex-admin?secret=MFRGGZDFMZTWQ2LK&issuer=AWS"),
-            &["cloud", "2fa"],
+            &["dev", "2fa"],
             false,
             g_dev,
-            "Production eu-central-1 and us-east-1 IAM admin.",
+            "DNS & Pages for personal projects.",
             false,
-        ),
-        (
-            "Figma",
-            "alex@northstar.studio",
-            "https://www.figma.com/login",
-            None,
-            &["design", "work"],
-            false,
-            g_work,
-            "Design system & component libraries.",
-            false,
-        ),
-        (
-            "Stripe Dashboard",
-            "billing@northstar.studio",
-            "https://dashboard.stripe.com",
-            Some(
-                "otpauth://totp/Stripe:billing@northstar.studio?secret=NB2HI4DTHIXS653X&issuer=Stripe",
-            ),
-            &["finance", "2fa"],
-            true,
-            g_finance,
-            "Live payout account — require 2FA for bank changes.",
-            false,
-        ),
-        (
-            "Google Workspace",
-            "alex@rivera.dev",
-            "https://accounts.google.com",
-            Some("otpauth://totp/Google:alex@rivera.dev?secret=ONSWG4TFOQ======&issuer=Google"),
-            &["personal", "2fa"],
-            true,
-            g_personal,
-            "",
-            true,
-        ),
-        (
-            "Tailscale",
-            "alex@rivera.dev",
-            "https://login.tailscale.com",
-            None,
-            &["infra"],
-            false,
-            g_dev,
-            "Home lab & workstation mesh tailnet.",
-            false,
-        ),
-        (
-            "Notion",
-            "alex@northstar.studio",
-            "https://www.notion.so/login",
-            None,
-            &["work"],
-            false,
-            g_work,
-            "",
-            false,
-        ),
-        (
-            "Vercel",
-            "alex@rivera.dev",
-            "https://vercel.com/login",
-            None,
-            &["dev", "cloud"],
-            false,
-            g_dev,
-            "",
-            false,
-        ),
-        (
-            "Anthropic Console",
-            "alex@rivera.dev",
-            "https://console.anthropic.com",
-            None,
-            &["dev"],
-            false,
-            g_dev,
-            "",
-            false,
+            3,
         ),
         (
             "Proton Mail",
@@ -213,89 +302,25 @@ fn main() {
             &["personal", "2fa"],
             false,
             g_personal,
-            "Private correspondence & banking recovery email.",
+            "Private correspondence & recovery email.",
             false,
+            2,
         ),
         (
-            "Apple Account",
-            "alex@rivera.dev",
-            "https://account.apple.com",
+            "Adobe",
+            "alex@northstar.studio",
+            "https://account.adobe.com",
             None,
-            &["personal"],
+            &["work"],
             false,
-            g_personal,
+            g_work,
             "",
             false,
-        ),
-        (
-            "Discord",
-            "alex.rivera",
-            "https://discord.com/login",
-            Some("otpauth://totp/Discord:alex.rivera?secret=JBSWY3DPEHPK3PXP&issuer=Discord"),
-            &["personal", "2fa"],
-            false,
-            g_personal,
-            "",
-            false,
-        ),
-        (
-            "Spotify",
-            "alex@rivera.dev",
-            "https://accounts.spotify.com",
-            None,
-            &["personal"],
-            false,
-            g_personal,
-            "",
-            false,
-        ),
-        (
-            "Docker Hub",
-            "alexrivera",
-            "https://hub.docker.com",
-            None,
-            &["dev"],
-            false,
-            g_dev,
-            "",
-            false,
-        ),
-        (
-            "Airbnb",
-            "alex@rivera.dev",
-            "https://www.airbnb.com/login",
-            None,
-            &["travel"],
-            false,
-            g_travel,
-            "",
-            false,
-        ),
-        (
-            "Wise",
-            "alex@rivera.dev",
-            "https://wise.com/login",
-            None,
-            &["finance", "travel"],
-            false,
-            g_finance,
-            "Multi-currency travel & freelance payouts.",
-            false,
-        ),
-        (
-            "Amazon",
-            "alex@rivera.dev",
-            "https://www.amazon.com",
-            None,
-            &["personal"],
-            false,
-            g_personal,
-            "",
-            false,
+            1,
         ),
     ];
 
-    for (title, username, url, totp, tags, fav, gid, notes, has_passkey) in logins {
+    for (title, username, url, totp, tags, fav, gid, notes, has_passkey, uses) in logins {
         let id = vault
             .add_entry(EntryDraft {
                 title: title.into(),
@@ -318,7 +343,8 @@ fn main() {
                 .split('/')
                 .next()
                 .unwrap_or("example.com")
-                .trim_start_matches("accounts.");
+                .trim_start_matches("accounts.")
+                .trim_start_matches("account.");
             vault
                 .store_passkey(
                     &PasskeyTarget::Existing(id),
@@ -337,30 +363,33 @@ fn main() {
                 )
                 .expect("store passkey");
         }
+        record_uses(&mut vault, id, uses);
     }
 
     // Credit cards
-    for (title, holder, brand, number, exp, cvv, fav) in [
+    for (title, holder, brand, number, exp, cvv, fav, uses) in [
         (
-            "Sapphire Reserve",
+            "Visa Signature",
             "ALEX RIVERA",
             "VISA",
             "4532 8910 4421 7704",
             "09/29",
             "482",
             true,
+            5usize,
         ),
         (
-            "Amex Platinum",
+            "Mastercard World",
             "ALEX RIVERA",
-            "American Express",
-            "3782 822463 00005",
+            "Mastercard",
+            "5412 7534 8890 1204",
             "04/30",
-            "9104",
+            "914",
             false,
+            1usize,
         ),
     ] {
-        vault
+        let card_id = vault
             .add_entry(EntryDraft {
                 title: title.into(),
                 custom_fields: vec![
@@ -397,12 +426,13 @@ fn main() {
                 ..Default::default()
             })
             .expect("add card");
+        record_uses(&mut vault, card_id, uses);
     }
 
     // Wi-Fi
-    vault
+    let wifi_id = vault
         .add_entry(EntryDraft {
-            title: "Studio Fiber 6G".into(),
+            title: "Home Wi-Fi".into(),
             password: generate_password(&PasswordOptions {
                 length: 18,
                 ..Default::default()
@@ -410,7 +440,7 @@ fn main() {
             custom_fields: vec![
                 CustomField {
                     name: "Network Name (SSID)".into(),
-                    value: "Northstar-Studio-6G".into(),
+                    value: "Rivera-Home-5G".into(),
                     protected: false,
                 },
                 CustomField {
@@ -419,11 +449,12 @@ fn main() {
                     protected: false,
                 },
             ],
-            group_id: Some(g_work),
+            group_id: Some(g_personal),
             template: Some(EntryTemplate::Wifi),
             ..Default::default()
         })
         .expect("add wifi");
+    record_uses(&mut vault, wifi_id, 2);
 
     // Secure Note
     vault
@@ -431,7 +462,7 @@ fn main() {
             title: "Passport & Emergency Info".into(),
             notes: "Passport No: X94812034\nExpires: 2033-05-14\nTravel insurance policy: NS-2026-88412"
                 .into(),
-            group_id: Some(g_travel),
+            group_id: Some(g_personal),
             template: Some(EntryTemplate::Note),
             ..Default::default()
         })
@@ -444,7 +475,7 @@ fn main() {
             username: "alex@rivera.dev".into(),
             password: generate_password(&pw),
             url: "https://id.heroku.com".into(),
-            notes: "Migrated to Cloudflare Workers in 2025.".into(),
+            notes: "Migrated in 2025.".into(),
             group_id: Some(g_dev),
             template: Some(EntryTemplate::Login),
             ..Default::default()
@@ -457,18 +488,31 @@ fn main() {
         && desired > vault.active_count()
     {
         let extra_services = [
+            (
+                "Nintendo Account",
+                "accounts.nintendo.com",
+                "gaming",
+                g_entertainment,
+            ),
+            (
+                "PlayStation",
+                "www.playstation.com",
+                "gaming",
+                g_entertainment,
+            ),
+            (
+                "Disney+",
+                "www.disneyplus.com",
+                "streaming",
+                g_entertainment,
+            ),
             ("GitLab", "gitlab.com", "dev", g_dev),
-            ("Slack", "slack.com", "work", g_work),
-            ("Dropbox", "www.dropbox.com", "cloud", g_personal),
-            ("Nextcloud", "cloud.rivera.dev", "infra", g_dev),
-            ("OpenAI", "platform.openai.com", "dev", g_dev),
+            ("Nextcloud", "nextcloud.com", "cloud", g_personal),
             ("JetBrains", "account.jetbrains.com", "dev", g_dev),
-            ("Datadog", "app.datadoghq.com", "infra", g_dev),
             ("Zoom", "zoom.us", "work", g_work),
-            ("Booking.com", "www.booking.com", "travel", g_travel),
-            ("PayPal", "www.paypal.com", "finance", g_finance),
-            ("Reddit", "www.reddit.com", "personal", g_personal),
-            ("Steam", "store.steampowered.com", "personal", g_personal),
+            ("Docker Hub", "hub.docker.com", "dev", g_dev),
+            ("LinkedIn", "www.linkedin.com", "work", g_work),
+            ("WordPress", "wordpress.com", "work", g_work),
         ];
         let remaining = desired - vault.active_count();
         for i in 0..remaining {
@@ -481,11 +525,7 @@ fn main() {
             vault
                 .add_entry(EntryDraft {
                     title,
-                    username: if i % 2 == 0 {
-                        "alex@rivera.dev".into()
-                    } else {
-                        "alex@northstar.studio".into()
-                    },
+                    username: "alex@rivera.dev".into(),
                     password: generate_password(&pw),
                     url: format!("https://{domain}"),
                     totp_uri: if i % 5 == 0 {
@@ -500,6 +540,12 @@ fn main() {
                 })
                 .expect("add extra fixture entry");
         }
+    }
+
+    if let Ok(assoc_key) = std::env::var("KEEPASSZ_FIXTURE_ASSOC_KEY")
+        && !assoc_key.is_empty()
+    {
+        vault.browser_store_association("Google Chrome", &assoc_key);
     }
 
     let secret = SecretString::from(master_pw.to_string());
