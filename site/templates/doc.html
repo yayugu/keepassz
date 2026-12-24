@@ -310,6 +310,7 @@
     article blockquote p:last-child { margin-bottom: 0; }
 
     article code {
+      overflow-wrap: anywhere;
       font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-size: 0.86em;
       background: var(--bg);
@@ -338,9 +339,9 @@
 
     article img {
       display: block;
-      max-width: 100%;
+      max-width: min(100%, 680px);
       height: auto;
-      margin: 22px 0;
+      margin: 22px auto;
       border-radius: 12px;
       border: 1px solid var(--border-strong);
       box-shadow: 0 14px 34px -14px rgba(15, 23, 42, 0.16);

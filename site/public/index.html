@@ -161,7 +161,7 @@
     /* Hero */
     .hero {
       position: relative;
-      padding: 76px 0 88px;
+      padding: clamp(36px, 4vw, 56px) 0 88px;
       overflow-x: clip;
     }
     .hero::before {
@@ -183,11 +183,11 @@
       margin: 0 auto 44px;
     }
     .hero-icon {
-      width: 68px;
-      height: 68px;
-      margin: 0 auto 22px;
+      width: clamp(96px, 10vw, 124px);
+      height: auto;
+      margin: 0 auto 16px;
       display: block;
-      filter: drop-shadow(0 10px 22px rgba(15, 23, 42, 0.12));
+      filter: drop-shadow(0 12px 18px rgba(13, 105, 90, 0.16));
     }
     h1 {
       margin: 0 0 18px;
@@ -200,7 +200,8 @@
     }
     .hero-sub {
       margin: 0 auto 30px;
-      max-width: 600px;
+      max-width: 620px;
+      text-wrap: balance;
       font-size: clamp(16px, 2vw, 18.5px);
       line-height: 1.62;
       color: var(--muted);
@@ -345,7 +346,7 @@
       background: #ffffff;
       border: 1px solid rgba(15, 23, 42, 0.11);
       box-shadow: var(--shadow-window);
-      aspect-ratio: 1160 / 760;
+      aspect-ratio: 1260 / 800;
       transition: background 0.25s ease, border-color 0.25s ease;
     }
     .app-frame.is-dark {
@@ -623,105 +624,50 @@
       scroll-margin-top: 88px;
     }
     .closing-box {
-      background: linear-gradient(135deg, #102422 0%, #163330 55%, #19423d 100%);
-      color: #f8fafc;
+      background: radial-gradient(ellipse at 50% 0%, #173d38, transparent 76%), #0d1719;
+      color: #fff;
       border-radius: 26px;
-      padding: 56px 48px;
-      position: relative;
-      overflow: hidden;
-      box-shadow: 0 24px 60px -24px rgba(16, 36, 34, 0.45);
-    }
-    .closing-box::after {
-      content: "";
-      position: absolute;
-      width: 440px;
-      height: 440px;
-      right: -110px;
-      top: -160px;
-      background: radial-gradient(circle, rgba(52, 181, 162, 0.28) 0%, transparent 68%);
-      pointer-events: none;
-    }
-    .closing-head {
+      padding: clamp(38px, 5vw, 60px) 20px;
       text-align: center;
-      margin-bottom: 36px;
-      position: relative;
+      box-shadow: 0 22px 48px -26px rgba(13, 23, 25, 0.45);
     }
-    .closing-box h2 {
-      font-family: "Plus Jakarta Sans", "Inter", sans-serif;
-      font-size: clamp(28px, 3.6vw, 38px);
-      font-weight: 700;
-      letter-spacing: -0.03em;
-      margin: 0 0 10px;
-    }
-    .closing-head p {
-      margin: 0 auto;
-      max-width: 480px;
-      color: rgba(240, 249, 248, 0.76);
-      font-size: 16px;
-    }
-    .dl-genres {
-      position: relative;
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 20px;
-      max-width: 880px;
-      margin: 0 auto;
-    }
-    .dl-genre-card {
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: 18px;
-      padding: 28px 30px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      gap: 22px;
-    }
-    .dl-genre-label {
-      font-family: "JetBrains Mono", monospace;
-      font-size: 11.5px;
-      font-weight: 500;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: #6ee7d8;
-      margin-bottom: 8px;
-    }
-    .dl-genre-card h3 {
-      font-family: "Plus Jakarta Sans", "Inter", sans-serif;
-      font-size: 22px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      margin: 0 0 8px;
-      color: #ffffff;
-    }
-    .dl-genre-card p {
+    .closing-box p {
       margin: 0;
-      font-size: 14px;
-      line-height: 1.55;
-      color: rgba(240, 249, 248, 0.74);
+      color: #c2d4d2;
+      text-wrap: balance;
     }
-    .dl-genre-links {
-      display: flex;
-      flex-wrap: wrap;
+    .download-links {
+      display: grid;
+      grid-template-columns: repeat(3, max-content);
+      justify-content: center;
       gap: 10px;
+      margin: 28px auto 18px;
     }
-    .btn-light {
-      background: #ffffff;
-      color: #0f2623;
+    .download-links .btn {
+      height: 46px;
+      color: #fff;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.22);
     }
-    .btn-light:hover {
-      background: #eff7f6;
+    .download-links .btn:hover {
+      background: rgba(255, 255, 255, 0.14);
       transform: translateY(-1px);
     }
-    .btn-ghost-dark {
-      background: rgba(255, 255, 255, 0.09);
-      color: #ffffff;
-      border: 1px solid rgba(255, 255, 255, 0.2);
+    .download-links .download-desktop {
+      background: #fff;
+      color: #102422;
     }
-    .btn-ghost-dark:hover {
-      background: rgba(255, 255, 255, 0.16);
-      transform: translateY(-1px);
+    .download-links .download-desktop:hover { background: #defaf3; }
+    .closing-box .download-meta {
+      font-size: 13px;
+      color: #a7bfbd;
     }
+    .download-meta a {
+      color: inherit;
+      margin-left: 12px;
+      text-underline-offset: 3px;
+    }
+    .download-meta a:hover { color: #fff; }
 
     /* Footer */
     footer {
@@ -748,6 +694,10 @@
     }
     .foot-links a:hover { color: var(--ink); }
 
+    /* Keep the full controls in frame before the feature cards stack. */
+    @media (min-width: 901px) and (max-width: 1100px) {
+      .moment-copy { padding: 28px; }
+    }
     @media (max-width: 900px) {
       .moment-card, .moment-card.reverse { grid-template-columns: 1fr; }
       .moment-card.reverse .moment-copy { order: 1; }
@@ -761,13 +711,30 @@
       .pillars-grid { grid-template-columns: repeat(2, 1fr); }
       .faq-split { grid-template-columns: 1fr; gap: 28px; }
       .faq-intro { position: static; }
-      .dl-genres { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 620px) {
+      .download-links {
+        grid-template-columns: repeat(2, 1fr);
+        max-width: 300px;
+      }
+      .download-desktop { grid-column: 1 / -1; }
+      .download-links .btn { padding: 0 8px; }
     }
     @media (max-width: 560px) {
       .pillars-grid { grid-template-columns: 1fr; }
       .nav-link.hide-sm { display: none; }
-      .hero { padding-top: 48px; }
-      .closing-box { padding: 38px 22px; }
+    }
+    @media (max-width: 480px) {
+      .container { padding-inline: 16px; }
+      .nav, .nav-actions { gap: 12px; }
+      .brand { gap: 6px; }
+      h1 { font-size: min(9vw, 38px); }
+      .hero-meta { gap: 4px 12px; }
+      .hero-meta .dot { display: none; }
+      .download-meta a { display: block; margin: 6px 0 0; }
+    }
+    @media (max-width: 360px) {
+      .brand img { display: none; }
     }
   </style>
 </head>
@@ -836,8 +803,8 @@
             </div>
           </div>
           <div class="app-frame" id="hero-frame">
-            <img class="shot-light" src="/assets/hero-light.webp" alt="KeePassZ desktop app and browser autofill extension working side by side in Light mode" />
-            <img class="shot-dark" src="/assets/hero-dark.webp" alt="KeePassZ desktop app and browser autofill extension working side by side in Dark mode" />
+            <img class="shot-light" src="/assets/hero-light.webp" alt="KeePassZ desktop app in light mode showing a GitHub login, one-time password, and passkey" />
+            <img class="shot-dark" src="/assets/hero-dark.webp" alt="KeePassZ desktop app in dark mode showing a GitHub login, one-time password, and passkey" />
           </div>
         </div>
       </div>
@@ -866,7 +833,7 @@
               </div>
             </div>
             <div class="moment-visual">
-              <img src="/assets/lp-native.webp" alt="KeePassZ native desktop interface and password generator" loading="lazy" />
+              <img src="/assets/lp-native.webp" alt="KeePassZ password generator with length and character controls" loading="lazy" />
             </div>
           </article>
 
@@ -884,7 +851,7 @@
               </div>
             </div>
             <div class="moment-visual">
-              <img src="/assets/lp-browser.webp" alt="KeePassZ browser extension inline autofill, passkeys, and automatic 2FA code fill" loading="lazy" />
+              <img src="/assets/lp-browser.webp" alt="KeePassZ offers personal and work logins directly below the email field" loading="lazy" />
             </div>
           </article>
 
@@ -902,7 +869,7 @@
               </div>
             </div>
             <div class="moment-visual">
-              <img src="/assets/lp-unlock.webp" alt="Biometric Quick Unlock with Touch ID, Windows Hello, and Linux Fingerprint" loading="lazy" />
+              <img src="/assets/lp-unlock.webp" alt="Quick Unlock prompt offering Touch ID or a master password" loading="lazy" />
             </div>
           </article>
 
@@ -921,7 +888,7 @@
               </div>
             </div>
             <div class="moment-visual">
-              <img src="/assets/lp-sync.webp" alt="Local-first vault encryption synced via Google Drive, Dropbox, OneDrive, or WebDAV" loading="lazy" />
+              <img src="/assets/lp-sync.webp" alt="Choose Google Drive, Dropbox, OneDrive, or WebDAV in KeePassZ sync settings" loading="lazy" />
             </div>
           </article>
         </div>
@@ -1023,34 +990,17 @@
     <section class="closing" id="download">
       <div class="container">
         <div class="closing-box">
-          <div class="closing-head">
-            <h2>Get KeePassZ</h2>
-            <p>Install the native desktop app first, then add the browser extension.</p>
+          <h2 class="section-title">Get KeePassZ</h2>
+          <p>Install the desktop app first, then add the browser extension.</p>
+          <div class="download-links">
+            <a class="btn btn-md download-desktop" href="https://github.com/yayugu/keepassz/releases">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+              Download Desktop
+            </a>
+            <a class="btn btn-md" href="https://chromewebstore.google.com/detail/keepassz-password-manager/lmadjbefhiocnmhpcjaboejkcdjcfmmh" target="_blank" rel="noopener noreferrer">Chrome &nearr;</a>
+            <a class="btn btn-md" href="https://addons.mozilla.org/firefox/addon/keepassz-password-manager/" target="_blank" rel="noopener noreferrer">Firefox &nearr;</a>
           </div>
-          <div class="dl-genres">
-            <div class="dl-genre-card">
-              <div>
-                <div class="dl-genre-label">Desktop App</div>
-                <h3>Windows, macOS &amp; Linux</h3>
-                <p>Native releases for all three desktop platforms.</p>
-              </div>
-              <div class="dl-genre-links">
-                <a class="btn btn-md btn-light" href="https://github.com/yayugu/keepassz/releases">GitHub Releases &rarr;</a>
-                <a class="btn btn-md btn-ghost-dark" href="https://github.com/yayugu/keepassz">Source Code</a>
-              </div>
-            </div>
-            <div class="dl-genre-card">
-              <div>
-                <div class="dl-genre-label">Browser Extension</div>
-                <h3>Chrome &amp; Firefox</h3>
-                <p>Pairs automatically once your vault is unlocked.</p>
-              </div>
-              <div class="dl-genre-links">
-                <a class="btn btn-md btn-light" href="https://chromewebstore.google.com/detail/keepassz-password-manager/lmadjbefhiocnmhpcjaboejkcdjcfmmh" target="_blank" rel="noopener noreferrer">Chrome &nearr;</a>
-                <a class="btn btn-md btn-ghost-dark" href="https://addons.mozilla.org/firefox/addon/keepassz-password-manager/" target="_blank" rel="noopener noreferrer">Firefox &nearr;</a>
-              </div>
-            </div>
-          </div>
+          <p class="download-meta">Windows · macOS · Linux <a href="https://github.com/yayugu/keepassz">Source code</a></p>
         </div>
       </div>
     </section>
