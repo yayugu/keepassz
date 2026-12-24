@@ -1,32 +1,15 @@
-# Product & Documentation Principles
+# Principles
 
-These principles guide product design, engineering decisions, UI copy, and documentation across KeePassZ.
+- Put user experience first.
+- Aim for UX that anyone used to other password managers can use comfortably without reading documentation.
+- Don't overdo it. Don't add friction that other password managers don't generally impose on users.
+- Don't scare or intimidate users. Commercial password managers exaggerate risks and stage security theater to justify paying for them; we don't.
+- No bloat or filler. Features, settings, UI copy, and documentation should stay minimal while fulfilling their purpose.
 
-## Core Principles
+"Other password managers" always refers to password managers other than KeePassXC (e.g., 1Password, Bitwarden, LastPass, Dashlane, NordPass, Enpass, and similar).
 
-1. **User experience comes first.**
-   Every design, implementation, and documentation decision starts from making daily use calm and effortless.
+## Docs
 
-2. **Zero-learning-curve UX.**
-   Anyone familiar with other password managers should be able to use KeePassZ comfortably without reading a manual.
-
-3. **Don't overdo it.**
-   Do not impose friction, extra steps, or restrictions that other password managers do not generally impose on their users.
-
-4. **Don't scare or intimidate the user.**
-   Commercial password managers often exaggerate risks or stage security theater to justify subscription fees. KeePassZ does not do this. Communicate security calmly, clearly, and factually.
-
-5. **No bloat, no filler.**
-   Keep features, settings, UI copy, and documentation minimal. Every option, control, and sentence must earn its place by serving a real purpose.
-
-## What "Other Password Managers" Means
-
-When this repository refers to **other password managers**, it always means mainstream password managers **other than KeePassXC** — such as 1Password, Bitwarden, LastPass, Dashlane, NordPass, and Enpass (not limited to these).
-
-KeePassZ maintains full KDBX4 interoperability with the KeePass ecosystem at the file-format level, while holding its UX to the standard of modern mainstream password managers.
-
-## Documentation Conventions
-
-- **`docs/`**: Developer and contributor documentation only, written in English.
-- **`site/content/`**: User-facing documentation (guides, privacy policy, terms), authored in Markdown under locale directories (starting with `en/`) and built into the website.
-- **Filenames**: Use lowercase `kebab-case.md` for all Markdown files except standard repository root files (`README.md`, `LICENSE`, `AGENTS.md`).
+- `docs/` — developer docs only (English).
+- `site/content/` — user docs in Markdown, built into the website.
+- Lowercase `kebab-case.md` filenames everywhere except root conventions (`README.md`, `LICENSE`, `AGENTS.md`).
