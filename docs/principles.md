@@ -7,9 +7,3 @@
 - No bloat or filler. Features, settings, UI copy, and documentation should stay minimal while fulfilling their purpose.
 
 "Other password managers" always refers to password managers other than KeePassXC (e.g., 1Password, Bitwarden, LastPass, Dashlane, NordPass, Enpass, and similar).
-
-## Docs
-
-- `docs/` — developer docs only (English).
-- `site/content/` — user docs in Markdown, built into the website.
-- Lowercase `kebab-case.md` filenames everywhere except root conventions (`README.md`, `LICENSE`, `AGENTS.md`).
