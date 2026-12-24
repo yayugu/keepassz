@@ -11,11 +11,9 @@
   <p>
     <a href="https://keepassz.yayugu.net">Website</a>
     &nbsp;·&nbsp;
+    <a href="https://keepassz.yayugu.net/#download">Download</a>
+    &nbsp;·&nbsp;
     <a href="https://github.com/yayugu/keepassz/releases">Releases</a>
-    &nbsp;·&nbsp;
-    <a href="https://chromewebstore.google.com/detail/keepassz-password-manager/lmadjbefhiocnmhpcjaboejkcdjcfmmh">Chrome Web Store</a>
-    &nbsp;·&nbsp;
-    <a href="https://addons.mozilla.org/firefox/addon/keepassz-password-manager/">Firefox Add-ons</a>
     &nbsp;·&nbsp;
     <a href="LICENSE">MIT License</a>
   </p>
@@ -32,7 +30,7 @@
 
 ---
 
-KeePassZ pairs a native desktop app (**Windows**, **macOS**, **Linux**) with a browser extension (**Chrome**, **Firefox**, and Chromium browsers) — delivering the UI polish and everyday convenience of a flagship commercial password manager, completely free and local-first.
+KeePassZ pairs a native desktop app ([**Windows, macOS, Linux**](https://github.com/yayugu/keepassz/releases)) with a browser extension ([**Chrome**](https://chromewebstore.google.com/detail/keepassz-password-manager/lmadjbefhiocnmhpcjaboejkcdjcfmmh), [**Firefox**](https://addons.mozilla.org/firefox/addon/keepassz-password-manager/), and Chromium browsers) — delivering the UI polish and everyday convenience of a flagship commercial password manager, completely free and local-first.
 
 ### Crafted Native UI, Lightweight by Nature
 
@@ -107,6 +105,14 @@ People naturally wonder whether one person can sustain a password manager long-t
 First-class across the board. Plenty of "cross-platform" apps are built by developers who live exclusively on macOS and treat Windows or Linux as second-class citizens.
 
 My own setup happens to cover all of them: I daily-drive **Linux** for development, use **macOS** all week at my day job, and run **Windows** every day for gaming — with both **Chrome** and **Firefox** in constant rotation. Every platform gets dogfooded every single day.
+
+### Can I contribute?
+
+Anything goes — if you can put a PR together, just send it over! Feature requests are super welcome too. Open an issue and let me know what you'd like to see or what's giving you trouble.
+
+### Can I fork it?
+
+More than welcome! Modify it however you like and distribute your own version freely.
 
 ---
 

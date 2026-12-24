@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "preview": "node build.mjs && python3 -m http.server -d dist 4321"
   },
   "dependencies": {
     "marked": "^15.0.12"
