@@ -1,3 +1,9 @@
+---
+title: Terms of Service
+description: "KeePassZ Terms of Service."
+nav: terms
+---
+
 # KeePassZ Terms of Service
 
 *Last updated: 2026*
@@ -8,7 +14,7 @@ These Terms of Service ("Terms") govern your use of **KeePassZ**, an open-source
 
 ## 1. Open-Source License
 
-KeePassZ is free and open-source software distributed under the **MIT License**. Your rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the software are governed by the full license text in [LICENSE](../LICENSE). If there is any conflict between these Terms and the MIT License regarding the software itself, the MIT License controls.
+KeePassZ is free and open-source software distributed under the **MIT License**. Your rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the software are governed by the full license text in [LICENSE](https://github.com/yayugu/keepassz/blob/main/LICENSE). If there is any conflict between these Terms and the MIT License regarding the software itself, the MIT License controls.
 
 ---
 
@@ -32,7 +38,7 @@ KeePassZ provides optional integration with third-party cloud storage services (
 
 ## 4. Privacy
 
-Please review the [KeePassZ Privacy Policy](PRIVACY.md) to understand how KeePassZ handles local data and optional cloud synchronization.
+Please review the [KeePassZ Privacy Policy](/privacy) to understand how KeePassZ handles local data and optional cloud synchronization.
 
 ---
 

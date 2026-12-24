@@ -4,7 +4,7 @@
 //! `EntryIcon` is strictly scoped to password vault entries (Service Icons,
 //! Category Icons, KDBX4 Custom Icons, and Placeholder monograms) — distinct
 //! from KeePassZ's desktop `AppIcon`, padlock `BrandIcon`, and Lucide UI chrome
-//! icons. See `docs/ENTRY_ICON_DESIGN.md`.
+//! icons. See `docs/entry-icon-design.md`.
 
 use std::net::IpAddr;
 
@@ -392,7 +392,7 @@ pub fn detect_card_brand_icon(value: &str) -> &'static str {
     "card"
 }
 
-/// Resolve an entry's icon following the strict priority order in `docs/ENTRY_ICON_DESIGN.md`:
+/// Resolve an entry's icon following the strict priority order in `docs/entry-icon-design.md`:
 /// 1. Explicit `keepassz.icon` built-in override
 /// 2. KDBX4 `CustomIcon` UUID
 /// 3. Conservative URL → Service Icon match

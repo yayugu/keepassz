@@ -266,7 +266,7 @@ try {
     }
     # The extension and website ship standalone copies outside the desktop asset tree.
     $extension = Join-Path $repoRoot "extension\public\icons"
-    $web = Join-Path $repoRoot "website\public\assets"
+    $web = Join-Path $repoRoot "site\public\assets"
     foreach ($variant in @("light", "dark")) {
         $svg = Join-Path $srcDir "keepassz-$variant.svg"
         Copy-Item $svg (Join-Path $extension "logo-$variant.svg") -Force

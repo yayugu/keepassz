@@ -24,6 +24,10 @@ extension/src/shared/i18n.generated.ts
 # Cloudflare CLI build output
 .cloudflare/
 
+# Site build output
+site/node_modules/
+site/dist/
+
 # Editor & OS files
 .DS_Store
 Thumbs.db

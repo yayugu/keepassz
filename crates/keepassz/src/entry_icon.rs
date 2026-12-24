@@ -1,5 +1,5 @@
 //! Password entry visual badges (`EntryIcon`):
-//! - Curated flat Service Icons & Category Icons (see `docs/ENTRY_ICON_DESIGN.md`)
+//! - Curated flat Service Icons & Category Icons (see `docs/entry-icon-design.md`)
 //! - Exact 1:1 device-pixel rasterization (`RenderImage`) to avoid no-mipmap GPU downscaling aliasing
 //! - KDBX4 `CustomIcon` PNG rendering & normalization (128x128 PNG)
 //! - Fallback to KeePassZ's pastel monogram placeholder (`ui_helpers::avatar_badge`)
@@ -33,7 +33,7 @@ pub enum EntryIconKind {
     Category,
 }
 
-/// Tile color grammar from `docs/ENTRY_ICON_DESIGN.md`.
+/// Tile color grammar from `docs/entry-icon-design.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileTone {
     /// Vivid brand/category color fill (subtle inner ring in Dark Mode).

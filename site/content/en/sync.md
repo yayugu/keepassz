@@ -1,3 +1,9 @@
+---
+title: Sync Guide
+description: "How to sync your encrypted KDBX vault across devices with synced folders, Google Drive, Dropbox, OneDrive, or WebDAV."
+nav: sync
+---
+
 # KeePassZ Sync Guide
 
 KeePassZ stores your passwords in a standard encrypted **KDBX 4** file (`.kdbx`). Your vault is always encrypted locally with your master password (and optional keyfile) before it is written to disk or uploaded — cloud providers only ever see the encrypted blob.

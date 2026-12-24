@@ -1,3 +1,9 @@
+---
+title: Privacy Policy
+description: "KeePassZ Privacy Policy: local-first design, zero telemetry, and optional cloud synchronization."
+nav: privacy
+---
+
 # KeePassZ Privacy Policy
 
 *Last updated: 2026*

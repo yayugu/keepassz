@@ -29,7 +29,7 @@ pub use onedrive::OneDriveBackend;
 pub use webdav::WebDavBackend;
 
 /// Public sync guide URL opened from in-app help links.
-pub const SYNC_GUIDE_URL: &str = "https://github.com/yayugu/keepassz/blob/main/docs/SYNC_GUIDE.md";
+pub const SYNC_GUIDE_URL: &str = "https://keepassz.yayugu.net/sync";
 
 #[derive(Debug, Error)]
 pub enum SyncError {
