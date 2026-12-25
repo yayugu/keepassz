@@ -222,7 +222,9 @@ fn read_zip_files(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> HashMap<Strin
         if f.is_dir() {
             continue;
         }
-        let name = f.name().to_string();
+        let Ok(name) = f.name().map(std::borrow::Cow::into_owned) else {
+            continue;
+        };
         if let Some(rest) = name.strip_prefix("files/") {
             let mut buf = Vec::new();
             if f.read_to_end(&mut buf).is_ok() {

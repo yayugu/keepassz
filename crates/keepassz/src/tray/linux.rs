@@ -10,7 +10,7 @@ use futures_util::StreamExt as _;
 use keepassz_core::{TrayIconStyle, TrayIconTheme};
 use ksni::blocking::{Handle, TrayMethods as _};
 use ksni::menu::{MenuItem, StandardItem};
-use ksni::{Category, Icon, OfflineReason, Status, ToolTip, Tray};
+use ksni::{Category, Error as KsniError, Icon, Status, ToolTip, Tray};
 use zbus::message::Type as MessageType;
 use zbus::{Connection, MatchRule, MessageStream, OwnedVariant, Variant};
 
@@ -90,7 +90,7 @@ impl Tray for KeePassZTray {
         }
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         let _ = self.tx.try_send(TrayEvent::Activate);
     }
 
@@ -98,7 +98,7 @@ impl Tray for KeePassZTray {
         vec![
             StandardItem {
                 label: crate::i18n::ts("tray.open_keepassz"),
-                activate: Box::new(|this: &mut Self| {
+                activate: Box::new(|this: &mut Self, _| {
                     let _ = this.tx.try_send(TrayEvent::Activate);
                 }),
                 ..Default::default()
@@ -107,7 +107,7 @@ impl Tray for KeePassZTray {
             MenuItem::Separator,
             StandardItem {
                 label: crate::i18n::ts("tray.quit_keepassz"),
-                activate: Box::new(|this: &mut Self| {
+                activate: Box::new(|this: &mut Self, _| {
                     let _ = this.tx.try_send(TrayEvent::Quit);
                 }),
                 ..Default::default()
@@ -116,13 +116,13 @@ impl Tray for KeePassZTray {
         ]
     }
 
-    fn watcher_online(&self) {
+    fn tray_available(&self) {
         if !self.available.swap(true, Ordering::SeqCst) {
             let _ = self.tx.try_send(TrayEvent::AvailabilityChanged(true));
         }
     }
 
-    fn watcher_offline(&self, _reason: OfflineReason) -> bool {
+    fn tray_unavailable(&self, _reason: KsniError) -> bool {
         if self.available.swap(false, Ordering::SeqCst) {
             let _ = self.tx.try_send(TrayEvent::AvailabilityChanged(false));
         }
@@ -338,7 +338,7 @@ fn spawn_portal_theme_watcher(handle: Handle<KeePassZTray>, shutdown: Arc<Atomic
                     return;
                 };
                 while let Some(item) = stream.next().await {
-                    if shutdown.load(Ordering::SeqCst) || handle.is_closed() {
+                    if shutdown.load(Ordering::SeqCst) || handle.is_stopped() {
                         break;
                     }
                     let Ok(msg) = item else {

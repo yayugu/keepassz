@@ -285,7 +285,9 @@ pub(crate) fn parse_bitwarden_zip(bytes: &[u8]) -> Result<ParsedImport> {
         if f.is_dir() {
             continue;
         }
-        let name = f.name().to_string();
+        let Ok(name) = f.name().map(std::borrow::Cow::into_owned) else {
+            continue;
+        };
         if let Some(rest) = name.strip_prefix("attachments/") {
             let mut buf = Vec::new();
             if f.read_to_end(&mut buf).is_ok() {
