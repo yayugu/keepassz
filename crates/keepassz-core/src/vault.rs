@@ -1126,6 +1126,25 @@ impl Vault {
         Ok(true)
     }
 
+    pub fn remove_tag_from_entry(&mut self, id: Uuid, tag: &str) -> Result<bool> {
+        let trimmed = tag.trim();
+        if trimmed.is_empty() || is_internal_tag(trimmed) {
+            return Err(VaultError::InvalidInput("Invalid tag name".to_string()));
+        }
+        let now = Times::now();
+        let mut entry = self
+            .db
+            .entry_mut(id.into())
+            .ok_or(VaultError::EntryNotFound(id))?;
+        let before = entry.tags.len();
+        entry.tags.retain(|t| !t.eq_ignore_ascii_case(trimmed));
+        if entry.tags.len() == before {
+            return Ok(false);
+        }
+        entry.times.last_modification = Some(now);
+        Ok(true)
+    }
+
     /// Move an entry into the KDBX4-interoperable Archive group (`EnableSearching=false`,
     /// `EnableAutoType=false`), remembering its original group so `unarchive_entry` restores it.
     pub fn archive_entry(&mut self, id: Uuid) -> Result<()> {
@@ -4651,6 +4670,12 @@ mod tests {
         assert!(!vault.add_tag_to_entry(eid, "DEV").unwrap());
         assert!(vault.add_tag_to_entry(eid, "Passkey").is_err());
         assert_eq!(vault.get_entry(eid).unwrap().tags, vec!["dev"]);
+
+        // Remove tag + case-insensitivity + idempotency + internal tag guard
+        assert!(vault.remove_tag_from_entry(eid, "DEV").unwrap());
+        assert!(!vault.remove_tag_from_entry(eid, "dev").unwrap());
+        assert!(vault.remove_tag_from_entry(eid, "Passkey").is_err());
+        assert!(vault.get_entry(eid).unwrap().tags.is_empty());
 
         // Updating an entry with Some(root_group_id()) moves it back to the root group
         vault

@@ -71,9 +71,9 @@ use crate::theme::{appearance_is_dark, apply_keepassz_theme, register_bundled_fo
 use crate::tray::{SystemTray, TrayEvent};
 use crate::unlock::{QuickUnlockTicket, UnlockEvent, UnlockView, UnlockedVault};
 use crate::workspace::{
-    CancelEdit, CloseSettings, FocusSearch, LockVault, NewItem, OpenSettings, QuitApp, SaveItem,
-    SelectNext, SelectPrev, SyncNow, ToggleGenerator, VaultWorkspace, WorkspaceEvent, ZoomIn,
-    ZoomOut, ZoomReset,
+    CancelEdit, CloseSettings, ExtendSelectNext, ExtendSelectPrev, FocusSearch, LockVault, NewItem,
+    OpenSettings, QuitApp, SaveItem, SelectAllItems, SelectNext, SelectPrev, SyncNow,
+    ToggleGenerator, VaultWorkspace, WorkspaceEvent, ZoomIn, ZoomOut, ZoomReset,
 };
 use secrecy::SecretString;
 
@@ -389,6 +389,17 @@ fn app_key_bindings() -> Vec<KeyBinding> {
         ),
         KeyBinding::new("up", SelectPrev, Some("KeePassZWorkspace")),
         KeyBinding::new("down", SelectNext, Some("KeePassZWorkspace")),
+        KeyBinding::new("shift-up", ExtendSelectPrev, Some("KeePassZWorkspace")),
+        KeyBinding::new("shift-down", ExtendSelectNext, Some("KeePassZWorkspace")),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            SelectAllItems,
+            Some("KeePassZWorkspace"),
+        ),
         KeyBinding::new("escape", CancelEdit, Some("KeePassZWorkspace")),
         KeyBinding::new("escape", CloseSettings, Some("KeePassZSettings")),
         KeyBinding::new("enter", PromptConfirm, Some("KeePassZBrowserPrompt")),

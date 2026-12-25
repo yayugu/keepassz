@@ -91,6 +91,9 @@ actions!(
         CancelEdit,
         SelectPrev,
         SelectNext,
+        ExtendSelectPrev,
+        ExtendSelectNext,
+        SelectAllItems,
         ZoomIn,
         ZoomOut,
         ZoomReset,
@@ -386,6 +389,79 @@ struct SidebarContextMenu {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+enum ItemMenuAction {
+    Archive,
+    Unarchive,
+    RemoveSingleTag(String),
+    RemoveTagSubmenu,
+    MoveToTrash,
+    Restore,
+    DeletePermanently,
+}
+
+#[derive(Clone, Debug)]
+struct ItemContextMenu {
+    ids: Vec<Uuid>,
+    x: f32,
+    y: f32,
+    in_trash: bool,
+    in_archive: bool,
+    common_tags: Vec<String>,
+    selected_index: Option<usize>,
+    submenu_open: bool,
+    submenu_index: usize,
+}
+
+impl ItemContextMenu {
+    fn actions(&self) -> Vec<ItemMenuAction> {
+        let mut actions = Vec::with_capacity(4);
+        if self.in_trash {
+            actions.push(ItemMenuAction::Restore);
+        } else if self.in_archive {
+            actions.push(ItemMenuAction::Unarchive);
+        } else {
+            actions.push(ItemMenuAction::Archive);
+        }
+        if self.common_tags.len() == 1 {
+            actions.push(ItemMenuAction::RemoveSingleTag(self.common_tags[0].clone()));
+        } else if self.common_tags.len() > 1 {
+            actions.push(ItemMenuAction::RemoveTagSubmenu);
+        }
+        if self.in_trash {
+            actions.push(ItemMenuAction::DeletePermanently);
+        } else {
+            actions.push(ItemMenuAction::MoveToTrash);
+        }
+        actions
+    }
+}
+
+fn common_tags_for_entries<'a>(tag_lists: impl IntoIterator<Item = &'a [String]>) -> Vec<String> {
+    let mut iter = tag_lists.into_iter();
+    let Some(first) = iter.next() else {
+        return Vec::new();
+    };
+    let mut common: Vec<String> = Vec::new();
+    for tag in first {
+        if !common.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+            common.push(tag.clone());
+        }
+    }
+    for tags in iter {
+        common.retain(|c| tags.iter().any(|t| t.eq_ignore_ascii_case(c)));
+        if common.is_empty() {
+            break;
+        }
+    }
+    common.sort_by(|a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+    common
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum SidebarRenameTarget {
     Group(Uuid),
     Tag(String),
@@ -497,7 +573,7 @@ impl EntryRow {
 
 #[derive(Clone)]
 struct DraggedEntry {
-    id: Uuid,
+    ids: Vec<Uuid>,
     row: EntryRow,
     /// Width of the row card in the list at drag start, so the preview keeps the same size and
     /// stays under the cursor at the point where it was grabbed.
@@ -508,21 +584,85 @@ impl Render for DraggedEntry {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let hover_bg = theme.list_hover;
-        // The row is hovered when the drag starts, so an unselected row keeps its hover fill;
-        // an opaque base underneath keeps it readable while it floats over other content.
+        let count = self.ids.len();
+        let card_w = self
+            .width
+            .unwrap_or_else(|| px(LIST_PANE_DEFAULT_WIDTH - 16.0));
+        let card_h = EntryRow::slot_height(self.row.compact) - px(4.0);
+        let badge_bg = if self.row.selected {
+            theme.background
+        } else {
+            theme.primary
+        };
+        let badge_fg = if self.row.selected {
+            theme.primary
+        } else {
+            theme.primary_foreground
+        };
+
+        let mut preview_row = self.row.clone();
+        if count > 1 {
+            preview_row.favorite = false;
+        }
+
         div()
-            .map(|el| match self.width {
-                Some(w) => el.w(w),
-                None => el.w(px(LIST_PANE_DEFAULT_WIDTH - 16.0)),
+            .relative()
+            .w(card_w)
+            .h(card_h)
+            .when(count > 1, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(4.0))
+                        .left(px(4.0))
+                        .size_full()
+                        .rounded_lg()
+                        .bg(theme.secondary)
+                        .border_1()
+                        .border_color(theme.border)
+                        .shadow_md(),
+                )
             })
-            .h(EntryRow::slot_height(self.row.compact) - px(4.0))
-            .rounded_lg()
-            .bg(theme.background)
-            .shadow_lg()
             .child(
-                self.row
-                    .render(window.scale_factor(), cx)
-                    .when(!self.row.selected, |el| el.bg(hover_bg)),
+                div()
+                    .relative()
+                    .size_full()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .shadow_lg()
+                    .child(
+                        preview_row
+                            .render(window.scale_factor(), cx)
+                            .when(!preview_row.selected, |el| el.bg(hover_bg))
+                            .when(count > 1, |el| el.pr(px(38.0))),
+                    )
+                    .when(count > 1, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .right(px(10.0))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .min_w(px(22.0))
+                                        .h(px(22.0))
+                                        .px_1p5()
+                                        .rounded_full()
+                                        .bg(badge_bg)
+                                        .shadow_sm()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(badge_fg)
+                                        .child(SharedString::from(count.to_string())),
+                                ),
+                        )
+                    }),
             )
     }
 }
@@ -623,6 +763,8 @@ pub struct VaultWorkspace {
     search_input: Entity<InputState>,
     query: String,
     selected_id: Option<Uuid>,
+    selected_ids: HashSet<Uuid>,
+    selection_anchor: Option<Uuid>,
     reveal_password: bool,
     revealed_custom_fields: HashSet<String>,
 
@@ -647,6 +789,8 @@ pub struct VaultWorkspace {
     timestamps_expanded: bool,
     sidebar_collapsed: SidebarCollapsed,
     sidebar_menu: Option<SidebarContextMenu>,
+    item_context_menu: Option<ItemContextMenu>,
+    item_context_menu_focus: FocusHandle,
     renaming_sidebar: Option<SidebarRenameTarget>,
     rename_sidebar_input: Entity<InputState>,
     pending_group_delete: Option<PendingGroupDelete>,
@@ -851,11 +995,12 @@ impl VaultWorkspace {
                         }
                         this.maybe_periodic_sync(cx);
                         this.maybe_check_external_disk_change(false, cx);
-                        let has_totp = this
-                            .selected_id
-                            .and_then(|id| this.unlocked.vault.get_entry(id).ok())
-                            .and_then(|d| d.totp)
-                            .is_some();
+                        let has_totp = (this.selected_ids.len() == 1)
+                            && this
+                                .selected_id
+                                .and_then(|id| this.unlocked.vault.get_entry(id).ok())
+                                .and_then(|d| d.totp)
+                                .is_some();
                         if has_totp && this.editor.is_none() {
                             cx.notify();
                         }
@@ -878,11 +1023,13 @@ impl VaultWorkspace {
 
         let focus_handle = cx.focus_handle();
         let new_item_picker_focus = cx.focus_handle();
+        let item_context_menu_focus = cx.focus_handle();
         window.focus(&focus_handle, cx);
 
         let should_auto_sync = sync_profile.is_some();
         let detected_sync_folder = detect_synced_folder(&unlocked.path);
         let disk_meta = read_disk_meta(&unlocked.path);
+        let initial_selected_ids: HashSet<Uuid> = initial_selected.into_iter().collect();
         let mut this = Self {
             unlocked,
             clipboard_clear_secs,
@@ -898,6 +1045,8 @@ impl VaultWorkspace {
             search_input,
             query: String::new(),
             selected_id: initial_selected,
+            selected_ids: initial_selected_ids,
+            selection_anchor: initial_selected,
             reveal_password: false,
             revealed_custom_fields: HashSet::new(),
             cached_sidebar,
@@ -916,6 +1065,8 @@ impl VaultWorkspace {
             timestamps_expanded: false,
             sidebar_collapsed: initial_sidebar_collapsed,
             sidebar_menu: None,
+            item_context_menu: None,
+            item_context_menu_focus,
             renaming_sidebar: None,
             rename_sidebar_input,
             pending_group_delete: None,
@@ -1461,8 +1612,10 @@ impl VaultWorkspace {
                         let summary = import_summary(&report);
                         if report.imported > 0 {
                             this.refresh_all_caches();
-                            if this.selected_id.is_none() {
-                                this.selected_id = this.cached_items.first().map(|e| e.id);
+                            if this.selected_ids.is_empty()
+                                && let Some(first) = this.cached_items.first().map(|e| e.id)
+                            {
+                                this.select_single(first);
                             }
                             this.persist_vault(None, cx);
                         }
@@ -1620,6 +1773,26 @@ impl VaultWorkspace {
         }
     }
 
+    fn select_single(&mut self, id: Uuid) {
+        self.selected_id = Some(id);
+        self.selection_anchor = Some(id);
+        self.selected_ids.clear();
+        self.selected_ids.insert(id);
+        self.reveal_password = false;
+        self.revealed_custom_fields.clear();
+        self.timestamps_expanded = false;
+        self.show_item_menu = false;
+        self.attachment_preview = None;
+    }
+
+    fn selected_ids_in_order(&self) -> Vec<Uuid> {
+        self.cached_items
+            .iter()
+            .filter(|e| self.selected_ids.contains(&e.id))
+            .map(|e| e.id)
+            .collect()
+    }
+
     fn set_filter(&mut self, filter: SidebarFilter, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
         self.filter = filter;
@@ -1628,7 +1801,11 @@ impl VaultWorkspace {
         self.show_sort_menu = false;
         self.show_item_menu = false;
         self.sidebar_menu = None;
+        self.item_context_menu = None;
         self.attachment_preview = None;
+        self.selected_ids.clear();
+        self.selected_id = None;
+        self.selection_anchor = None;
         self.refresh_items_cache();
         let placeholder = self.search_placeholder_for_current_scope();
         self.search_placeholder = placeholder.clone();
@@ -1671,34 +1848,142 @@ impl VaultWorkspace {
             .unlocked
             .vault
             .list_entries(&self.filter, &self.query, self.sort);
-        if !self
-            .cached_items
-            .iter()
-            .any(|e| Some(e.id) == self.selected_id)
-        {
-            self.selected_id = self.cached_items.first().map(|e| e.id);
-            self.reveal_password = false;
-            self.revealed_custom_fields.clear();
-            self.timestamps_expanded = false;
-            self.show_item_menu = false;
-            self.attachment_preview = None;
+        let visible_ids: HashSet<Uuid> = self.cached_items.iter().map(|e| e.id).collect();
+        self.selected_ids.retain(|id| visible_ids.contains(id));
+
+        if self.selected_ids.is_empty() {
+            if let Some(first) = self.cached_items.first().map(|e| e.id) {
+                self.select_single(first);
+            } else {
+                self.selected_id = None;
+                self.selection_anchor = None;
+                self.reveal_password = false;
+                self.revealed_custom_fields.clear();
+                self.timestamps_expanded = false;
+                self.show_item_menu = false;
+                self.attachment_preview = None;
+            }
+        } else {
+            if self
+                .selected_id
+                .is_none_or(|id| !self.selected_ids.contains(&id))
+            {
+                self.selected_id = self
+                    .cached_items
+                    .iter()
+                    .find(|e| self.selected_ids.contains(&e.id))
+                    .map(|e| e.id);
+                self.reveal_password = false;
+                self.revealed_custom_fields.clear();
+                self.timestamps_expanded = false;
+                self.show_item_menu = false;
+                self.attachment_preview = None;
+            }
+            if self
+                .selection_anchor
+                .is_none_or(|id| !visible_ids.contains(&id))
+            {
+                self.selection_anchor = self.selected_id;
+            }
         }
     }
 
-    fn select_delta(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.editor.is_some()
-            || self.show_generator
-            || self.attachment_preview.is_some()
-            || self.adding_group
-            || self.renaming_sidebar.is_some()
-            || self.sidebar_menu.is_some()
-            || self.pending_group_delete.is_some()
-            || self.show_menu
-            || self.show_item_menu
-        {
-            return;
+    fn can_navigate_item_list(&self) -> bool {
+        self.editor.is_none()
+            && !self.show_generator
+            && !self.show_new_item_picker
+            && !self.show_icon_picker
+            && self.attachment_preview.is_none()
+            && !self.adding_group
+            && self.renaming_sidebar.is_none()
+            && self.sidebar_menu.is_none()
+            && self.item_context_menu.is_none()
+            && self.pending_group_delete.is_none()
+            && !self.show_menu
+            && !self.show_sort_menu
+            && !self.show_item_menu
+    }
+
+    fn handle_item_click(
+        &mut self,
+        id: Uuid,
+        modifiers: gpui_kit::Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        self.editor = None;
+        self.show_menu = false;
+        self.show_sort_menu = false;
+        self.show_item_menu = false;
+        self.sidebar_menu = None;
+        self.item_context_menu = None;
+        self.attachment_preview = None;
+        self.generator
+            .update(cx, |g, cx| g.set_can_apply(false, cx));
+        window.focus(&self.focus_handle, cx);
+
+        let toggle_mod = if cfg!(target_os = "macos") {
+            modifiers.platform
+        } else {
+            modifiers.control
+        };
+
+        if modifiers.shift {
+            let anchor = self.selection_anchor.or(self.selected_id).unwrap_or(id);
+            let anchor_idx = self
+                .cached_items
+                .iter()
+                .position(|e| e.id == anchor)
+                .unwrap_or(0);
+            let target_idx = self
+                .cached_items
+                .iter()
+                .position(|e| e.id == id)
+                .unwrap_or(anchor_idx);
+            let (lo, hi) = if anchor_idx <= target_idx {
+                (anchor_idx, target_idx)
+            } else {
+                (target_idx, anchor_idx)
+            };
+            if !toggle_mod {
+                self.selected_ids.clear();
+            }
+            for item in &self.cached_items[lo..=hi] {
+                self.selected_ids.insert(item.id);
+            }
+            self.selection_anchor = Some(anchor);
+            self.selected_id = Some(id);
+            self.reveal_password = false;
+            self.revealed_custom_fields.clear();
+            self.timestamps_expanded = false;
+        } else if toggle_mod {
+            if self.selected_ids.contains(&id) {
+                self.selected_ids.remove(&id);
+                if self.selected_id == Some(id) {
+                    self.selected_id = self
+                        .cached_items
+                        .iter()
+                        .find(|e| self.selected_ids.contains(&e.id))
+                        .map(|e| e.id);
+                }
+                self.selection_anchor = self.selected_id;
+            } else {
+                self.selected_ids.insert(id);
+                self.selected_id = Some(id);
+                self.selection_anchor = Some(id);
+            }
+            self.reveal_password = false;
+            self.revealed_custom_fields.clear();
+            self.timestamps_expanded = false;
+        } else {
+            self.select_single(id);
         }
-        if self.cached_items.is_empty() {
+        cx.notify();
+    }
+
+    fn select_delta(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        if !self.can_navigate_item_list() || self.cached_items.is_empty() {
             return;
         }
         self.note_activity();
@@ -1711,15 +1996,66 @@ impl VaultWorkspace {
         } else {
             (current_idx + delta as usize).min(self.cached_items.len() - 1)
         };
-        if let Some(entry) = self.cached_items.get(next_idx) {
-            self.selected_id = Some(entry.id);
+        let Some(entry_id) = self.cached_items.get(next_idx).map(|e| e.id) else {
+            return;
+        };
+        if extend {
+            let anchor = self
+                .selection_anchor
+                .or(self.selected_id)
+                .unwrap_or(entry_id);
+            let anchor_idx = self
+                .cached_items
+                .iter()
+                .position(|e| e.id == anchor)
+                .unwrap_or(current_idx);
+            let (lo, hi) = if anchor_idx <= next_idx {
+                (anchor_idx, next_idx)
+            } else {
+                (next_idx, anchor_idx)
+            };
+            self.selected_ids.clear();
+            for item in &self.cached_items[lo..=hi] {
+                self.selected_ids.insert(item.id);
+            }
+            self.selection_anchor = Some(anchor);
+            self.selected_id = Some(entry_id);
             self.reveal_password = false;
             self.revealed_custom_fields.clear();
             self.timestamps_expanded = false;
-            self.list_scroll_handle
-                .scroll_to_item(next_idx, ScrollStrategy::Nearest);
-            cx.notify();
+        } else {
+            self.select_single(entry_id);
         }
+        self.list_scroll_handle
+            .scroll_to_item(next_idx, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn select_all_items(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.can_navigate_item_list()
+            || self.cached_items.is_empty()
+            || self
+                .search_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        {
+            return;
+        }
+        self.note_activity();
+        self.selected_ids = self.cached_items.iter().map(|e| e.id).collect();
+        if self.selected_id.is_none() {
+            self.selected_id = self.cached_items.first().map(|e| e.id);
+        }
+        if self.selection_anchor.is_none() {
+            self.selection_anchor = self.selected_id;
+        }
+        self.reveal_password = false;
+        self.revealed_custom_fields.clear();
+        self.timestamps_expanded = false;
+        self.show_item_menu = false;
+        self.attachment_preview = None;
+        cx.notify();
     }
 
     /// User-initiated "Sync Now" (menu, shortcut, or after saving sync settings).
@@ -2346,6 +2682,7 @@ impl VaultWorkspace {
         self.show_sort_menu = false;
         self.show_item_menu = false;
         self.sidebar_menu = None;
+        self.item_context_menu = None;
         if in_trash {
             self.filter = SidebarFilter::Trash;
             self.query.clear();
@@ -2354,10 +2691,7 @@ impl VaultWorkspace {
             self.query.clear();
         }
         self.refresh_items_cache();
-        self.selected_id = Some(uuid);
-        self.reveal_password = false;
-        self.revealed_custom_fields.clear();
-        self.timestamps_expanded = false;
+        self.select_single(uuid);
         if let Some(window) = window {
             if self.query.is_empty() {
                 let placeholder = self.search_placeholder_for_current_scope();
@@ -2387,10 +2721,7 @@ impl VaultWorkspace {
             eprintln!("keepassz[debug]: no entry matched KEEPASSZ_DEBUG_SELECT={needle:?}");
             return false;
         };
-        self.selected_id = Some(entry.id);
-        self.reveal_password = false;
-        self.revealed_custom_fields.clear();
-        self.timestamps_expanded = false;
+        self.select_single(entry.id);
         self.list_scroll_handle
             .scroll_to_item(idx, ScrollStrategy::Nearest);
         cx.notify();
@@ -2711,6 +3042,9 @@ impl VaultWorkspace {
         self.show_menu = false;
         self.show_icon_picker = false;
         self.attachment_preview = None;
+        if self.selected_ids.len() != 1 {
+            return;
+        }
         let Some(id) = self.selected_id else { return };
         let Ok(detail) = self.unlocked.vault.get_entry(id) else {
             return;
@@ -3662,7 +3996,10 @@ impl VaultWorkspace {
                 .spawn(async move { decode_attachment_preview(kind, bytes) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.selected_id == Some(entry_id) && this.editor.is_none() {
+                if this.selected_ids.len() == 1
+                    && this.selected_id == Some(entry_id)
+                    && this.editor.is_none()
+                {
                     this.attachment_preview = Some(AttachmentPreview {
                         entry_id,
                         name,
@@ -3854,9 +4191,7 @@ impl VaultWorkspace {
 
         match result {
             Ok(saved_id) => {
-                self.selected_id = Some(saved_id);
-                self.reveal_password = false;
-                self.revealed_custom_fields.clear();
+                self.select_single(saved_id);
                 self.show_icon_picker = false;
                 self.adding_group = false;
                 self.editor = None;
@@ -3928,6 +4263,7 @@ impl VaultWorkspace {
         self.show_sort_menu = false;
         self.show_item_menu = false;
         self.adding_group = false;
+        self.item_context_menu = None;
         self.sidebar_menu = Some(SidebarContextMenu { target, x, y });
         cx.notify();
     }
@@ -4120,81 +4456,409 @@ impl VaultWorkspace {
         cx.notify();
     }
 
-    fn handle_entry_drop(
+    fn handle_entries_drop(
         &mut self,
-        entry_id: Uuid,
+        ids: &[Uuid],
         target: SidebarDropTarget,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.note_activity();
-        let Ok(detail) = self.unlocked.vault.get_entry(entry_id) else {
+        if ids.is_empty() {
             return;
-        };
+        }
+        self.note_activity();
         match target {
             SidebarDropTarget::All => {
-                if detail.in_archive {
-                    if self.unlocked.vault.unarchive_entry(entry_id).is_ok() {
-                        self.persist_vault(Some(ts("workspace.toast.restored_from_archive")), cx);
+                let mut unarchived = 0usize;
+                let mut restored = 0usize;
+                for &entry_id in ids {
+                    let Ok(detail) = self.unlocked.vault.get_entry(entry_id) else {
+                        continue;
+                    };
+                    if detail.in_archive {
+                        if self.unlocked.vault.unarchive_entry(entry_id).is_ok() {
+                            unarchived += 1;
+                        }
+                    } else if detail.in_trash
+                        && self.unlocked.vault.restore_from_trash(entry_id).is_ok()
+                    {
+                        restored += 1;
                     }
-                } else if detail.in_trash
-                    && self.unlocked.vault.restore_from_trash(entry_id).is_ok()
-                {
-                    self.persist_vault(Some(ts("workspace.toast.restored_from_trash")), cx);
+                }
+                let total = unarchived + restored;
+                if total > 0 {
+                    let toast = if restored == 0 {
+                        if unarchived == 1 {
+                            ts("workspace.toast.restored_from_archive")
+                        } else {
+                            rust_i18n::t!(
+                                "workspace.toast.restored_from_archive_other",
+                                count = unarchived
+                            )
+                            .into_owned()
+                        }
+                    } else if total == 1 {
+                        ts("workspace.toast.restored_from_trash")
+                    } else {
+                        rust_i18n::t!("workspace.toast.restored_from_trash_other", count = total)
+                            .into_owned()
+                    };
+                    self.persist_vault(Some(toast), cx);
                 }
             }
             SidebarDropTarget::Favorites => {
-                if let Ok(true) = self.unlocked.vault.set_entry_favorite(entry_id, true) {
-                    if let Some(form) = &mut self.editor
-                        && form.editing_id == Some(entry_id)
-                    {
-                        form.favorite = true;
+                let mut changed = 0usize;
+                for &entry_id in ids {
+                    if let Ok(true) = self.unlocked.vault.set_entry_favorite(entry_id, true) {
+                        if let Some(form) = &mut self.editor
+                            && form.editing_id == Some(entry_id)
+                        {
+                            form.favorite = true;
+                        }
+                        changed += 1;
                     }
-                    self.persist_vault(Some(ts("workspace.toast.added_to_favorites")), cx);
+                }
+                if changed > 0 {
+                    let toast = if changed == 1 {
+                        ts("workspace.toast.added_to_favorites")
+                    } else {
+                        rust_i18n::t!("workspace.toast.added_to_favorites_other", count = changed)
+                            .into_owned()
+                    };
+                    self.persist_vault(Some(toast), cx);
                 }
             }
             SidebarDropTarget::Group { id: gid, name } => {
-                if let Ok(true) = self.unlocked.vault.move_entry_to_group(entry_id, gid) {
-                    if let Some(form) = &mut self.editor
-                        && form.editing_id == Some(entry_id)
-                    {
-                        form.group_id = Some(gid);
+                let mut changed = 0usize;
+                for &entry_id in ids {
+                    if let Ok(true) = self.unlocked.vault.move_entry_to_group(entry_id, gid) {
+                        if let Some(form) = &mut self.editor
+                            && form.editing_id == Some(entry_id)
+                        {
+                            form.group_id = Some(gid);
+                        }
+                        changed += 1;
                     }
-                    self.persist_vault(
-                        Some(
-                            rust_i18n::t!("workspace.toast.moved_to_group", name = name)
-                                .into_owned(),
-                        ),
-                        cx,
-                    );
+                }
+                if changed > 0 {
+                    let toast = if changed == 1 {
+                        rust_i18n::t!("workspace.toast.moved_to_group", name = name).into_owned()
+                    } else {
+                        rust_i18n::t!(
+                            "workspace.toast.moved_to_group_other",
+                            count = changed,
+                            name = name
+                        )
+                        .into_owned()
+                    };
+                    self.persist_vault(Some(toast), cx);
                 }
             }
             SidebarDropTarget::Tag(tag) => {
-                if let Ok(true) = self.unlocked.vault.add_tag_to_entry(entry_id, &tag) {
-                    if let Some(form) = &mut self.editor
-                        && form.editing_id == Some(entry_id)
-                        && !form.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag))
-                    {
-                        form.tags.push(tag.clone());
+                let mut changed = 0usize;
+                for &entry_id in ids {
+                    if let Ok(true) = self.unlocked.vault.add_tag_to_entry(entry_id, &tag) {
+                        if let Some(form) = &mut self.editor
+                            && form.editing_id == Some(entry_id)
+                            && !form.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag))
+                        {
+                            form.tags.push(tag.clone());
+                        }
+                        changed += 1;
                     }
-                    self.persist_vault(
-                        Some(rust_i18n::t!("workspace.toast.added_tag", tag = tag).into_owned()),
-                        cx,
-                    );
+                }
+                if changed > 0 {
+                    let toast = if changed == 1 {
+                        rust_i18n::t!("workspace.toast.added_tag", tag = tag).into_owned()
+                    } else {
+                        rust_i18n::t!(
+                            "workspace.toast.added_tag_other",
+                            count = changed,
+                            tag = tag
+                        )
+                        .into_owned()
+                    };
+                    self.persist_vault(Some(toast), cx);
                 }
             }
             SidebarDropTarget::Archive => {
-                if !detail.in_archive && self.unlocked.vault.archive_entry(entry_id).is_ok() {
-                    self.persist_vault(Some(ts("workspace.toast.moved_to_archive")), cx);
-                }
+                self.bulk_archive_entries(ids, cx);
             }
             SidebarDropTarget::Trash => {
-                if !detail.in_trash && self.unlocked.vault.move_to_trash(entry_id).is_ok() {
-                    self.persist_vault(Some(ts("workspace.toast.moved_to_trash")), cx);
-                }
+                self.bulk_trash_entries(ids, cx);
             }
         }
         cx.notify();
+    }
+
+    fn bulk_archive_entries(&mut self, ids: &[Uuid], cx: &mut Context<Self>) {
+        let mut changed = 0usize;
+        for &entry_id in ids {
+            let Ok(detail) = self.unlocked.vault.get_entry(entry_id) else {
+                continue;
+            };
+            if !detail.in_archive && self.unlocked.vault.archive_entry(entry_id).is_ok() {
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            let toast = if changed == 1 {
+                ts("workspace.toast.moved_to_archive")
+            } else {
+                rust_i18n::t!("workspace.toast.moved_to_archive_other", count = changed)
+                    .into_owned()
+            };
+            self.persist_vault(Some(toast), cx);
+        }
+    }
+
+    fn bulk_unarchive_entries(&mut self, ids: &[Uuid], cx: &mut Context<Self>) {
+        let mut changed = 0usize;
+        for &entry_id in ids {
+            let Ok(detail) = self.unlocked.vault.get_entry(entry_id) else {
+                continue;
+            };
+            if detail.in_archive && self.unlocked.vault.unarchive_entry(entry_id).is_ok() {
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            let toast = if changed == 1 {
+                ts("workspace.toast.restored_from_archive")
+            } else {
+                rust_i18n::t!(
+                    "workspace.toast.restored_from_archive_other",
+                    count = changed
+                )
+                .into_owned()
+            };
+            self.persist_vault(Some(toast), cx);
+        }
+    }
+
+    fn bulk_trash_entries(&mut self, ids: &[Uuid], cx: &mut Context<Self>) {
+        let mut changed = 0usize;
+        for &entry_id in ids {
+            let Ok(detail) = self.unlocked.vault.get_entry(entry_id) else {
+                continue;
+            };
+            if !detail.in_trash && self.unlocked.vault.move_to_trash(entry_id).is_ok() {
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            let toast = if changed == 1 {
+                ts("workspace.toast.moved_to_trash")
+            } else {
+                rust_i18n::t!("workspace.toast.moved_to_trash_other", count = changed).into_owned()
+            };
+            self.persist_vault(Some(toast), cx);
+        }
+    }
+
+    fn bulk_restore_entries(&mut self, ids: &[Uuid], cx: &mut Context<Self>) {
+        let mut changed = 0usize;
+        for &entry_id in ids {
+            let Ok(detail) = self.unlocked.vault.get_entry(entry_id) else {
+                continue;
+            };
+            if detail.in_trash && self.unlocked.vault.restore_from_trash(entry_id).is_ok() {
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            let toast = if changed == 1 {
+                ts("workspace.toast.restored_item")
+            } else {
+                rust_i18n::t!("workspace.toast.restored_from_trash_other", count = changed)
+                    .into_owned()
+            };
+            self.persist_vault(Some(toast), cx);
+        }
+    }
+
+    fn bulk_delete_permanently(&mut self, ids: &[Uuid], cx: &mut Context<Self>) {
+        let mut changed = 0usize;
+        for &entry_id in ids {
+            if self.unlocked.vault.delete_permanently(entry_id).is_ok() {
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            let toast = if changed == 1 {
+                ts("workspace.toast.permanently_deleted")
+            } else {
+                rust_i18n::t!("workspace.toast.permanently_deleted_other", count = changed)
+                    .into_owned()
+            };
+            self.persist_vault(Some(toast), cx);
+        }
+    }
+
+    fn bulk_remove_tag(&mut self, ids: &[Uuid], tag: &str, cx: &mut Context<Self>) {
+        let mut changed = 0usize;
+        for &entry_id in ids {
+            if let Ok(true) = self.unlocked.vault.remove_tag_from_entry(entry_id, tag) {
+                if let Some(form) = &mut self.editor
+                    && form.editing_id == Some(entry_id)
+                {
+                    form.tags.retain(|t| !t.eq_ignore_ascii_case(tag));
+                }
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            let toast = if changed == 1 {
+                rust_i18n::t!("workspace.toast.removed_tag_one", tag = tag).into_owned()
+            } else {
+                rust_i18n::t!(
+                    "workspace.toast.removed_tag_other",
+                    tag = tag,
+                    count = changed
+                )
+                .into_owned()
+            };
+            self.persist_vault(Some(toast), cx);
+        }
+    }
+
+    fn open_item_context_menu(
+        &mut self,
+        id: Uuid,
+        x: f32,
+        y: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        self.show_menu = false;
+        self.show_sort_menu = false;
+        self.show_item_menu = false;
+        self.sidebar_menu = None;
+        self.adding_group = false;
+        if !self.selected_ids.contains(&id) {
+            self.editor = None;
+            self.generator
+                .update(cx, |g, cx| g.set_can_apply(false, cx));
+            self.select_single(id);
+        }
+        let ids = {
+            let ordered = self.selected_ids_in_order();
+            if ordered.is_empty() {
+                vec![id]
+            } else {
+                ordered
+            }
+        };
+        let summaries: Vec<&EntrySummary> = ids
+            .iter()
+            .filter_map(|eid| self.cached_items.iter().find(|e| e.id == *eid))
+            .collect();
+        let in_trash = !summaries.is_empty() && summaries.iter().all(|e| e.in_trash);
+        let in_archive = !summaries.is_empty() && summaries.iter().all(|e| e.in_archive);
+        let common_tags = common_tags_for_entries(summaries.iter().map(|e| e.tags.as_slice()));
+
+        self.item_context_menu = Some(ItemContextMenu {
+            ids,
+            x,
+            y,
+            in_trash,
+            in_archive,
+            common_tags,
+            selected_index: None,
+            submenu_open: false,
+            submenu_index: 0,
+        });
+        window.focus(&self.item_context_menu_focus, cx);
+        cx.notify();
+    }
+
+    fn move_item_context_menu_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(menu) = &mut self.item_context_menu else {
+            return;
+        };
+        if menu.submenu_open {
+            let tag_len = menu.common_tags.len();
+            if tag_len > 0 {
+                menu.submenu_index = if delta < 0 {
+                    (menu.submenu_index + tag_len - 1) % tag_len
+                } else {
+                    (menu.submenu_index + 1) % tag_len
+                };
+            }
+        } else {
+            let action_len = menu.actions().len();
+            if action_len > 0 {
+                menu.selected_index = Some(match menu.selected_index {
+                    None => {
+                        if delta < 0 {
+                            action_len - 1
+                        } else {
+                            0
+                        }
+                    }
+                    Some(i) => {
+                        if delta < 0 {
+                            (i + action_len - 1) % action_len
+                        } else {
+                            (i + 1) % action_len
+                        }
+                    }
+                });
+                menu.submenu_open = false;
+            }
+        }
+        cx.notify();
+    }
+
+    fn close_item_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.item_context_menu.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn execute_item_context_action(
+        &mut self,
+        action: ItemMenuAction,
+        ids: Vec<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        match action {
+            ItemMenuAction::RemoveTagSubmenu => {
+                if let Some(menu) = &mut self.item_context_menu {
+                    menu.submenu_open = true;
+                    menu.submenu_index = 0;
+                    cx.notify();
+                }
+            }
+            ItemMenuAction::Archive => {
+                self.close_item_context_menu(window, cx);
+                self.bulk_archive_entries(&ids, cx);
+            }
+            ItemMenuAction::Unarchive => {
+                self.close_item_context_menu(window, cx);
+                self.bulk_unarchive_entries(&ids, cx);
+            }
+            ItemMenuAction::RemoveSingleTag(tag) => {
+                self.close_item_context_menu(window, cx);
+                self.bulk_remove_tag(&ids, &tag, cx);
+            }
+            ItemMenuAction::MoveToTrash => {
+                self.close_item_context_menu(window, cx);
+                self.bulk_trash_entries(&ids, cx);
+            }
+            ItemMenuAction::Restore => {
+                self.close_item_context_menu(window, cx);
+                self.bulk_restore_entries(&ids, cx);
+            }
+            ItemMenuAction::DeletePermanently => {
+                self.close_item_context_menu(window, cx);
+                self.bulk_delete_permanently(&ids, cx);
+            }
+        }
     }
 
     fn delete_tag_confirmed(&mut self, tag: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -4840,7 +5504,7 @@ impl VaultWorkspace {
                     .border_color(cx.theme().primary)
             })
             .on_drop(cx.listener(move |this, drag: &DraggedEntry, window, cx| {
-                this.handle_entry_drop(drag.id, drop_target.clone(), window, cx);
+                this.handle_entries_drop(&drag.ids, drop_target.clone(), window, cx);
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.set_filter(target.clone(), window, cx);
@@ -4982,7 +5646,7 @@ impl VaultWorkspace {
                 })
                 .on_drop(cx.listener(
                     move |this, drag: &DraggedEntry, window, cx| {
-                        this.handle_entry_drop(drag.id, drop.clone(), window, cx);
+                        this.handle_entries_drop(&drag.ids, drop.clone(), window, cx);
                     },
                 ))
             })
@@ -5326,8 +5990,8 @@ impl VaultWorkspace {
                                     let compact = this.compact_density;
                                     let row_h = EntryRow::slot_height(compact);
                                     let avatar_sz = EntryRow::avatar_size(compact);
-                                    let selected_id = this.selected_id;
                                     let total = this.cached_items.len();
+                                    let selected_count = this.selected_ids.len();
 
                                     range
                                         .filter_map(|ix| {
@@ -5352,7 +6016,7 @@ impl VaultWorkspace {
                                                 );
                                             }
                                             let item = this.cached_items.get(ix)?;
-                                            let is_selected = Some(item.id) == selected_id;
+                                            let is_selected = this.selected_ids.contains(&item.id);
                                             let id = item.id;
                                             let row = EntryRow {
                                                 title: item.title.clone().into(),
@@ -5370,8 +6034,13 @@ impl VaultWorkspace {
                                                 selected: is_selected,
                                                 compact,
                                             };
+                                            let drag_ids = if is_selected && selected_count > 1 {
+                                                this.selected_ids_in_order()
+                                            } else {
+                                                vec![id]
+                                            };
                                             let drag_payload = DraggedEntry {
-                                                id,
+                                                ids: drag_ids,
                                                 row: row.clone(),
                                                 width: None,
                                             };
@@ -5394,8 +6063,6 @@ impl VaultWorkspace {
                                                             .on_drag(
                                                                 drag_payload,
                                                                 move |drag, _, _, cx| {
-                                                                    // Row card = list content
-                                                                    // width minus `px_2` padding.
                                                                     let width = scroll_handle
                                                                         .0
                                                                         .borrow()
@@ -5410,29 +6077,27 @@ impl VaultWorkspace {
                                                                     })
                                                                 },
                                                             )
-                                                            .on_click(cx.listener(
-                                                                move |this, _, _, cx| {
-                                                                    this.note_activity();
-                                                                    this.selected_id = Some(id);
-                                                                    this.reveal_password = false;
-                                                                    this.revealed_custom_fields
-                                                                        .clear();
-                                                                    this.timestamps_expanded =
-                                                                        false;
-                                                                    this.editor = None;
-                                                                    this.show_menu = false;
-                                                                    this.show_sort_menu = false;
-                                                                    this.show_item_menu = false;
-                                                                    this.attachment_preview = None;
-                                                                    this.generator.update(
+                                                            .on_mouse_down(
+                                                                MouseButton::Right,
+                                                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                                                    cx.stop_propagation();
+                                                                    this.open_item_context_menu(
+                                                                        id,
+                                                                        f32::from(ev.position.x),
+                                                                        f32::from(ev.position.y),
+                                                                        window,
                                                                         cx,
-                                                                        |g, cx| {
-                                                                            g.set_can_apply(
-                                                                                false, cx,
-                                                                            )
-                                                                        },
                                                                     );
-                                                                    cx.notify();
+                                                                }),
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, ev: &gpui_kit::ClickEvent, window, cx| {
+                                                                    this.handle_item_click(
+                                                                        id,
+                                                                        ev.modifiers(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
                                                                 },
                                                             )),
                                                     )
@@ -7394,9 +8059,13 @@ impl VaultWorkspace {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let is_dark = theme.is_dark();
-        let detail: Option<EntryDetail> = self
-            .selected_id
-            .and_then(|id| self.unlocked.vault.get_entry(id).ok());
+        let selected_count = self.selected_ids.len();
+        let detail: Option<EntryDetail> = (selected_count == 1)
+            .then(|| {
+                self.selected_id
+                    .and_then(|id| self.unlocked.vault.get_entry(id).ok())
+            })
+            .flatten();
 
         let root = div()
             .flex()
@@ -7404,6 +8073,33 @@ impl VaultWorkspace {
             .size_full()
             .min_w_0()
             .bg(theme.background);
+
+        if selected_count > 1 {
+            let count_text =
+                rust_i18n::t!("workspace.list.selected_count", count = selected_count).into_owned();
+            return root.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .child(
+                        Icon::new(IconName::KeyRound)
+                            .size_8()
+                            .text_color(theme.muted_foreground)
+                            .opacity(0.45),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .opacity(0.75)
+                            .child(SharedString::from(count_text)),
+                    ),
+            );
+        }
 
         let Some(entry) = detail else {
             return root.child(
@@ -9358,9 +10054,12 @@ impl VaultWorkspace {
         let hover = theme.list_hover;
         let danger_fg = crate::palette::palette(theme.is_dark()).danger;
 
-        let Some(entry) = self
-            .selected_id
-            .and_then(|id| self.unlocked.vault.get_entry(id).ok())
+        let Some(entry) = (self.selected_ids.len() == 1)
+            .then(|| {
+                self.selected_id
+                    .and_then(|id| self.unlocked.vault.get_entry(id).ok())
+            })
+            .flatten()
         else {
             return div().into_any_element();
         };
@@ -9677,6 +10376,388 @@ impl VaultWorkspace {
                     .child(div().h(px(1.0)).my_1().bg(border))
                     .child(delete_row),
             )
+    }
+
+    fn render_item_context_menu(
+        &self,
+        menu: &ItemContextMenu,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let fg = theme.foreground;
+        let muted = theme.muted_foreground;
+        let border = theme.border;
+        let popover = theme.popover;
+        let hover = theme.list_hover;
+        let danger_fg = crate::palette::palette(theme.is_dark()).danger;
+
+        let actions = menu.actions();
+        let has_header = menu.ids.len() > 1;
+        let header_h = if has_header { 24.0 } else { 0.0 };
+        let row_h = 32.0f32;
+        let divider_h = 9.0f32;
+        let menu_w = 216.0f32;
+        let menu_h = 12.0 + header_h + (actions.len() as f32) * row_h + divider_h;
+
+        let vp = window.viewport_size();
+        let vp_w = f32::from(vp.width);
+        let vp_h = f32::from(vp.height);
+        let left_x = menu.x.clamp(8.0, (vp_w - menu_w - 8.0).max(8.0));
+        let top_y = menu.y.clamp(8.0, (vp_h - menu_h - 8.0).max(8.0));
+
+        let submenu_row_idx = actions
+            .iter()
+            .position(|a| matches!(a, ItemMenuAction::RemoveTagSubmenu));
+        let show_submenu = menu.submenu_open && menu.common_tags.len() > 1;
+
+        let header_el = has_header.then(|| {
+            let label =
+                rust_i18n::t!("workspace.list.selected_count", count = menu.ids.len()).into_owned();
+            div()
+                .px_2p5()
+                .py_1()
+                .text_xs()
+                .font_medium()
+                .text_color(muted)
+                .child(SharedString::from(label))
+        });
+
+        let ids_for_keys = menu.ids.clone();
+        let actions_for_keys = actions.clone();
+        let common_tags_for_keys = menu.common_tags.clone();
+
+        let mut rows: Vec<AnyElement> = Vec::with_capacity(actions.len() + 1);
+        for (idx, action) in actions.iter().enumerate() {
+            let is_danger = matches!(
+                action,
+                ItemMenuAction::MoveToTrash | ItemMenuAction::DeletePermanently
+            );
+            if is_danger {
+                rows.push(div().h(px(1.0)).my_1().bg(border).into_any_element());
+            }
+            let is_highlighted = menu.selected_index == Some(idx);
+            let is_submenu_trigger = matches!(action, ItemMenuAction::RemoveTagSubmenu);
+            let (row_id, icon, label): (SharedString, IconName, String) = match action {
+                ItemMenuAction::Archive => (
+                    "ctx-item-archive".into(),
+                    IconName::Archive,
+                    ts("workspace.sidebar.archive"),
+                ),
+                ItemMenuAction::Unarchive => (
+                    "ctx-item-unarchive".into(),
+                    IconName::RotateCcw,
+                    ts("workspace.detail.unarchive"),
+                ),
+                ItemMenuAction::RemoveSingleTag(tag) => (
+                    "ctx-item-remove-single-tag".into(),
+                    IconName::Tag,
+                    rust_i18n::t!("workspace.list.remove_named_tag", tag = tag).into_owned(),
+                ),
+                ItemMenuAction::RemoveTagSubmenu => (
+                    "ctx-item-remove-tag-sub".into(),
+                    IconName::Tag,
+                    ts("workspace.list.remove_tag"),
+                ),
+                ItemMenuAction::MoveToTrash => (
+                    "ctx-item-trash".into(),
+                    IconName::Trash,
+                    ts("workspace.detail.move_to_trash"),
+                ),
+                ItemMenuAction::Restore => (
+                    "ctx-item-restore".into(),
+                    IconName::RotateCcw,
+                    ts("common.restore"),
+                ),
+                ItemMenuAction::DeletePermanently => (
+                    "ctx-item-delete-forever".into(),
+                    IconName::Trash,
+                    ts("workspace.detail.delete_permanently"),
+                ),
+            };
+            let action_click = action.clone();
+            let ids_click = menu.ids.clone();
+            let text_col = if is_danger { danger_fg } else { fg };
+            let icon_col = if is_danger { danger_fg } else { muted };
+
+            rows.push(
+                div()
+                    .id(row_id)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(text_col)
+                    .when(is_highlighted, |el| el.bg(hover))
+                    .hover(move |s| s.bg(hover))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered && let Some(m) = &mut this.item_context_menu {
+                            let changed = m.selected_index != Some(idx)
+                                || m.submenu_open != is_submenu_trigger;
+                            m.selected_index = Some(idx);
+                            m.submenu_open = is_submenu_trigger;
+                            if is_submenu_trigger {
+                                m.submenu_index = 0;
+                            }
+                            if changed {
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.execute_item_context_action(
+                            action_click.clone(),
+                            ids_click.clone(),
+                            window,
+                            cx,
+                        );
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Icon::new(icon)
+                                    .size_4()
+                                    .flex_shrink_0()
+                                    .text_color(icon_col),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(SharedString::from(label)),
+                            ),
+                    )
+                    .when(is_submenu_trigger, |el| {
+                        el.child(
+                            Icon::new(IconName::ChevronRight)
+                                .size(px(14.0))
+                                .flex_shrink_0()
+                                .text_color(muted),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+
+        let submenu_el = show_submenu.then(|| {
+            let sub_w = 196.0f32;
+            let sub_h = (12.0 + (menu.common_tags.len() as f32) * row_h).min(280.0);
+            let sub_left = if left_x + menu_w + sub_w + 8.0 <= vp_w {
+                left_x + menu_w - 2.0
+            } else {
+                (left_x - sub_w + 2.0).max(8.0)
+            };
+            let trigger_y = top_y + 6.0 + header_h + (submenu_row_idx.unwrap_or(0) as f32) * row_h;
+            let sub_top = trigger_y.clamp(8.0, (vp_h - sub_h - 8.0).max(8.0));
+
+            let tag_rows: Vec<AnyElement> = menu
+                .common_tags
+                .iter()
+                .enumerate()
+                .map(|(t_idx, tag)| {
+                    let tag_click = tag.clone();
+                    let ids_click = menu.ids.clone();
+                    let is_sub_hl = menu.submenu_index == t_idx;
+                    div()
+                        .id(SharedString::from(format!("ctx-sub-tag-{t_idx}")))
+                        .flex()
+                        .items_center()
+                        .gap_2p5()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_sm()
+                        .text_color(fg)
+                        .when(is_sub_hl, |el| el.bg(hover))
+                        .hover(move |s| s.bg(hover))
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered
+                                && let Some(m) = &mut this.item_context_menu
+                                && m.submenu_index != t_idx
+                            {
+                                m.submenu_index = t_idx;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_item_context_menu(window, cx);
+                            this.bulk_remove_tag(&ids_click, &tag_click, cx);
+                        }))
+                        .child(
+                            Icon::new(IconName::Tag)
+                                .size_4()
+                                .flex_shrink_0()
+                                .text_color(muted),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(SharedString::from(format!("#{tag}"))),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+
+            let scrollable = menu.common_tags.len() > 8;
+            let list = div().flex().flex_col().gap_0p5().children(tag_rows);
+            let body: AnyElement = if scrollable {
+                list.max_h(px(266.0))
+                    .overflow_y_scrollbar()
+                    .into_any_element()
+            } else {
+                list.into_any_element()
+            };
+            div()
+                .id("item-context-submenu")
+                .absolute()
+                .top(px(sub_top))
+                .left(px(sub_left))
+                .w(px(sub_w))
+                .max_h(px(280.0))
+                .p_1p5()
+                .rounded_xl()
+                .bg(popover)
+                .border_1()
+                .border_color(border)
+                .shadow_xl()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(body)
+        });
+
+        div()
+            .id("item-context-menu-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_item_context_menu(window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    this.close_item_context_menu(window, cx);
+                }),
+            )
+            .child(
+                div()
+                    .id("item-context-menu")
+                    .track_focus(&self.item_context_menu_focus)
+                    .absolute()
+                    .top(px(top_y))
+                    .left(px(left_x))
+                    .w(px(menu_w))
+                    .p_1p5()
+                    .rounded_xl()
+                    .bg(popover)
+                    .border_1()
+                    .border_color(border)
+                    .shadow_xl()
+                    .occlude()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                        let key = ev.keystroke.key.as_str();
+                        match key {
+                            "escape" => {
+                                cx.stop_propagation();
+                                if let Some(m) = &mut this.item_context_menu
+                                    && m.submenu_open
+                                {
+                                    m.submenu_open = false;
+                                    cx.notify();
+                                    return;
+                                }
+                                this.close_item_context_menu(window, cx);
+                            }
+                            "down" => {
+                                cx.stop_propagation();
+                                this.move_item_context_menu_selection(1, cx);
+                            }
+                            "up" => {
+                                cx.stop_propagation();
+                                this.move_item_context_menu_selection(-1, cx);
+                            }
+                            "right" => {
+                                cx.stop_propagation();
+                                if let Some(m) = &mut this.item_context_menu
+                                    && !m.submenu_open
+                                    && m.selected_index.is_some_and(|i| {
+                                        matches!(
+                                            actions_for_keys.get(i),
+                                            Some(ItemMenuAction::RemoveTagSubmenu)
+                                        )
+                                    })
+                                {
+                                    m.submenu_open = true;
+                                    m.submenu_index = 0;
+                                    cx.notify();
+                                }
+                            }
+                            "left" => {
+                                cx.stop_propagation();
+                                if let Some(m) = &mut this.item_context_menu
+                                    && m.submenu_open
+                                {
+                                    m.submenu_open = false;
+                                    cx.notify();
+                                }
+                            }
+                            "enter" | "space" => {
+                                cx.stop_propagation();
+                                let Some(m) = this.item_context_menu.clone() else {
+                                    return;
+                                };
+                                if m.submenu_open {
+                                    if let Some(tag) = common_tags_for_keys.get(m.submenu_index) {
+                                        this.close_item_context_menu(window, cx);
+                                        this.bulk_remove_tag(&ids_for_keys, tag, cx);
+                                    }
+                                } else if let Some(action) =
+                                    m.selected_index.and_then(|i| actions_for_keys.get(i))
+                                {
+                                    this.execute_item_context_action(
+                                        action.clone(),
+                                        ids_for_keys.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                    }))
+                    .children(header_el)
+                    .children(rows),
+            )
+            .children(submenu_el)
     }
 
     /// Confirmation modal when deleting a non-empty group.
@@ -10606,6 +11687,84 @@ mod tests {
             AttachmentPreviewContent::Error(_)
         ));
     }
+
+    #[test]
+    fn common_tags_computes_case_insensitive_sorted_intersection() {
+        use super::common_tags_for_entries;
+
+        let empty: Vec<Vec<String>> = vec![];
+        assert!(common_tags_for_entries(empty.iter().map(|v| v.as_slice())).is_empty());
+
+        let single = vec![vec![
+            "Work".to_string(),
+            "aws".to_string(),
+            "work".to_string(),
+        ]];
+        assert_eq!(
+            common_tags_for_entries(single.iter().map(|v| v.as_slice())),
+            vec!["aws", "Work"]
+        );
+
+        let multi = vec![
+            vec!["Work".to_string(), "finance".to_string(), "ops".to_string()],
+            vec![
+                "work".to_string(),
+                "OPS".to_string(),
+                "personal".to_string(),
+            ],
+            vec!["ops".to_string(), "WORK".to_string()],
+        ];
+        assert_eq!(
+            common_tags_for_entries(multi.iter().map(|v| v.as_slice())),
+            vec!["ops", "Work"]
+        );
+
+        let disjoint = vec![vec!["a".to_string()], vec!["b".to_string()]];
+        assert!(common_tags_for_entries(disjoint.iter().map(|v| v.as_slice())).is_empty());
+    }
+
+    #[test]
+    fn item_context_menu_actions_adapt_to_view_and_common_tags() {
+        use super::{ItemContextMenu, ItemMenuAction};
+        use uuid::Uuid;
+
+        let make = |in_trash, in_archive, common_tags: Vec<&str>| ItemContextMenu {
+            ids: vec![Uuid::new_v4()],
+            x: 0.0,
+            y: 0.0,
+            in_trash,
+            in_archive,
+            common_tags: common_tags.into_iter().map(String::from).collect(),
+            selected_index: None,
+            submenu_open: false,
+            submenu_index: 0,
+        };
+
+        assert_eq!(
+            make(false, false, vec![]).actions(),
+            vec![ItemMenuAction::Archive, ItemMenuAction::MoveToTrash]
+        );
+        assert_eq!(
+            make(false, false, vec!["work"]).actions(),
+            vec![
+                ItemMenuAction::Archive,
+                ItemMenuAction::RemoveSingleTag("work".into()),
+                ItemMenuAction::MoveToTrash,
+            ]
+        );
+        assert_eq!(
+            make(false, true, vec!["a", "b"]).actions(),
+            vec![
+                ItemMenuAction::Unarchive,
+                ItemMenuAction::RemoveTagSubmenu,
+                ItemMenuAction::MoveToTrash,
+            ]
+        );
+        assert_eq!(
+            make(true, false, vec![]).actions(),
+            vec![ItemMenuAction::Restore, ItemMenuAction::DeletePermanently]
+        );
+    }
 }
 
 fn format_local_ts(ts: NaiveDateTime) -> String {
@@ -10728,27 +11887,42 @@ impl Render for VaultWorkspace {
                 this.trigger_sync(cx);
             }))
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| {
-                if this.show_new_item_picker {
+                if this.item_context_menu.is_some() {
+                    this.move_item_context_menu_selection(-1, cx);
+                } else if this.show_new_item_picker {
                     let len = EntryTemplate::ALL.len();
                     this.new_item_picker_index = (this.new_item_picker_index + len - 2) % len;
                     cx.notify();
                 } else {
-                    this.select_delta(-1, cx);
+                    this.select_delta(-1, false, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
-                if this.show_new_item_picker {
+                if this.item_context_menu.is_some() {
+                    this.move_item_context_menu_selection(1, cx);
+                } else if this.show_new_item_picker {
                     let len = EntryTemplate::ALL.len();
                     this.new_item_picker_index = (this.new_item_picker_index + 2) % len;
                     cx.notify();
                 } else {
-                    this.select_delta(1, cx);
+                    this.select_delta(1, false, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ExtendSelectPrev, _, cx| {
+                this.select_delta(-1, true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExtendSelectNext, _, cx| {
+                this.select_delta(1, true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectAllItems, window, cx| {
+                this.select_all_items(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CancelEdit, window, cx| {
                 if this.pending_group_delete.is_some() {
                     this.pending_group_delete = None;
                     cx.notify();
+                } else if this.item_context_menu.is_some() {
+                    this.close_item_context_menu(window, cx);
                 } else if this.sidebar_menu.is_some() {
                     this.sidebar_menu = None;
                     cx.notify();
@@ -10815,6 +11989,13 @@ impl Render for VaultWorkspace {
                     cx.notify();
                 } else if this.editor.is_some() {
                     this.cancel_editor(window, cx);
+                } else if this.selected_ids.len() > 1
+                    && let Some(id) = this
+                        .selected_id
+                        .or_else(|| this.cached_items.first().map(|e| e.id))
+                {
+                    this.select_single(id);
+                    cx.notify();
                 }
             }))
             .relative()
@@ -10956,6 +12137,10 @@ impl Render for VaultWorkspace {
             // Sidebar group/tag context menu
             .when_some(self.sidebar_menu.as_ref(), |el, menu| {
                 el.child(self.render_sidebar_context_menu(menu, window, cx))
+            })
+            // Item list right-click context menu
+            .when_some(self.item_context_menu.as_ref(), |el, menu| {
+                el.child(self.render_item_context_menu(menu, window, cx))
             })
             // Confirmation modal when deleting a non-empty group
             .when_some(self.pending_group_delete.as_ref(), |el, pending| {
