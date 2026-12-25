@@ -1,0 +1,6 @@
+name,url,username,password,note
+example.org,https://example.org/,,NoUser!Chrome#1100,
+github.com,https://github.com/,alice@example.com,Gh!Chrome#9901,"Work GitHub
+Second line"
+www.amazon.co.jp,https://www.amazon.co.jp/,alice@example.com,Amz!Chrome#3311,"日本語メモ, カンマ入り"
+,android://hash123@com.example.wallet/,alice@example.com,App!Chrome#5500,

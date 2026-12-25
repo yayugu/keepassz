@@ -22,6 +22,7 @@ const SIDEBAR_GROUPS = [
     label: "Docs",
     items: [
       { slug: "docs", title: "Getting Started" },
+      { slug: "docs/import", title: "Import & Migration" },
       { slug: "docs/browser", title: "Browser Extension" },
       { slug: "docs/sync", title: "Cloud & WebDAV Sync" },
       { slug: "sync", title: "Cloud & WebDAV Sync", fallbackFor: "docs/sync" },

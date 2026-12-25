@@ -31,10 +31,10 @@ use gpui_kit::{
 use keepassz_core::{
     AppConfig, CustomField, DetectedSyncFolder, DraftAttachment, EntryCategory, EntryDetail,
     EntryDraft, EntryIcon, EntryIconChoice, EntrySummary, EntryTemplate, IdentitySuggestion,
-    SaveReport, SidebarCollapsed, SidebarFilter, SidebarSnapshot, SortField, SyncBackendConfig,
-    SyncProfile, SyncState, Vault, build_backend, detect_synced_folder, estimate_strength,
-    is_internal_tag, resolve_entry_icon_with_template, same_semantic_field, sync::sha256_hex,
-    sync_vault, unique_attachment_name,
+    ImportError, SaveReport, SidebarCollapsed, SidebarFilter, SidebarSnapshot, SortField,
+    SyncBackendConfig, SyncProfile, SyncState, Vault, VaultError, build_backend,
+    detect_synced_folder, estimate_strength, is_internal_tag, resolve_entry_icon_with_template,
+    same_semantic_field, sync::sha256_hex, sync_vault, unique_attachment_name,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
@@ -108,7 +108,23 @@ pub enum WorkspaceEvent {
     SortChanged(SortField),
     SidebarCollapsedChanged(SidebarCollapsed),
     MasterPasswordChanged(Result<(), String>),
+    ImportFinished(Result<String, String>),
     OpenEntry(Uuid),
+}
+
+fn format_import_error(err: &VaultError) -> String {
+    match err {
+        VaultError::Import(kind) => match kind {
+            ImportError::EmptyFile => ts("settings.vault.import_err_empty"),
+            ImportError::KeePassDatabase => ts("settings.vault.import_err_kdbx"),
+            ImportError::EncryptedBitwarden => ts("settings.vault.import_err_bw_encrypted"),
+            ImportError::BitwardenCsv => ts("settings.vault.import_err_bw_csv"),
+            ImportError::OnePasswordCsv => ts("settings.vault.import_err_1p_csv"),
+            ImportError::UnsupportedFormat => ts("settings.vault.import_err_unsupported"),
+            ImportError::CorruptedFile => ts("settings.vault.import_err_corrupted"),
+        },
+        _ => ts("settings.vault.import_err_read_failed"),
+    }
 }
 
 /// Why a cloud sync runs. Only user-visible triggers report their outcome with a toast;
@@ -1401,6 +1417,77 @@ impl VaultWorkspace {
             );
         }
         Ok(self.unlocked.vault.name().to_string())
+    }
+
+    pub fn import_from_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.note_activity();
+        if self.saving || self.syncing {
+            let err = ts("workspace.toast.master_pw_busy");
+            cx.emit(WorkspaceEvent::ImportFinished(Err(err)));
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let read_res = cx
+                .background_executor()
+                .spawn(async move { std::fs::read(&path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let bytes = match read_res {
+                    Ok(b) => b,
+                    Err(_) => {
+                        let err = ts("settings.vault.import_err_read_failed");
+                        cx.emit(WorkspaceEvent::ImportFinished(Err(err)));
+                        return;
+                    }
+                };
+                match this.unlocked.vault.import_bytes(&bytes) {
+                    Ok(report) => {
+                        let summary = if report.imported == 0 && report.duplicates > 0 {
+                            rust_i18n::t!(
+                                "settings.vault.import_all_duplicates",
+                                source = report.source.label(),
+                                duplicates = report.duplicates
+                            )
+                            .into_owned()
+                        } else if report.imported == 0 {
+                            rust_i18n::t!(
+                                "settings.vault.import_empty",
+                                source = report.source.label()
+                            )
+                            .into_owned()
+                        } else if report.duplicates > 0 {
+                            rust_i18n::t!(
+                                "settings.vault.import_success_with_duplicates",
+                                count = report.imported,
+                                source = report.source.label(),
+                                duplicates = report.duplicates
+                            )
+                            .into_owned()
+                        } else {
+                            rust_i18n::t!(
+                                "settings.vault.import_success",
+                                count = report.imported,
+                                source = report.source.label()
+                            )
+                            .into_owned()
+                        };
+                        if report.imported > 0 {
+                            this.refresh_all_caches();
+                            if this.selected_id.is_none() {
+                                this.selected_id = this.cached_items.first().map(|e| e.id);
+                            }
+                            this.persist_vault(None, cx);
+                        }
+                        cx.emit(WorkspaceEvent::ImportFinished(Ok(summary)));
+                    }
+                    Err(err) => {
+                        let msg = format_import_error(&err);
+                        cx.emit(WorkspaceEvent::ImportFinished(Err(msg)));
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn change_master_password(
@@ -5195,16 +5282,39 @@ impl VaultWorkspace {
                             },
                         ))
                         .when(!is_trash && !is_searching, |empty| {
+                            let is_empty_vault = self.filter == SidebarFilter::All
+                                && self.cached_sidebar.active_count == 0;
                             empty.child(
-                                Button::new("empty-new-item")
-                                    .outline()
-                                    .small()
-                                    .icon(IconName::Plus)
-                                    .label(tr("workspace.list.new_item"))
-                                    .disabled(editing)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_new_item_picker(window, cx);
-                                    })),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("empty-new-item")
+                                            .outline()
+                                            .small()
+                                            .icon(IconName::Plus)
+                                            .label(tr("workspace.list.new_item"))
+                                            .disabled(editing)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_new_item_picker(window, cx);
+                                            })),
+                                    )
+                                    .when(is_empty_vault, |row| {
+                                        row.child(
+                                            Button::new("empty-import")
+                                                .outline()
+                                                .small()
+                                                .icon(IconName::FolderOpen)
+                                                .label(tr("workspace.list.import_items"))
+                                                .disabled(editing)
+                                                .on_click(cx.listener(|_, _, _, cx| {
+                                                    cx.emit(WorkspaceEvent::OpenSettings(
+                                                        SettingsSection::Vault,
+                                                    ));
+                                                })),
+                                        )
+                                    }),
                             )
                         }),
                 )

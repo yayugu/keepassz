@@ -2,6 +2,7 @@ pub mod browser;
 pub mod config;
 pub mod entry_icon;
 pub mod error;
+pub mod import;
 pub mod passkey;
 pub mod password;
 pub mod sync;
@@ -20,6 +21,7 @@ pub use entry_icon::{
     resolve_service_icon_id,
 };
 pub use error::{Result, VaultError};
+pub use import::{IMPORT_GUIDE_URL, ImportError, ImportReport, ImportSource};
 pub use password::{
     PassphraseOptions, PasswordOptions, PasswordStrength, estimate_strength, generate_passphrase,
     generate_password,

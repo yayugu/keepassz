@@ -1,0 +1,4 @@
+"url","username","password","httpRealm","formActionOrigin","guid","timeCreated","timeLastUsed","timePasswordChanged"
+"chrome://FirefoxAccounts","default","internal-sync-token",,"chrome://FirefoxAccounts","{00000001}","1760000000000","1760000000000","1760000000000"
+"https://www.github.com","alice@example.com","Gh!Firefox#8811",,"https://www.github.com","{00000002}","1760000000000","1760000000000","1760000000000"
+"https://intranet.example.com","admin","Basic!Firefox#4422","Corp Portal",,"{00000003}","1760000000000","1760000000000","1760000000000"

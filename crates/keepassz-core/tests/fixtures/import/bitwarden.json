@@ -1,0 +1,181 @@
+{
+  "encrypted": false,
+  "folders": [
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Work"
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "name": "Work/Cloud"
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "name": "Finance"
+    }
+  ],
+  "items": [
+    {
+      "id": "aaaa1111-1111-4111-8111-111111111111",
+      "folderId": "22222222-2222-4222-8222-222222222222",
+      "type": 1,
+      "reprompt": 0,
+      "name": "GitHub",
+      "notes": "Primary dev account\nLine 2 note",
+      "favorite": true,
+      "fields": [
+        {
+          "type": 0,
+          "name": "Recovery Email",
+          "value": "backup@example.com"
+        },
+        {
+          "type": 1,
+          "name": "Recovery PIN",
+          "value": "8899"
+        },
+        {
+          "type": 2,
+          "name": "SSO Enabled",
+          "value": "true"
+        },
+        {
+          "type": 3,
+          "name": "Linked User",
+          "linkedId": 100
+        }
+      ],
+      "attachments": [
+        {
+          "id": "att-0001",
+          "fileName": "recovery-codes.txt",
+          "size": "28"
+        }
+      ],
+      "login": {
+        "uris": [
+          {
+            "uri": "https://github.com/login"
+          },
+          {
+            "uri": "https://gist.github.com",
+            "match": 0
+          },
+          {
+            "uri": "https://enterprise.example.com",
+            "match": 4
+          }
+        ],
+        "username": "alice@example.com",
+        "password": "Gh!Bitwarden#9912",
+        "totp": "JBSWY3DPEHPK3PXP",
+        "fido2Credentials": [
+          {
+            "credentialId": "c2hvd2Nhc2UtY3JlZC0x",
+            "keyType": "public-key",
+            "keyAlgorithm": "ECDSA",
+            "keyCurve": "P-256",
+            "keyValue": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgRJcSpKMbrOR5vHI3NGeg8Q9esTX5QlFgAIuRshSDDPyhRANCAAQ7aEdwS-_n9nKAQ3EpE9Ow-uhltQVJ9ewdCIhaYWt8jS_t5_tPMUMLZdkY7aArgpjT_Ty18RcRNgI4KiNqobmw",
+            "rpId": "github.com",
+            "userHandle": "YWxpY2UtZ2g",
+            "userName": "alice-gh",
+            "counter": "0",
+            "discoverable": "true",
+            "creationDate": "2026-01-15T09:00:00.000Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "aaaa2222-2222-4222-8222-222222222222",
+      "folderId": null,
+      "type": 2,
+      "reprompt": 0,
+      "name": "Emergency Recovery Codes",
+      "notes": "ALPHA-1111\nBRAVO-2222\n日本語メモ",
+      "favorite": false,
+      "secureNote": {
+        "type": 0
+      }
+    },
+    {
+      "id": "aaaa3333-3333-4333-8333-333333333333",
+      "folderId": "33333333-3333-4333-8333-333333333333",
+      "type": 3,
+      "reprompt": 0,
+      "name": "Visa Gold",
+      "notes": "Travel card",
+      "favorite": true,
+      "card": {
+        "cardholderName": "Alice Rivera",
+        "brand": "Visa",
+        "number": "4532015112830366",
+        "expMonth": "8",
+        "expYear": "2029",
+        "code": "482"
+      }
+    },
+    {
+      "id": "aaaa4444-4444-4444-8444-444444444444",
+      "folderId": null,
+      "type": 4,
+      "reprompt": 0,
+      "name": "Alice Identity",
+      "notes": "Passport & home address",
+      "favorite": false,
+      "identity": {
+        "title": "Ms",
+        "firstName": "Alice",
+        "lastName": "Rivera",
+        "address1": "1-2-3 Shibuya",
+        "city": "Tokyo",
+        "postalCode": "150-0002",
+        "country": "Japan",
+        "email": "alice@example.com",
+        "phone": "+81-90-1234-5678",
+        "passportNumber": "TZ9012834",
+        "licenseNumber": "DL-998877"
+      }
+    },
+    {
+      "id": "aaaa5555-5555-4555-8555-555555555555",
+      "folderId": "11111111-1111-4111-8111-111111111111",
+      "type": 5,
+      "reprompt": 0,
+      "name": "Prod SSH Key",
+      "notes": "Bastion key",
+      "favorite": false,
+      "sshKey": {
+        "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n-----END OPENSSH PRIVATE KEY-----",
+        "publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey alice@example.com",
+        "keyFingerprint": "SHA256:testfingerprint123"
+      }
+    },
+    {
+      "id": "aaaa6666-6666-4666-8666-666666666666",
+      "folderId": null,
+      "type": 2,
+      "reprompt": 0,
+      "name": "Archived Note",
+      "notes": "Old note",
+      "favorite": false,
+      "archivedDate": "2026-01-10T00:00:00.000Z",
+      "secureNote": {
+        "type": 0
+      }
+    },
+    {
+      "id": "aaaa7777-7777-4777-8777-777777777777",
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Deleted Item",
+      "favorite": false,
+      "deletedDate": "2026-02-01T00:00:00.000Z",
+      "login": {
+        "username": "x",
+        "password": "y"
+      }
+    }
+  ]
+}

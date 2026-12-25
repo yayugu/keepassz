@@ -63,6 +63,7 @@ If you're setting up a second computer — or coming from another KeePass-compat
 
 ## 3. Next Steps
 
+- **[Import & Migration](/docs/import)** — Move your logins, 2FA codes, cards, notes, and passkeys from 1Password, Bitwarden, Chrome, Firefox, Apple Passwords, or any other manager.
 - **[Browser Extension](/docs/browser)** — Connect Chrome or Firefox in one click to autofill passwords, 2FA codes, and passkeys.
 - **[Cloud & WebDAV Sync](/docs/sync)** — Sync your vault across computers, iPhone, and Android.
 - **[Biometrics & Quick Unlock](/docs/biometrics)** — Unlock with Touch ID, Windows Hello, or your fingerprint on Linux.

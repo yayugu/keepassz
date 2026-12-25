@@ -33,10 +33,10 @@ use keepassz_core::browser::BrowserAssociation;
 use keepassz_core::browser::install::default_proxy_path;
 use keepassz_core::{
     AppConfig, DROPBOX_REDIRECT_URI, DetectedSyncFolder, DropboxBackend, GoogleDriveBackend,
-    ONEDRIVE_REDIRECT_URI, OneDriveBackend, RemoteBrowserItem, RemoteVaultFile, SYNC_GUIDE_URL,
-    SyncBackend, SyncBackendConfig, SyncBackendKind, SyncError, SyncProfile, SyncState,
-    ThemePreference, TrayIconStyle, TrayIconTheme, begin_dropbox_oauth, begin_google_oauth,
-    begin_onedrive_oauth, default_dropbox_app_key, default_google_client_id,
+    IMPORT_GUIDE_URL, ONEDRIVE_REDIRECT_URI, OneDriveBackend, RemoteBrowserItem, RemoteVaultFile,
+    SYNC_GUIDE_URL, SyncBackend, SyncBackendConfig, SyncBackendKind, SyncError, SyncProfile,
+    SyncState, ThemePreference, TrayIconStyle, TrayIconTheme, begin_dropbox_oauth,
+    begin_google_oauth, begin_onedrive_oauth, default_dropbox_app_key, default_google_client_id,
     default_google_client_secret, default_onedrive_client_id, estimate_strength,
 };
 use keepassz_core::{DEFAULT_UI_ZOOM_PERCENT, UI_ZOOM_STEPS};
@@ -100,6 +100,7 @@ pub enum SettingsEvent {
     },
     RenameVault(String),
     ChangeMasterPassword,
+    ImportFile(PathBuf),
     SaveSync {
         sync_now: bool,
     },
@@ -195,6 +196,9 @@ pub struct SettingsView {
     password_error: Option<String>,
     password_saved: bool,
     pending_password_change: Option<(SecretString, SecretString)>,
+    importing: bool,
+    import_success: Option<String>,
+    import_error: Option<String>,
     _input_subs: Vec<Subscription>,
 
     // Browser integration
@@ -527,6 +531,9 @@ impl SettingsView {
             password_error: None,
             password_saved: false,
             pending_password_change: None,
+            importing: false,
+            import_success: None,
+            import_error: None,
             _input_subs: vec![
                 sub_name,
                 sub_cur,
@@ -746,6 +753,49 @@ impl SettingsView {
         self.pending_password_change =
             Some((SecretString::from(current), SecretString::from(new_pw)));
         cx.emit(SettingsEvent::ChangeMasterPassword);
+        cx.notify();
+    }
+
+    fn start_import_picker(&mut self, cx: &mut Context<Self>) {
+        if self.importing {
+            return;
+        }
+        let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("settings.vault.import_prompt")),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.importing = true;
+                this.import_success = None;
+                this.import_error = None;
+                cx.emit(SettingsEvent::ImportFile(path));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn finish_import(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
+        self.importing = false;
+        match result {
+            Ok(msg) => {
+                self.import_success = Some(msg);
+                self.import_error = None;
+            }
+            Err(err) => {
+                self.import_error = Some(err);
+                self.import_success = None;
+            }
+        }
         cx.notify();
     }
 
@@ -1066,6 +1116,117 @@ impl SettingsView {
                 )
             });
 
+        let link_color = theme.primary;
+        let import_card = grouped_card(secondary, border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .px_4()
+                    .py_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .text_color(fg)
+                                    .child(tr("settings.vault.import_title")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(tr("settings.vault.import_desc")),
+                            )
+                            .child(
+                                div().pt_1().flex().child(
+                                    div()
+                                        .id("vault-import-guide")
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(link_color)
+                                        .hover(|s| s.underline())
+                                        .child(tr("settings.vault.import_guide"))
+                                        .child(Icon::new(IconName::ExternalLink).size_3())
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            let _ = open_browser_url(IMPORT_GUIDE_URL, cx);
+                                        })),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div().flex_shrink_0().child(
+                            Button::new("vault-import-file")
+                                .outline()
+                                .small()
+                                .icon(IconName::FolderOpen)
+                                .label(if self.importing {
+                                    tr("settings.vault.importing")
+                                } else {
+                                    tr("settings.vault.import_btn")
+                                })
+                                .disabled(self.importing)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_import_picker(cx);
+                                })),
+                        ),
+                    ),
+            )
+            .when_some(self.import_success.clone(), |c, msg| {
+                c.child(grouped_divider(border)).child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .px_4()
+                        .py_2p5()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(crate::palette::palette(cx.theme().is_dark()).success)
+                        .child(
+                            Icon::new(IconName::Check)
+                                .size_3p5()
+                                .flex_shrink_0()
+                                .mt(px(1.0)),
+                        )
+                        .child(div().flex_1().min_w_0().child(SharedString::from(msg))),
+                )
+            })
+            .when_some(self.import_error.clone(), |c, err| {
+                c.child(grouped_divider(border)).child(
+                    div().px_4().py_3().child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .bg(crate::palette::palette(cx.theme().is_dark())
+                                .danger
+                                .opacity(0.14))
+                            .border_1()
+                            .border_color(
+                                crate::palette::palette(cx.theme().is_dark())
+                                    .danger
+                                    .opacity(0.40),
+                            )
+                            .text_xs()
+                            .text_color(crate::palette::palette(cx.theme().is_dark()).danger)
+                            .child(SharedString::from(err)),
+                    ),
+                )
+            });
+
         div()
             .flex()
             .flex_col()
@@ -1098,6 +1259,17 @@ impl SettingsView {
                         muted_fg,
                     ))
                     .child(details_card),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(settings_group_label(
+                        tr("settings.vault.group_import"),
+                        muted_fg,
+                    ))
+                    .child(import_card),
             )
             .child(
                 div()

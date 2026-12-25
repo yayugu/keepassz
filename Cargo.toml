@@ -41,6 +41,8 @@ ed25519-dalek = { version = "3", features = ["pkcs8", "pem", "rand_core"] }
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 rust-i18n = "4"
 sys-locale = "0.3"
+csv = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 # Forks, one per upstream repository; each `keepassz-fixes` branch is the upstream release plus
 # the commits below.

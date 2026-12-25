@@ -46,6 +46,9 @@ pub enum VaultError {
 
     #[error("invalid input: {0}")]
     InvalidInput(String),
+
+    #[error(transparent)]
+    Import(#[from] crate::import::ImportError),
 }
 
 pub type Result<T> = std::result::Result<T, VaultError>;

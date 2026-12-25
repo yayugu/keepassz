@@ -1,0 +1,84 @@
+# KeePassZ KDBX4 Vault Conventions (for Migration Scripts & AI Assistants)
+
+KeePassZ reads and writes standard KDBX 4 vaults compatible with KeePassXC, KeePassium, Strongbox, and KeePassDX.
+
+## 1. Workflow & Tools
+- Install any temporary tools or libraries you need (e.g. `python3`, `python3-pykeepass` or `pykeepass` via pip/venv, `keepassxc-cli`, `cryptography`, `binutils` for `objdump`/`strings` if inspecting a local binary).
+- Write temporary helper scripts in `/tmp`, and keep them until after verification succeeds; then delete all temporary scripts.
+- NEVER open the source export file or password files directly with a file-read tool, `cat`, or `head`, and NEVER print master passwords, entry passwords, TOTP secrets, card numbers, PINs, license keys, or passkey private keys in terminal output or chat. Always inspect schema/field names using a short local script that redacts all values.
+- Before writing the converter, inspect the source structure/field names with all secret values redacted (including field names inside multi-line blocks such as LastPass `NoteType:` entries) so structured entries (e.g. Enpass `fields[]`, LastPass `NoteType:` blocks, `otpauth://` URIs, key/value lines) are parsed into proper KDBX fields instead of dumped verbatim into Notes.
+- When updating an existing `.kdbx`, preserve all existing entries, groups, notes, TOTP, custom fields, attachments, and `<CustomData>` unless explicitly replacing a field.
+- Set owner-only permissions (`chmod 600`) on the resulting `.kdbx` file.
+
+## 2. Standard Entry Fields
+- `Title`: item title.
+- `UserName`: username or login email (if a login only has an Email field and no Username, put the email in `UserName`).
+- `Password`: protected password string.
+- `URL`: primary website URL. Leave empty for non-website items (strip placeholder URLs such as LastPass's `http://sn`).
+- `Notes`: freeform notes (do not dump already-parsed fields verbatim into Notes).
+- `otp` (protected): standard `otpauth://totp/...` URI.
+  - IMPORTANT: KeePassZ reads TOTP from the standard `otp` field, NOT custom fields named `TOTP` or `TOTP Seed`.
+  - If the source only provides a raw Base32 secret (e.g. `AAAABBBBCCCCDDDD`), strip spaces, uppercase it, and format as:
+    `otpauth://totp/{issuer}:{account}?secret={SECRET}&period=30&digits=6&issuer={issuer}` (URL-encode issuer/account).
+
+## 3. Additional URLs
+- Store extra website URLs in unprotected custom string fields named `KP2A_URL_1`, `KP2A_URL_2`, ... (browser autofill matches `URL` and all `KP2A_URL*` fields).
+
+## 4. Item Templates & Canonical Custom Fields
+Set KDBX4 Entry `<CustomData>` key `keepassz.template` to one of:
+- `login` (standard UserName, Password, URL, otp)
+- `credit_card` — custom fields: `Cardholder Name`, `Card Number` (protected), `Expiration`, `CVV` (protected), `PIN` (protected)
+- `wifi` — custom fields: `Network Name`, `Security Type` (and Wi-Fi password in standard `Password`)
+- `bank_account` — custom fields: `Bank Name`, `Branch Name`, `Account Type`, `Account Number` (protected), `Account Holder`, `PIN` (protected)
+- `license` — custom fields: `License Key` (protected), `Licensed To`, `Registered Email`, `Version` (and vendor site in standard `URL`)
+- `identity` — custom fields: `Full Name`, `ID Number` (protected), `Issued Date`, `Expiry Date`
+- `note` — main text in standard `Notes` (leave `Password` and `URL` empty)
+- `password` — secret in standard `Password`
+
+Optional: set Entry `<CustomData>` key `keepassz.field_order` to a JSON array of custom field names.
+
+## 5. Tags, Groups, Favorites, Archive & Trash
+- **Tags (preferred over groups):** KeePassZ organizes items by templates/categories and **tags**. Put active entries directly in the root group and map source folders/collections (including nested paths like `Work\Dev` or `Work/Dev`) into entry tags (e.g. `["Work", "Dev"]` or `["Work/Dev"]`). KeePassZ only shows top-level KDBX groups and ignores nested group hierarchy in the UI, so don't create nested KDBX groups unless the user explicitly asks for them.
+- **Favorites:** Add the entry tag `Favorite`.
+- **Archive:** Place archived items in a top-level group named `Archive` with Group `<CustomData>` key `keepassz.role` = `archive` (do not silently drop archived items).
+- **Trash:** Skip trashed/deleted items unless the user explicitly asks to keep them.
+
+## 6. Passkeys (KeePassXC-Compatible Format)
+Add entry tag `Passkey` and set these entry string fields:
+- `KPEX_PASSKEY_RELYING_PARTY` (unprotected): RP ID domain, e.g. `github.com`
+- `KPEX_PASSKEY_USERNAME` (unprotected): passkey username
+- `KPEX_PASSKEY_CREDENTIAL_ID` (protected): base64url without `=` padding
+- `KPEX_PASSKEY_USER_HANDLE` (protected): base64url without `=` padding
+- `KPEX_PASSKEY_PRIVATE_KEY_PEM` (protected): PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----...`)
+- `KPEX_PASSKEY_FLAG_BE` (unprotected): `"1"` or `"0"` (default `"1"`)
+- `KPEX_PASSKEY_FLAG_BS` (unprotected): `"1"` or `"0"` (default `"1"`)
+
+When merging passkeys into an existing vault, match by relying party domain against existing entry URLs (and username if multiple entries match); create a new entry if no login matches.
+If a local non-system password manager's CLI/export omits passkeys, install `binutils` (`objdump`, `strings`) if needed, disassemble its key-derivation/decryption code, decrypt the local database in a local script using the user's old password file, and add the passkeys to the target `.kdbx`.
+
+## 7. PyKeePass Quick Reference (Avoid Common Pitfalls)
+- `otp` is a reserved key in `pykeepass`: set `entry.otp = "otpauth://totp/..."` (NEVER `entry.set_custom_property("otp", ...)`).
+- Put active entries in `kp.root_group`; if creating the Archive group, find existing child groups via `group.subgroups` (NOT `group.groups`).
+- Tags are a list of strings: `entry.tags = ["Favorite"]` (or merge with existing `list(entry.tags or [])`).
+- Extra custom fields: `entry.set_custom_property(name, value, protect=True/False)`.
+- KDBX4 `<CustomData>` on an Entry or Group (`keepassz.template`, `keepassz.role`, etc.):
+  ```python
+  from lxml import etree
+  def set_kdbx_custom_data(obj, key, value):
+      cd = obj._element.find("CustomData")
+      if cd is None:
+          cd = etree.SubElement(obj._element, "CustomData")
+      for item in cd.findall("Item"):
+          if item.findtext("Key") == key:
+              item.find("Value").text = value
+              return
+      item = etree.SubElement(cd, "Item")
+      etree.SubElement(item, "Key").text = key
+      etree.SubElement(item, "Value").text = value
+  ```
+
+## 8. Verification
+After saving the `.kdbx` file, re-open it from a local script using the master password file (and optionally `keepassxc-cli ls`) and confirm without printing secrets:
+- Total active and archived entry counts, tags, and favorites
+- Every TOTP entry has `entry.otp` starting with `otpauth://`
+- Every migrated passkey has all `KPEX_PASSKEY_*` fields, the `Passkey` tag, and a valid PEM private key

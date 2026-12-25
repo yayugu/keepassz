@@ -1554,6 +1554,20 @@ impl KeePassZApp {
                     });
                 }
             }
+            WorkspaceEvent::ImportFinished(res) => {
+                if let Some(win) = &this.active_window {
+                    let handle = win.handle;
+                    let root = win.root.clone();
+                    let res = res.clone();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, _, cx| {
+                            root.update(cx, |r, cx| {
+                                r.push_import_result(res, cx);
+                            });
+                        });
+                    });
+                }
+            }
             WorkspaceEvent::OpenEntry(uuid) => {
                 let uuid = *uuid;
                 this.cancel_browser_unlock_auto_hide(cx);
@@ -2401,6 +2415,14 @@ impl KeePassZRoot {
         }
     }
 
+    fn push_import_result(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |s, cx| {
+                s.finish_import(result, cx);
+            });
+        }
+    }
+
     fn clear_browser_prompt(&mut self, cx: &mut Context<Self>) {
         if self.browser_prompt.take().is_some() {
             cx.notify();
@@ -2684,6 +2706,12 @@ impl KeePassZRoot {
                         w.change_master_password(current, new_pw, cx);
                     });
                 }
+            }
+            SettingsEvent::ImportFile(path) => {
+                let path = path.clone();
+                ws.update(cx, |w, cx| {
+                    w.import_from_file(path, cx);
+                });
             }
             SettingsEvent::SaveSync { sync_now } => {
                 if let Some(profile) = sv.update(cx, |s, _| s.take_profile()) {

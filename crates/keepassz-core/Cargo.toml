@@ -27,6 +27,8 @@ psl.workspace = true
 p256.workspace = true
 ed25519-dalek.workspace = true
 rsa.workspace = true
+csv.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
