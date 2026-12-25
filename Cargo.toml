@@ -60,7 +60,8 @@ keepass = { git = "https://github.com/yayugu/keepass-rs.git", branch = "keepassz
 # window scale factor), `Window::with_paint_scale` (paint-only scaling for the post-unlock zoom
 # transition), CSS `text-autospace: normal` (1/8 em) between CJK and Latin/digits, and Wayland
 # clipboard writes not gated on window focus with a cancelled source no longer reported as the
-# clipboard (so an unfocused app can clear what it copied without clobbering another client's).
+# clipboard (so an unfocused app can clear what it copied without clobbering another client's),
+# and Chrome-like Wayland touchpad scroll speed and momentum.
 # Every crate of the family is patched so they all come from the same checkout.
 gpui = { git = "https://github.com/yayugu/gpui.git", branch = "keepassz-fixes" }
 gpui-macros = { git = "https://github.com/yayugu/gpui.git", branch = "keepassz-fixes" }

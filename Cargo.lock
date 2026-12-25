@@ -2667,7 +2667,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "accesskit 0.24.1",
  "anyhow",
@@ -3241,7 +3241,7 @@ dependencies = [
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -3265,7 +3265,7 @@ dependencies = [
 [[package]]
 name = "gpui_bench_metrics"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "anyhow",
  "criterion",
@@ -3276,7 +3276,7 @@ dependencies = [
 [[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3286,7 +3286,7 @@ dependencies = [
 [[package]]
 name = "gpui_http_client"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3304,7 +3304,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -3320,7 +3320,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_apple"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "anyhow",
  "async-task",
@@ -3359,7 +3359,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_ios"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -3380,7 +3380,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_unix 0.22.1",
@@ -3423,7 +3423,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_macos 0.26.3",
@@ -3462,7 +3462,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_web"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3492,7 +3492,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_windows 0.34.0",
@@ -3520,7 +3520,7 @@ dependencies = [
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "gpui_derive_refineable",
 ]
@@ -3528,7 +3528,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "anyhow",
  "etagere 0.2.15",
@@ -3545,7 +3545,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3573,7 +3573,7 @@ dependencies = [
 [[package]]
 name = "gpui_scheduler"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "async-task",
  "backtrace",
@@ -3588,7 +3588,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "schemars",
  "serde",
@@ -3598,7 +3598,7 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "heapless",
  "rayon",
@@ -3607,7 +3607,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.3.0"
-source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#9e0c0799a6e6880f7e9a7c017ad396570314679c"
+source = "git+https://github.com/yayugu/gpui.git?branch=keepassz-fixes#1f7d9017436ac85a26e20d0d39810cb362823cf4"
 dependencies = [
  "anyhow",
  "log",
