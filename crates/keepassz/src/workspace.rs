@@ -112,7 +112,7 @@ pub enum WorkspaceEvent {
     OpenEntry(Uuid),
 }
 
-fn format_import_error(err: &VaultError) -> String {
+pub(crate) fn format_import_error(err: &VaultError) -> String {
     match err {
         VaultError::Import(kind) => match kind {
             ImportError::EmptyFile => ts("settings.vault.import_err_empty"),
@@ -125,6 +125,22 @@ fn format_import_error(err: &VaultError) -> String {
         },
         _ => ts("settings.vault.import_err_read_failed"),
     }
+}
+
+fn import_summary(report: &keepassz_core::ImportReport) -> String {
+    let key = match (report.imported, report.duplicates) {
+        (0, 0) => "settings.vault.import_empty",
+        (0, _) => "settings.vault.import_all_duplicates",
+        (_, 0) => "settings.vault.import_success",
+        _ => "settings.vault.import_success_with_duplicates",
+    };
+    rust_i18n::t!(
+        key,
+        source = report.source.label(),
+        count = report.imported,
+        duplicates = report.duplicates
+    )
+    .into_owned()
 }
 
 /// Why a cloud sync runs. Only user-visible triggers report their outcome with a toast;
@@ -1442,35 +1458,7 @@ impl VaultWorkspace {
                 };
                 match this.unlocked.vault.import_bytes(&bytes) {
                     Ok(report) => {
-                        let summary = if report.imported == 0 && report.duplicates > 0 {
-                            rust_i18n::t!(
-                                "settings.vault.import_all_duplicates",
-                                source = report.source.label(),
-                                duplicates = report.duplicates
-                            )
-                            .into_owned()
-                        } else if report.imported == 0 {
-                            rust_i18n::t!(
-                                "settings.vault.import_empty",
-                                source = report.source.label()
-                            )
-                            .into_owned()
-                        } else if report.duplicates > 0 {
-                            rust_i18n::t!(
-                                "settings.vault.import_success_with_duplicates",
-                                count = report.imported,
-                                source = report.source.label(),
-                                duplicates = report.duplicates
-                            )
-                            .into_owned()
-                        } else {
-                            rust_i18n::t!(
-                                "settings.vault.import_success",
-                                count = report.imported,
-                                source = report.source.label()
-                            )
-                            .into_owned()
-                        };
+                        let summary = import_summary(&report);
                         if report.imported > 0 {
                             this.refresh_all_caches();
                             if this.selected_id.is_none() {
@@ -10867,6 +10855,46 @@ impl Render for VaultWorkspace {
                                     // Placeholder for the top bar, which is overlaid at the
                                     // workspace root (below) so it tracks the *visible* width.
                                     .child(div().h(px(TOP_BAR_HEIGHT)).flex_shrink_0())
+                                    .when_some(
+                                        self.unlocked.import_report.as_ref(),
+                                        |pane, report| {
+                                            pane.child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .px_4()
+                                                    .py_2()
+                                                    .flex_shrink_0()
+                                                    .bg(cx.theme().secondary)
+                                                    .text_sm()
+                                                    .child(
+                                                        Icon::new(IconName::Check)
+                                                            .size_4()
+                                                            .text_color(cx.theme().primary),
+                                                    )
+                                                    .child(div().flex_1().min_w_0().child(
+                                                        SelectableText::new(
+                                                            "migration-summary",
+                                                            import_summary(report),
+                                                        ),
+                                                    ))
+                                                    .child(
+                                                        Button::new("dismiss-import")
+                                                            .ghost()
+                                                            .small()
+                                                            .icon(IconName::X)
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.unlocked.import_report =
+                                                                        None;
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                    ),
+                                            )
+                                        },
+                                    )
                                     .child(
                                         div().flex_1().min_h_0().min_w_0().child(
                                             h_resizable("workspace-inner")

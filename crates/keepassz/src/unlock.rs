@@ -1,3 +1,5 @@
+mod migration;
+
 use std::cell::Cell;
 #[cfg(target_os = "macos")]
 use std::cell::RefCell;
@@ -9,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{SelectableText, StyledExt as _};
 #[cfg(target_os = "macos")]
 use gpui_kit::canvas;
 use gpui_kit::component::{
@@ -31,11 +33,12 @@ use keepassz_auth::fingerprint::{self, RetryHint};
 use keepassz_auth::persist::HelloKey;
 use keepassz_auth::{AuthError, DialogMethods, Method, Purpose, SealedSecret};
 use keepassz_core::{
-    AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, ONEDRIVE_REDIRECT_URI,
-    OneDriveBackend, RemoteVaultFile, SyncBackendConfig, SyncBackendKind, SyncError, SyncProfile,
-    SyncState, Vault, begin_dropbox_oauth, begin_google_oauth, begin_onedrive_oauth, build_backend,
-    default_dropbox_app_key, default_google_client_id, default_google_client_secret,
-    default_onedrive_client_id, detect_synced_folder, estimate_strength, sync::sha256_hex,
+    AppConfig, DROPBOX_REDIRECT_URI, DropboxBackend, GoogleDriveBackend, ImportReport,
+    ImportSource, ONEDRIVE_REDIRECT_URI, OneDriveBackend, RemoteVaultFile, SyncBackendConfig,
+    SyncBackendKind, SyncError, SyncProfile, SyncState, Vault, begin_dropbox_oauth,
+    begin_google_oauth, begin_onedrive_oauth, build_backend, default_dropbox_app_key,
+    default_google_client_id, default_google_client_secret, default_onedrive_client_id,
+    detect_synced_folder, estimate_strength, sync::sha256_hex,
 };
 use secrecy::SecretString;
 
@@ -125,8 +128,10 @@ fn retry_hint_text(hint: RetryHint) -> SharedString {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WizardStep {
-    /// Step 1: Create a new vault vs. I already have a vault.
     Welcome,
+    ImportSource,
+    ImportFile(ImportSource),
+    OtherManager,
     /// Route A (new) — Step 2: Vault name & save location.
     CreateDetails,
     /// Route A (new) — Step 3: Master password & confirmation.
@@ -161,6 +166,7 @@ pub struct UnlockedVault {
     pub initial_sync_profile: Option<SyncProfile>,
     /// Post-unlock zoom duration in milliseconds if unlocked from QuickUnlock (`None` for wizard).
     pub reveal_sweep_ms: Option<u64>,
+    pub import_report: Option<ImportReport>,
 }
 
 /// Credentials of a vault to re-open after OS authentication (Quick Unlock): sealed in memory
@@ -264,6 +270,7 @@ pub struct UnlockView {
     create_path_customized: bool,
     /// Incremented on wizard step transitions for clean subtle enter motion.
     wizard_transition_gen: u64,
+    staged_import: Option<migration::StagedImport>,
 
     open_path_input: Entity<InputState>,
     open_password_input: Entity<InputState>,
@@ -539,6 +546,7 @@ impl UnlockView {
             show_manual_local_path: false,
             create_path_customized: false,
             wizard_transition_gen: 0,
+            staged_import: None,
             open_path_input,
             open_password_input,
             open_keyfile_input,
@@ -726,6 +734,13 @@ impl UnlockView {
         #[cfg(target_os = "macos")]
         self.stop_mac_touch_id();
         self.cancel_cloud_oauth(cx);
+        if !matches!(step, WizardStep::CreateDetails | WizardStep::CreatePassword) {
+            self.staged_import = None;
+            self.create_password_input
+                .update(cx, |s, cx| s.set_value("", window, cx));
+            self.create_confirm_input
+                .update(cx, |s, cx| s.set_value("", window, cx));
+        }
         self.screen = UnlockScreen::Wizard(step);
         self.show_vault_switcher = false;
         self.browser_unlock_hint = None;
@@ -1974,6 +1989,7 @@ impl UnlockView {
                         master_password: master,
                         keyfile: None,
                         initial_sync_profile: Some(profile),
+                        import_report: None,
                         reveal_sweep_ms: None,
                     })
                 })
@@ -2219,6 +2235,7 @@ impl UnlockView {
                         keyfile,
                         initial_sync_profile: None,
                         reveal_sweep_ms: sweep_ms,
+                        import_report: None,
                     })
                 })
                 .await;
@@ -2327,6 +2344,7 @@ impl UnlockView {
         let master = SecretString::from(pw);
 
         self.unlocking = true;
+        let staged = self.staged_import.take();
         self.unlock_status = ts("unlock.status_creating");
         self.error_message = None;
         cx.notify();
@@ -2335,9 +2353,25 @@ impl UnlockView {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let vault = Vault::new(vault_name);
-                    let saved = vault.save_file_with_report(&path, &master, None)?;
-                    Ok::<UnlockedVault, keepassz_core::VaultError>(UnlockedVault {
+                    let (vault, import_report) = match staged {
+                        Some(mut staged) => {
+                            staged.vault.set_name(vault_name);
+                            (staged.vault, Some(staged.report))
+                        }
+                        None => (Vault::new(vault_name), None),
+                    };
+                    let saved = match vault.save_file_with_report(&path, &master, None) {
+                        Ok(saved) => saved,
+                        Err(err) => {
+                            return Err((
+                                err,
+                                import_report
+                                    .map(|report| migration::StagedImport { vault, report }),
+                            ));
+                        }
+                    };
+                    Ok(UnlockedVault {
+                        import_report,
                         path,
                         vault,
                         disk_sha256: Some(saved.sha256),
@@ -2358,7 +2392,8 @@ impl UnlockView {
                         this.pending_unlocked = Some(unlocked);
                         cx.emit(UnlockEvent::Unlocked);
                     }
-                    Err(err) => {
+                    Err((err, staged)) => {
+                        this.staged_import = staged;
                         this.error_message = Some(
                             rust_i18n::t!("unlock.error_create_failed", error = err).into_owned(),
                         );
@@ -3354,6 +3389,11 @@ impl UnlockView {
 
         let body = match step {
             WizardStep::Welcome => self.render_wizard_welcome(cx).into_any_element(),
+            WizardStep::ImportSource => self.render_import_sources(cx).into_any_element(),
+            WizardStep::ImportFile(source) => {
+                self.render_import_file(source, cx).into_any_element()
+            }
+            WizardStep::OtherManager => self.render_other_manager(cx).into_any_element(),
             WizardStep::CreateDetails => self.render_wizard_create_details(cx).into_any_element(),
             WizardStep::CreatePassword => self.render_wizard_create_password(cx).into_any_element(),
             WizardStep::ExistingSource => self.render_wizard_existing_source(cx).into_any_element(),
@@ -3445,7 +3485,6 @@ impl UnlockView {
             )
     }
 
-    /// Step 1: Pure two-choice starting point (New vault vs. Already have a vault).
     fn render_wizard_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let bg = theme.background;
@@ -3567,6 +3606,15 @@ impl UnlockView {
                         }),
                     ))
                     .child(choice_card(
+                        "wizard-choice-import",
+                        IconName::Download,
+                        tr("unlock.choice_import_title"),
+                        tr("unlock.choice_import_desc"),
+                        Box::new(|this, window, cx| {
+                            this.goto_wizard(WizardStep::ImportSource, window, cx);
+                        }),
+                    ))
+                    .child(choice_card(
                         "wizard-choice-existing",
                         IconName::FolderOpen,
                         tr("unlock.choice_existing_title"),
@@ -3652,7 +3700,12 @@ impl UnlockView {
                             .child(heading.into()),
                     )
                     .when_some(subtitle, |col, sub| {
-                        col.child(div().text_xs().text_color(muted_fg).child(sub))
+                        col.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(SelectableText::new("wizard-subtitle", sub)),
+                        )
                     }),
             )
             // Body
@@ -3670,7 +3723,7 @@ impl UnlockView {
                         .border_color(danger.opacity(0.35))
                         .text_xs()
                         .text_color(danger)
-                        .child(SharedString::from(err)),
+                        .child(SelectableText::new("wizard-error", SharedString::from(err))),
                 )
             })
     }
@@ -3761,12 +3814,26 @@ impl UnlockView {
                     })),
             );
 
+        let (back, index, total, subtitle) = match &self.staged_import {
+            Some(staged) => (
+                WizardStep::ImportFile(staged.report.source),
+                2,
+                4,
+                staged.preview(),
+            ),
+            None => (
+                WizardStep::Welcome,
+                0,
+                2,
+                tr("unlock.create_details_subtitle"),
+            ),
+        };
         self.wizard_card(
-            WizardStep::Welcome,
-            0,
-            2,
+            back,
+            index,
+            total,
             tr("unlock.create_details_title"),
-            Some(tr("unlock.create_details_subtitle")),
+            Some(subtitle),
             content,
             cx,
         )
@@ -3837,6 +3904,8 @@ impl UnlockView {
                     .when(self.unlocking, |b| b.icon(IconName::LoaderCircle))
                     .label(if self.unlocking {
                         self.unlock_status.clone()
+                    } else if self.staged_import.is_some() {
+                        ts("unlock.create_import_button")
                     } else {
                         ts("unlock.create_vault_button")
                     })
@@ -3847,8 +3916,8 @@ impl UnlockView {
 
         self.wizard_card(
             WizardStep::CreateDetails,
-            1,
-            2,
+            if self.staged_import.is_some() { 3 } else { 1 },
+            if self.staged_import.is_some() { 4 } else { 2 },
             tr("unlock.create_password_title"),
             Some(tr("unlock.create_password_subtitle")),
             content,

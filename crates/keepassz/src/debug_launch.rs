@@ -122,6 +122,7 @@ impl DebugLaunchOptions {
                 keyfile: self.keyfile.clone(),
                 initial_sync_profile: None,
                 reveal_sweep_ms: None,
+                import_report: None,
             }),
             Err(err) => {
                 eprintln!(

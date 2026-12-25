@@ -14,7 +14,7 @@ use crate::ui_helpers::{
 use crate::window_chrome::{self, TOP_BAR_HEIGHT};
 use crate::workspace::CloseSettings;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -1117,115 +1117,121 @@ impl SettingsView {
             });
 
         let link_color = theme.primary;
-        let import_card = grouped_card(secondary, border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
-                    .px_4()
-                    .py_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_medium()
-                                    .text_color(fg)
-                                    .child(tr("settings.vault.import_title")),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .child(tr("settings.vault.import_desc")),
-                            )
-                            .child(
-                                div().pt_1().flex().child(
-                                    div()
-                                        .id("vault-import-guide")
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(link_color)
-                                        .hover(|s| s.underline())
-                                        .child(tr("settings.vault.import_guide"))
-                                        .child(Icon::new(IconName::ExternalLink).size_3())
-                                        .on_click(cx.listener(|_, _, _, cx| {
-                                            let _ = open_browser_url(IMPORT_GUIDE_URL, cx);
-                                        })),
-                                ),
-                            ),
-                    )
-                    .child(
-                        div().flex_shrink_0().child(
-                            Button::new("vault-import-file")
-                                .outline()
-                                .small()
-                                .icon(IconName::FolderOpen)
-                                .label(if self.importing {
-                                    tr("settings.vault.importing")
-                                } else {
-                                    tr("settings.vault.import_btn")
-                                })
-                                .disabled(self.importing)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_import_picker(cx);
-                                })),
-                        ),
-                    ),
-            )
-            .when_some(self.import_success.clone(), |c, msg| {
-                c.child(grouped_divider(border)).child(
+        let import_card =
+            grouped_card(secondary, border)
+                .child(
                     div()
                         .flex()
-                        .items_start()
-                        .gap_2()
+                        .items_center()
+                        .justify_between()
+                        .gap_4()
                         .px_4()
-                        .py_2p5()
-                        .text_xs()
-                        .font_medium()
-                        .text_color(crate::palette::palette(cx.theme().is_dark()).success)
+                        .py_3()
                         .child(
-                            Icon::new(IconName::Check)
-                                .size_3p5()
-                                .flex_shrink_0()
-                                .mt(px(1.0)),
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(fg)
+                                        .child(tr("settings.vault.import_title")),
+                                )
+                                .child(div().text_xs().text_color(muted_fg).child(
+                                    SelectableText::new(
+                                        "vault-import-desc",
+                                        tr("settings.vault.import_desc"),
+                                    ),
+                                ))
+                                .child(
+                                    div().pt_1().flex().child(
+                                        div()
+                                            .id("vault-import-guide")
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(link_color)
+                                            .hover(|s| s.underline())
+                                            .child(tr("settings.vault.import_guide"))
+                                            .child(Icon::new(IconName::ExternalLink).size_3())
+                                            .on_click(cx.listener(|_, _, _, cx| {
+                                                let _ = open_browser_url(IMPORT_GUIDE_URL, cx);
+                                            })),
+                                    ),
+                                ),
                         )
-                        .child(div().flex_1().min_w_0().child(SharedString::from(msg))),
+                        .child(
+                            div().flex_shrink_0().child(
+                                Button::new("vault-import-file")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::FolderOpen)
+                                    .label(if self.importing {
+                                        tr("settings.vault.importing")
+                                    } else {
+                                        tr("settings.vault.import_btn")
+                                    })
+                                    .disabled(self.importing)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.start_import_picker(cx);
+                                    })),
+                            ),
+                        ),
                 )
-            })
-            .when_some(self.import_error.clone(), |c, err| {
-                c.child(grouped_divider(border)).child(
-                    div().px_4().py_3().child(
+                .when_some(self.import_success.clone(), |c, msg| {
+                    c.child(grouped_divider(border)).child(
                         div()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(crate::palette::palette(cx.theme().is_dark())
-                                .danger
-                                .opacity(0.14))
-                            .border_1()
-                            .border_color(
-                                crate::palette::palette(cx.theme().is_dark())
-                                    .danger
-                                    .opacity(0.40),
-                            )
+                            .flex()
+                            .items_start()
+                            .gap_2()
+                            .px_4()
+                            .py_2p5()
                             .text_xs()
-                            .text_color(crate::palette::palette(cx.theme().is_dark()).danger)
-                            .child(SharedString::from(err)),
-                    ),
-                )
-            });
+                            .font_medium()
+                            .text_color(crate::palette::palette(cx.theme().is_dark()).success)
+                            .child(
+                                Icon::new(IconName::Check)
+                                    .size_3p5()
+                                    .flex_shrink_0()
+                                    .mt(px(1.0)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(SelectableText::new("vault-import-summary", msg)),
+                            ),
+                    )
+                })
+                .when_some(self.import_error.clone(), |c, err| {
+                    c.child(grouped_divider(border)).child(
+                        div().px_4().py_3().child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .bg(crate::palette::palette(cx.theme().is_dark())
+                                    .danger
+                                    .opacity(0.14))
+                                .border_1()
+                                .border_color(
+                                    crate::palette::palette(cx.theme().is_dark())
+                                        .danger
+                                        .opacity(0.40),
+                                )
+                                .text_xs()
+                                .text_color(crate::palette::palette(cx.theme().is_dark()).danger)
+                                .child(SelectableText::new("vault-import-error", err)),
+                        ),
+                    )
+                });
 
         div()
             .flex()
