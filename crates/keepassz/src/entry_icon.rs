@@ -488,8 +488,8 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "ai llm api router",
         EntryIconKind::Service,
         TileTone::DarkBrand {
-            light: 0x1F2328,
-            dark: 0x2E323B
+            light: 0x03080A,
+            dark: 0x1F2328
         }
     ),
     entry_icon!(
@@ -697,10 +697,8 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "Grammarly",
         "writing english grammar",
         EntryIconKind::Service,
-        TileTone::Vivid {
-            light: 0x15C39A,
-            dark: 0x15B891
-        }
+        TileTone::WhiteBase,
+        dark_svg: "grammarly-dark.svg"
     ),
     entry_icon!(
         "docusign",
@@ -1476,8 +1474,8 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         "travel flight hotel トリップ 旅行",
         EntryIconKind::Service,
         TileTone::Vivid {
-            light: 0x287DFA,
-            dark: 0x287DFA
+            light: 0x2142FF,
+            dark: 0x2142FF
         }
     ),
     entry_icon!(
