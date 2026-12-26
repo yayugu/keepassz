@@ -16,9 +16,9 @@ Your vault is **encrypted on your device with your master password before it is 
 
 The best sync method depends on **which devices and apps need to open your vault**:
 
-- **Syncing with an iPhone or Android phone:** Choose a cloud service that your mobile KeePass app also supports:
-  - **iOS** (*KeePassium*, *Strongbox*): works well with **iCloud Drive**, **Google Drive**, **Dropbox**, **OneDrive**, and **WebDAV**.
-  - **Android** (*KeePassDX*, *Keepass2Android*): works well with **Google Drive**, **Dropbox**, **OneDrive**, and **WebDAV**.
+- **Syncing with an iPhone or Android phone:** Pick whichever KeePass-compatible app you prefer and choose a cloud service it supports:
+  - **iOS** (e.g. *KeePassium*, *Strongbox*): works well with **iCloud Drive**, **Google Drive**, **Dropbox**, **OneDrive**, and **WebDAV**.
+  - **Android**: depends on the app — for example, *KeePassDX* works smoothly with **Google Drive** (or a local folder synced with tools like Syncthing), while *Keepass2Android* includes built-in support for **Google Drive**, **Dropbox**, **OneDrive**, and **WebDAV**.
 - **Syncing between computers only:** Any built-in cloud service, WebDAV server, or folder-syncing tool works.
 
 ![Sync settings in KeePassZ showing Google Drive, Dropbox, OneDrive, WebDAV, and Synced Folder tip](/assets/docs/sync-settings.webp)

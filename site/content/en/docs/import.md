@@ -16,7 +16,7 @@ eyebrow: Docs
 
 ## From KeePass Apps
 
-KeePassXC, KeePassium, Strongbox, and KeePassDX all use the same `.kdbx` vault file as KeePassZ.
+KeePassXC, KeePassium, Strongbox, KeePassDX, Keepass2Android, and other KeePass-compatible apps all use the same `.kdbx` vault file as KeePassZ.
 
 Open KeePassZ, click **I already have a vault**, and pick your `.kdbx` file (or connect your cloud storage). You can keep using KeePassZ alongside those apps on the same vault.
 

@@ -1,6 +1,6 @@
 # KeePassZ KDBX4 Vault Conventions (for Migration Scripts & AI Assistants)
 
-KeePassZ reads and writes standard KDBX 4 vaults compatible with KeePassXC, KeePassium, Strongbox, and KeePassDX.
+KeePassZ reads and writes standard KDBX 4 vaults compatible with KeePassXC, KeePassium, Strongbox, KeePassDX, Keepass2Android, and other KeePass-compatible apps.
 
 ## 1. Workflow & Tools
 - Install any temporary tools or libraries you need (e.g. `python3`, `python3-pykeepass` or `pykeepass` via pip/venv, `keepassxc-cli`, `cryptography`, `binutils` for `objdump`/`strings` if inspecting a local binary).
