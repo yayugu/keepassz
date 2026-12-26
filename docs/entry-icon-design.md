@@ -4,8 +4,9 @@ Governs **Entry Icons** (`assets/entry-icons/`, `entry_icon.rs`) — distinct fr
 
 ## Visual Rules
 
+- **Goal**: recognizable at a glance. Use the current official logo, unless a rebrand made it harder to recognize; then keep the old one (`docker` and `reddit` are intentionally the old logos).
 - **Strictly flat**: No gradients, drop shadows, 3D shading, or thin-stroke line art; bold filled shapes must stay legible at `28px`/`36px`.
-- **Canvas & framing**: `viewBox="0 0 64 64"`, optical glyph box ~`36–46px` (wider for horizontal wordmarks; full-bleed allowed when iconic, e.g. `starbucks`, `todoist`, `yodobashi`).
+- **Canvas & framing**: `viewBox="0 0 64 64"`, match the official icon's glyph size and position, then adjust by eye.
 - **Color grammar**:
   - **Pastel** is reserved exclusively for unmatched monogram placeholders.
   - **`Vivid`** (default): saturated brand fill + `#FFFFFF` glyph.
