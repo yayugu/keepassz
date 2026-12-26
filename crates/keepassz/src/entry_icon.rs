@@ -2667,6 +2667,2397 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
             dark: 0x0064A3,
         }
     ),
+    // --- Batch 10: Globally Popular Services ---
+    entry_icon!(
+        "yahoo",
+        "Yahoo",
+        "mail news us ヤフー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x7D2EFF,
+            dark: 0x7D33FA
+        }
+    ),
+    entry_icon!(
+        "walmart",
+        "Walmart",
+        "shopping grocery ウォルマート",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0053E2,
+            dark: 0x0F5CE0
+        }
+    ),
+    entry_icon!(
+        "target",
+        "Target",
+        "shopping retail ターゲット",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xCC0000,
+            dark: 0xC71414
+        }
+    ),
+    entry_icon!(
+        "snapchat",
+        "Snapchat",
+        "snap sns chat photo スナップチャット",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFFFC00,
+            dark: 0xF5F200
+        }
+    ),
+    entry_icon!(
+        "stackoverflow",
+        "Stack Overflow",
+        "stack exchange qa dev code スタックオーバーフロー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF5E00,
+            dark: 0xF05A05
+        }
+    ),
+    entry_icon!(
+        "tumblr",
+        "Tumblr",
+        "blog sns タンブラー",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x001935,
+            dark: 0x14304F
+        }
+    ),
+    entry_icon!(
+        "medium",
+        "Medium",
+        "blog article writing ミディアム",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "substack",
+        "Substack",
+        "newsletter blog サブスタック",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF6719,
+            dark: 0xF0641C
+        }
+    ),
+    entry_icon!(
+        "patreon",
+        "Patreon",
+        "creator membership support パトレオン",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "duolingo",
+        "Duolingo",
+        "language learning english デュオリンゴ 語学",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x78C800,
+            dark: 0x72BD03
+        }
+    ),
+    entry_icon!(
+        "shopify",
+        "Shopify",
+        "ecommerce store shop ショッピファイ",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "salesforce",
+        "Salesforce",
+        "crm sales cloud セールスフォース",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "hubspot",
+        "HubSpot",
+        "crm marketing sales ハブスポット",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF4800,
+            dark: 0xF04A08
+        }
+    ),
+    entry_icon!(
+        "crunchyroll",
+        "Crunchyroll",
+        "anime video streaming クランチロール アニメ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF5E00,
+            dark: 0xF05A05
+        }
+    ),
+    entry_icon!(
+        "hbomax",
+        "HBO Max",
+        "max video streaming movie",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "lyft",
+        "Lyft",
+        "ride taxi リフト",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF00BF,
+            dark: 0xE80DB0
+        }
+    ),
+    entry_icon!(
+        "doordash",
+        "DoorDash",
+        "food delivery ドアダッシュ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF3008,
+            dark: 0xEB3412
+        }
+    ),
+    entry_icon!(
+        "strava",
+        "Strava",
+        "running cycling fitness ストラバ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFC4C02,
+            dark: 0xEE4B08
+        }
+    ),
+    entry_icon!(
+        "tripadvisor",
+        "Tripadvisor",
+        "travel hotel review トリップアドバイザー 旅行",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x34E0A1,
+            dark: 0x32D398
+        }
+    ),
+    entry_icon!(
+        "udemy",
+        "Udemy",
+        "course learning education ユーデミー 学習",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xA435F0,
+            dark: 0x9E38E6
+        }
+    ),
+    entry_icon!(
+        "coursera",
+        "Coursera",
+        "course learning university コーセラ 学習",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0056D2,
+            dark: 0x0F61D9
+        }
+    ),
+    entry_icon!(
+        "wix",
+        "Wix",
+        "website builder ウィックス",
+        EntryIconKind::Service,
+        TileTone::WhiteBase,
+        dark_svg: "wix-dark.svg"
+    ),
+    entry_icon!(
+        "godaddy",
+        "GoDaddy",
+        "domain hosting dns ゴーダディ ドメイン",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x111111,
+            dark: 0x2A2D35
+        }
+    ),
+    entry_icon!(
+        "zapier",
+        "Zapier",
+        "automation workflow ザピアー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF4F00,
+            dark: 0xF04E08
+        }
+    ),
+    entry_icon!(
+        "upwork",
+        "Upwork",
+        "freelance job work アップワーク",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "quora",
+        "Quora",
+        "qa question クオーラ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xB92B27,
+            dark: 0xB92F2B
+        }
+    ),
+    entry_icon!(
+        "vimeo",
+        "Vimeo",
+        "video ヴィメオ 動画",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x141A20,
+            dark: 0x262E38
+        }
+    ),
+    entry_icon!(
+        "nike",
+        "Nike",
+        "shoes sports snkrs ナイキ",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x111111,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "lastpass",
+        "LastPass",
+        "password vault manager ラストパス",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xD32D27,
+            dark: 0xCC322D
+        }
+    ),
+    entry_icon!(
+        "venmo",
+        "Venmo",
+        "payment money p2p ベンモ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x008CFF,
+            dark: 0x0D8BF2
+        }
+    ),
+    entry_icon!(
+        "cashapp",
+        "Cash App",
+        "payment money p2p block キャッシュアップ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x00D64F,
+            dark: 0x08C74D
+        }
+    ),
+    // --- Batch 11: Globally Popular Services (Expanded) ---
+    entry_icon!(
+        "23andme",
+        "23andMe",
+        "dna genetic 遺伝子",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "500px",
+        "500px",
+        "photo 写真",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "academia",
+        "Academia.edu",
+        "paper research 論文",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x111111,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "adidas",
+        "adidas",
+        "shoes sports アディダス",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "adp",
+        "ADP",
+        "payroll hr 給与",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xD0271D,
+            dark: 0xCD3229
+        }
+    ),
+    entry_icon!(
+        "afterpay",
+        "Afterpay",
+        "bnpl payment clearpay",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xB2FCE4,
+            dark: 0xABF1DA
+        }
+    ),
+    entry_icon!(
+        "alibaba",
+        "Alibaba.com",
+        "b2b wholesale アリババ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF6600,
+            dark: 0xF46404
+        }
+    ),
+    entry_icon!(
+        "allegro",
+        "Allegro",
+        "shopping poland アレグロ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF5A00,
+            dark: 0xF45904
+        }
+    ),
+    entry_icon!("americanairlines", "American Airlines", "airline flight aadvantage アメリカン航空", EntryIconKind::Service, TileTone::WhiteBase, dark_svg: "americanairlines-dark.svg"),
+    entry_icon!(
+        "ancestry",
+        "Ancestry",
+        "genealogy dna family 家系図",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x2B2624,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "anydesk",
+        "AnyDesk",
+        "remote desktop リモート エニーデスク",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xEF443B,
+            dark: 0xE5443B
+        }
+    ),
+    entry_icon!(
+        "aol",
+        "AOL",
+        "email news メール",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFFD42C,
+            dark: 0xF4CB2D
+        }
+    ),
+    entry_icon!(
+        "archive",
+        "Internet Archive",
+        "wayback machine library アーカイブ",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x1A1A1A,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "artstation",
+        "ArtStation",
+        "art cg portfolio アートステーション",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x1B2328,
+            dark: 0x2D3438
+        }
+    ),
+    entry_icon!(
+        "asos",
+        "ASOS",
+        "fashion clothes エイソス 服",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "att",
+        "AT&T",
+        "mobile carrier internet 携帯",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "auth0",
+        "Auth0",
+        "identity login sso dev 認証",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x191919,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "baidu",
+        "Baidu",
+        "search china 百度 バイドゥ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x2932E1,
+            dark: 0x343CDD
+        }
+    ),
+    entry_icon!("bankofamerica", "Bank of America", "bank bofa バンクオブアメリカ 銀行", EntryIconKind::Service, TileTone::WhiteBase, dark_svg: "bankofamerica-dark.svg"),
+    entry_icon!(
+        "barclays",
+        "Barclays",
+        "bank uk バークレイズ 銀行",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x00AEEF,
+            dark: 0x04A8E5
+        }
+    ),
+    entry_icon!(
+        "bbc",
+        "BBC",
+        "news iplayer tv ニュース",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "bestbuy",
+        "Best Buy",
+        "electronics shopping ベストバイ 家電",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0F4AA6,
+            dark: 0x1C52A7
+        }
+    ),
+    entry_icon!(
+        "bilibili",
+        "bilibili",
+        "video anime china ビリビリ 動画",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFB7299,
+            dark: 0xF06F94
+        }
+    ),
+    entry_icon!("bloomberg", "Bloomberg", "news finance ブルームバーグ 経済", EntryIconKind::Service, TileTone::WhiteBase, dark_svg: "bloomberg-dark.svg"),
+    entry_icon!(
+        "bluehost",
+        "Bluehost",
+        "hosting wordpress ブルーホスト",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "bolt",
+        "Bolt",
+        "ride taxi scooter ボルト",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x2B9C64,
+            dark: 0x2C9762
+        }
+    ),
+    entry_icon!(
+        "brilliant",
+        "Brilliant",
+        "math science learning ブリリアント 学習",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "buffer",
+        "Buffer",
+        "social media scheduling バッファー",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x111111,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "buymeacoffee",
+        "Buy Me a Coffee",
+        "creator donation support コーヒー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFFDD00,
+            dark: 0xF4D404
+        }
+    ),
+    entry_icon!(
+        "bybit",
+        "Bybit",
+        "crypto exchange バイビット 暗号資産",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "calendly",
+        "Calendly",
+        "calendar scheduling カレンドリー 予定",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x006BFF,
+            dark: 0x0469F4
+        }
+    ),
+    entry_icon!(
+        "calm",
+        "Calm",
+        "meditation sleep カーム 瞑想",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x3F8EE8,
+            dark: 0x3F89DE
+        }
+    ),
+    entry_icon!(
+        "capitalone",
+        "Capital One",
+        "bank credit card キャピタルワン 銀行",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "character",
+        "Character.AI",
+        "ai chat キャラクターAI",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "chase",
+        "Chase",
+        "bank credit card jpmorgan チェース 銀行",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x117ACA,
+            dark: 0x1477C2
+        }
+    ),
+    entry_icon!(
+        "chegg",
+        "Chegg",
+        "textbook study 学習",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xEB7100,
+            dark: 0xE16E04
+        }
+    ),
+    entry_icon!(
+        "chesscom",
+        "Chess.com",
+        "chess game チェス",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x312E2B,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "chewy",
+        "Chewy",
+        "pet food ペット",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x1C49C2,
+            dark: 0x2851C0
+        }
+    ),
+    entry_icon!(
+        "chime",
+        "Chime",
+        "bank チャイム 銀行",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x10904F,
+            dark: 0x138B4E
+        }
+    ),
+    entry_icon!(
+        "circleci",
+        "CircleCI",
+        "ci cd build dev",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x161616,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!("citi", "Citi", "citibank bank シティバンク 銀行", EntryIconKind::Service, TileTone::WhiteBase, dark_svg: "citi-dark.svg"),
+    entry_icon!(
+        "coda",
+        "Coda",
+        "docs wiki コーダ",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "codecademy",
+        "Codecademy",
+        "programming learning コードアカデミー 学習",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x10162F,
+            dark: 0x24293E
+        }
+    ),
+    entry_icon!(
+        "codepen",
+        "CodePen",
+        "frontend css dev コードペン",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x1E1F26,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "coupang",
+        "Coupang",
+        "shopping korea クーパン",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "craigslist",
+        "craigslist",
+        "classifieds クレイグズリスト",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x8B2FD0,
+            dark: 0x8730C8
+        }
+    ),
+    entry_icon!(
+        "curseforge",
+        "CurseForge",
+        "mod minecraft wow game ゲーム",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xF16436,
+            dark: 0xE76237
+        }
+    ),
+    entry_icon!(
+        "cvs",
+        "CVS",
+        "pharmacy drugstore 薬局",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "dashlane",
+        "Dashlane",
+        "password vault manager ダッシュレーン",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x0E353D,
+            dark: 0x22434A
+        }
+    ),
+    entry_icon!(
+        "databricks",
+        "Databricks",
+        "data ai lakehouse データブリックス",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF3621,
+            dark: 0xF43723
+        }
+    ),
+    entry_icon!(
+        "deezer",
+        "Deezer",
+        "music streaming ディーザー 音楽",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xA238FF,
+            dark: 0x9C39F4
+        }
+    ),
+    entry_icon!(
+        "deliveroo",
+        "Deliveroo",
+        "food delivery デリバルー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x00CCBC,
+            dark: 0x04C4B5
+        }
+    ),
+    entry_icon!(
+        "delta",
+        "Delta Air Lines",
+        "airline flight skymiles デルタ 航空",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x0B1F4D,
+            dark: 0x1F3057
+        }
+    ),
+    entry_icon!(
+        "deviantart",
+        "DeviantArt",
+        "art illustration デヴィアントアート イラスト",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x06070D,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "dhl",
+        "DHL",
+        "shipping delivery express 配送",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFFCC00,
+            dark: 0xF4C404
+        }
+    ),
+    entry_icon!(
+        "dribbble",
+        "Dribbble",
+        "design portfolio ドリブル デザイン",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xEA4C89,
+            dark: 0xE04B85
+        }
+    ),
+    entry_icon!(
+        "duo",
+        "Duo Security",
+        "mfa 2fa cisco 認証",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x6CC04A,
+            dark: 0x6AB84A
+        }
+    ),
+    entry_icon!(
+        "easyjet",
+        "easyJet",
+        "airline flight イージージェット 航空",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF6600,
+            dark: 0xF46404
+        }
+    ),
+    entry_icon!(
+        "economist",
+        "The Economist",
+        "news magazine エコノミスト 雑誌",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xE3120B,
+            dark: 0xDF1F18
+        }
+    ),
+    entry_icon!(
+        "edx",
+        "edX",
+        "course learning education 学習",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x02262B,
+            dark: 0x18363B
+        }
+    ),
+    entry_icon!(
+        "elastic",
+        "Elastic",
+        "elasticsearch kibana search エラスティック",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "elevenlabs",
+        "ElevenLabs",
+        "ai voice audio 音声 イレブンラボ",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "emirates",
+        "Emirates",
+        "airline flight エミレーツ 航空",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xD71921,
+            dark: 0xD4252C
+        }
+    ),
+    entry_icon!(
+        "espn",
+        "ESPN",
+        "sports スポーツ",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "eventbrite",
+        "Eventbrite",
+        "event ticket イベントブライト イベント",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xEBF5B9,
+            dark: 0xE1EAB2
+        }
+    ),
+    entry_icon!(
+        "expressvpn",
+        "ExpressVPN",
+        "vpn privacy",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xDA3940,
+            dark: 0xD13A40
+        }
+    ),
+    entry_icon!(
+        "faceit",
+        "FACEIT",
+        "esports cs2 game ゲーム",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF5500,
+            dark: 0xF45404
+        }
+    ),
+    entry_icon!(
+        "fedex",
+        "FedEx",
+        "shipping delivery express フェデックス 配送",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x4D148C,
+            dark: 0x55208F
+        }
+    ),
+    entry_icon!(
+        "fidelity",
+        "Fidelity",
+        "invest brokerage フィデリティ 証券",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x368727,
+            dark: 0x378329
+        }
+    ),
+    entry_icon!(
+        "fiverr",
+        "Fiverr",
+        "freelance gig ファイバー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x1DBF73,
+            dark: 0x1FB870
+        }
+    ),
+    entry_icon!(
+        "flickr",
+        "Flickr",
+        "photo フリッカー 写真",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "flipkart",
+        "Flipkart",
+        "shopping india フリップカート",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFFE500,
+            dark: 0xF4DB04
+        }
+    ),
+    entry_icon!(
+        "framer",
+        "Framer",
+        "website builder design フレーマー",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "freelancer",
+        "Freelancer",
+        "job work gig フリーランサー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0087E0,
+            dark: 0x0483D7
+        }
+    ),
+    entry_icon!(
+        "ft",
+        "Financial Times",
+        "news newspaper フィナンシャルタイムズ 新聞",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFCD0B1,
+            dark: 0xF1C8AA
+        }
+    ),
+    entry_icon!(
+        "gandi",
+        "Gandi",
+        "domain dns ドメイン",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x1D1D1D,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!("garmin", "Garmin", "gps watch fitness ガーミン", EntryIconKind::Service, TileTone::WhiteBase, dark_svg: "garmin-dark.svg"),
+    entry_icon!(
+        "gemini",
+        "Gemini (Crypto)",
+        "crypto exchange ジェミニ 暗号資産",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF6200,
+            dark: 0xF46004
+        }
+    ),
+    entry_icon!(
+        "giphy",
+        "GIPHY",
+        "gif animation ジフィー",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "glassdoor",
+        "Glassdoor",
+        "job career review グラスドア 転職",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x00A162,
+            dark: 0x049B60
+        }
+    ),
+    entry_icon!(
+        "gmx",
+        "GMX",
+        "email メール",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x1C449B,
+            dark: 0x284D9D
+        }
+    ),
+    entry_icon!(
+        "gofundme",
+        "GoFundMe",
+        "crowdfunding donation 寄付",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xCCF88E,
+            dark: 0xC4ED89
+        }
+    ),
+    entry_icon!(
+        "gojek",
+        "Gojek",
+        "ride taxi indonesia ゴジェック",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x00AA13,
+            dark: 0x04A416
+        }
+    ),
+    entry_icon!(
+        "goodreads",
+        "Goodreads",
+        "books reading 読書",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xEBE2D6,
+            dark: 0xE1D8CD
+        }
+    ),
+    entry_icon!(
+        "grab",
+        "Grab",
+        "ride taxi food グラブ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x00B14F,
+            dark: 0x04AA4E
+        }
+    ),
+    entry_icon!(
+        "grok",
+        "Grok",
+        "xai grok build cursor ai editor spacex グロック カーソル",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "groupon",
+        "Groupon",
+        "coupon deals グルーポン クーポン",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x53A318,
+            dark: 0x529D1B
+        }
+    ),
+    entry_icon!(
+        "grubhub",
+        "Grubhub",
+        "food delivery グラブハブ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF4A00,
+            dark: 0xF44A04
+        }
+    ),
+    entry_icon!(
+        "gumroad",
+        "Gumroad",
+        "creator shop ガムロード",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "gusto",
+        "Gusto",
+        "payroll hr ガスト 給与",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xF45D48,
+            dark: 0xE95B48
+        }
+    ),
+    entry_icon!(
+        "hackerone",
+        "HackerOne",
+        "bug bounty security",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "headspace",
+        "Headspace",
+        "meditation sleep ヘッドスペース 瞑想",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "hey",
+        "HEY",
+        "email 37signals メール",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x5522FA,
+            dark: 0x5C2DF4
+        }
+    ),
+    entry_icon!(
+        "hilton",
+        "Hilton",
+        "hotel honors ヒルトン ホテル",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x104C97,
+            dark: 0x1D5499
+        }
+    ),
+    entry_icon!(
+        "hm",
+        "H&M",
+        "fashion clothes エイチアンドエム 服",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "homedepot",
+        "The Home Depot",
+        "diy tools ホームデポ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xF96302,
+            dark: 0xEE6106
+        }
+    ),
+    entry_icon!(
+        "hootsuite",
+        "Hootsuite",
+        "social media marketing フートスイート",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF4C46,
+            dark: 0xF44B46
+        }
+    ),
+    entry_icon!(
+        "hostinger",
+        "Hostinger",
+        "hosting domain ホスティンガー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x673DE6,
+            dark: 0x653DDC
+        }
+    ),
+    entry_icon!(
+        "hsbc",
+        "HSBC",
+        "bank 銀行",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "humblebundle",
+        "Humble Bundle",
+        "game bundle ハンブル ゲーム",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xCB2729,
+            dark: 0xC93234
+        }
+    ),
+    entry_icon!(
+        "ihg",
+        "IHG Hotels",
+        "hotel intercontinental holiday inn ホテル",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x253746,
+            dark: 0x354552
+        }
+    ),
+    entry_icon!(
+        "imdb",
+        "IMDb",
+        "movie film database 映画",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xF5C518,
+            dark: 0xEABD1B
+        }
+    ),
+    entry_icon!(
+        "imgur",
+        "Imgur",
+        "image gif meme イマージャー 画像",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x1BB76E,
+            dark: 0x1DB06B
+        }
+    ),
+    entry_icon!(
+        "instacart",
+        "Instacart",
+        "grocery delivery インスタカート",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "intercom",
+        "Intercom",
+        "support chat customer インターコム",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "intuit",
+        "Intuit",
+        "quickbooks turbotax accounting tax 会計 クイックブックス",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x236CFF,
+            dark: 0x256AF4
+        }
+    ),
+    entry_icon!(
+        "ionos",
+        "IONOS",
+        "hosting domain 1and1",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x003D8F,
+            dark: 0x0E4692
+        }
+    ),
+    entry_icon!(
+        "justeat",
+        "Just Eat",
+        "food delivery takeaway lieferando ジャストイート",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF8000,
+            dark: 0xF47C04
+        }
+    ),
+    entry_icon!(
+        "kaggle",
+        "Kaggle",
+        "data science ml カグル",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x20BEFF,
+            dark: 0x22B7F4
+        }
+    ),
+    entry_icon!(
+        "kakao",
+        "Kakao",
+        "kakaotalk talk chat korea カカオトーク",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFFE100,
+            dark: 0xF4D804
+        }
+    ),
+    entry_icon!(
+        "kayak",
+        "KAYAK",
+        "travel flight カヤック 旅行",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF690F,
+            dark: 0xF46712
+        }
+    ),
+    entry_icon!(
+        "keeper",
+        "Keeper",
+        "password vault manager キーパー",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "khanacademy",
+        "Khan Academy",
+        "learning education カーンアカデミー 学習",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "kickstarter",
+        "Kickstarter",
+        "crowdfunding キックスターター",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x05464F,
+            dark: 0x1A5259
+        }
+    ),
+    entry_icon!(
+        "klarna",
+        "Klarna",
+        "bnpl payment クラーナ 決済",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFFA8CD,
+            dark: 0xF4A2C5
+        }
+    ),
+    entry_icon!(
+        "kofi",
+        "Ko-fi",
+        "creator donation support コーヒー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x72A4F2,
+            dark: 0x6F9EE7
+        }
+    ),
+    entry_icon!(
+        "kucoin",
+        "KuCoin",
+        "crypto exchange 暗号資産",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x01BC8D,
+            dark: 0x05B589
+        }
+    ),
+    entry_icon!(
+        "lastfm",
+        "Last.fm",
+        "music scrobble ラストエフエム 音楽",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xD51007,
+            dark: 0xD21D14
+        }
+    ),
+    entry_icon!(
+        "lazada",
+        "Lazada",
+        "shopping ラザダ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xF0148C,
+            dark: 0xE61788
+        }
+    ),
+    entry_icon!(
+        "leetcode",
+        "LeetCode",
+        "coding interview programming",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x1A1A1A,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "lego",
+        "LEGO",
+        "toy bricks レゴ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xE3000B,
+            dark: 0xDF0E18
+        }
+    ),
+    entry_icon!("lichess", "Lichess", "chess game チェス", EntryIconKind::Service, TileTone::WhiteBase, dark_svg: "lichess-dark.svg"),
+    entry_icon!("lowes", "Lowe's", "diy tools home ロウズ", EntryIconKind::Service, TileTone::WhiteBase, dark_svg: "lowes-dark.svg"),
+    entry_icon!(
+        "lufthansa",
+        "Lufthansa",
+        "airline flight miles ルフトハンザ 航空",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x05164D,
+            dark: 0x1A2957
+        }
+    ),
+    entry_icon!(
+        "macys",
+        "Macy's",
+        "department store shopping メイシーズ",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "mailchimp",
+        "Mailchimp",
+        "email marketing newsletter メールチンプ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFFE01B,
+            dark: 0xF4D71D
+        }
+    ),
+    entry_icon!(
+        "mailru",
+        "Mail.ru",
+        "email russia メール",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x005FF9,
+            dark: 0x0E65F3
+        }
+    ),
+    entry_icon!("marriott", "Marriott Bonvoy", "hotel マリオット ホテル", EntryIconKind::Service, TileTone::WhiteBase, dark_svg: "marriott-dark.svg"),
+    entry_icon!(
+        "meetup",
+        "Meetup",
+        "event community ミートアップ イベント",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "mercadolibre",
+        "Mercado Libre",
+        "shopping mercado livre メルカドリブレ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFFE600,
+            dark: 0xF4DC04
+        }
+    ),
+    entry_icon!(
+        "metamask",
+        "MetaMask",
+        "crypto wallet メタマスク ウォレット",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!("midjourney", "Midjourney", "ai image art ミッドジャーニー 画像生成", EntryIconKind::Service, TileTone::WhiteBase, dark_svg: "midjourney-dark.svg"),
+    entry_icon!(
+        "monday",
+        "monday.com",
+        "project task work マンデー タスク",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "mongodb",
+        "MongoDB",
+        "database atlas データベース",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x001E2B,
+            dark: 0x16303B
+        }
+    ),
+    entry_icon!(
+        "monzo",
+        "Monzo",
+        "bank uk モンゾ 銀行",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x091723,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "myfitnesspal",
+        "MyFitnessPal",
+        "calorie diet fitness カロリー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0066EE,
+            dark: 0x0E6CE9
+        }
+    ),
+    entry_icon!(
+        "n26",
+        "N26",
+        "bank germany 銀行",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x36A18B,
+            dark: 0x379B87
+        }
+    ),
+    entry_icon!(
+        "naver",
+        "NAVER",
+        "korea search mail ネイバー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x03C75A,
+            dark: 0x07BF59
+        }
+    ),
+    entry_icon!(
+        "newrelic",
+        "New Relic",
+        "monitoring observability 監視",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x1D252C,
+            dark: 0x2F353B
+        }
+    ),
+    entry_icon!(
+        "nextdoor",
+        "Nextdoor",
+        "neighborhood community ご近所",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x1B8751,
+            dark: 0x1D8350
+        }
+    ),
+    entry_icon!(
+        "nubank",
+        "Nubank",
+        "bank brazil nu ヌーバンク",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x820AD1,
+            dark: 0x8617CE
+        }
+    ),
+    entry_icon!(
+        "nytimes",
+        "The New York Times",
+        "news nyt newspaper ニューヨークタイムズ 新聞",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x121212,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "okx",
+        "OKX",
+        "crypto exchange 暗号資産",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "opentable",
+        "OpenTable",
+        "restaurant reservation オープンテーブル レストラン 予約",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xDA3743,
+            dark: 0xD13843
+        }
+    ),
+    entry_icon!(
+        "orcid",
+        "ORCID",
+        "research id 研究者",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "ovh",
+        "OVHcloud",
+        "hosting server cloud vps",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x000E9C,
+            dark: 0x0E1B9E
+        }
+    ),
+    entry_icon!(
+        "paramountplus",
+        "Paramount+",
+        "video streaming movie パラマウント",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0064FF,
+            dark: 0x0E6AF9
+        }
+    ),
+    entry_icon!(
+        "peacock",
+        "Peacock",
+        "video streaming nbc ピーコック",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x0A0A0A,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "peloton",
+        "Peloton",
+        "fitness bike ペロトン",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "plex",
+        "Plex",
+        "media server video プレックス",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x1F1F1F,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "poe",
+        "Poe",
+        "ai chat quora ポー",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "porkbun",
+        "Porkbun",
+        "domain dns ドメイン",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!("qnap", "QNAP", "nas storage キューナップ", EntryIconKind::Service, TileTone::WhiteBase, dark_svg: "qnap-dark.svg"),
+    entry_icon!(
+        "quizlet",
+        "Quizlet",
+        "flashcard study クイズレット 学習",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x4255FF,
+            dark: 0x4254F4
+        }
+    ),
+    entry_icon!(
+        "rakutenviki",
+        "Viki",
+        "drama video korean ドラマ 動画",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x1296F8,
+            dark: 0x1591ED
+        }
+    ),
+    entry_icon!(
+        "replit",
+        "Replit",
+        "ide code ai dev リプリット",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF3C00,
+            dark: 0xF43C04
+        }
+    ),
+    entry_icon!(
+        "researchgate",
+        "ResearchGate",
+        "paper research 論文",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x00CCBB,
+            dark: 0x04C4B4
+        }
+    ),
+    entry_icon!(
+        "ring",
+        "Ring",
+        "doorbell camera smart home リング カメラ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x1C8FD6,
+            dark: 0x1E8ACD
+        }
+    ),
+    entry_icon!(
+        "rippling",
+        "Rippling",
+        "hr payroll it リップリング 人事",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x7A005D,
+            dark: 0x7E0E64
+        }
+    ),
+    entry_icon!(
+        "robinhood",
+        "Robinhood",
+        "stock trading invest ロビンフッド 株",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xCCFF00,
+            dark: 0xC4F404
+        }
+    ),
+    entry_icon!(
+        "rockstar",
+        "Rockstar Games",
+        "gta game social club ロックスター ゲーム",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFCAF17,
+            dark: 0xF1A81A
+        }
+    ),
+    entry_icon!(
+        "roku",
+        "Roku",
+        "tv streaming ロク",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x662D91,
+            dark: 0x6C3793
+        }
+    ),
+    entry_icon!(
+        "runway",
+        "Runway",
+        "ai video ランウェイ 動画生成",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "ryanair",
+        "Ryanair",
+        "airline flight ライアンエアー 航空",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xF1C933,
+            dark: 0xE7C134
+        }
+    ),
+    entry_icon!(
+        "samsung",
+        "Samsung",
+        "galaxy phone サムスン",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x1428A0,
+            dark: 0x2033A1
+        }
+    ),
+    entry_icon!(
+        "sap",
+        "SAP",
+        "erp business",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0070F2,
+            dark: 0x046DE7
+        }
+    ),
+    entry_icon!(
+        "schwab",
+        "Charles Schwab",
+        "invest brokerage シュワブ 証券",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x00A0DF,
+            dark: 0x049AD6
+        }
+    ),
+    entry_icon!(
+        "scribd",
+        "Scribd",
+        "document books スクリブド 書籍",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0F8650,
+            dark: 0x12824F
+        }
+    ),
+    entry_icon!(
+        "servicenow",
+        "ServiceNow",
+        "itsm workflow サービスナウ",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x032D42,
+            dark: 0x193C4E
+        }
+    ),
+    entry_icon!(
+        "shopee",
+        "Shopee",
+        "shopping ショッピー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xEE4D2D,
+            dark: 0xE44C2E
+        }
+    ),
+    entry_icon!(
+        "shutterstock",
+        "Shutterstock",
+        "photo stock シャッターストック 写真",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "skillshare",
+        "Skillshare",
+        "course learning スキルシェア 学習",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x002333,
+            dark: 0x163441
+        }
+    ),
+    entry_icon!(
+        "skyscanner",
+        "Skyscanner",
+        "travel flight スカイスキャナー 旅行",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0062E3,
+            dark: 0x0E68DF
+        }
+    ),
+    entry_icon!(
+        "sling",
+        "Sling TV",
+        "tv streaming",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x111111,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "smartsheet",
+        "Smartsheet",
+        "project spreadsheet スマートシート",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0B3A85,
+            dark: 0x184388
+        }
+    ),
+    entry_icon!(
+        "snowflake",
+        "Snowflake",
+        "data warehouse cloud スノーフレーク",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x29B5E8,
+            dark: 0x2BAEDE
+        }
+    ),
+    entry_icon!(
+        "sofi",
+        "SoFi",
+        "bank loan invest 銀行",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x00A9CE,
+            dark: 0x04A3C6
+        }
+    ),
+    entry_icon!(
+        "sony",
+        "Sony",
+        "electronics ソニー",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "southwest",
+        "Southwest Airlines",
+        "airline flight サウスウエスト 航空",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x304CB2,
+            dark: 0x3A54B2
+        }
+    ),
+    entry_icon!(
+        "splunk",
+        "Splunk",
+        "log observability スプランク",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xE8318A,
+            dark: 0xDE3286
+        }
+    ),
+    entry_icon!(
+        "square",
+        "Square",
+        "payment pos スクエア 決済",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "starling",
+        "Starling Bank",
+        "bank uk 銀行",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x2C2233,
+            dark: 0x3B3341
+        }
+    ),
+    entry_icon!(
+        "suno",
+        "Suno",
+        "ai music スノ 音楽生成",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xF9531E,
+            dark: 0xEE5220
+        }
+    ),
+    entry_icon!(
+        "surfshark",
+        "Surfshark",
+        "vpn privacy サーフシャーク",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "surveymonkey",
+        "SurveyMonkey",
+        "survey form アンケート サーベイモンキー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0A9A5C,
+            dark: 0x0D955A
+        }
+    ),
+    entry_icon!(
+        "synology",
+        "Synology",
+        "nas storage シノロジー",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "taobao",
+        "Taobao",
+        "shopping china 淘宝 タオバオ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF5000,
+            dark: 0xF44F04
+        }
+    ),
+    entry_icon!(
+        "teamviewer",
+        "TeamViewer",
+        "remote desktop リモート チームビューワー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0B1E5B,
+            dark: 0x182A62
+        }
+    ),
+    entry_icon!(
+        "tesla",
+        "Tesla",
+        "car ev テスラ 車",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xE31937,
+            dark: 0xDF2541
+        }
+    ),
+    entry_icon!(
+        "theguardian",
+        "The Guardian",
+        "news newspaper ガーディアン 新聞",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x052962,
+            dark: 0x133468
+        }
+    ),
+    entry_icon!(
+        "ticketmaster",
+        "Ticketmaster",
+        "concert ticket チケットマスター チケット",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x026CDF,
+            dark: 0x1071DB
+        }
+    ),
+    entry_icon!(
+        "tidal",
+        "TIDAL",
+        "music streaming タイダル 音楽",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "tmobile",
+        "T-Mobile",
+        "mobile carrier telekom ティーモバイル 携帯",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xE20074,
+            dark: 0xDE0E79
+        }
+    ),
+    entry_icon!(
+        "tplink",
+        "TP-Link",
+        "router tapo kasa network ルーター",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x2FB9C8,
+            dark: 0x30B2C0
+        }
+    ),
+    entry_icon!(
+        "trivago",
+        "trivago",
+        "hotel travel トリバゴ 旅行",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "tuta",
+        "Tuta",
+        "email tutanota privacy メール",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x850122,
+            dark: 0x880F2D
+        }
+    ),
+    entry_icon!("typeform", "Typeform", "form survey タイプフォーム アンケート", EntryIconKind::Service, TileTone::WhiteBase, dark_svg: "typeform-dark.svg"),
+    entry_icon!(
+        "ubiquiti",
+        "Ubiquiti",
+        "unifi network router ユビキティ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x006FFF,
+            dark: 0x046CF4
+        }
+    ),
+    entry_icon!(
+        "united",
+        "United Airlines",
+        "airline flight mileageplus ユナイテッド 航空",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0A1FCC,
+            dark: 0x172BCA
+        }
+    ),
+    entry_icon!(
+        "unity",
+        "Unity",
+        "game engine dev ユニティ",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "unsplash",
+        "Unsplash",
+        "photo stock 写真",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "ups",
+        "UPS",
+        "shipping delivery parcel 配送",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x351C15,
+            dark: 0x432E28
+        }
+    ),
+    entry_icon!(
+        "usps",
+        "USPS",
+        "post mail shipping 郵便 配送",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x004B87,
+            dark: 0x0E538A
+        }
+    ),
+    entry_icon!(
+        "vanguard",
+        "Vanguard",
+        "invest etf バンガード 証券",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xC20029,
+            dark: 0xC00E34
+        }
+    ),
+    entry_icon!(
+        "verizon",
+        "Verizon",
+        "mobile carrier ベライゾン 携帯",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "viber",
+        "Viber",
+        "chat message rakuten バイバー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x7360F2,
+            dark: 0x705EE7
+        }
+    ),
+    entry_icon!(
+        "vk",
+        "VK",
+        "vkontakte sns russia",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x0077FF,
+            dark: 0x0474F4
+        }
+    ),
+    entry_icon!(
+        "vodafone",
+        "Vodafone",
+        "mobile carrier ボーダフォン 携帯",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "walgreens",
+        "Walgreens",
+        "pharmacy drugstore ウォルグリーン 薬局",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xE31837,
+            dark: 0xDF2441
+        }
+    ),
+    entry_icon!(
+        "wargaming",
+        "Wargaming.net",
+        "world of tanks warships game ゲーム",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "washingtonpost",
+        "The Washington Post",
+        "news newspaper ワシントンポスト 新聞",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x000000,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "wattpad",
+        "Wattpad",
+        "novel story ワットパッド 小説",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF500A,
+            dark: 0xF44F0D
+        }
+    ),
+    entry_icon!(
+        "wayfair",
+        "Wayfair",
+        "furniture home 家具",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x7B189F,
+            dark: 0x7F24A0
+        }
+    ),
+    entry_icon!(
+        "webflow",
+        "Webflow",
+        "website builder ウェブフロー",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x146EF5,
+            dark: 0x176BEA
+        }
+    ),
+    entry_icon!(
+        "webtoon",
+        "WEBTOON",
+        "comic manga ウェブトゥーン 漫画",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "wechat",
+        "WeChat",
+        "weixin chat 微信 ウィーチャット",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x07C160,
+            dark: 0x0BB95E
+        }
+    ),
+    entry_icon!(
+        "weibo",
+        "Weibo",
+        "sina sns 微博 ウェイボー",
+        EntryIconKind::Service,
+        TileTone::WhiteBase
+    ),
+    entry_icon!(
+        "wellsfargo",
+        "Wells Fargo",
+        "bank ウェルズファーゴ 銀行",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xD71E28,
+            dark: 0xD42A33
+        }
+    ),
+    entry_icon!(
+        "westernunion",
+        "Western Union",
+        "money transfer remittance 送金",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFFDD00,
+            dark: 0xF4D404
+        }
+    ),
+    entry_icon!("wikipedia", "Wikipedia", "encyclopedia wiki wikimedia ウィキペディア 百科事典", EntryIconKind::Service, TileTone::WhiteBase, dark_svg: "wikipedia-dark.svg"),
+    entry_icon!(
+        "workday",
+        "Workday",
+        "hr payroll ワークデイ 人事",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x0D3352,
+            dark: 0x21415C
+        }
+    ),
+    entry_icon!("wsj", "The Wall Street Journal", "news newspaper dow jones ウォールストリートジャーナル 新聞", EntryIconKind::Service, TileTone::WhiteBase, dark_svg: "wsj-dark.svg"),
+    entry_icon!(
+        "wyze",
+        "Wyze",
+        "camera smart home カメラ",
+        EntryIconKind::Service,
+        TileTone::DarkBrand {
+            light: 0x1C2024,
+            dark: 0x2E323B
+        }
+    ),
+    entry_icon!(
+        "xfinity",
+        "Xfinity",
+        "comcast internet tv",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x6138BE,
+            dark: 0x6742BD
+        }
+    ),
+    entry_icon!(
+        "xiaomi",
+        "Xiaomi",
+        "mi phone シャオミ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF6900,
+            dark: 0xF46704
+        }
+    ),
+    entry_icon!(
+        "yandex",
+        "Yandex",
+        "search mail russia ヤンデックス",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFC3F1D,
+            dark: 0xF13F1F
+        }
+    ),
+    entry_icon!(
+        "yelp",
+        "Yelp",
+        "restaurant review イェルプ 口コミ",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xF50F0F,
+            dark: 0xEF1C1C
+        }
+    ),
+    entry_icon!(
+        "zalando",
+        "Zalando",
+        "fashion shopping ザランド",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0xFF6900,
+            dark: 0xF46704
+        }
+    ),
+    entry_icon!("zara", "ZARA", "fashion clothes ザラ 服", EntryIconKind::Service, TileTone::WhiteBase, dark_svg: "zara-dark.svg"),
+    entry_icon!(
+        "zillow",
+        "Zillow",
+        "real estate home 不動産",
+        EntryIconKind::Service,
+        TileTone::Vivid {
+            light: 0x006AFF,
+            dark: 0x0468F4
+        }
+    ),
     // --- Categories ---
     entry_icon!(
         "card-visa",
