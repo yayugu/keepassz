@@ -16,8 +16,8 @@ Your vault is **encrypted on your device with your master password before it is 
 
 The best sync method depends on **which devices and apps need to open your vault**:
 
-- **Syncing with an iPhone or Android phone:** Pick whichever KeePass-compatible app you prefer and choose a cloud service it supports:
-  - **iOS** (e.g. *KeePassium*, *Strongbox*): works well with **iCloud Drive**, **Google Drive**, **Dropbox**, **OneDrive**, and **WebDAV**.
+- **Syncing with an iPhone or Android phone:** Choose a cloud service that your mobile KeePass app also supports:
+  - **iOS** (e.g. *KeePassium*, *Strongbox*): works well with **Google Drive**, **Dropbox**, **OneDrive**, and **WebDAV**.
   - **Android**: depends on the app — for example, *KeePassDX* works smoothly with **Google Drive** (or a local folder synced with tools like Syncthing), while *Keepass2Android* includes built-in support for **Google Drive**, **Dropbox**, **OneDrive**, and **WebDAV**.
 - **Syncing between computers only:** Any built-in cloud service, WebDAV server, or folder-syncing tool works.
 
@@ -27,7 +27,7 @@ The best sync method depends on **which devices and apps need to open your vault
 
 ## Way 1: Use Any Synced Folder on Your Computer
 
-If you already have a folder on your computer that syncs across your devices (using iCloud Drive, a cloud provider's desktop app, Syncthing, or any other folder-syncing tool):
+If you already have a synced folder on your computer (such as Google Drive, Dropbox, OneDrive, or another syncing tool):
 
 1. Save or move your `.kdbx` vault file into that synced folder.
 2. Open that file in KeePassZ.
@@ -38,13 +38,13 @@ You don't need to sign in under **Settings → Sync**. KeePassZ watches the file
 
 ## Way 2: Built-in Google Drive, Dropbox, or OneDrive Sync
 
-If you don't have (or don't want) a cloud provider's desktop sync app installed on a computer, KeePassZ can sync directly:
+KeePassZ can also sync directly with your cloud storage:
 
 1. Open **Settings → Sync** (or choose **I already have a vault** on first launch).
 2. Choose **Google Drive**, **Dropbox**, or **OneDrive** and sign in once in your browser.
 3. Pick an existing `.kdbx` vault to link, or upload your current vault as a new file.
 
-> **Google Drive privacy:** When you connect Google Drive, KeePassZ only receives permission to access the single `.kdbx` file you pick or create — never any other files in your Drive.
+> **Why Google Drive is recommended:** It works across the widest range of mobile KeePass apps and only needs permission to access the single `.kdbx` file you pick or create.
 
 ---
 

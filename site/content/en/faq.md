@@ -43,7 +43,7 @@ You should be skeptical of any password manager. Every official KeePassZ release
 
 ## Is there an iOS or Android app?
 
-Not yet. Because your vault is a standard `.kdbx` file, you can pair KeePassZ with whichever mature KeePass-compatible app you like on iOS and Android (such as KeePassium, Strongbox, KeePassDX, or Keepass2Android) over the same cloud service or WebDAV server. That's the beauty of an open format — your vault isn't tied to a single vendor's apps.
+Not yet. Because your vault is a standard `.kdbx` file, you can pair KeePassZ with mature KeePass-compatible apps on iOS and Android (such as KeePassium, Strongbox, KeePassDX, or Keepass2Android) over the same cloud service or WebDAV server. That's the beauty of an open format — your vault isn't tied to a single vendor's apps.
 
 ## Who's behind KeePassZ, and is it sustainable?
 
