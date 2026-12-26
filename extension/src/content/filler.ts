@@ -15,9 +15,14 @@ const nativeSelectValueSetter = Object.getOwnPropertyDescriptor(
  * Framework-safe value injection (React, Vue, Angular, Svelte controlled inputs).
  */
 export function setInputValueSafely(input: HTMLInputElement, value: string): void {
-  if (input.disabled || input.readOnly) return;
+  if (input.disabled) return;
+  if (input.readOnly && input.value.length > 0) return;
 
   input.focus({ preventScroll: true });
+  // Empty `readonly` inputs are commonly anti-autofill traps unlocked on focus/mousedown.
+  if (input.readOnly && input.value.length === 0) {
+    input.readOnly = false;
+  }
 
   if (nativeInputValueSetter) {
     nativeInputValueSetter.call(input, value);

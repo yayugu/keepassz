@@ -422,6 +422,14 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       .filter((id) => !emailOnly || id.isEmail)
       .slice(0, 4);
 
+    // On a single-password signup or combined login/signup form, still pass matching saved logins
+    // alongside the password generator so users who want to sign in are never trapped by the
+    // generator. Never offer existing logins on change-password or confirm-password forms.
+    const entriesForMenu =
+      mode === "generate" && (form.intent === "change-password" || Boolean(form.confirmPasswordField))
+        ? []
+        : candRes.entries;
+
     menu.post({
       type: "kpz-menu-data",
       mode,
@@ -430,7 +438,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       theme: overlayTheme(menu, input),
       language: settings.language,
       capabilities: candRes.capabilities,
-      entries: candRes.entries,
+      entries: entriesForMenu,
       icons: candRes.icons,
       generatorRules: mode === "generate" ? fieldRulesFor(newPasswordInputs(form, input)) : null,
       fieldId: fieldId(form.newPasswordField ?? input),

@@ -684,4 +684,102 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].intent).toBe("signup");
     expect(forms[0].submitElement?.id).toBe("fb-sub");
   });
+
+  it("handles combined login/signup forms, empty readonly anti-autofill inputs, signup names, and email-vs-OTP", () => {
+    // 1. Combined "Sign up / Log in" button or "Sign In | Create Account" heading defaults to login-standard
+    let doc = mount(`
+      <form>
+        <h1>Sign In | Create Account</h1>
+        <input id="u" type="email" name="email" />
+        <input id="p" type="password" name="password" />
+        <button id="s" type="submit">Sign up / Log in</button>
+      </form>
+    `);
+    let forms = detectForms(doc, { host: "combined.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("login-standard");
+    expect(forms[0].passwordField?.id).toBe("p");
+
+    // 2. Secondary "Sign up" role="button" before "Log in" inside a sign-in container picks "Log in"
+    doc = mount(`
+      <div class="ds-sign-in-form__main">
+        <input id="u" type="text" placeholder="Email" />
+        <input id="p" type="password" placeholder="Password" />
+        <div id="reg" role="button">Sign up</div>
+        <div id="login" role="button">Log in</div>
+      </div>
+    `);
+    forms = detectForms(doc, { host: "signin.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("login-standard");
+    expect(forms[0].submitElement?.id).toBe("login");
+
+    // 3. Empty readonly anti-autofill inputs are detected, while pre-filled readonly inputs are skipped
+    doc = mount(`
+      <form>
+        <input id="locked" type="text" name="email" value="fixed@example.com" readonly />
+        <input id="u" type="text" name="username" placeholder="Username" readonly />
+        <input id="p" type="password" name="password" readonly />
+        <button type="submit">Sign in</button>
+      </form>
+    `);
+    forms = detectForms(doc, { host: "ro.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("login-standard");
+    expect(forms[0].usernameField?.id).toBe("u");
+    expect(forms[0].passwordField?.id).toBe("p");
+
+    // 4. Rails user[name] with Chinese "姓名" is skipped in favor of user[username], and Russian nickname is picked
+    doc = mount(`
+      <form>
+        <h1>立即注册</h1>
+        <input id="user_name" type="text" name="user[name]" placeholder="姓名" />
+        <input id="user_username" type="text" name="user[username]" placeholder="个人空间地址" />
+        <input id="user_pw" type="password" name="user[password]" />
+        <button type="submit">立即注册</button>
+      </form>
+    `);
+    forms = detectForms(doc, { host: "gitee.example.cn" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("signup");
+    expect(forms[0].usernameField?.id).toBe("user_username");
+
+    doc = mount(`
+      <form>
+        <h1>Зарегистрироваться</h1>
+        <input id="nick" type="text" name="name" placeholder="Имя или ник" />
+        <input id="em" type="text" name="email" inputmode="email" placeholder="Почта" />
+        <input id="pw" type="password" name="password" placeholder="Пароль" />
+        <button type="submit">Зарегистрироваться</button>
+      </form>
+    `);
+    forms = detectForms(doc, { host: "funpay.example.ru" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("signup");
+    expect(forms[0].usernameField?.id).toBe("nick");
+
+    // 5. Text input with own name/placeholder "email" is not hijacked as otp-single by nearby verification-code text
+    doc = mount(`
+      <form>
+        <label for="em">Email <span>Email verification code</span></label>
+        <input id="em" type="text" name="email" placeholder="Email" />
+        <input id="pw" type="password" name="password" placeholder="Password" />
+        <button type="submit">Log in</button>
+      </form>
+    `);
+    forms = detectForms(doc, { host: "sejda.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("login-standard");
+    expect(forms[0].emailField?.id).toBe("em");
+    expect(forms[0].totpField).toBeUndefined();
+
+    // 6. Subscribe-wrap / has-subscription containers without passwords are rejected
+    doc = mount(`
+      <form class="wp-block-form has-subscription">
+        <input id="sub" type="email" name="email" placeholder="Email Address" />
+        <button type="submit">Sign up</button>
+      </form>
+    `);
+    expect(detectForms(doc, { host: "news.example.org" })).toHaveLength(0);
+  });
 });

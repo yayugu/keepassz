@@ -240,8 +240,19 @@ function InlineMenuApp() {
             )}
           </div>
         ) : generating ? (
-          <SuggestedPassword key={data.fieldId} rules={data.generatorRules ?? {}} showOptions={showOptions}
-            onUse={(password) => postParent({ action: "fill-generated", password })} />
+          <>
+            <SuggestedPassword key={data.fieldId} rules={data.generatorRules ?? {}} showOptions={showOptions}
+              onUse={(password) => postParent({ action: "fill-generated", password })} />
+            {entries.length > 0 && (
+              <div class="kpz-inline-list">
+                <div class="kpz-section-label"><span>{t("ext.inline.section_logins")}</span></div>
+                {entries.map((entry) => (
+                  <EntryRow key={entry.uuid} entry={entry} icons={icons} dark={dark}
+                    onFill={() => postParent({ action: "fill-entry", uuid: entry.uuid })} />
+                ))}
+              </div>
+            )}
+          </>
         ) : totp ? (
           <div class="kpz-inline-list">
             <button class="kpz-inline-code" data-kpz-item disabled={!remaining}

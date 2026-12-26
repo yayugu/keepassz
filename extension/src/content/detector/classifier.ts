@@ -125,10 +125,10 @@ const CONFIRM_EMAIL_RE =
   /\b(confirm|retype|repeat|re[-_ ]?enter|verify)[-_\s]*(e[-_ ]?mail|mail)|\b(e[-_ ]?mail|mail)[-_\s]*(confirm|again|repeat|verify|2)\b|メールアドレス.*確認/i;
 
 const FULL_NAME_LABEL_RE =
-  /\b(your\s+name|full\s+name|real\s+name|first\s+and\s+last\s+name|vor[- ]?und\s+nachname|nom\s+complet|nombre\s+completo|nome\s+completo|volledige\s+naam)\b/i;
+  /\b(your\s+name|full\s+name|real\s+name|first\s+and\s+last\s+name|vor[- ]?und\s+nachname|nom\s+complet|nombre\s+completo|nome\s+completo|volledige\s+naam)\b|姓名|お名前|성명/i;
 
 const SIGNUP_NICKNAME_RE =
-  /\b(nick[-_ ]?name|screen[-_ ]?name|screenname)\b|ニックネーム/i;
+  /\b(nick[-_ ]?name|screen[-_ ]?name|screenname)\b|ニックネーム|ник(нейм)?|昵称|暱稱|닉네임/i;
 
 const PASSWORD_WORD_RE =
   /\b(pass\w*|pswd|pwd|pw|pin|mot\s+de\s+passe|contrase[nñ]a|senha|wachtwoord|has[lł]o|l[oö]senord|sifre|parola|heslo|jelsz[oó]|salasana|adgangskode|passord|kata\s+sandi|kata\s+laluan)\b|şifre|parolă|mật\s+khẩu|пароль|κωδικός|كلمة\s+المرور|رمز\s+عبور|סיסמה|पासवर्ड|รหัสผ่าน|パスワード|비밀번호|密码|密碼/i;
@@ -225,12 +225,14 @@ function isSearchContext(input: HTMLInputElement): boolean {
 function isFullNameField(input: HTMLInputElement, sig: string): boolean {
   const rawName = (input.getAttribute("name") ?? "").toLowerCase();
   const rawId = (input.getAttribute("id") ?? "").toLowerCase();
-  const hasExplicitUserToken =
-    EXPLICIT_USERNAME_ATTR_RE.test(rawName) || EXPLICIT_USERNAME_ATTR_RE.test(rawId);
-  if (hasExplicitUserToken) return false;
+  // Rails/PHP `user[name]` auto-generates `id="user_name"` which would match `user[-_ ]?name`,
+  // so check `[name]` + explicit full-name label before the username-token early return.
   if (/\[name\]$/.test(rawName) && !/username/.test(rawId) && FULL_NAME_LABEL_RE.test(sig)) {
     return true;
   }
+  const hasExplicitUserToken =
+    EXPLICIT_USERNAME_ATTR_RE.test(rawName) || EXPLICIT_USERNAME_ATTR_RE.test(rawId);
+  if (hasExplicitUserToken) return false;
   if (/[-_]name([-_]|$)/.test(rawId) && !/username/.test(rawId) && FULL_NAME_LABEL_RE.test(sig)) {
     return true;
   }
@@ -284,10 +286,14 @@ export function classifyField(input: HTMLInputElement): ClassifiedField {
   }
 
   // OTP single-digit or single-field checks BEFORE phone negative check (because tel/numeric can overlap),
-  // but never hijack explicit email inputs or non-OTP code fields (captcha, postal/pincode, coupon, CVV).
+  // but never hijack explicit email inputs (including type="text" whose own name/id/placeholder says email)
+  // or non-OTP code fields (captcha, postal/pincode, coupon, CVV).
+  const ownMeta = `${input.getAttribute("name") ?? ""} ${input.getAttribute("id") ?? ""} ${input.getAttribute("placeholder") ?? ""}`;
+  const ownSaysEmail = EMAIL_RE.test(ownMeta) && !OTP_RE.test(ownMeta);
   if (
     type !== "email" &&
     !acTokens.includes("email") &&
+    !ownSaysEmail &&
     !/\b(captcha|zip|postal|postcode|pincode|coupon|promo|voucher|discount|giftcard|cvv|cvc|card[-_ ]?number)\b|郵便番号|クーポン|プロモ|カード番号/i.test(sig) &&
     OTP_RE.test(sig) &&
     !DATE_TIME_NEGATIVE_RE.test(sig)
@@ -367,13 +373,17 @@ function isExcludedSubmitCandidate(el: HTMLElement): boolean {
   return false;
 }
 
-function findActionButtonInScope(scope: Element, allowGenericSubmit = false): HTMLElement | undefined {
+function findActionButtonInScope(
+  scope: Element,
+  allowGenericSubmit = false,
+  ctx?: ContainerContextText,
+): HTMLElement | undefined {
   const btns = querySelectorAllDeep<HTMLElement>(
     scope,
     "button, input[type='submit'], input[type='button'], [role='button']",
   ).filter((el) => isElementVisible(el) && !isExcludedSubmitCandidate(el));
 
-  return btns.find((b) => {
+  const matched = btns.filter((b) => {
     const text = elementActionText(b);
     return (
       text.length > 0 &&
@@ -384,9 +394,38 @@ function findActionButtonInScope(scope: Element, allowGenericSubmit = false): HT
         (allowGenericSubmit && GENERIC_SUBMIT_BTN_RE.test(text)))
     );
   });
+  if (matched.length <= 1) return matched[0];
+
+  // When multiple action buttons exist and the first match has the OPPOSITE intent of the
+  // container's own unambiguous login/signup cue (e.g. a secondary "Sign up" link-button above
+  // the primary "Log in" button on a sign-in form), prefer the button matching the container cue.
+  if (ctx) {
+    const firstText = elementActionText(matched[0]);
+    const cue = `${ctx.firstHeading} ${ctx.containerMeta}`;
+    const cueLogin = STRONG_LOGIN_CONTEXT_RE.test(cue) && !SIGNUP_CONTEXT_RE.test(cue);
+    const cueSignup = SIGNUP_CONTEXT_RE.test(cue) && !STRONG_LOGIN_CONTEXT_RE.test(cue);
+    if (cueLogin && SIGNUP_CONTEXT_RE.test(firstText) && !LOGIN_CONTEXT_RE.test(firstText)) {
+      const loginBtn = matched.find((b) => {
+        const text = elementActionText(b);
+        return LOGIN_CONTEXT_RE.test(text) && !SIGNUP_CONTEXT_RE.test(text);
+      });
+      if (loginBtn) return loginBtn;
+    } else if (cueSignup && STRONG_LOGIN_CONTEXT_RE.test(firstText) && !SIGNUP_CONTEXT_RE.test(firstText)) {
+      const signupBtn = matched.find((b) => {
+        const text = elementActionText(b);
+        return SIGNUP_CONTEXT_RE.test(text) && !STRONG_LOGIN_CONTEXT_RE.test(text);
+      });
+      if (signupBtn) return signupBtn;
+    }
+  }
+  return matched[0];
 }
 
-function findSubmitElement(container: Element, allowGenericSubmit = false): HTMLElement | undefined {
+function findSubmitElement(
+  container: Element,
+  allowGenericSubmit = false,
+  ctx?: ContainerContextText,
+): HTMLElement | undefined {
   const explicits: HTMLElement[] = querySelectorAllDeep<HTMLElement>(
     container,
     "button[type='submit'], input[type='submit']",
@@ -413,7 +452,7 @@ function findSubmitElement(container: Element, allowGenericSubmit = false): HTML
   if (visibleExplicit) return visibleExplicit;
 
   // Visible buttons / role="button" matching login / signup / change-pw action text
-  const matchedBtn = findActionButtonInScope(container, allowGenericSubmit);
+  const matchedBtn = findActionButtonInScope(container, allowGenericSubmit, ctx);
   if (matchedBtn) return matchedBtn;
 
   // Visible button-like <a> elements (very common on JP/KR/CN/DE login pages)
@@ -455,7 +494,7 @@ function findSubmitElement(container: Element, allowGenericSubmit = false): HTML
     // Don't cross into an ancestor that wraps multiple distinct <form>s
     const nestedForms = anc.querySelectorAll("form");
     if (nestedForms.length > 1) break;
-    const nearby = findActionButtonInScope(anc);
+    const nearby = findActionButtonInScope(anc, false, ctx);
     if (nearby) return nearby;
     anc = anc.parentElement;
   }
@@ -507,8 +546,10 @@ function isSinglePasswordSignup(
   }
 
   const submitText = elementActionText(submitElement);
-  const hasSignupSubmit = SIGNUP_CONTEXT_RE.test(submitText);
-  const hasSignupHeading = SIGNUP_CONTEXT_RE.test(ctx.firstHeading);
+  // Combined "Sign up / Log in" or "Sign In | Create Account" forms should default to login-standard
+  // (users sign in far more often than they sign up) unless the password field explicitly asks for a new password.
+  const hasSignupSubmit = SIGNUP_CONTEXT_RE.test(submitText) && !STRONG_LOGIN_CONTEXT_RE.test(submitText);
+  const hasSignupHeading = SIGNUP_CONTEXT_RE.test(ctx.firstHeading) && !STRONG_LOGIN_CONTEXT_RE.test(ctx.firstHeading);
 
   // Explicit login submit or primary heading beats secondary signup links/buttons in the same form.
   if (strongLogin) {
@@ -654,7 +695,7 @@ function isNonLoginPasswordlessForm(
     submitElement?.getAttribute("data-testid") ?? "",
   ].join(" ");
   const hasExplicitNewsletterMeta =
-    /\b(newsletter|mailing[-_ ]?list|unsubscribe|subscribe[-_ ]?form|footersubscribe|footersubemail)\b|newsletter|email[-_]?opt[-_]?in|opt[-_]?in[-_]?email|mailing[-_]?list|メルマガ|メールマガジン|ニュースレター|購読/i.test(
+    /\b(newsletter|mailing[-_ ]?list|unsubscribe|subscribe[-_ ]?(form|wrap|box|widget|section|container|bar|block|banner)|has[-_ ]?subscription|footersubscribe|footersubemail)\b|newsletter|email[-_]?opt[-_]?in|opt[-_]?in[-_]?email|mailing[-_]?list|メルマガ|メールマガジン|ニュースレター|購読/i.test(
       `${ctx.containerMeta} ${controlMeta}`,
     );
   if (!hasExplicitUserAc && hasExplicitNewsletterMeta) {
@@ -734,7 +775,7 @@ function detectAutomatically(doc: Document): DetectedForm[] {
     const ctx = getContainerContextText(container);
     const combinedCtx = `${ctx.headings} ${ctx.buttons}`;
     const hasPasswordInput = inputs.some((el) => inputType(el) === "password");
-    const submitElement = findSubmitElement(container, hasPasswordInput);
+    const submitElement = findSubmitElement(container, hasPasswordInput, ctx);
 
     // Payment card fields take their inputs out of login detection.
     let card = detectCardFields(controls, combinedCtx);

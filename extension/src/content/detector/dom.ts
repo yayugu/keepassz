@@ -49,8 +49,16 @@ export function isElementVisible(el: HTMLElement): boolean {
     if (t === "hidden") return false;
     // Submit/button inputs are often disabled until the user fills fields (just like <button disabled>);
     // keep them visible so findSubmitElement picks them instead of falling back to hidden inputs.
-    if (t !== "submit" && t !== "button" && t !== "image" && (el.disabled || el.readOnly)) {
-      return false;
+    if (t !== "submit" && t !== "button" && t !== "image") {
+      if (el.disabled) return false;
+      // Many sites set `readonly` on empty credential inputs and remove it on focus to block
+      // browser autofill (e.g. `readonly onfocus="this.removeAttribute('readonly')"`). Keep empty
+      // readonly text/email/password/tel inputs visible, while still skipping pre-filled readonly
+      // display fields.
+      if (el.readOnly) {
+        const isAntiAutofillType = t === "text" || t === "email" || t === "password" || t === "tel" || t === "";
+        if (!isAntiAutofillType || el.value.length > 0) return false;
+      }
     }
   }
   if (el instanceof HTMLSelectElement && el.disabled) return false;
