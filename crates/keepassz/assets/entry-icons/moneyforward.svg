@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+<g transform="translate(2.576 -0.184)">
   <defs><mask id="kpz-moneyforward-m" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><rect x="0" y="0" width="1024" height="1024" fill="#FFFFFF"/><path fill="#000000" d="M269 656 329 464C336 441 356 425 379 425 397 425 413 433 424 448L466 500 515 359C522 337 541 322 563 322 581 321 598 330 609 346L684 450 785 286 850 390 733 576C724 592 707 602 688 602 670 602 654 594 643 579L583 493 537 628C530 649 512 664 490 665 472 666 455 658 444 644L402 593 372 687C364 712 340 728 315 726 281 723 259 689 269 656Z"/></mask></defs>
   <g transform="translate(-0.177 2.593) scale(0.057716)">
     <g mask="url(#kpz-moneyforward-m)">
@@ -6,4 +7,5 @@
     <path fill="#FFFFFF" d="M956 222C956 260 926 290 888 290 851 290 819 260 819 222 819 184 851 154 888 154 926 154 956 184 956 222Z"/>
     </g>
   </g>
+</g>
 </svg>

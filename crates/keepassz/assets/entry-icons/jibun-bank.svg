@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128">
+<g transform="translate(-2.750 2.625)">
   <defs><clipPath id="kpz-jibun-bank-bot"><rect x="0" y="0" width="597" height="1024"/></clipPath></defs>
   <g transform="translate(10.205 11.572) scale(0.205564)">
     <g transform="matrix(1.25 0 0 -1.25 140.04 64.347)">
@@ -32,4 +33,5 @@
     </g>
   </g></g>
   </g>
+</g>
 </svg>
