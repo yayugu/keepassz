@@ -571,4 +571,117 @@ describe("Smart Form Detection Engine", () => {
     `);
     expect(detectForms(doc, { host: "news.example.com" })).toHaveLength(0);
   });
+
+  it("handles extended multilingual logins, Arabic sign-in vs signup, and non-ASCII forgot buttons", () => {
+    // Arabic sign-in ("تسجيل الدخول") must stay login-standard, not signup
+    let doc = mount(`
+      <form>
+        <h1>تسجيل الدخول</h1>
+        <input id="u" type="email" name="email" />
+        <input id="p" type="password" name="password" />
+        <button id="s" type="submit">تسجيل الدخول</button>
+      </form>
+    `);
+    let forms = detectForms(doc, { host: "ar.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("login-standard");
+    expect(forms[0].passwordField?.id).toBe("p");
+
+    // Multistep with forgot-email button inside wrapper and Next button in sibling (ar/fa/hi/th/vi/uk)
+    for (const [label, forgotTxt, nextTxt] of [
+      ["Arabic", "هل نسيت بريدك الإلكتروني؟", "التالي"],
+      ["Persian", "ایمیلتان را فراموش کرده‌اید؟", "بعدی"],
+      ["Hindi", "ईमेल पता याद नहीं है?", "आगे बढ़ें"],
+      ["Thai", "หากลืมอีเมล", "ถัดไป"],
+      ["Vietnamese", "Bạn quên địa chỉ email?", "Tiếp theo"],
+      ["Ukrainian", "Забули електронну адресу?", "Далі"],
+    ] as const) {
+      doc = mount(`
+        <div class="card">
+          <section class="step">
+            <input id="u" type="email" name="identifier" />
+            <button id="forgot" type="button">${forgotTxt}</button>
+          </section>
+          <div class="actions">
+            <button id="next" type="button">${nextTxt}</button>
+          </div>
+        </div>
+      `);
+      forms = detectForms(doc, { host: "accounts.example.com" });
+      expect(forms, label).toHaveLength(1);
+      expect(forms[0].intent, label).toBe("login-multistep-user");
+      expect(forms[0].submitElement?.id, label).toBe("next");
+    }
+  });
+
+  it("avoids hidden submit fallbacks, OTP false positives on email/pincode/captcha, and Devise login-as-signup", () => {
+    // 1. Never return a hidden <input type="submit"> when no visible submit exists
+    let doc = mount(`
+      <form>
+        <input id="u" type="email" autocomplete="username" />
+        <input id="hidden-sub" type="submit" style="display:none" value="Continue" />
+      </form>
+    `);
+    let forms = detectForms(doc, { host: "hidden-sub.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].submitElement).toBeUndefined();
+
+    // 2. Explicit email, postal pincode, and captcha must not be classified as otp-single
+    doc = mount(`
+      <form>
+        <h1>Login</h1>
+        <input id="otp-email" type="email" name="email" autocomplete="email" placeholder="you@example.com" />
+        <input id="pin" type="text" name="postalPincode" placeholder="Postal Pincode" maxlength="6" />
+        <input id="cap" type="text" name="txtCaptcha" placeholder="Verification Code" maxlength="6" />
+        <button type="submit">Sign in</button>
+      </form>
+    `);
+    forms = detectForms(doc, { host: "otp-fp.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("login-multistep-user");
+    expect(forms[0].emailField?.id).toBe("otp-email");
+    expect(forms[0].totpField).toBeUndefined();
+
+    // 3. Rails Devise new_session_user_password with current-password + Log in stays login-standard
+    doc = mount(`
+      <form id="new_session">
+        <input id="u" type="email" name="user[email]" />
+        <input id="new_session_user_password" type="password" name="user[password]" autocomplete="current-password" />
+        <button type="submit">Log in</button>
+      </form>
+    `);
+    forms = detectForms(doc, { host: "devise.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("login-standard");
+    expect(forms[0].passwordField?.id).toBe("new_session_user_password");
+
+    // 4. Footer newsletter and explicit Newsletter-Body with German "anmelden" are rejected
+    doc = mount(`
+      <section class="Newsletter-Body">
+        <input id="de-nl" type="email" name="email" placeholder="E-Mail-Adresse" />
+        <button type="button">anmelden</button>
+      </section>
+      <footer>
+        <form>
+          <input id="ft-nl" type="email" name="email" placeholder="Email Address" />
+          <button type="submit">Sign Up</button>
+        </form>
+      </footer>
+    `);
+    expect(detectForms(doc, { host: "portal.example.de" })).toHaveLength(0);
+
+    // 5. Password-bearing form detects generic Submit / role="button" submit controls
+    doc = mount(`
+      <form>
+        <h1>Sign up</h1>
+        <input id="em" type="email" name="email" />
+        <input id="pw" type="password" autocomplete="new-password" />
+        <div id="fb-sub" role="button">Submit</div>
+      </form>
+    `);
+    forms = detectForms(doc, { host: "social.example.com" });
+    expect(forms).toHaveLength(1);
+    expect(forms[0].intent).toBe("signup");
+    expect(forms[0].submitElement?.id).toBe("fb-sub");
+  });
 });

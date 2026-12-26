@@ -382,7 +382,7 @@ export function getContainerContextText(container: Element): ContainerContextTex
 }
 
 const NON_SUBMIT_BTN_RE =
-  /^(show|hide|reveal|toggle|view|toon|verberg|anzeigen|verbergen|afficher|masquer|mostrar|ocultar|mostra|nascondi|pokaż|ukryj|visa|dölj|göster|gizle|показать|скрыть|보기|숨기기|显示|隐藏|顯示|隱藏|表示|非表示|パスワードを表示|passwort anzeigen|clear|reset|close|cancel|back|forgot\b.*)$|忘れた|お忘れ|vergessen|oubli[eé]|olvid[eé]|dimenticat|esqueci|vergeten|잊으셨|忘记|忘記/i;
+  /^(show|hide|reveal|toggle|view|toon|verberg|anzeigen|verbergen|afficher|masquer|mostrar|ocultar|mostra|nascondi|pokaż|ukryj|visa|dölj|göster|gizle|показать|скрыть|보기|숨기기|显示|隐藏|顯示|隱藏|表示|非表示|パスワードを表示|passwort anzeigen|clear|reset|close|cancel|back|forgot\b.*)$|忘れた|お忘れ|vergessen|oubli[eé]|olvid[eé]|dimenticat|esqueci|vergeten|잊으셨|忘记|忘記|نسيت|فراموش|ลืม|याद\s+नहीं/i;
 
 function isLikelyFormActionControl(el: Element): boolean {
   if (!(el instanceof HTMLElement) || !isElementVisible(el)) return false;
@@ -398,17 +398,17 @@ function isLikelyFormActionControl(el: Element): boolean {
     if (el.getAttribute("type")?.toLowerCase() === "submit") return true;
     // Skip icon-only, password-visibility toggle, forgot-link, or question buttons inside field wrappers
     if (!text) return false;
-    if (NON_SUBMIT_BTN_RE.test(text) || /[?？]$/.test(text)) return false;
+    if (NON_SUBMIT_BTN_RE.test(text) || /[?？؟]$/.test(text)) return false;
     const idCls = `${el.id} ${typeof el.className === "string" ? el.className : ""}`;
     if (/visibility[-_]?toggle|show[-_]?pass|hide[-_]?pass|eye|clear|forgot/i.test(idCls)) return false;
     return true;
   }
   if (el.getAttribute("role") === "button") {
-    return text.length > 0 && !NON_SUBMIT_BTN_RE.test(text) && !/[?？]$/.test(text);
+    return text.length > 0 && !NON_SUBMIT_BTN_RE.test(text) && !/[?？؟]$/.test(text);
   }
   if (el.tagName.toLowerCase() === "a") {
     const clsId = `${el.id} ${typeof el.className === "string" ? el.className : ""}`;
-    return /\b(btn|button|submit|login)\b|btn[-_]|button[-_]/i.test(clsId) && text.length > 0 && !/[?？]$/.test(text);
+    return /\b(btn|button|submit|login)\b|btn[-_]|button[-_]/i.test(clsId) && text.length > 0 && !/[?？؟]$/.test(text);
   }
   // Div/span styled as a submit button
   const cls = typeof el.className === "string" ? el.className : "";

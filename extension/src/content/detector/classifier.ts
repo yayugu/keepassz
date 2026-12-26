@@ -63,7 +63,7 @@ const SUPPORTED_INPUT_TYPES = new Set(["text", "email", "password", "tel", "numb
 // (e.g. "Search by email", "Email subject", "Shipping street address").
 // Note: exclude "country code" (e.g. "Email/Phone (without country code)") from matching `country`.
 const HARD_NEGATIVE_RE =
-  /\b(search|query|keyword|filter|coupon|promo|voucher|discount|giftcard|zip|postal|postcode|fax|amount|price|qty|quantity|comment|message|subject|captcha|cvv|cvc|card[-_ ]?number|expir|street|city|state|country(?!\s*code)|first[-_ ]?name|last[-_ ]?name|newsletter)\b|検索|キーワード|絞り込み|クーポン|プロモ|郵便番号|金額|数量|コメント|お問い合わせ|住所|氏名|フリガナ|カード番号|セキュリティコード|상태\s*메시지|메시지/i;
+  /\b(search|query|keyword|filter|coupon|promo|voucher|discount|giftcard|zip|postal|postcode|pincode|fax|amount|price|qty|quantity|comment|message|subject|captcha|cvv|cvc|card[-_ ]?number|expir|street|city|state|country(?!\s*code)|first[-_ ]?name|last[-_ ]?name|newsletter)\b|検索|キーワード|絞り込み|クーポン|プロモ|郵便番号|金額|数量|コメント|お問い合わせ|住所|氏名|フリガナ|カード番号|セキュリティコード|상태\s*메시지|메시지/i;
 
 // Date/time/calendar words used to ignore abused autocomplete="one-time-code" on datepickers
 const DATE_TIME_NEGATIVE_RE =
@@ -110,10 +110,10 @@ const NEGATIVE_AC_TOKENS = new Set([
 // Korean, or words starting/ending with accented characters like `üye`, `şifre`, `giriş`, `continúa`)
 // outside `\b(...)\b` so they actually match!
 const USERNAME_RE =
-  /\b(user[-_ ]?name|user[-_ ]?id|userid|login[-_ ]?id|loginid|login|account|acct|member[-_ ]?id|handle|identifier|uid|uname|screen[-_ ]?name|screenname|e[-_ ]?mail|emailaddress|mailaddress|mail|benutzername|zugangsnummer|anmeldename|kundennummer|identifiant|courriel|usuario|utente|nome\s+utente|gebruikersnaam|inlognaam|uzytkownik|anvandarnamn|kullanici\s*adi|e[-_ ]?posta|eposta|e[-_ ]?post|epost|correo)\b|usuário|użytkownik|användarnamn|kullanıcı\s*adı|логин|почта|имя\s+пользователя|имя\s+ящика|ユーザー名|ユーザ名|ユーザーid|ユーザid|ログインid|ログイン名|会員id|アカウント|メールアドレス|eメール|メール|아이디|이메일|계정|账号|帳號|用户名|用戶名|使用者名稱|邮箱|郵箱|电子邮箱|電子郵件|電郵|お客さま番号|お客様番号|okyakusama/i;
+  /\b(user[-_ ]?name|user[-_ ]?id|userid|login[-_ ]?id|loginid|login|account|acct|member[-_ ]?id|handle|identifier|uid|uname|screen[-_ ]?name|screenname|e[-_ ]?mail|emailaddress|mailaddress|mail|benutzername|zugangsnummer|anmeldename|kundennummer|identifiant|courriel|usuario|utente|nome\s+utente|gebruikersnaam|inlognaam|uzytkownik|anvandarnamn|kullanici\s*adi|e[-_ ]?posta|eposta|e[-_ ]?post|epost|correo|brugernavn|brukernavn|nama\s+pengguna|nume\s+utilizator)\b|usuário|użytkownik|användarnamn|kullanıcı\s*adı|uživatelské\s+jméno|felhasználónév|käyttäjätunnus|sähköposti|tên\s+đăng\s+nhập|логин|почта|имя\s+пользователя|имя\s+ящика|логін|ім['’]я\s+користувача|електронна\s+пошта|όνομα\s+χρήστη|اسم\s+المستخدم|البريد\s+الإلكتروني|نام\s+کاربری|ایمیل|שם\s+משתמש|אימייל|उपयोगकर्ता\s+नाम|ईमेल|ชื่อผู้ใช้|อีเมล|ユーザー名|ユーザ名|ユーザーid|ユーザid|ログインid|ログイン名|会員id|アカウント|メールアドレス|eメール|メール|아이디|이메일|계정|账号|帳號|帐户|帳戶|用户名|用戶名|使用者名稱|邮箱|郵箱|电子邮箱|電子郵件|電郵|お客さま番号|お客様番号|okyakusama/i;
 
 const STRONG_IDENTIFIER_RE =
-  /\b(user[-_ ]?name|user[-_ ]?id|userid|login[-_ ]?id|loginid|login|member[-_ ]?id|screen[-_ ]?name|screenname|e[-_ ]?mail|emailaddress|mailaddress|mail|benutzername|zugangsnummer|identifiant|courriel|usuario|utente|gebruikersnaam|e[-_ ]?posta|eposta|e[-_ ]?post|epost|correo)\b|usuário|użytkownik|användarnamn|kullanıcı|логин|почта|имя\s+ящика|ユーザー名|ユーザ名|ユーザーid|ユーザid|ログインid|会員id|メールアドレス|eメール|メール|아이디|이메일|账号|帳號|用户名|用戶名|邮箱|郵箱|电子邮箱|電子郵件/i;
+  /\b(user[-_ ]?name|user[-_ ]?id|userid|login[-_ ]?id|loginid|login|member[-_ ]?id|screen[-_ ]?name|screenname|e[-_ ]?mail|emailaddress|mailaddress|mail|benutzername|zugangsnummer|identifiant|courriel|usuario|utente|gebruikersnaam|e[-_ ]?posta|eposta|e[-_ ]?post|epost|correo|brugernavn|brukernavn|nama\s+pengguna|nume\s+utilizator)\b|usuário|użytkownik|användarnamn|kullanıcı|uživatelské\s+jméno|felhasználónév|käyttäjätunnus|sähköposti|tên\s+đăng\s+nhập|логин|почта|имя\s+ящика|логін|електронна\s+пошта|όνομα\s+χρήστη|اسم\s+المستخدم|البريد\s+الإلكتروني|نام\s+کاربری|ایمیل|שם\s+משתמש|אימייל|उपयोगकर्ता\s+नाम|ईमेल|ชื่อผู้ใช้|อีเมล|ユーザー名|ユーザ名|ユーザーid|ユーザid|ログインid|会員id|メールアドレス|eメール|メール|아이디|이메일|账号|帳號|帐户|帳戶|用户名|用戶名|邮箱|郵箱|电子邮箱|電子郵件/i;
 
 const EXPLICIT_USERNAME_ATTR_RE =
   /\b(user[-_ ]?name|user[-_ ]?id|userid|ouser[-_ ]?id|login[-_ ]?id|loginid|member[-_ ]?id|j[-_ ]?username\d*|screen[-_ ]?name|screenname|uname|uid|handle|acct|account)\b/i;
@@ -131,31 +131,31 @@ const SIGNUP_NICKNAME_RE =
   /\b(nick[-_ ]?name|screen[-_ ]?name|screenname)\b|ニックネーム/i;
 
 const PASSWORD_WORD_RE =
-  /\b(pass\w*|pswd|pwd|pw|pin|mot\s+de\s+passe|contrase[nñ]a|senha|wachtwoord|has[lł]o|l[oö]senord|sifre|parola)\b|şifre|пароль|パスワード|비밀번호|密码|密碼/i;
+  /\b(pass\w*|pswd|pwd|pw|pin|mot\s+de\s+passe|contrase[nñ]a|senha|wachtwoord|has[lł]o|l[oö]senord|sifre|parola|heslo|jelsz[oó]|salasana|adgangskode|passord|kata\s+sandi|kata\s+laluan)\b|şifre|parolă|mật\s+khẩu|пароль|κωδικός|كلمة\s+المرور|رمز\s+عبور|סיסמה|पासवर्ड|รหัสผ่าน|パスワード|비밀번호|密码|密碼/i;
 
 const NEW_PW_RE =
-  /\b(new[-_ ]?pass\w*|pass\w*[-_ ]?new|create[-_ ]?(a[-_ ]?)?pass\w*|choose[-_ ]?(a[-_ ]?)?pass\w*|set[-_ ]?(a[-_ ]?)?pass\w*|signup[-_ ]?pass\w*|register[-_ ]?pass\w*|registration[-_ ]?(form[-_ ]?)?pass\w*|neues\s+passwort|nouveau\s+mot\s+de\s+passe|nueva\s+contrase[nñ]a|nuova\s+password|nova\s+senha|nieuw\s+wachtwoord|nowe\s+has[lł]o|nytt\s+l[oö]senord|yeni\s+[sş]ifre)\b|новый\s+пароль|新しいパスワード|新規パスワード|새\s*비밀번호|新密码|新密碼/i;
+  /\b(new[-_ ]?pass\w*|pass\w*[-_ ]?new|create[-_ ]?(a[-_ ]?)?pass\w*|choose[-_ ]?(a[-_ ]?)?pass\w*|set[-_ ]?(a[-_ ]?)?pass\w*|signup[-_ ]?pass\w*|register[-_ ]?pass\w*|registration[-_ ]?(form[-_ ]?)?pass\w*|neues\s+passwort|nouveau\s+mot\s+de\s+passe|nueva\s+contrase[nñ]a|nuova\s+password|nova\s+senha|nieuw\s+wachtwoord|nowe\s+has[lł]o|nytt\s+l[oö]senord|yeni\s+[sş]ifre)\b|новый\s+пароль|новий\s+пароль|新しいパスワード|新規パスワード|새\s*비밀번호|新密码|新密碼/i;
 
 const CONFIRM_PW_RE =
-  /\b(confirm|re[-_ ]?enter|retype|repeat|verify|again|pass\w*2|pw2|repass\w*|rptpass\w*|wiederholen|best[aä]tigen|confirmer|confirmar|repetir|conferma|herhaal|powt[oó]rz|potwierdz|bekr[aä]fta|tekrar|onayla)\b|potwierdź|повторите|подтвердите|確認|再入力|もう一度|확인|确认密码|確認密碼|再次输入|再次輸入/i;
+  /\b(confirm|re[-_ ]?enter|retype|repeat|verify|again|pass\w*2|pw2|repass\w*|rptpass\w*|wiederholen|best[aä]tigen|confirmer|confirmar|repetir|conferma|herhaal|powt[oó]rz|potwierdz|bekr[aä]fta|tekrar|onayla)\b|potwierdź|повторите|подтвердите|повторіть|підтвердіть|確認|再入力|もう一度|확인|确认密码|確認密碼|再次输入|再次輸入/i;
 
 const CURRENT_PW_RE =
   /\b(current[-_ ]?pass\w*|old[-_ ]?pass\w*|existing[-_ ]?pass\w*)\b|現在のパスワード|旧パスワード|현재\s*비밀번호|当前密码|目前密碼/i;
 
 const OTP_RE =
-  /\b(otp|totp|2fa|mfa|two[-_ ]?factor|auth[-_ ]?code|verif(y|ication)[-_ ]?code|one[-_ ]?time|security[-_ ]?code|passcode|token|pin[-_ ]?code)\b|ワンタイム|認証コード|確認コード|二段階|2段階|セキュリティコード/i;
+  /\b(otp|totp|2fa|mfa|two[-_ ]?factor|auth[-_ ]?code|verif(y|ication)[-_ ]?code|one[-_ ]?time|security[-_ ]?code|passcode|token|pin[-_ ]?code)\b|ワンタイム|認証コード|確認コード|二段階|2段階|セキュリティコード|رمز\s+التحقق|کد\s+تایید|קוד\s+אימות|รหัสยืนยัน|mã\s+xác\s+nhận/i;
 
 const STRONG_LOGIN_CONTEXT_RE =
-  /\b(sign[-_ ]?in|log[-_ ]?in|signin|login|authenticate|anmelden|einloggen|se\s+connecter|connexion|s['’]identifier|iniciar?\s+sesi[oó]n|entrar|entra|acceder|ingresar|accedi|fazer\s+login|acessar|inloggen|aanmelden|zaloguj|logowanie|logga\s+in|giris(\s+yap)?|oturum\s+ac)\b|giriş(\s+yap)?|oturum\s+aç|войти|вход|ログイン|サインイン|로그인|登录|登入/i;
+  /\b(sign[-_ ]?in|log[-_ ]?in|signin|login|authenticate|anmelden|einloggen|se\s+connecter|connexion|s['’]identifier|iniciar?\s+sesi[oó]n|entrar|entra|acceder|ingresar|accedi|fazer\s+login|acessar|inloggen|aanmelden|zaloguj|logowanie|logga\s+in|log\s+ind|logg\s+inn|kirjaudu|giris(\s+yap)?|oturum\s+ac|masuk|log\s+masuk|autentificare|conectare|bejelentkez[eé]s|bel[eé]p[eé]s)\b|giriş(\s+yap)?|oturum\s+aç|přihlásit|přihlášení|conectează|đăng\s+nhập|войти|вход|увійти|вхід|σύνδεση|είσοδος|تسجيل\s+الدخول|دخول|ورود|כניסה|התחברות|साइन\s+इन|लॉग\s+इन|เข้าสู่ระบบ|ログイン|サインイン|로그인|登录|登入/i;
 
 const LOGIN_CONTEXT_RE =
-  /\b(sign[-_ ]?in|log[-_ ]?in|signin|login|authenticate|continue|next|proceed|anmelden|einloggen|weiter|fortfahren|se\s+connecter|connexion|s['’]identifier|continuer|suivant|iniciar?\s+sesi[oó]n|entrar|entra|acceder|ingresar|siguiente|continuar|accedi|avanti|continua|fazer\s+login|acessar|avan[cç]ar|pr[oó]ximo|inloggen|aanmelden|volgende|doorgaan|verder|zaloguj|logowanie|dalej|kontynuuj|logga\s+in|n[aä]sta|forts[aä]tt|giris(\s+yap)?|oturum\s+ac|devam(\s+et)?|ileri)\b|continúa|giriş(\s+yap)?|oturum\s+aç|войти|вход|далее|продолжить|ログイン|サインイン|次へ|次に進む|続ける|続行|進む|로그인|다음|계속|登录|登入|下一步|继续|繼續/i;
+  /\b(sign[-_ ]?in|log[-_ ]?in|signin|login|authenticate|continue|next|proceed|anmelden|einloggen|weiter|fortfahren|se\s+connecter|connexion|s['’]identifier|continuer|suivant|iniciar?\s+sesi[oó]n|entrar|entra|acceder|ingresar|siguiente|continuar|accedi|avanti|continua|fazer\s+login|acessar|avan[cç]ar|pr[oó]ximo|inloggen|aanmelden|volgende|doorgaan|verder|zaloguj|logowanie|dalej|kontynuuj|logga\s+in|n[aä]sta|forts[aä]tt|log\s+ind|logg\s+inn|neste|fortsett|kirjaudu|seuraava|jatka|giris(\s+yap)?|oturum\s+ac|devam(\s+et)?|ileri|masuk|log\s+masuk|berikutnya|seterusnya|lanjutkan|autentificare|conectare|bejelentkez[eé]s|bel[eé]p[eé]s|tov[aá]bb|folytat[aá]s)\b|continúa|næste|fortsæt|přihlásit|přihlášení|další|pokračovat|conectează|înainte|continuă|giriş(\s+yap)?|oturum\s+aç|đăng\s+nhập|tiếp\s+theo|tiếp\s+tục|войти|вход|далее|продолжить|увійти|вхід|далі|продовжити|σύνδεση|είσοδος|επόμενο|συνέχεια|تسجيل\s+الدخول|دخول|التالي|متابعة|ورود|بعدی|ادامه|כניסה|התחברות|הבא|המשך|साइन\s+इन|लॉग\s+इन|अगला|आगे\s+बढ़ें|जारी\s+रखें|เข้าสู่ระบบ|ถัดไป|ดำเนินการต่อ|ログイン|サインイン|次へ|次に進む|続ける|続行|進む|로그인|다음|계속|登录|登入|下一步|继续|繼續/i;
 
 const SIGNUP_CONTEXT_RE =
-  /\b(sign[-_ ]?up|signup|register|create[-_ ]?(an?[-_ ]?|my[-_ ]?|your[-_ ]?)?account|join|get[-_ ]?started|registrieren|konto\s+erstellen|s['’]inscrire|inscription|cr[eé]er\s+un\s+compte|registrarse|reg[ií]strate|crear\s+(una\s+)?cuenta|registrati|iscriviti|crea\s+(un\s+)?(account|profilo)|cadastrar|cadastre-se|criar\s+(uma\s+)?conta|registrar|registreren|account\s+aanmaken|maak\s+(een\s+)?account\s+aan|zarejestruj|rejestracja|utw[oó]rz\s+konto|zaloz\s+konto|registrera|skapa\s+(ett\s+)?konto|bli\s+medlem|kay[iı]t\s+ol|uye\s+ol|hesap\s+olu[sş]tur)\b|załóż\s+konto|üye\s+ol|регистрация|зарегистрироваться|создать\s+аккаунт|新規登録|新規作成|アカウントを作成|アカウント作成|会員登録|新規会員登録|無料で始める|はじめる|始める|登録する|회원가입|가입하기|계정\s*만들기|注册|註冊|创建账号|建立帳號/i;
+  /\b(sign[-_ ]?up|signup|register|create[-_ ]?(an?[-_ ]?|my[-_ ]?|your[-_ ]?)?(free[-_ ]?)?account|join|get[-_ ]?started|registrieren|konto\s+erstellen|s['’]inscrire|inscription|cr[eé]er\s+un\s+compte|registrarse|reg[ií]strate|crear\s+(una\s+)?cuenta|registrati|iscriviti|crea\s+(un\s+)?(account|profilo)|cadastrar|cadastre-se|criar\s+(uma\s+)?conta|registrar|registreren|account\s+aanmaken|maak\s+(een\s+)?account\s+aan|zarejestruj|rejestracja|utw[oó]rz\s+konto|zaloz\s+konto|registrera|skapa\s+(ett\s+)?konto|bli\s+medlem|opret\s+konto|registrer|rekister[oö]idy|luo\s+tili|kay[iı]t\s+ol|uye\s+ol|hesap\s+olu[sş]tur|daftar|regisztr[aá]ci[oó]|registrace|registrovat)\b|załóż\s+konto|üye\s+ol|înregistrare|đăng\s+ký|регистрация|зарегистрироваться|создать\s+аккаунт|реєстрація|зареєструватися|εγγραφή|إنشاء\s+حساب|تسجيل(?!\s+الدخول)|ثبت\s*نام|הרשמה|साइन\s+अप|पंजीकरण|สมัครสมาชิก|新規登録|新規作成|アカウントを作成|アカウント作成|アカウント登録|会員登録|新規会員登録|無料で始める|はじめる|始める|登録する|회원가입|가입하기|계정\s*만들기|注册|註冊|创建.*帐[户号]|创建.*账[户号]|建立帳號/i;
 
 const CHANGE_PW_CONTEXT_RE =
-  /\b(change[-_ ]?pass\w*|update[-_ ]?pass\w*|reset[-_ ]?pass\w*|passwort\s+[aä]ndern|passwort\s+zur[uü]cksetzen|changer\s+le\s+mot\s+de\s+passe|modifier\s+le\s+mot\s+de\s+passe|cambiar\s+contrase[nñ]a|cambia\s+password|alterar\s+senha|wachtwoord\s+wijzigen|zmie[nń]\s+has[lł]o|byt\s+l[oö]senord|sifre\s+de[gğ]i[sş]tir)\b|şifre\s+değiştir|сменить\s+пароль|изменить\s+пароль|パスワード変更|パスワードを再設定|パスワードの更新|パスワード再設定|비밀번호\s*변경|修改密码|更改密码|重置密码|變更密碼|重設密碼/i;
+  /\b(change[-_ ]?pass\w*|update[-_ ]?pass\w*|reset[-_ ]?pass\w*|passwort\s+[aä]ndern|passwort\s+zur[uü]cksetzen|changer\s+le\s+mot\s+de\s+passe|modifier\s+le\s+mot\s+de\s+passe|cambiar\s+contrase[nñ]a|cambia\s+password|alterar\s+senha|wachtwoord\s+wijzigen|zmie[nń]\s+has[lł]o|byt\s+l[oö]senord|sifre\s+de[gğ]i[sş]tir)\b|şifre\s+değiştir|сменить\s+пароль|изменить\s+пароль|змінити\s+пароль|đổi\s+mật\s+khẩu|パスワード変更|パスワードを再設定|パスワードの更新|パスワード再設定|비밀번호\s*변경|修改密码|更改密码|重置密码|變更密碼|重設密碼/i;
 
 const SEARCH_SUBMIT_RE =
   /^\s*(search|find|finden|suchen|chercher|rechercher|buscar|cerca|zoeken|szukaj|s[oö]k|ara|найти|поиск|검색|搜索|搜尋|検索)\s*$/i;
@@ -167,7 +167,10 @@ const FORGOT_PW_TEXT_RE =
   /\b(forgot(\s+your)?\s+pass\w*|reset(\s+your)?\s+pass\w*|recover(\s+your)?\s+(account|pass\w*)|lost\s+pass\w*|passwort\s+vergessen|mot\s+de\s+passe\s+oubli[eé]|olvid[eé]\s+.*contrase[nñ]a|password\s+dimenticata|esqueci\s+.*senha|wachtwoord\s+vergeten|nie\s+pami[eę]tam\s+has[lł]a|gl[oö]mt\s+l[oö]senord|sifremi\s+unuttum)\b|şifremi\s+unuttum|забыли\s+пароль|パスワードを忘れ|パスワード再発行|パスワード再設定|비밀번호\s*찾기|忘记密码|忘記密碼/i;
 
 const EXCLUDED_SUBMIT_ACTION_RE =
-  /\b(google|apple|facebook|github|gitlab|microsoft|twitter|amazon|yahoo|line|wechat|weibo|kakao|naver|discord|slack|sso|passkey|qr\s*code|forgot|help|info|information|cancel|back|dismiss|close|cookie|privacy|terms|settings|preferences|toggle|show|hide|requirements?|discourse\s+id|problem|trouble|issue)\b|ヘルプ|忘れた|お忘れ|パスワードを表示|キャンセル|戻る|QR|アプリでログイン|拒否|同意|Cookie|問題|问题|困り|[?？]\s*$/i;
+  /\b(google|apple|facebook|github|gitlab|microsoft|twitter|amazon|yahoo|line|wechat|weibo|kakao|naver|discord|slack|sso|passkey|qr\s*code|forgot|help|info|information|cancel|back|dismiss|close|cookie|privacy|terms|settings|preferences|toggle|show|hide|requirements?|discourse\s+id|problem|trouble|issue)\b|ヘルプ|忘れた|お忘れ|パスワードを表示|キャンセル|戻る|QR|アプリでログイン|拒否|同意|Cookie|問題|问题|困り|نسيت|فراموش|ลืม|याद\s+नहीं|[?？؟]\s*$/i;
+
+const GENERIC_SUBMIT_BTN_RE =
+  /^\s*(submit|envoyer|enviar|invia|absenden|versturen|skicka|отправить|送信|確認画面へ|제출|提交)\s*$/i;
 
 type NegativeReason = "hard" | "address" | "phone" | null;
 
@@ -280,8 +283,15 @@ export function classifyField(input: HTMLInputElement): ClassifiedField {
     return { element: input, kind: "other", confidence: 0, selector };
   }
 
-  // OTP single-digit or single-field checks BEFORE negative check (because tel/numeric can overlap)
-  if (OTP_RE.test(sig) && !DATE_TIME_NEGATIVE_RE.test(sig)) {
+  // OTP single-digit or single-field checks BEFORE phone negative check (because tel/numeric can overlap),
+  // but never hijack explicit email inputs or non-OTP code fields (captcha, postal/pincode, coupon, CVV).
+  if (
+    type !== "email" &&
+    !acTokens.includes("email") &&
+    !/\b(captcha|zip|postal|postcode|pincode|coupon|promo|voucher|discount|giftcard|cvv|cvc|card[-_ ]?number)\b|郵便番号|クーポン|プロモ|カード番号/i.test(sig) &&
+    OTP_RE.test(sig) &&
+    !DATE_TIME_NEGATIVE_RE.test(sig)
+  ) {
     const isDigit = input.maxLength === 1;
     return { element: input, kind: isDigit ? "otp-digit" : "otp-single", confidence: 0.88, selector };
   }
@@ -357,7 +367,7 @@ function isExcludedSubmitCandidate(el: HTMLElement): boolean {
   return false;
 }
 
-function findActionButtonInScope(scope: Element): HTMLElement | undefined {
+function findActionButtonInScope(scope: Element, allowGenericSubmit = false): HTMLElement | undefined {
   const btns = querySelectorAllDeep<HTMLElement>(
     scope,
     "button, input[type='submit'], input[type='button'], [role='button']",
@@ -368,12 +378,15 @@ function findActionButtonInScope(scope: Element): HTMLElement | undefined {
     return (
       text.length > 0 &&
       text.length <= 50 &&
-      (LOGIN_CONTEXT_RE.test(text) || SIGNUP_CONTEXT_RE.test(text) || CHANGE_PW_CONTEXT_RE.test(text))
+      (LOGIN_CONTEXT_RE.test(text) ||
+        SIGNUP_CONTEXT_RE.test(text) ||
+        CHANGE_PW_CONTEXT_RE.test(text) ||
+        (allowGenericSubmit && GENERIC_SUBMIT_BTN_RE.test(text)))
     );
   });
 }
 
-function findSubmitElement(container: Element): HTMLElement | undefined {
+function findSubmitElement(container: Element, allowGenericSubmit = false): HTMLElement | undefined {
   const explicits: HTMLElement[] = querySelectorAllDeep<HTMLElement>(
     container,
     "button[type='submit'], input[type='submit']",
@@ -400,7 +413,7 @@ function findSubmitElement(container: Element): HTMLElement | undefined {
   if (visibleExplicit) return visibleExplicit;
 
   // Visible buttons / role="button" matching login / signup / change-pw action text
-  const matchedBtn = findActionButtonInScope(container);
+  const matchedBtn = findActionButtonInScope(container, allowGenericSubmit);
   if (matchedBtn) return matchedBtn;
 
   // Visible button-like <a> elements (very common on JP/KR/CN/DE login pages)
@@ -447,11 +460,11 @@ function findSubmitElement(container: Element): HTMLElement | undefined {
     anc = anc.parentElement;
   }
 
-  // Any visible explicit submit button (even if its label matched an excluded word) or hidden native fallback
+  // Any visible explicit submit button (even if its label matched an excluded word); never return hidden elements.
   const anyVisibleExplicit = explicits.find((el) => isElementVisible(el));
   if (anyVisibleExplicit) return anyVisibleExplicit;
 
-  return explicits[0];
+  return undefined;
 }
 
 function elementActionText(el?: HTMLElement): string {
@@ -477,15 +490,28 @@ function isSinglePasswordSignup(
   ctx: ContainerContextText,
   submitElement?: HTMLElement,
 ): boolean {
-  const sig = fieldSignalsText(single.element);
-  if (NEW_PW_RE.test(sig)) return true;
+  const acTokens = autocompleteTokens(single.element);
+  const strongLogin = hasStrongLoginCue(ctx, submitElement);
+
+  // Explicit autocomplete="current-password" paired with a clear login submit/heading wins over
+  // noisy wrapper/field IDs like `new_session_user_password` or `login-register-password`.
+  if (acTokens.includes("current-password") && strongLogin) {
+    return false;
+  }
+
+  // Strip Rails Devise's `new_session` (which means "new login session", not "new password")
+  // before testing NEW_PW_RE.
+  const sig = fieldSignalsText(single.element).replace(/\bnew[-_ ]?session\b/gi, " ");
+  if (NEW_PW_RE.test(sig) && !(strongLogin && /\blogin[-_ ]?register\b/i.test(sig))) {
+    return true;
+  }
 
   const submitText = elementActionText(submitElement);
   const hasSignupSubmit = SIGNUP_CONTEXT_RE.test(submitText);
   const hasSignupHeading = SIGNUP_CONTEXT_RE.test(ctx.firstHeading);
 
   // Explicit login submit or primary heading beats secondary signup links/buttons in the same form.
-  if (hasStrongLoginCue(ctx, submitElement)) {
+  if (strongLogin) {
     return false;
   }
 
@@ -627,11 +653,17 @@ function isNonLoginPasswordlessForm(
     typeof submitElement?.className === "string" ? submitElement.className : "",
     submitElement?.getAttribute("data-testid") ?? "",
   ].join(" ");
+  const hasExplicitNewsletterMeta =
+    /\b(newsletter|mailing[-_ ]?list|unsubscribe|subscribe[-_ ]?form|footersubscribe|footersubemail)\b|newsletter|email[-_]?opt[-_]?in|opt[-_]?in[-_]?email|mailing[-_]?list|メルマガ|メールマガジン|ニュースレター|購読/i.test(
+      `${ctx.containerMeta} ${controlMeta}`,
+    );
+  if (!hasExplicitUserAc && hasExplicitNewsletterMeta) {
+    return true;
+  }
   if (
     !hasStrongLogin &&
     !hasExplicitUserAc &&
-    (NON_LOGIN_FORM_META_RE.test(ctx.containerMeta) ||
-      /newsletter|email[-_]?opt[-_]?in|opt[-_]?in[-_]?email|mailing[-_]?list/i.test(controlMeta))
+    NON_LOGIN_FORM_META_RE.test(ctx.containerMeta)
   ) {
     return true;
   }
@@ -644,6 +676,12 @@ function isNonLoginPasswordlessForm(
       /\b(subscribe|subscription)\b/i.test(submitText) ||
       /\b(subscribe|subscription)\b/i.test(ctx.firstHeading))
   ) {
+    return true;
+  }
+
+  // Footer passwordless single-email forms without explicit login cues are newsletter signups
+  const inFooter = Boolean(container.closest?.("footer, [role='contentinfo']"));
+  if (inFooter && !hasStrongLogin && !hasExplicitUserAc && !hasExplicitUsernameField) {
     return true;
   }
 
@@ -695,7 +733,8 @@ function detectAutomatically(doc: Document): DetectedForm[] {
     const inputs = controls.filter((el): el is HTMLInputElement => el instanceof HTMLInputElement);
     const ctx = getContainerContextText(container);
     const combinedCtx = `${ctx.headings} ${ctx.buttons}`;
-    const submitElement = findSubmitElement(container);
+    const hasPasswordInput = inputs.some((el) => inputType(el) === "password");
+    const submitElement = findSubmitElement(container, hasPasswordInput);
 
     // Payment card fields take their inputs out of login detection.
     let card = detectCardFields(controls, combinedCtx);
