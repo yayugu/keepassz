@@ -27,6 +27,7 @@ const SIDEBAR_GROUPS = [
       { slug: "docs/sync", title: "Cloud & WebDAV Sync" },
       { slug: "sync", title: "Cloud & WebDAV Sync", fallbackFor: "docs/sync" },
       { slug: "docs/biometrics", title: "Biometrics & Quick Unlock" },
+      { slug: "docs/security", title: "Security" },
     ],
   },
   {

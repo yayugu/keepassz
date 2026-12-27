@@ -67,3 +67,4 @@ If you're setting up a second computer — or coming from another KeePass-compat
 - **[Browser Extension](/docs/browser)** — Connect Chrome or Firefox in one click to autofill passwords, 2FA codes, and passkeys.
 - **[Cloud & WebDAV Sync](/docs/sync)** — Sync your vault across computers, iPhone, and Android.
 - **[Biometrics & Quick Unlock](/docs/biometrics)** — Unlock with Touch ID, Windows Hello, or your fingerprint on Linux.
+- **[Security](/docs/security)** — How KeePassZ protects your vault, biometric keys, browser connection, and cloud sync.
