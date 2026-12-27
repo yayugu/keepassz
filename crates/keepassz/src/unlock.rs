@@ -131,7 +131,6 @@ enum WizardStep {
     Welcome,
     ImportSource,
     ImportFile(ImportSource),
-    OtherManager,
     /// Route A (new) — Step 2: Vault name & save location.
     CreateDetails,
     /// Route A (new) — Step 3: Master password & confirmation.
@@ -271,6 +270,8 @@ pub struct UnlockView {
     /// Incremented on wizard step transitions for clean subtle enter motion.
     wizard_transition_gen: u64,
     staged_import: Option<migration::StagedImport>,
+    copied_export_url: Option<(&'static str, u64)>,
+    copied_export_url_seq: u64,
 
     open_path_input: Entity<InputState>,
     open_password_input: Entity<InputState>,
@@ -530,8 +531,11 @@ impl UnlockView {
             }
         });
 
+        let focus_handle = cx.focus_handle();
         if matches!(screen, UnlockScreen::QuickUnlock) {
             open_password_input.update(cx, |state, cx| state.focus(window, cx));
+        } else {
+            window.focus(&focus_handle, cx);
         }
 
         Self {
@@ -547,6 +551,8 @@ impl UnlockView {
             create_path_customized: false,
             wizard_transition_gen: 0,
             staged_import: None,
+            copied_export_url: None,
+            copied_export_url_seq: 0,
             open_path_input,
             open_password_input,
             open_keyfile_input,
@@ -588,7 +594,7 @@ impl UnlockView {
             quick_unlock: None,
             password_mode: false,
             focused_quick_mode: None,
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             fingerprint: FingerprintUi::default(),
             #[cfg(target_os = "macos")]
             mac_touch_id: MacTouchIdUi::default(),
@@ -766,7 +772,9 @@ impl UnlockView {
             WizardStep::CloudUnlock => {
                 self.cloud_password.update(cx, |s, cx| s.focus(window, cx));
             }
-            _ => {}
+            _ => {
+                window.focus(&self.focus_handle, cx);
+            }
         }
         cx.notify();
     }
@@ -2353,10 +2361,10 @@ impl UnlockView {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let (vault, import_report) = match staged {
+                    let (vault, import_meta) = match staged {
                         Some(mut staged) => {
                             staged.vault.set_name(vault_name);
-                            (staged.vault, Some(staged.report))
+                            (staged.vault, Some((staged.report, staged.back_step)))
                         }
                         None => (Vault::new(vault_name), None),
                     };
@@ -2365,13 +2373,16 @@ impl UnlockView {
                         Err(err) => {
                             return Err((
                                 err,
-                                import_report
-                                    .map(|report| migration::StagedImport { vault, report }),
+                                import_meta.map(|(report, back_step)| migration::StagedImport {
+                                    vault,
+                                    report,
+                                    back_step,
+                                }),
                             ));
                         }
                     };
                     Ok(UnlockedVault {
-                        import_report,
+                        import_report: import_meta.map(|(report, _)| report),
                         path,
                         vault,
                         disk_sha256: Some(saved.sha256),
@@ -3390,10 +3401,9 @@ impl UnlockView {
         let body = match step {
             WizardStep::Welcome => self.render_wizard_welcome(cx).into_any_element(),
             WizardStep::ImportSource => self.render_import_sources(cx).into_any_element(),
-            WizardStep::ImportFile(source) => {
-                self.render_import_file(source, cx).into_any_element()
-            }
-            WizardStep::OtherManager => self.render_other_manager(cx).into_any_element(),
+            WizardStep::ImportFile(source) => self
+                .render_import_file(source, window, cx)
+                .into_any_element(),
             WizardStep::CreateDetails => self.render_wizard_create_details(cx).into_any_element(),
             WizardStep::CreatePassword => self.render_wizard_create_password(cx).into_any_element(),
             WizardStep::ExistingSource => self.render_wizard_existing_source(cx).into_any_element(),
@@ -3407,6 +3417,8 @@ impl UnlockView {
 
         let radii = gpui_kit::component::window_corner_radii(window, cx);
         div()
+            .id("wizard-screen")
+            .track_focus(&self.focus_handle)
             .flex()
             .flex_col()
             .size_full()
@@ -3697,7 +3709,7 @@ impl UnlockView {
                             .text_lg()
                             .font_semibold()
                             .text_color(fg)
-                            .child(heading.into()),
+                            .child(SelectableText::new("wizard-heading", heading.into())),
                     )
                     .when_some(subtitle, |col, sub| {
                         col.child(
@@ -3815,12 +3827,7 @@ impl UnlockView {
             );
 
         let (back, index, total, subtitle) = match &self.staged_import {
-            Some(staged) => (
-                WizardStep::ImportFile(staged.report.source),
-                2,
-                4,
-                staged.preview(),
-            ),
+            Some(staged) => (staged.back_step, 2, 4, staged.preview()),
             None => (
                 WizardStep::Welcome,
                 0,

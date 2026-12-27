@@ -1,14 +1,13 @@
-# KeePassZ KDBX4 Vault Conventions (for Migration Scripts & AI Assistants)
+# KeePassZ KDBX4 Vault Format (for Migration Scripts)
 
 KeePassZ reads and writes standard KDBX 4 vaults compatible with KeePassXC, KeePassium, Strongbox, KeePassDX, Keepass2Android, and other KeePass-compatible apps.
 
-## 1. Workflow & Tools
-- Install any temporary tools or libraries you need (e.g. `python3`, `python3-pykeepass` or `pykeepass` via pip/venv, `keepassxc-cli`, `cryptography`, `binutils` for `objdump`/`strings` if inspecting a local binary).
-- Write temporary helper scripts in `/tmp`, and keep them until after verification succeeds; then delete all temporary scripts.
-- NEVER open the source export file or password files directly with a file-read tool, `cat`, or `head`, and NEVER print master passwords, entry passwords, TOTP secrets, card numbers, PINs, license keys, or passkey private keys in terminal output or chat. Always inspect schema/field names using a short local script that redacts all values.
-- Before writing the converter, inspect the source structure/field names with all secret values redacted (including field names inside multi-line blocks such as LastPass `NoteType:` entries) so structured entries (e.g. Enpass `fields[]`, LastPass `NoteType:` blocks, `otpauth://` URIs, key/value lines) are parsed into proper KDBX fields instead of dumped verbatim into Notes.
+## 1. Migration Script Guidelines
+- Any KDBX 4 library or CLI tool works (such as `pykeepass`, `keepassxc-cli`, or the Rust `keepass` crate).
+- Inspect the export's full schema and field names across all entries with secret values redacted — never dump raw export files with `cat`/`head` or print master passwords, entry passwords, TOTP secrets, card numbers, PINs, license keys, or passkey private keys to stdout or logs.
+- Check nested and multi-line structures across all item types before writing the converter (e.g. `fields[]` arrays in JSON exports, `NoteType:` blocks in LastPass exports, `otpauth://` URIs, key/value lines) so structured data is mapped into proper KDBX fields rather than dumped verbatim into `Notes`.
 - When updating an existing `.kdbx`, preserve all existing entries, groups, notes, TOTP, custom fields, attachments, and `<CustomData>` unless explicitly replacing a field.
-- Set owner-only permissions (`chmod 600`) on the resulting `.kdbx` file.
+- Set owner-only permissions (`chmod 600`) on the resulting `.kdbx` file, and remove any temporary helper scripts and unencrypted exports once verification succeeds.
 
 ## 2. Standard Entry Fields
 - `Title`: item title.
@@ -54,9 +53,9 @@ Add entry tag `Passkey` and set these entry string fields:
 - `KPEX_PASSKEY_FLAG_BS` (unprotected): `"1"` or `"0"` (default `"1"`)
 
 When merging passkeys into an existing vault, match by relying party domain against existing entry URLs (and username if multiple entries match); create a new entry if no login matches.
-If a local non-system password manager's CLI/export omits passkeys, install `binutils` (`objdump`, `strings`) if needed, disassemble its key-derivation/decryption code, decrypt the local database in a local script using the user's old password file, and add the passkeys to the target `.kdbx`.
 
-## 7. PyKeePass Quick Reference (Avoid Common Pitfalls)
+## 7. Notes for pykeepass (Optional)
+If writing the converter in Python with `pykeepass`, watch out for these library quirks:
 - `otp` is a reserved key in `pykeepass`: set `entry.otp = "otpauth://totp/..."` (NEVER `entry.set_custom_property("otp", ...)`).
 - Put active entries in `kp.root_group`; if creating the Archive group, find existing child groups via `group.subgroups` (NOT `group.groups`).
 - Tags are a list of strings: `entry.tags = ["Favorite"]` (or merge with existing `list(entry.tags or [])`).
@@ -78,7 +77,7 @@ If a local non-system password manager's CLI/export omits passkeys, install `bin
   ```
 
 ## 8. Verification
-After saving the `.kdbx` file, re-open it from a local script using the master password file (and optionally `keepassxc-cli ls`) and confirm without printing secrets:
+After saving the `.kdbx` file, re-open it (from your script or via `keepassxc-cli`) and confirm without printing secrets:
 - Total active and archived entry counts, tags, and favorites
 - Every TOTP entry has `entry.otp` starting with `otpauth://`
 - Every migrated passkey has all `KPEX_PASSKEY_*` fields, the `Passkey` tag, and a valid PEM private key

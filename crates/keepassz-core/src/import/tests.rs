@@ -417,3 +417,189 @@ GitHub,https://github.com,alice,Ap!1,My note,otpauth://totp/GitHub:alice?secret=
     let e3 = v3.list_entries(&SidebarFilter::All, "", SortField::Title);
     assert_eq!(e3[0].title, "github.com");
 }
+
+#[test]
+fn import_generic_csv_lastpass_nordpass_dashlane_keeper_proton() {
+    // LastPass: must not be misclassified as Chrome despite having name,url,username,password
+    let lastpass = b"url,username,password,totp,extra,name,grouping,fav\n\
+https://github.com/login,alice@example.com,Lp!Pass1,JBSWY3DPEHPK3PXP,Work account,GitHub,Work\\Dev,1\n\
+http://sn,,,,\"Line 1\nLine 2\",Recovery Note,Personal,0\n";
+    let mut v_lp = Vault::new("LastPass");
+    let r_lp = v_lp.import_bytes(lastpass).unwrap();
+    assert_eq!(r_lp.source, ImportSource::Csv);
+    assert_eq!(r_lp.imported, 2);
+    let lp_entries = v_lp.list_entries(&SidebarFilter::All, "", SortField::Title);
+    let gh = v_lp.get_entry(lp_entries[0].id).unwrap();
+    assert_eq!(gh.title, "GitHub");
+    assert_eq!(gh.explicit_template, Some(EntryTemplate::Login));
+    assert_eq!(gh.username, "alice@example.com");
+    assert_eq!(gh.password.expose_secret(), "Lp!Pass1");
+    assert!(gh.totp.is_some());
+    assert_eq!(gh.notes, "Work account");
+    assert!(gh.favorite);
+    assert!(gh.tags.contains(&"Work".to_string()));
+    assert!(gh.tags.contains(&"Dev".to_string()));
+
+    let lp_note = v_lp.get_entry(lp_entries[1].id).unwrap();
+    assert_eq!(lp_note.title, "Recovery Note");
+    assert_eq!(lp_note.explicit_template, Some(EntryTemplate::Note));
+    assert_eq!(lp_note.url, "");
+    assert_eq!(lp_note.notes, "Line 1\nLine 2");
+    assert!(lp_note.tags.contains(&"Personal".to_string()));
+
+    // Dedup on re-import
+    let r_lp_dup = v_lp.import_bytes(lastpass).unwrap();
+    assert_eq!(r_lp_dup.imported, 0);
+    assert_eq!(r_lp_dup.duplicates, 2);
+
+    // NordPass: skips hollow card & personal-info rows while keeping logins and notes
+    let nordpass = b"name,url,username,password,note,cardholdername,cardnumber,cvc,expirydate,zipcode,folder,full_name,phone_number,email,address1,address2,city,country,state\n\
+GitHub,https://github.com,alice,Np!Pass1,Dev login,,,,,,Work,,,,,,,,\n\
+Secret Memo,,,,Keep safe,,,,,,Personal,,,,,,,,\n\
+Visa Card,,,,,Alice,4111111111111111,123,08/29,,Finance,,,,,,,,\n\
+Home Address,,,,,,,,,,,Personal,Alice,+15550100,alice@example.com,123 Main,,,,\n";
+    let mut v_np = Vault::new("NordPass");
+    let r_np = v_np.import_bytes(nordpass).unwrap();
+    assert_eq!(r_np.source, ImportSource::Csv);
+    assert_eq!(r_np.imported, 2);
+    let np_entries = v_np.list_entries(&SidebarFilter::All, "", SortField::Title);
+    let np_gh = v_np.get_entry(np_entries[0].id).unwrap();
+    assert_eq!(np_gh.title, "GitHub");
+    assert_eq!(np_gh.explicit_template, Some(EntryTemplate::Login));
+    assert!(np_gh.tags.contains(&"Work".to_string()));
+    let np_note = v_np.get_entry(np_entries[1].id).unwrap();
+    assert_eq!(np_note.title, "Secret Memo");
+    assert_eq!(np_note.explicit_template, Some(EntryTemplate::Note));
+    assert!(np_note.tags.contains(&"Personal".to_string()));
+
+    // Dashlane: username fallback + secondary username + category + otpSecret
+    let dashlane = b"username,username2,username3,title,password,note,url,category,otpSecret\n\
+alice,alice@example.com,,GitHub,Dl!Pass1,Main,github.com,Work,JBSWY3DPEHPK3PXP\n\
+,bob@example.com,,Example,Dl!Pass2,,https://example.org,Personal,\n";
+    let mut v_dl = Vault::new("Dashlane");
+    let r_dl = v_dl.import_bytes(dashlane).unwrap();
+    assert_eq!(r_dl.source, ImportSource::Csv);
+    assert_eq!(r_dl.imported, 2);
+    let dl_entries = v_dl.list_entries(&SidebarFilter::All, "", SortField::Title);
+    let dl_ex = v_dl.get_entry(dl_entries[0].id).unwrap();
+    assert_eq!(dl_ex.username, "bob@example.com");
+    let dl_gh = v_dl.get_entry(dl_entries[1].id).unwrap();
+    assert_eq!(dl_gh.username, "alice");
+    assert!(
+        dl_gh
+            .custom_fields
+            .iter()
+            .any(|f| f.name == "Username 2" && f.value == "alice@example.com")
+    );
+    assert!(dl_gh.totp.is_some());
+    assert!(dl_gh.tags.contains(&"Work".to_string()));
+
+    // Keeper: Folder, Title, Login, Password, Website Address, Notes, Two-Factor
+    let keeper = b"Folder,Title,Login,Password,Website Address,Notes,Two-Factor\n\
+Work/Cloud,AWS,ops@acme.dev,Kp!Pass1,https://console.aws.amazon.com,Prod console,otpauth://totp/AWS:ops?secret=JBSWY3DPEHPK3PXP&issuer=AWS\n";
+    let mut v_kp = Vault::new("Keeper");
+    let r_kp = v_kp.import_bytes(keeper).unwrap();
+    assert_eq!(r_kp.source, ImportSource::Csv);
+    assert_eq!(r_kp.imported, 1);
+    let kp_entries = v_kp.list_entries(&SidebarFilter::All, "", SortField::Title);
+    let aws = v_kp.get_entry(kp_entries[0].id).unwrap();
+    assert_eq!(aws.title, "AWS");
+    assert_eq!(aws.username, "ops@acme.dev");
+    assert_eq!(aws.url, "https://console.aws.amazon.com");
+    assert!(aws.totp.is_some());
+    assert!(aws.tags.contains(&"Work".to_string()));
+    assert!(aws.tags.contains(&"Cloud".to_string()));
+
+    // Proton Pass: email + username, multiple URLs, vault tag, note type
+    let proton = b"name,url,email,username,password,note,totp,vault,type\n\
+GitHub,\"https://github.com, https://gist.github.com\",alice@example.com,alice_gh,Pp!Pass1,Dev,JBSWY3DPEHPK3PXP,Work,login\n\
+Mail,https://mail.example.com,alice@example.com,,Pp!Pass2,,,Personal,login\n\
+WiFi Note,,,,,Passcode 1234,,Home,note\n";
+    let mut v_pp = Vault::new("Proton");
+    let r_pp = v_pp.import_bytes(proton).unwrap();
+    assert_eq!(r_pp.source, ImportSource::Csv);
+    assert_eq!(r_pp.imported, 3);
+    let pp_entries = v_pp.list_entries(&SidebarFilter::All, "", SortField::Title);
+    let pp_gh = v_pp.get_entry(pp_entries[0].id).unwrap();
+    assert_eq!(pp_gh.url, "https://github.com");
+    assert_eq!(pp_gh.additional_urls, vec!["https://gist.github.com"]);
+    assert_eq!(pp_gh.username, "alice_gh");
+    assert!(
+        pp_gh
+            .custom_fields
+            .iter()
+            .any(|f| f.name == "Email" && f.value == "alice@example.com")
+    );
+    assert!(pp_gh.totp.is_some());
+    assert!(pp_gh.tags.contains(&"Work".to_string()));
+
+    let pp_mail = v_pp.get_entry(pp_entries[1].id).unwrap();
+    assert_eq!(pp_mail.username, "alice@example.com");
+    assert!(pp_mail.tags.contains(&"Personal".to_string()));
+
+    let pp_note = v_pp.get_entry(pp_entries[2].id).unwrap();
+    assert_eq!(pp_note.explicit_template, Some(EntryTemplate::Note));
+    assert_eq!(pp_note.notes, "Passcode 1234");
+}
+
+#[test]
+fn import_custom_csv_and_header_validation() {
+    // Full custom CSV matching the docs example
+    let custom = b"title,url,username,password,totp,notes,tags\n\
+My App,https://app.example.com,user1,Secret#1,JBSWY3DPEHPK3PXP,Hello,\"work, critical; dev\"\n";
+    let mut v = Vault::new("Custom");
+    let r = v.import_bytes(custom).unwrap();
+    assert_eq!(r.source, ImportSource::Csv);
+    assert_eq!(r.imported, 1);
+    let e = v.list_entries(&SidebarFilter::All, "", SortField::Title);
+    let d = v.get_entry(e[0].id).unwrap();
+    assert_eq!(d.title, "My App");
+    assert_eq!(d.url, "https://app.example.com");
+    assert_eq!(d.username, "user1");
+    assert_eq!(d.password.expose_secret(), "Secret#1");
+    assert!(d.totp.is_some());
+    assert_eq!(d.notes, "Hello");
+    assert_eq!(d.tags, vec!["critical", "dev", "work"]);
+
+    // Minimal custom CSVs: password + one of url / username / title
+    for (csv_bytes, expected_title) in [
+        (
+            b"url,password\nhttps://example.org,p1\n".as_slice(),
+            "example.org",
+        ),
+        (b"username,password\nalice,p2\n".as_slice(), "alice"),
+        (b"title,password\nRouter PIN,p3\n".as_slice(), "Router PIN"),
+    ] {
+        let mut vm = Vault::new("Min");
+        let rm = vm.import_bytes(csv_bytes).unwrap();
+        assert_eq!(rm.source, ImportSource::Csv);
+        assert_eq!(rm.imported, 1);
+        let em = vm.list_entries(&SidebarFilter::All, "", SortField::Title);
+        assert_eq!(em[0].title, expected_title);
+    }
+
+    // KeePassXC CSV strips leading "Root/" from Group
+    let kpxc = b"Group,Title,Username,Password,URL,Notes,TOTP\n\
+Root/Work/Ops,Bastion,admin,Kpxc!1,https://bastion.example.com,,\n";
+    let mut vk = Vault::new("KPXC");
+    let rk = vk.import_bytes(kpxc).unwrap();
+    assert_eq!(rk.source, ImportSource::Csv);
+    let ek = vk.list_entries(&SidebarFilter::All, "", SortField::Title);
+    let dk = vk.get_entry(ek[0].id).unwrap();
+    assert_eq!(dk.tags, vec!["Ops", "Work"]);
+
+    // Invalid CSVs rejected cleanly
+    let mut verr = Vault::new("Err");
+    assert!(matches!(
+        verr.import_bytes(b"title,url,username\nGitHub,https://github.com,alice\n"),
+        Err(crate::VaultError::Import(
+            crate::ImportError::UnsupportedFormat
+        ))
+    ));
+    assert!(matches!(
+        verr.import_bytes(b"password,notes\nsecret,hello\n"),
+        Err(crate::VaultError::Import(
+            crate::ImportError::UnsupportedFormat
+        ))
+    ));
+}

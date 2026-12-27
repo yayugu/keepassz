@@ -6,6 +6,7 @@ use keepassz_core::IMPORT_GUIDE_URL;
 pub(super) struct StagedImport {
     pub vault: Vault,
     pub report: ImportReport,
+    pub back_step: WizardStep,
 }
 
 impl StagedImport {
@@ -14,7 +15,18 @@ impl StagedImport {
         let report = vault
             .import_file(path)
             .map_err(|err| crate::workspace::format_import_error(&err))?;
-        if report.source != expected {
+        let matches = if expected == ImportSource::Csv {
+            matches!(
+                report.source,
+                ImportSource::Csv
+                    | ImportSource::Chrome
+                    | ImportSource::Firefox
+                    | ImportSource::ApplePasswords
+            )
+        } else {
+            report.source == expected
+        };
+        if !matches {
             return Err(rust_i18n::t!(
                 "unlock.import_mismatch",
                 actual = report.source.label(),
@@ -28,7 +40,11 @@ impl StagedImport {
                     .into_owned(),
             );
         }
-        Ok(Self { vault, report })
+        Ok(Self {
+            vault,
+            report,
+            back_step: WizardStep::ImportFile(expected),
+        })
     }
 
     pub fn preview(&self) -> SharedString {
@@ -43,48 +59,88 @@ impl StagedImport {
 }
 
 struct ExportGuide {
-    address: Option<&'static str>,
+    addresses: &'static [&'static str],
     anchor: &'static str,
     format: &'static str,
     steps: [&'static str; 2],
 }
 
+fn source_row_label(source: ImportSource) -> SharedString {
+    match source {
+        ImportSource::Chrome => tr("unlock.import_chrome_row"),
+        ImportSource::Csv => tr("unlock.import_csv_row"),
+        _ => SharedString::from(source.label()),
+    }
+}
+
 fn guide(source: ImportSource) -> ExportGuide {
     match source {
         ImportSource::OnePassword => ExportGuide {
-            address: None,
+            addresses: &[],
             anchor: "1password",
             format: ".1pux",
             steps: ["unlock.export_1p", "unlock.save_1p"],
         },
         ImportSource::Bitwarden => ExportGuide {
-            address: None,
+            addresses: &[],
             anchor: "bitwarden",
             format: ".zip / .json",
             steps: ["unlock.export_bw", "unlock.save_bw"],
         },
         ImportSource::Chrome => ExportGuide {
-            address: Some("chrome://password-manager/settings"),
-            anchor: "google-chrome",
+            addresses: &[
+                "chrome://password-manager/settings",
+                "edge://wallet/passwords",
+            ],
+            anchor: "chrome-edge-chromium-browsers",
             format: ".csv",
             steps: ["unlock.export_chrome", "unlock.save_chrome"],
         },
         ImportSource::Firefox => ExportGuide {
-            address: Some("about:logins"),
+            addresses: &["about:logins"],
             anchor: "firefox",
             format: ".csv",
             steps: ["unlock.export_firefox", "unlock.save_firefox"],
         },
         ImportSource::ApplePasswords => ExportGuide {
-            address: None,
+            addresses: &[],
             anchor: "apple-passwords",
             format: ".csv",
             steps: ["unlock.export_apple", "unlock.save_apple"],
+        },
+        ImportSource::Csv => ExportGuide {
+            addresses: &[],
+            anchor: "from-other-password-managers",
+            format: ".csv",
+            steps: ["unlock.export_csv", "unlock.save_csv"],
         },
     }
 }
 
 impl UnlockView {
+    fn copy_export_address(
+        &mut self,
+        url: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+        self.copied_export_url_seq += 1;
+        let seq = self.copied_export_url_seq;
+        self.copied_export_url = Some((url, seq));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copied_export_url == Some((url, seq)) {
+                    this.copied_export_url = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn choose_export(&mut self, source: ImportSource, window: &mut Window, cx: &mut Context<Self>) {
         if self.unlocking {
             return;
@@ -125,6 +181,7 @@ impl UnlockView {
     }
 
     fn help_link(label: &'static str, url: String, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = crate::palette::palette(cx.theme().is_dark());
         div()
             .id(label)
             .flex()
@@ -132,9 +189,9 @@ impl UnlockView {
             .gap_1()
             .text_xs()
             .font_medium()
-            .text_color(cx.theme().primary)
+            .text_color(pal.link)
             .cursor_pointer()
-            .hover(|s| s.underline())
+            .hover(move |s| s.text_color(pal.link_hover).underline())
             .child(tr(label))
             .child(Icon::new(IconName::ExternalLink).size_3())
             .on_click(cx.listener(move |this, _, _, cx| this.open_migration_help(&url, cx)))
@@ -158,11 +215,10 @@ impl UnlockView {
             ImportSource::Chrome,
             ImportSource::Firefox,
             ImportSource::ApplePasswords,
+            ImportSource::Csv,
         ];
-        for (index, source) in sources.into_iter().map(Some).chain([None]).enumerate() {
-            let label = source
-                .map(|s| SharedString::from(s.label()))
-                .unwrap_or_else(|| tr("unlock.import_other"));
+        for (index, source) in sources.into_iter().enumerate() {
+            let label = source_row_label(source);
             rows = rows.child(
                 div()
                     .id(("migration-source", index))
@@ -184,10 +240,7 @@ impl UnlockView {
                     )
                     .child(Icon::new(IconName::ChevronRight).size_4().text_color(muted))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let step = source
-                            .map(WizardStep::ImportFile)
-                            .unwrap_or(WizardStep::OtherManager);
-                        this.goto_wizard(step, window, cx);
+                        this.goto_wizard(WizardStep::ImportFile(source), window, cx);
                     })),
             );
         }
@@ -199,9 +252,7 @@ impl UnlockView {
                 .child(rows)
                 .child(div().flex().justify_center().child(Self::help_link(
                     "unlock.export_guide",
-                    format!(
-                        "{IMPORT_GUIDE_URL}#from-1password-bitwarden-chrome-firefox-apple-passwords"
-                    ),
+                    format!("{IMPORT_GUIDE_URL}#from-1password-bitwarden-browsers"),
                     cx,
                 )));
         self.wizard_card(
@@ -215,7 +266,7 @@ impl UnlockView {
         )
     }
 
-    fn step_number(number: usize, bg: Hsla) -> impl IntoElement {
+    fn step_number(number: usize, border: Hsla, fg: Hsla) -> impl IntoElement {
         div()
             .size(px(22.))
             .flex_shrink_0()
@@ -223,32 +274,46 @@ impl UnlockView {
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .text_color(fg)
             .text_xs()
-            .font_semibold()
+            .font_medium()
             .child(number.to_string())
     }
 
     pub(super) fn render_import_file(
         &self,
         source: ImportSource,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let ExportGuide {
-            address,
+            addresses,
             format,
             steps,
             anchor,
         } = guide(source);
+        let pal = crate::palette::palette(cx.theme().is_dark());
+        let step_border = pal.input_border;
+        let pill_bg = pal.card;
+        let pill_border = pal.border;
+        let muted = pal.muted_fg;
+        let fg = pal.fg;
+        let mono_font = cx.theme().mono_font_family.clone();
+        let success_color = pal.success;
+        let copied_url = self.copied_export_url.map(|(u, _)| u);
         let content = div()
             .flex()
             .flex_col()
             .gap_4()
             .children(steps.into_iter().enumerate().map(|(index, line)| {
+                let show_addresses = index == 0 && !addresses.is_empty();
+                let mono = mono_font.clone();
                 div()
                     .flex()
                     .gap_3()
-                    .child(Self::step_number(index + 1, cx.theme().secondary))
+                    .child(Self::step_number(index + 1, step_border, muted))
                     .child(
                         div()
                             .flex_1()
@@ -258,20 +323,58 @@ impl UnlockView {
                             .gap_1p5()
                             .text_sm()
                             .child(SelectableText::new(line, tr(line)))
-                            .when_some(address.filter(|_| index == 0), |col, url| {
-                                col.child(
+                            .when(show_addresses, |col| {
+                                col.children(addresses.iter().copied().map(|url| {
+                                    let is_copied = copied_url == Some(url);
                                     div().flex().child(
                                         div()
                                             .min_w_0()
+                                            .max_w_full()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
                                             .rounded_md()
-                                            .px_2()
-                                            .py_1()
-                                            .bg(cx.theme().secondary)
-                                            .font_family(cx.theme().mono_font_family.clone())
-                                            .text_sm()
-                                            .child(SelectableText::new(url, url)),
-                                    ),
-                                )
+                                            .pl_2p5()
+                                            .pr_1()
+                                            .py_0p5()
+                                            .bg(pill_bg)
+                                            .border_1()
+                                            .border_color(pill_border)
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .font_family(mono.clone())
+                                                    .text_xs()
+                                                    .text_color(fg)
+                                                    .child(SelectableText::new(url, url)),
+                                            )
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "copy-export-addr-{url}"
+                                                )))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(
+                                                    Icon::new(if is_copied {
+                                                        IconName::Check
+                                                    } else {
+                                                        IconName::Copy
+                                                    })
+                                                    .size_3p5()
+                                                    .text_color(if is_copied {
+                                                        success_color
+                                                    } else {
+                                                        muted
+                                                    }),
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.copy_export_address(url, window, cx);
+                                                    },
+                                                )),
+                                            ),
+                                    )
+                                }))
                             }),
                     )
             }))
@@ -300,15 +403,13 @@ impl UnlockView {
                         this.choose_export(source, window, cx)
                     })),
             );
-        self.wizard_card(
-            WizardStep::ImportSource,
-            1,
-            4,
-            rust_i18n::t!("unlock.import_from", source = source.label()).into_owned(),
-            None,
-            content,
-            cx,
-        )
+        let heading = match source {
+            ImportSource::Chrome => tr("unlock.import_from_chrome"),
+            _ => SharedString::from(
+                rust_i18n::t!("unlock.import_from", source = source.label()).into_owned(),
+            ),
+        };
+        self.wizard_card(WizardStep::ImportSource, 1, 4, heading, None, content, cx)
     }
 
     fn open_migration_help(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -318,61 +419,6 @@ impl UnlockView {
             );
             cx.notify();
         }
-    }
-
-    pub(super) fn render_other_manager(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let hover = theme.secondary_hover;
-        let step = |number, label: &'static str, icon| {
-            div()
-                .id(label)
-                .flex()
-                .items_center()
-                .gap_3()
-                .p_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.border)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .child(Self::step_number(number, theme.secondary))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_sm()
-                        .font_medium()
-                        .child(tr(label)),
-                )
-                .child(Icon::new(icon).size_4().text_color(theme.muted_foreground))
-        };
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                step(1, "unlock.other_guide", IconName::ExternalLink).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.open_migration_help(&format!("{IMPORT_GUIDE_URL}#for-others"), cx);
-                    },
-                )),
-            )
-            .child(
-                step(2, "unlock.other_open", IconName::ChevronRight).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.goto_wizard(WizardStep::ExistingSource, window, cx);
-                    },
-                )),
-            );
-        self.wizard_card(
-            WizardStep::ImportSource,
-            0,
-            1,
-            tr("unlock.other_title"),
-            None,
-            content,
-            cx,
-        )
     }
 }
 
@@ -404,8 +450,19 @@ mod tests {
         let mismatch = StagedImport::read(&fixture("firefox.csv"), ImportSource::Chrome)
             .err()
             .unwrap();
-        assert!(mismatch.contains("Firefox") && mismatch.contains("Google Chrome"));
+        assert!(
+            mismatch.contains("Firefox") && mismatch.contains("Chrome, Edge & Chromium Browsers")
+        );
         assert!(StagedImport::read(&fixture("missing.csv"), ImportSource::Chrome).is_err());
+
+        // "Other (.csv)" (Csv) accepts any CSV export and returns to ImportFile(Csv) on Back.
+        let staged_csv = StagedImport::read(&fixture("chrome.csv"), ImportSource::Csv).unwrap();
+        assert_eq!(
+            staged_csv.back_step,
+            WizardStep::ImportFile(ImportSource::Csv)
+        );
+        assert!(staged_csv.report.imported > 0);
+        assert!(StagedImport::read(&fixture("1password.1pux"), ImportSource::Csv).is_err());
     }
 
     #[test]

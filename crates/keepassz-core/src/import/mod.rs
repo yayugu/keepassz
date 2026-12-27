@@ -40,7 +40,7 @@ pub enum ImportError {
     OnePasswordCsv,
 
     #[error(
-        "Unsupported file format. Supported formats: 1Password (.1pux), Bitwarden (.zip or .json), Google Chrome, Firefox, and Apple Passwords (.csv)."
+        "Unsupported file format. Supported formats: 1Password (.1pux), Bitwarden (.zip or .json), browsers, or any password CSV (.csv)."
     )]
     UnsupportedFormat,
 
@@ -57,6 +57,7 @@ pub enum ImportSource {
     Chrome,
     Firefox,
     ApplePasswords,
+    Csv,
 }
 
 impl ImportSource {
@@ -64,9 +65,10 @@ impl ImportSource {
         match self {
             ImportSource::OnePassword => "1Password",
             ImportSource::Bitwarden => "Bitwarden",
-            ImportSource::Chrome => "Google Chrome",
+            ImportSource::Chrome => "Chrome, Edge & Chromium Browsers",
             ImportSource::Firefox => "Firefox",
             ImportSource::ApplePasswords => "Apple Passwords",
+            ImportSource::Csv => "CSV",
         }
     }
 }
