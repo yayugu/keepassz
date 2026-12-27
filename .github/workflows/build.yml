@@ -298,12 +298,12 @@ jobs:
             -e "s|@BASE_URL@|${base}|g" > "$notes_file"
           ### Download
 
-          | Platform | Package | Install |
-          | --- | --- | --- |
-          | **macOS** (Apple Silicon) | [`KeePassZ-@VERSION@-macos-arm64.dmg`](@BASE_URL@/KeePassZ-@VERSION@-macos-arm64.dmg) | Open `.dmg` and drag **KeePassZ** to Applications |
-          | **Windows** (64-bit, Portable) | [`KeePassZ-@VERSION@-windows-x64.zip`](@BASE_URL@/KeePassZ-@VERSION@-windows-x64.zip) | Extract to a permanent folder and run `keepassz.exe` (keep `keepassz-proxy.exe` in the same folder) |
-          | **Linux** (x86_64) | [`KeePassZ-@VERSION@-linux-x86_64.AppImage`](@BASE_URL@/KeePassZ-@VERSION@-linux-x86_64.AppImage) | `chmod +x` and run (Ubuntu 24.04+ / glibc 2.39+) |
-          | **Linux** (ARM64) | [`KeePassZ-@VERSION@-linux-aarch64.AppImage`](@BASE_URL@/KeePassZ-@VERSION@-linux-aarch64.AppImage) | `chmod +x` and run (Ubuntu 24.04+ / glibc 2.39+) |
+          | Platform | Package |
+          | --- | --- |
+          | **macOS** (Apple Silicon) | [`KeePassZ-@VERSION@-macos-arm64.dmg`](@BASE_URL@/KeePassZ-@VERSION@-macos-arm64.dmg) |
+          | **Windows** (x64, Portable) | [`KeePassZ-@VERSION@-windows-x64.zip`](@BASE_URL@/KeePassZ-@VERSION@-windows-x64.zip) |
+          | **Linux** (x86_64) | [`KeePassZ-@VERSION@-linux-x86_64.AppImage`](@BASE_URL@/KeePassZ-@VERSION@-linux-x86_64.AppImage) |
+          | **Linux** (ARM64) | [`KeePassZ-@VERSION@-linux-aarch64.AppImage`](@BASE_URL@/KeePassZ-@VERSION@-linux-aarch64.AppImage) |
 
           ### Browser Extension
 
