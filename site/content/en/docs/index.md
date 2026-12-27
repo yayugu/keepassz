@@ -12,7 +12,7 @@ KeePassZ needs no account or sign-up. Install the desktop app, create a vault (o
 
 ## 1. Install the Desktop App
 
-Download the package for your system from [**GitHub Releases**](https://github.com/yayugu/keepassz/releases).
+Download the package for your system from [**GitHub Releases**](https://github.com/yayugu/keepassz/releases/latest).
 
 ### macOS
 
@@ -29,7 +29,7 @@ Download the package for your system from [**GitHub Releases**](https://github.c
 
 ### Linux
 
-1. Download **`KeePassZ-<version>-x86_64.AppImage`** (or **`aarch64.AppImage`** on ARM64).
+1. Download **`KeePassZ-<version>-linux-x86_64.AppImage`** (or **`linux-aarch64.AppImage`** on ARM64).
 2. Make it executable and run it:
 
 ```bash

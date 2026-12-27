@@ -82,7 +82,7 @@ ln -s "usr/share/applications/$APP_ID.desktop" "$appdir/$APP_ID.desktop"
 ln -s "usr/share/icons/hicolor/256x256/apps/$APP_ID.png" "$appdir/$APP_ID.png"
 ln -s "$APP_ID.png" "$appdir/.DirIcon"
 
-output="$out_dir/KeePassZ-$VERSION-$arch.AppImage"
+output="$out_dir/KeePassZ-$VERSION-linux-$arch.AppImage"
 rm -f "$output"
 # Extract-and-run: CI runners don't necessarily have FUSE to mount appimagetool itself.
 APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$arch" VERSION="$VERSION" \

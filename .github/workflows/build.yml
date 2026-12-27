@@ -66,7 +66,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: target/dist/KeePassZ-${{ env.VERSION }}-${{ matrix.arch }}.AppImage
+          path: target/dist/KeePassZ-${{ env.VERSION }}-linux-${{ matrix.arch }}.AppImage
           archive: false
           if-no-files-found: error
 
@@ -281,17 +281,37 @@ jobs:
           merge-multiple: true
           skip-decompress: true
 
-      - name: Generate checksums
-        working-directory: dist
-        run: sha256sum * > SHA256SUMS.txt
-
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
           title="KeePassZ ${tag}"
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
+
+          notes_file="$(mktemp)"
+          trap 'rm -f "$notes_file"' EXIT
+          cat <<'EOF' | sed \
+            -e "s|@VERSION@|${version}|g" \
+            -e "s|@BASE_URL@|${base}|g" > "$notes_file"
+          ### Download
+
+          | Platform | Package | Install |
+          | --- | --- | --- |
+          | **macOS** (Apple Silicon) | [`KeePassZ-@VERSION@-macos-arm64.dmg`](@BASE_URL@/KeePassZ-@VERSION@-macos-arm64.dmg) | Open `.dmg` and drag **KeePassZ** to Applications |
+          | **Windows** (64-bit, Portable) | [`KeePassZ-@VERSION@-windows-x64.zip`](@BASE_URL@/KeePassZ-@VERSION@-windows-x64.zip) | Extract to a permanent folder and run `keepassz.exe` (keep `keepassz-proxy.exe` in the same folder) |
+          | **Linux** (x86_64) | [`KeePassZ-@VERSION@-linux-x86_64.AppImage`](@BASE_URL@/KeePassZ-@VERSION@-linux-x86_64.AppImage) | `chmod +x` and run (Ubuntu 24.04+ / glibc 2.39+) |
+          | **Linux** (ARM64) | [`KeePassZ-@VERSION@-linux-aarch64.AppImage`](@BASE_URL@/KeePassZ-@VERSION@-linux-aarch64.AppImage) | `chmod +x` and run (Ubuntu 24.04+ / glibc 2.39+) |
+
+          ### Browser Extension
+
+          Install the desktop app first, then add the extension for [**Chrome / Chromium**](https://chromewebstore.google.com/detail/keepassz-password-manager/lmadjbefhiocnmhpcjaboejkcdjcfmmh) or [**Firefox**](https://addons.mozilla.org/firefox/addon/keepassz-password-manager/).
+
+          Full setup instructions: [**Getting Started**](https://keepassz.yayugu.net/docs)
+          EOF
+
           flags=()
           case "$tag" in
             *-*) flags+=(--prerelease) ;;
@@ -299,5 +319,5 @@ jobs:
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --title "$title" --notes "" "${flags[@]}"
+            gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file "$notes_file" "${flags[@]}"
           fi

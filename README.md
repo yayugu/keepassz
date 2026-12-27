@@ -32,7 +32,7 @@
 
 ---
 
-KeePassZ pairs a native desktop app ([**Windows, macOS, Linux**](https://github.com/yayugu/keepassz/releases)) with a browser extension ([**Chrome**](https://chromewebstore.google.com/detail/keepassz-password-manager/lmadjbefhiocnmhpcjaboejkcdjcfmmh), [**Firefox**](https://addons.mozilla.org/firefox/addon/keepassz-password-manager/), and Chromium browsers) — delivering the UI polish and everyday convenience of a flagship commercial password manager, completely free and local-first.
+KeePassZ pairs a native desktop app ([**Windows, macOS, Linux**](https://github.com/yayugu/keepassz/releases/latest)) with a browser extension ([**Chrome**](https://chromewebstore.google.com/detail/keepassz-password-manager/lmadjbefhiocnmhpcjaboejkcdjcfmmh), [**Firefox**](https://addons.mozilla.org/firefox/addon/keepassz-password-manager/), and Chromium browsers) — delivering the UI polish and everyday convenience of a flagship commercial password manager, completely free and local-first.
 
 ### Crafted Native UI, Lightweight by Nature
 
