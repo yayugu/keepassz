@@ -758,6 +758,7 @@ pub struct VaultWorkspace {
     outer_resizable: Entity<ResizableState>,
     inner_resizable: Entity<ResizableState>,
     list_scroll_handle: UniformListScrollHandle,
+    list_hover_pause: Option<(Instant, gpui_kit::Task<()>)>,
     filter: SidebarFilter,
     sort: SortField,
     search_input: Entity<InputState>,
@@ -1040,6 +1041,7 @@ impl VaultWorkspace {
             outer_resizable,
             inner_resizable,
             list_scroll_handle: UniformListScrollHandle::new(),
+            list_hover_pause: None,
             filter: SidebarFilter::All,
             sort: initial_sort,
             search_input,
@@ -5884,6 +5886,42 @@ impl VaultWorkspace {
             .children(window_chrome::trailing_controls_reserve(window, cx))
     }
 
+    fn resume_list_hover(&mut self, cx: &mut Context<Self>) {
+        if self.list_hover_pause.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn pause_list_hover(&mut self, cx: &mut Context<Self>) {
+        const IDLE: Duration = Duration::from_millis(120);
+        let deadline = Instant::now() + IDLE;
+        // Extend one timer through the gesture and its momentum events.
+        if let Some((until, _)) = &mut self.list_hover_pause {
+            *until = deadline;
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let mut delay = IDLE;
+            loop {
+                cx.background_executor().timer(delay).await;
+                let Ok(Some(remaining)) = this.update(cx, |this, cx| {
+                    let (until, _) = this.list_hover_pause.as_ref()?;
+                    let remaining = until.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        this.resume_list_hover(cx);
+                        return None;
+                    }
+                    Some(remaining)
+                }) else {
+                    break;
+                };
+                delay = remaining;
+            }
+        });
+        self.list_hover_pause = Some((deadline, task));
+        cx.notify();
+    }
+
     /// Middle Pane: clean virtualized item list (plus tinted search-results bar when searching).
     fn render_item_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -5987,6 +6025,7 @@ impl VaultWorkspace {
                                     let is_dark = theme.is_dark();
                                     let muted_fg = theme.muted_foreground;
                                     let list_hover = theme.list_hover;
+                                    let hover_enabled = this.list_hover_pause.is_none();
                                     let compact = this.compact_density;
                                     let row_h = EntryRow::slot_height(compact);
                                     let avatar_sz = EntryRow::avatar_size(compact);
@@ -6057,7 +6096,7 @@ impl VaultWorkspace {
                                                                 "row-{id}"
                                                             )))
                                                             .cursor_pointer()
-                                                            .when(!is_selected, |el| {
+                                                            .when(hover_enabled && !is_selected, |el| {
                                                                 el.hover(move |s| s.bg(list_hover))
                                                             })
                                                             .on_drag(
@@ -6107,6 +6146,16 @@ impl VaultWorkspace {
                                         .collect()
                                 }),
                             )
+                            .on_scroll(cx.listener(|this, event: &gpui_kit::ScrollEvent, _, cx| {
+                                if event.delta.precise() {
+                                    this.pause_list_hover(cx);
+                                } else {
+                                    this.resume_list_hover(cx);
+                                }
+                            }))
+                            .on_mouse_move(cx.listener(|this, _, _, cx| {
+                                this.resume_list_hover(cx);
+                            }))
                             .track_scroll(&self.list_scroll_handle)
                             .size_full()
                             .pt(list_top_pad)
