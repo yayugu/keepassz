@@ -195,6 +195,50 @@ function buildTocHtml(toc) {
   return `<aside class="doc-toc" aria-label="On this page"><div class="toc-inner"><div class="side-label">On this page</div><ul>${items}</ul></div></aside>`;
 }
 
+function parseFaqEntries(markdown) {
+  const entries = new Map();
+  const sections = markdown.split(/^##\s+/m).slice(1);
+  for (const section of sections) {
+    const newlineIdx = section.indexOf("\n");
+    if (newlineIdx === -1) continue;
+    const question = section.slice(0, newlineIdx).trim();
+    const answerMd = section.slice(newlineIdx + 1).trim();
+    const answerHtml = marked.parse(answerMd, { gfm: true, breaks: false }).trim();
+    entries.set(question, answerHtml);
+  }
+  return entries;
+}
+
+function syncLandingFaq(indexPath, faqMarkdown) {
+  const faqEntries = parseFaqEntries(faqMarkdown);
+  const indexHtml = fs.readFileSync(indexPath, "utf8");
+  const itemPattern =
+    /(<details class="faq-item"[^>]*>\s*<summary>\s*<span>([^<]+)<\/span>[\s\S]*?<\/summary>\s*<div class="faq-answer">)([\s\S]*?)(<\/div>\s*<\/details>)/g;
+
+  let syncedCount = 0;
+  const updatedHtml = indexHtml.replace(
+    itemPattern,
+    (_, prefix, rawQuestion, _oldAnswer, suffix) => {
+      const question = stripTags(rawQuestion);
+      const answerHtml = faqEntries.get(question);
+      if (!answerHtml) {
+        throw new Error(
+          `Landing page FAQ question "${question}" not found in content/${DEFAULT_LOCALE}/faq.md`
+        );
+      }
+      syncedCount += 1;
+      const indented = answerHtml
+        .split("\n")
+        .map((line) => `              ${line}`)
+        .join("\n");
+      return `${prefix}\n${indented}\n            ${suffix}`;
+    }
+  );
+
+  fs.writeFileSync(indexPath, updatedHtml, "utf8");
+  return syncedCount;
+}
+
 // 1. Clean dist and copy static public assets (LP + images)
 fs.rmSync(distDir, { recursive: true, force: true });
 fs.cpSync(publicDir, distDir, { recursive: true });
@@ -275,6 +319,10 @@ for (const locale of locales) {
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, rendered, "utf8");
     pageCount += 1;
+
+    if (locale === DEFAULT_LOCALE && page.slug === "faq") {
+      syncLandingFaq(path.join(distDir, "index.html"), body);
+    }
   }
 
   // Keep /sync working as a clean redirect whenever /docs/sync supersedes it.

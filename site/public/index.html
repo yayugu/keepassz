@@ -611,11 +611,21 @@
       line-height: 1.7;
       color: var(--ink-2);
     }
+    .faq-answer strong {
+      color: var(--ink);
+    }
+    .faq-answer a {
+      color: var(--teal);
+      text-underline-offset: 3px;
+    }
+    .faq-answer a:hover {
+      color: var(--teal-hover);
+    }
     .faq-answer p {
       margin: 0;
     }
     .faq-answer p + p {
-      margin-top: 10px;
+      margin-top: 11px;
     }
 
     /* Download Section */
@@ -931,7 +941,7 @@
         <div class="faq-intro">
           <div class="section-eyebrow">FAQ</div>
           <h2 class="section-title">Common questions.</h2>
-          <p>How KeePassZ compares to 1Password, KeePassXC, and Bitwarden — and why it stays completely free.</p>
+          <p>How KeePassZ compares to 1Password, KeePassXC, and Bitwarden, and why it stays completely free.</p>
           <a class="btn btn-sm btn-secondary" href="/faq">Read all FAQs &rarr;</a>
         </div>
 
@@ -944,7 +954,7 @@
               </span>
             </summary>
             <div class="faq-answer">
-              <p>1Password is great, but storing your own passwords shouldn't cost a monthly subscription forever.</p>
+              <p><strong>Because the era of paid password managers is over.</strong> 1Password is genuinely great software, but in an age where great tools are free across almost every category, why should individuals keep paying a subscription forever?</p>
             </div>
           </details>
 
@@ -956,7 +966,8 @@
               </span>
             </summary>
             <div class="faq-answer">
-              <p>KeePassXC is rock-solid; KeePassZ adds a modern consumer UI and built-in cloud sync — and both share the same vault.</p>
+              <p>KeePassXC is awesome! If you've used it, though, you know it's a bit like GIMP compared to Photoshop: it does everything you need, <strong>but the UI feels worlds apart from modern password managers, and by project policy it has no sync.</strong> Not many people want a password manager that's awkward to sync with their phone.</p>
+              <p><strong>KeePassZ syncs out of the box with Dropbox, Google Drive, OneDrive, or your own NAS via WebDAV.</strong></p>
             </div>
           </details>
 
@@ -968,7 +979,9 @@
               </span>
             </summary>
             <div class="faq-answer">
-              <p>KeePassZ needs no account or server, ships under pure MIT, and includes built-in 2FA codes for free.</p>
+              <p>Fair point. Though Bitwarden's app UI is… well, let's just say it isn't quite best-in-class. <strong>It's also server-based, so you either create a Bitwarden account or stand up a server yourself.</strong> Kind of a hassle, right?</p>
+              <p>Its "open source" label comes with caveats too: proprietary code is mixed in, and GPL licensing can't go on the iOS App Store, so you can't fork it and distribute your own app. Is that really free?</p>
+              <p>And most importantly: <strong>Bitwarden charges for TOTP (one-time passwords). In KeePassZ, of course it's free.</strong></p>
             </div>
           </details>
 
@@ -980,7 +993,7 @@
               </span>
             </summary>
             <div class="faq-answer">
-              <p>Pair KeePassZ with established iOS and Android apps like KeePassium, Strongbox, KeePassDX, or Keepass2Android over the same cloud drive.</p>
+              <p>Not yet. Because your vault is a standard <code>.kdbx</code> file, <strong>you can pair KeePassZ with mature KeePass-compatible apps on iOS and Android</strong> (such as KeePassium, Strongbox, KeePassDX, or Keepass2Android) <strong>over the same cloud service or WebDAV server.</strong> That's the beauty of an open format: your vault isn't tied to a single vendor's apps.</p>
             </div>
           </details>
         </div>
