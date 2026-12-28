@@ -6144,7 +6144,9 @@ impl VaultWorkspace {
                                                             .id(SharedString::from(format!(
                                                                 "row-{id}"
                                                             )))
-                                                            .cursor_pointer()
+                                                            // The gaps between rows use the arrow, so a
+                                                            // moving list would flip the cursor rapidly.
+                                                            .when(hover_enabled, |el| el.cursor_pointer())
                                                             .when(hover_enabled && !is_selected, |el| {
                                                                 el.hover(move |s| s.bg(list_hover))
                                                             })
