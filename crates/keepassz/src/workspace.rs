@@ -25,8 +25,9 @@ use gpui_kit::{
     Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, PathPromptOptions, Pixels,
     Render, RenderImage, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Subscription, TextRun, UniformListScrollHandle, Window, actions,
-    canvas, div, img, prelude::FluentBuilder as _, px, relative, uniform_list,
+    StyleRefinement, Styled as _, StyledText, Subscription, TextRun, UniformListScrollHandle,
+    WeakEntity, Window, actions, canvas, div, img, prelude::FluentBuilder as _, px, relative,
+    uniform_list,
 };
 use keepassz_core::{
     AppConfig, CustomField, DetectedSyncFolder, DraftAttachment, EntryCategory, EntryDetail,
@@ -747,6 +748,48 @@ struct EditorForm {
     _subscriptions: Vec<Subscription>,
 }
 
+// Keep scroll invalidations local to the list. The other panes can reuse their
+// layout and paint until their own controls or the shared workspace change.
+#[derive(Clone, Copy)]
+enum Pane {
+    Sidebar,
+    Items,
+    Detail,
+}
+
+struct WorkspacePane {
+    workspace: WeakEntity<VaultWorkspace>,
+    pane: Pane,
+}
+
+impl WorkspacePane {
+    fn new(pane: Pane, cx: &mut Context<VaultWorkspace>) -> Entity<Self> {
+        let workspace = cx.entity();
+        cx.new(|cx| {
+            if !matches!(pane, Pane::Items) {
+                cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
+            }
+            Self {
+                workspace: workspace.downgrade(),
+                pane,
+            }
+        })
+    }
+}
+
+impl Render for WorkspacePane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = self.workspace.update(cx, |workspace, cx| match self.pane {
+            Pane::Sidebar => workspace.render_sidebar(window, cx).into_any_element(),
+            Pane::Items => workspace.render_item_list(cx).into_any_element(),
+            Pane::Detail => workspace
+                .render_right_pane(window.scale_factor(), window, cx)
+                .into_any_element(),
+        });
+        div().flex().flex_col().size_full().children(content.ok())
+    }
+}
+
 pub struct VaultWorkspace {
     unlocked: UnlockedVault,
     clipboard_clear_secs: u64,
@@ -757,6 +800,9 @@ pub struct VaultWorkspace {
     focus_handle: FocusHandle,
     outer_resizable: Entity<ResizableState>,
     inner_resizable: Entity<ResizableState>,
+    sidebar_pane: Entity<WorkspacePane>,
+    items_pane: Entity<WorkspacePane>,
+    detail_pane: Entity<WorkspacePane>,
     list_scroll_handle: UniformListScrollHandle,
     list_hover_pause: Option<(Instant, gpui_kit::Task<()>)>,
     filter: SidebarFilter,
@@ -1040,6 +1086,9 @@ impl VaultWorkspace {
             focus_handle,
             outer_resizable,
             inner_resizable,
+            sidebar_pane: WorkspacePane::new(Pane::Sidebar, cx),
+            items_pane: WorkspacePane::new(Pane::Items, cx),
+            detail_pane: WorkspacePane::new(Pane::Detail, cx),
             list_scroll_handle: UniformListScrollHandle::new(),
             list_hover_pause: None,
             filter: SidebarFilter::All,
@@ -12069,7 +12118,11 @@ impl Render for VaultWorkspace {
                             .size(px(SIDEBAR_DEFAULT_WIDTH))
                             .size_range(px(SIDEBAR_MIN_WIDTH)..px(SIDEBAR_MAX_WIDTH))
                             .fixed()
-                            .child(self.render_sidebar(window, cx)),
+                            .child(
+                                self.sidebar_pane
+                                    .clone()
+                                    .cached(StyleRefinement::default().size_full()),
+                            ),
                     )
                     .child(
                         resizable_panel()
@@ -12136,17 +12189,15 @@ impl Render for VaultWorkspace {
                                                             px(LIST_PANE_MIN_WIDTH)
                                                                 ..px(LIST_PANE_MAX_WIDTH),
                                                         )
-                                                        .child(self.render_item_list(cx)),
+                                                        .child(self.items_pane.clone()),
                                                 )
                                                 .child(
                                                     resizable_panel()
                                                         .size_range(
                                                             px(DETAIL_PANE_MIN_WIDTH)..Pixels::MAX,
                                                         )
-                                                        .child(self.render_right_pane(
-                                                            scale_factor,
-                                                            window,
-                                                            cx,
+                                                        .child(self.detail_pane.clone().cached(
+                                                            StyleRefinement::default().size_full(),
                                                         )),
                                                 ),
                                         ),
