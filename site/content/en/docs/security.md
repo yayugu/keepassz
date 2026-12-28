@@ -34,4 +34,4 @@ Pairing requires one-time approval in the desktop app, each session is encrypted
 
 ## Release Builds
 
-Official desktop binaries and browser extensions are compiled and published directly from the public repository by GitHub Actions.
+Official desktop binaries and browser extensions are built and published from a clean checkout of the public repository in stateless CI.
