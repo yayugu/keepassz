@@ -1,25 +1,30 @@
 //! Password entry visual badges (`EntryIcon`):
 //! - Curated flat Service Icons & Category Icons (see `docs/entry-icon-design.md`)
-//! - Exact 1:1 device-pixel rasterization (`RenderImage`) to avoid no-mipmap GPU downscaling aliasing
+//! - Exact 1:1 device-pixel rasterization (`RenderImage`) to avoid no-mipmap GPU downscaling aliasing,
+//!   done in the background (`IconCache`)
 //! - KDBX4 `CustomIcon` PNG rendering & normalization (128x128 PNG)
 //! - Fallback to KeePassZ's pastel monogram placeholder (`ui_helpers::avatar_badge`)
 //!
 //! Strictly distinct from `app_icon` (OS desktop icon), `brand_icon` (KeePassZ's padlock mark),
 //! and `ExtraIcons` (Lucide UI chrome controls).
 
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::{
-    AnyElement, IntoElement as _, ParentElement as _, PathBuilder, RenderImage, Styled as _,
-    canvas, div, img, point, px, rgb,
+    AnyElement, App, IntoElement, ParentElement as _, PathBuilder, RenderImage, RenderOnce,
+    SharedString, Styled as _, Task, Window, canvas, div, img, point, px, rgb,
 };
 use image::imageops::FilterType;
 use image::{DynamicImage, Frame, GenericImageView as _, ImageBuffer, Rgba, RgbaImage};
-use keepassz_core::{EntryIcon, EntryTemplate};
+use keepassz_core::{EntryIcon, Vault};
+use uuid::Uuid;
 
 use crate::ui_helpers::{avatar_badge, avatar_badge_selected};
 
@@ -5198,7 +5203,7 @@ pub fn entry_icon_radius(size_px: f32) -> f32 {
     (size_px * APPLE_CORNER_RADIUS_RATIO).min(max_r)
 }
 
-pub fn icon_device_px(size_px: f32, scale_factor: f32) -> u32 {
+fn icon_device_px(size_px: f32, scale_factor: f32) -> u32 {
     (size_px * scale_factor).round().clamp(16.0, 256.0) as u32
 }
 
@@ -5388,10 +5393,6 @@ fn hex_to_rgb8(hex: u32) -> (u8, u8, u8) {
     )
 }
 
-fn border_px_tenths(scale_factor: f32) -> u32 {
-    (scale_factor.max(1.0) * 10.0).round() as u32
-}
-
 /// Convert a solid-background opaque RGBA pixmap into a straight BGRA GPUI `RenderImage`
 /// masked by the 4x4-supersampled Apple squircle coverage mask.
 ///
@@ -5416,84 +5417,21 @@ fn squircle_pixmap_to_render_image(pixmap: tiny_skia::Pixmap) -> Option<Arc<Rend
     Some(Arc::new(RenderImage::new(vec![Frame::new(buf)])))
 }
 
-/// Rasterize a built-in EntryIcon (opaque tile + glyph + optional inset border + Apple squircle
-/// alpha mask) at exact 1:1 device pixels. Cached by `(id, dark, selected, device_px, scale_tenths)`.
-fn builtin_render_image(
-    spec: &'static EntryIconSpec,
-    dark: bool,
-    selected: bool,
+/// Draw an SVG or bitmap onto an opaque tile with an optional inset border and the Apple squircle
+/// mask, at exact 1:1 device pixels. Takes milliseconds, so [`IconCache`] runs it in the background.
+fn rasterize_tile(
+    file: &[u8],
+    (tile_hex, border): (u32, Option<[u8; 4]>),
     device_px: u32,
     scale_factor: f32,
 ) -> Option<Arc<RenderImage>> {
-    static CACHE: OnceLock<Mutex<HashMap<(&'static str, bool, bool, u32, u32), Arc<RenderImage>>>> =
-        OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let scale_tenths = border_px_tenths(scale_factor);
-    let key = (spec.id, dark, selected, device_px, scale_tenths);
-    if let Ok(guard) = cache.lock()
-        && let Some(hit) = guard.get(&key)
-    {
-        return Some(hit.clone());
-    }
-
-    let (bg_hex, border) = spec.tile_hex_and_border_rgba(dark, selected);
-    let opts = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_data(spec.glyph_bytes_for_theme(dark), &opts).ok()?;
-    let mut pixmap = tiny_skia::Pixmap::new(device_px, device_px)?;
-    let (r, g, b) = hex_to_rgb8(bg_hex);
-    pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
-
-    let sx = device_px as f32 / tree.size().width().max(1.0);
-    let sy = device_px as f32 / tree.size().height().max(1.0);
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(sx, sy),
-        &mut pixmap.as_mut(),
-    );
-
-    if let Some(border_rgba) = border {
-        stroke_squircle_inner_border(&mut pixmap, border_rgba, scale_factor.max(1.0));
-    }
-
-    let rendered = squircle_pixmap_to_render_image(pixmap)?;
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(key, rendered.clone());
-    }
-    Some(rendered)
-}
-
-pub(crate) fn custom_border_rgba(dark: bool, selected: bool) -> [u8; 4] {
-    if selected {
-        [255, 255, 255, 71]
-    } else if dark {
-        [255, 255, 255, 36]
-    } else {
-        [17, 24, 44, 26]
-    }
-}
-
-/// Decode and Lanczos3-scale raw KDBX4 custom icon bytes into an exact `device_px x device_px`
-/// Apple-squircle BGRA `RenderImage` with an integrated inset border.
-pub fn custom_render_image_from_kdbx_bytes(
-    bytes: &[u8],
-    dark: bool,
-    selected: bool,
-    device_px: u32,
-    scale_factor: f32,
-) -> Option<Arc<RenderImage>> {
-    if bytes.is_empty() {
-        return None;
-    }
-
-    let tile_bg_hex = custom_tile_bg_hex(dark);
-    let (br, bg, bb) = hex_to_rgb8(tile_bg_hex);
+    let (br, bg, bb) = hex_to_rgb8(tile_hex);
     let mut pixmap = tiny_skia::Pixmap::new(device_px, device_px)?;
     pixmap.fill(tiny_skia::Color::from_rgba8(br, bg, bb, 255));
 
-    // Handle SVG custom icons directly at exact device pixels.
-    if is_svg_bytes(bytes) {
+    if is_svg_bytes(file) {
         let opts = resvg::usvg::Options::default();
-        let tree = resvg::usvg::Tree::from_data(bytes, &opts).ok()?;
+        let tree = resvg::usvg::Tree::from_data(file, &opts).ok()?;
         let w = tree.size().width().max(1.0);
         let h = tree.size().height().max(1.0);
         let scale = device_px as f32 / w.max(h);
@@ -5502,7 +5440,7 @@ pub fn custom_render_image_from_kdbx_bytes(
         let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(dx, dy);
         resvg::render(&tree, transform, &mut pixmap.as_mut());
     } else {
-        let decoded = image::load_from_memory(bytes).ok()?;
+        let decoded = image::load_from_memory(file).ok()?;
         let (w, h) = decoded.dimensions();
         if w == 0 || h == 0 {
             return None;
@@ -5526,66 +5464,232 @@ pub fn custom_render_image_from_kdbx_bytes(
         }
     }
 
-    stroke_squircle_inner_border(
-        &mut pixmap,
-        custom_border_rgba(dark, selected),
-        scale_factor.max(1.0),
-    );
+    if let Some(border) = border {
+        stroke_squircle_inner_border(&mut pixmap, border, scale_factor.max(1.0));
+    }
     squircle_pixmap_to_render_image(pixmap)
+}
+
+pub(crate) fn custom_border_rgba(dark: bool, selected: bool) -> [u8; 4] {
+    if selected {
+        [255, 255, 255, 71]
+    } else if dark {
+        [255, 255, 255, 36]
+    } else {
+        [17, 24, 44, 26]
+    }
 }
 
 pub fn custom_tile_bg_hex(dark: bool) -> u32 {
     if dark { 0x2C2F38 } else { 0xFFFFFF }
 }
 
-/// Render a curated built-in `EntryIconSpec` at exact 1:1 device pixels with a single-pass
-/// supersampled Apple continuous-corner squircle mask (zero GPU corner-clipping aliasing).
-pub fn render_builtin_entry_icon(
-    spec: &'static EntryIconSpec,
-    size_px: f32,
-    scale_factor: f32,
+/// Where the picture of an entry icon comes from.
+#[derive(Clone, Copy)]
+pub enum IconArt<'a> {
+    BuiltIn(&'static EntryIconSpec),
+    /// KDBX4 `CustomIcon` stored in the vault.
+    Custom(&'a Vault, Uuid),
+    /// Image file picked in the editor but not saved yet.
+    Unsaved(&'a [u8]),
+}
+
+impl<'a> IconArt<'a> {
+    /// `None` means the monogram. `custom_icon_id` stands in for a built-in icon that this version
+    /// does not know.
+    pub fn for_entry(
+        icon: &EntryIcon,
+        custom_icon_id: Option<Uuid>,
+        vault: &'a Vault,
+    ) -> Option<Self> {
+        match icon {
+            EntryIcon::BuiltIn(id) => find_entry_icon(id)
+                .map(Self::BuiltIn)
+                .or(custom_icon_id.map(|id| Self::Custom(vault, id))),
+            EntryIcon::Custom(id) => Some(Self::Custom(vault, *id)),
+            EntryIcon::Placeholder => None,
+        }
+    }
+
+    fn id(self) -> ArtId {
+        match self {
+            Self::BuiltIn(spec) => ArtId::BuiltIn(spec.id),
+            Self::Custom(_, id) => ArtId::Custom(id),
+            Self::Unsaved(file) => {
+                let mut hasher = DefaultHasher::new();
+                file.hash(&mut hasher);
+                ArtId::Unsaved(hasher.finish())
+            }
+        }
+    }
+
+    fn file(self, dark: bool) -> Option<Cow<'static, [u8]>> {
+        match self {
+            Self::BuiltIn(spec) => Some(spec.glyph_bytes_for_theme(dark).into()),
+            Self::Custom(vault, id) => vault.custom_icon_bytes(id).map(Cow::Owned),
+            Self::Unsaved(file) => Some(file.to_vec().into()),
+        }
+    }
+
+    fn tile_hex_and_border_rgba(self, dark: bool, selected: bool) -> (u32, Option<[u8; 4]>) {
+        match self {
+            Self::BuiltIn(spec) => spec.tile_hex_and_border_rgba(dark, selected),
+            Self::Custom(..) | Self::Unsaved(_) => (
+                custom_tile_bg_hex(dark),
+                Some(custom_border_rgba(dark, selected)),
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ArtId {
+    BuiltIn(&'static str),
+    Custom(Uuid),
+    Unsaved(u64),
+}
+
+/// Everything that changes the pixels of an icon.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct IconKey {
+    art: ArtId,
     dark: bool,
     selected: bool,
-) -> AnyElement {
-    let device_px = icon_device_px(size_px, scale_factor);
-    if let Some(render_img) = builtin_render_image(spec, dark, selected, device_px, scale_factor) {
-        return img(render_img)
-            .w(px(size_px))
-            .h(px(size_px))
-            .flex_shrink_0()
-            .into_any_element();
+    device_px: u32,
+    scale_tenths: u32,
+}
+
+struct IconLoad {
+    /// Empty while loading. `None` if the file is not a valid image.
+    image: Arc<OnceLock<Option<Arc<RenderImage>>>>,
+    /// Dropping it cancels the work.
+    _task: Task<()>,
+}
+
+/// Images of the entry icons of one unlocked vault. They are rasterized in the background, so
+/// drawing never waits for them.
+#[derive(Default)]
+pub struct IconCache(RefCell<HashMap<IconKey, IconLoad>>);
+
+impl IconCache {
+    /// The icon as it can be drawn now. While its image is loading, this is a blank tile, and the
+    /// current view is drawn again on the next frame.
+    pub fn tile(
+        &self,
+        art: Option<IconArt>,
+        title: &str,
+        size_px: f32,
+        selected: bool,
+        window: &Window,
+        cx: &App,
+    ) -> IconTile {
+        let content = art
+            .and_then(|art| self.load(art, size_px, selected, window, cx))
+            .unwrap_or_else(|| IconContent::Monogram {
+                title: title.to_string().into(),
+                selected,
+            });
+        IconTile { size_px, content }
     }
 
-    div()
-        .w(px(size_px))
-        .h(px(size_px))
-        .flex_shrink_0()
-        .into_any_element()
+    /// `None` if there is no valid image.
+    fn load(
+        &self,
+        art: IconArt,
+        size_px: f32,
+        selected: bool,
+        window: &Window,
+        cx: &App,
+    ) -> Option<IconContent> {
+        let dark = cx.theme().is_dark();
+        let scale_factor = window.scale_factor();
+        let key = IconKey {
+            art: art.id(),
+            dark,
+            selected,
+            device_px: icon_device_px(size_px, scale_factor),
+            scale_tenths: (scale_factor.max(1.0) * 10.0).round() as u32,
+        };
+        let style = art.tile_hex_and_border_rgba(dark, selected);
+
+        let mut loads = self.0.borrow_mut();
+        if let Some(load) = loads.get(&key) {
+            if let Some(image) = load.image.get() {
+                return image.clone().map(IconContent::Image);
+            }
+        } else {
+            let file = art.file(dark)?;
+            let image = Arc::new(OnceLock::new());
+            let task = cx.background_executor().spawn({
+                let image = image.clone();
+                async move {
+                    let _ = image.set(rasterize_tile(&file, style, key.device_px, scale_factor));
+                }
+            });
+            loads.insert(key, IconLoad { image, _task: task });
+        }
+
+        window.request_animation_frame();
+        // Selecting only changes the border, so keep the normal icon instead of blinking.
+        let normal = loads.get(&IconKey {
+            selected: false,
+            ..key
+        });
+        Some(match normal.and_then(|load| load.image.get()) {
+            Some(Some(image)) => IconContent::Image(image.clone()),
+            _ => IconContent::Blank { tile_hex: style.0 },
+        })
+    }
+
+    /// Free all images, including their GPU copies.
+    pub fn clear(&self, cx: &mut App) {
+        for load in self.0.take().into_values() {
+            if let Some(Some(image)) = load.image.get() {
+                cx.drop_image(image.clone(), None);
+            }
+        }
+    }
 }
 
-/// Render a pre-scaled KDBX4 custom `RenderImage` (already Apple-squircle-masked with its inset border).
-pub fn render_custom_entry_icon(image: Arc<RenderImage>, size_px: f32) -> AnyElement {
-    img(image)
-        .w(px(size_px))
-        .h(px(size_px))
-        .flex_shrink_0()
-        .into_any_element()
-}
-
-/// Render a squircle badge for an [`EntryTemplate`] (used in the 2×4 New Item picker modal).
-pub fn render_template_icon_tile(
-    template: EntryTemplate,
+/// An entry icon ready to draw, made by [`IconCache::tile`].
+#[derive(Clone, IntoElement)]
+pub struct IconTile {
     size_px: f32,
-    scale_factor: f32,
-    dark: bool,
-) -> AnyElement {
-    if let Some(id) = template.builtin_icon_id()
-        && let Some(spec) = find_entry_icon(id)
-    {
-        return render_builtin_entry_icon(spec, size_px, scale_factor, dark, false);
-    }
+    content: IconContent,
+}
 
-    // Login: vivid indigo squircle with crisp white Globe glyph (matches TileTone::Vivid).
+#[derive(Clone)]
+enum IconContent {
+    Image(Arc<RenderImage>),
+    Blank { tile_hex: u32 },
+    Monogram { title: SharedString, selected: bool },
+}
+
+impl RenderOnce for IconTile {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let size = px(self.size_px);
+        match self.content {
+            IconContent::Image(image) => img(image).size(size).flex_shrink_0().into_any_element(),
+            IconContent::Blank { tile_hex } => div()
+                .size(size)
+                .flex_shrink_0()
+                .rounded(px(entry_icon_radius(self.size_px)))
+                .bg(rgb(tile_hex))
+                .into_any_element(),
+            IconContent::Monogram {
+                title,
+                selected: true,
+            } => avatar_badge_selected(&title, self.size_px).into_any_element(),
+            IconContent::Monogram { title, .. } => {
+                avatar_badge(&title, self.size_px, cx.theme().is_dark()).into_any_element()
+            }
+        }
+    }
+}
+
+/// Squircle badge of the Login template, which has no built-in icon: vivid indigo with a crisp
+/// white Globe glyph (matches `TileTone::Vivid`).
+pub fn render_login_template_tile(size_px: f32, dark: bool) -> AnyElement {
     let fill = if dark { rgb(0x554CE8) } else { rgb(0x4F46E5) };
     div()
         .relative()
@@ -5618,40 +5722,6 @@ pub fn render_template_icon_tile(
                 .text_color(rgb(0xFFFFFF)),
         )
         .into_any_element()
-}
-
-/// Render any resolved `EntryIcon` (BuiltIn, KDBX4 Custom, or Pastel Placeholder).
-pub fn render_entry_icon(
-    icon: &EntryIcon,
-    title: &str,
-    size_px: f32,
-    scale_factor: f32,
-    dark: bool,
-    selected: bool,
-    custom_image: Option<Arc<RenderImage>>,
-) -> AnyElement {
-    match icon {
-        EntryIcon::BuiltIn(id) => {
-            if let Some(spec) = find_entry_icon(id) {
-                return render_builtin_entry_icon(spec, size_px, scale_factor, dark, selected);
-            }
-            if let Some(img_arc) = custom_image {
-                return render_custom_entry_icon(img_arc, size_px);
-            }
-        }
-        EntryIcon::Custom(_) => {
-            if let Some(img_arc) = custom_image {
-                return render_custom_entry_icon(img_arc, size_px);
-            }
-        }
-        EntryIcon::Placeholder => {}
-    }
-
-    if selected {
-        avatar_badge_selected(title, size_px).into_any_element()
-    } else {
-        avatar_badge(title, size_px, dark).into_any_element()
-    }
 }
 
 pub(crate) fn is_svg_bytes(bytes: &[u8]) -> bool {
@@ -5790,6 +5860,7 @@ fn has_border_transparency(img: &RgbaImage) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{Context, Render, TestAppContext, VisualTestContext};
     use keepassz_core::{AUTO_CATEGORY_ICON_IDS, MAPPED_SERVICE_ICON_IDS};
 
     #[test]
@@ -5836,7 +5907,8 @@ mod tests {
 
             // Also verify exact 1:1 device-pixel RenderImage for 36px@2x (72px) in both Light & Dark
             for dark in [false, true] {
-                let ri = builtin_render_image(spec, dark, false, 72, 2.0)
+                let style = spec.tile_hex_and_border_rgba(dark, false);
+                let ri = rasterize_tile(spec.glyph_bytes_for_theme(dark), style, 72, 2.0)
                     .unwrap_or_else(|| panic!("failed to build RenderImage for `{}`", spec.id));
                 assert_eq!(ri.size(0).width.0, 72);
                 assert_eq!(ri.size(0).height.0, 72);
@@ -5847,6 +5919,69 @@ mod tests {
                 assert_eq!(bytes[center_idx + 3], 255);
             }
         }
+    }
+
+    struct IconView {
+        icons: IconCache,
+        /// `None` shows a built-in icon.
+        file: Option<Vec<u8>>,
+        selected: bool,
+        shown: Option<IconContent>,
+    }
+
+    impl Render for IconView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let art = match &self.file {
+                Some(file) => IconArt::Unsaved(file),
+                None => IconArt::BuiltIn(find_entry_icon("github").unwrap()),
+            };
+            let icons = &self.icons;
+            let tile = icons.tile(Some(art), "Title", 36.0, self.selected, window, cx);
+            self.shown = Some(tile.content.clone());
+            tile
+        }
+    }
+
+    #[gpui_kit::test]
+    fn icons_load_in_the_background(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|_, _| IconView {
+            icons: IconCache::default(),
+            file: None,
+            selected: false,
+            shown: None,
+        });
+        // What the view shows right after a change, and what it shows once loading is done.
+        let mut show = |file: Option<&[u8]>, selected| {
+            let draw = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.file = file.map(<[u8]>::to_vec);
+                        view.selected = selected;
+                        cx.notify();
+                    });
+                    window.draw(cx).clear(cx);
+                });
+                view.read_with(cx, |view, _| view.shown.clone().unwrap())
+            };
+            let first = draw(cx);
+            cx.run_until_parked();
+            (first, draw(cx))
+        };
+
+        let png = rasterize_builtin_to_png("github").unwrap();
+        for file in [None, Some(&png[..])] {
+            let (first, IconContent::Image(normal)) = show(file, false) else {
+                panic!("the icon did not load");
+            };
+            assert!(file.is_none() || matches!(first, IconContent::Blank { .. }));
+            // Selecting keeps the normal icon until the selected one is ready.
+            let (first, second) = show(file, true);
+            assert!(matches!(first, IconContent::Image(image) if image.id == normal.id));
+            assert!(matches!(second, IconContent::Image(image) if image.id != normal.id));
+        }
+        let (_, broken) = show(Some(b"not an image"), false);
+        assert!(matches!(broken, IconContent::Monogram { .. }));
     }
 
     #[test]
