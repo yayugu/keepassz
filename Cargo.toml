@@ -136,3 +136,26 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.curve25519-dalek]
 opt-level = 3
+
+# Layout, text, and GPU submission run on the UI thread for every frame. Unoptimized, they make
+# scrolling drop frames. GPUI itself stays unoptimized so that it rebuilds quickly.
+[profile.dev.package.taffy]
+opt-level = 3
+[profile.dev.package.cosmic-text]
+opt-level = 3
+[profile.dev.package.harfrust]
+opt-level = 3
+[profile.dev.package.skrifa]
+opt-level = 3
+[profile.dev.package.read-fonts]
+opt-level = 3
+[profile.dev.package.slotmap]
+opt-level = 3
+[profile.dev.package.wgpu]
+opt-level = 3
+[profile.dev.package.wgpu-core]
+opt-level = 3
+[profile.dev.package.wgpu-hal]
+opt-level = 3
+[profile.dev.package.gpu-allocator]
+opt-level = 3
