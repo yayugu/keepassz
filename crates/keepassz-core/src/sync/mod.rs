@@ -250,6 +250,30 @@ fn default_auto_sync() -> bool {
     true
 }
 
+/// Build a `ureq::Agent` configured with `rustls-platform-verifier` (OS trust store) and the
+/// `ring` crypto provider (matching `gpui-kit`'s TLS stack so neither `webpki-roots` nor
+/// `aws-lc-rs` is needed).
+pub(crate) fn http_agent() -> ureq::Agent {
+    static INIT_CRYPTO: std::sync::Once = std::sync::Once::new();
+    INIT_CRYPTO.call_once(|| {
+        // `rustls::crypto::ring::default_provider` is marked deprecated in rustls 0.23.48+ because
+        // `ring` lacks post-quantum key exchange, but `gpui-kit` already pulls in `ring` and we
+        // intentionally reuse it to avoid building `aws-lc-rs` alongside it.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+    let tls_config = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    let config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .tls_config(tls_config)
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
 pub fn build_backend(config: &SyncBackendConfig) -> SyncResultVal<Box<dyn SyncBackend>> {
     match config {
         SyncBackendConfig::Dropbox {
@@ -299,5 +323,44 @@ pub fn build_backend(config: &SyncBackendConfig) -> SyncResultVal<Box<dyn SyncBa
             username,
             password,
         } => Ok(Box::new(WebDavBackend::new(url, username, password)?)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_agent_installs_default_crypto_provider() {
+        let _a = http_agent();
+        let _b = http_agent();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+    }
+
+    #[test]
+    #[ignore = "requires network"]
+    fn http_agent_verifies_live_https_with_platform_verifier() {
+        let agent = http_agent();
+        let resp = agent
+            .head("https://example.com")
+            .call()
+            .expect("HTTPS request to example.com should succeed via platform-verifier");
+        assert!(resp.status().is_success());
+
+        // Also confirm invalid certificates are rejected.
+        let err = agent
+            .head("https://expired.badssl.com/")
+            .call()
+            .expect_err("expired certificate must be rejected by platform-verifier");
+        let is_tls_error = matches!(err, ureq::Error::Tls(_))
+            || matches!(
+                &err,
+                ureq::Error::Io(io)
+                    if io.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()).is_some()
+            );
+        assert!(
+            is_tls_error,
+            "expected TLS error for expired cert, got: {err:?}"
+        );
     }
 }

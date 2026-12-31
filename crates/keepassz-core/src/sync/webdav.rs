@@ -1,11 +1,9 @@
-use std::time::Duration;
-
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::sync::engine::sha256_hex;
-use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal};
+use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent};
 
 /// WebDAV sync backend (Nextcloud, ownCloud, Koofr, pCloud, Box, Synology, InfiniCLOUD, etc.).
 pub struct WebDavBackend {
@@ -23,15 +21,11 @@ impl WebDavBackend {
                 "WebDAV URL must start with https:// or http://".into(),
             ));
         }
-        let config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build();
         Ok(Self {
             url: trimmed.to_string(),
             username: username.trim().to_string(),
             password: SecretString::from(password.to_string()),
-            agent: ureq::Agent::new_with_config(config),
+            agent: http_agent(),
         })
     }
 

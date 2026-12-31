@@ -1,12 +1,11 @@
 use std::sync::Mutex;
-use std::time::Duration;
 
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
 use crate::sync::engine::sha256_hex;
 use crate::sync::oauth::RemoteVaultFile;
-use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal};
+use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent};
 
 const DEFAULT_API_BASE: &str = "https://www.googleapis.com";
 const DEFAULT_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -93,10 +92,6 @@ impl GoogleDriveBackend {
                 "Sign in with Google or provide an access token".into(),
             ));
         }
-        let config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build();
         Ok(Self {
             file_name: name,
             cached_file_id: Mutex::new(if fid.is_empty() { None } else { Some(fid) }),
@@ -107,7 +102,7 @@ impl GoogleDriveBackend {
             client_secret: SecretString::from(client_secret.trim().to_string()),
             api_base: api_base.trim_end_matches('/').to_string(),
             token_url: token_url.to_string(),
-            agent: ureq::Agent::new_with_config(config),
+            agent: http_agent(),
         })
     }
 

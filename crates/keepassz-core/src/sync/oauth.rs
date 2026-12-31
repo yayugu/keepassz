@@ -522,11 +522,7 @@ pub fn exchange_dropbox_code(
     code_verifier: &str,
     redirect_uri: &str,
 ) -> SyncResultVal<OAuthTokens> {
-    let config = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(30)))
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
+    let agent = crate::sync::http_agent();
 
     let mut resp = agent
         .post(token_url)
@@ -583,11 +579,7 @@ pub fn exchange_google_code(
     code_verifier: &str,
     redirect_uri: &str,
 ) -> SyncResultVal<OAuthTokens> {
-    let config = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(30)))
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
+    let agent = crate::sync::http_agent();
 
     let mut form: Vec<(&str, &str)> = vec![
         ("code", code),
@@ -644,11 +636,7 @@ pub fn exchange_onedrive_code(
     code_verifier: &str,
     redirect_uri: &str,
 ) -> SyncResultVal<OAuthTokens> {
-    let config = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(30)))
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
+    let agent = crate::sync::http_agent();
 
     let mut resp = agent
         .post(token_url)

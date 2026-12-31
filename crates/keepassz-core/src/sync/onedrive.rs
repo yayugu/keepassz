@@ -1,12 +1,11 @@
 use std::sync::Mutex;
-use std::time::Duration;
 
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
 use crate::sync::engine::sha256_hex;
 use crate::sync::oauth::{ONEDRIVE_SCOPES, RemoteBrowserItem, RemoteVaultFile};
-use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal};
+use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent};
 
 const DEFAULT_API_BASE: &str = "https://graph.microsoft.com/v1.0";
 const DEFAULT_TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
@@ -120,10 +119,6 @@ impl OneDriveBackend {
                 "Sign in with Microsoft first".into(),
             ));
         }
-        let config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build();
         Ok(Self {
             remote_path: path,
             cached_item_id: Mutex::new(if id.is_empty() { None } else { Some(id) }),
@@ -134,7 +129,7 @@ impl OneDriveBackend {
             client_id: client_id.trim().to_string(),
             api_base: api_base.trim_end_matches('/').to_string(),
             token_url: token_url.to_string(),
-            agent: ureq::Agent::new_with_config(config),
+            agent: http_agent(),
         })
     }
 

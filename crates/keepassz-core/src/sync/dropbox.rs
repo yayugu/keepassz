@@ -1,11 +1,10 @@
 use std::sync::Mutex;
-use std::time::Duration;
 
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
 use crate::sync::oauth::{RemoteBrowserItem, RemoteVaultFile};
-use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal};
+use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent};
 
 const DEFAULT_API_BASE: &str = "https://api.dropboxapi.com";
 const DEFAULT_CONTENT_BASE: &str = "https://content.dropboxapi.com";
@@ -125,10 +124,6 @@ impl DropboxBackend {
                 "Sign in with Dropbox or provide an access token".into(),
             ));
         }
-        let config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build();
         Ok(Self {
             remote_path: path,
             access_token: Mutex::new(SecretString::from(access_token.trim().to_string())),
@@ -137,7 +132,7 @@ impl DropboxBackend {
             app_key: app_key.trim().to_string(),
             api_base: api_base.trim_end_matches('/').to_string(),
             content_base: content_base.trim_end_matches('/').to_string(),
-            agent: ureq::Agent::new_with_config(config),
+            agent: http_agent(),
         })
     }
 
