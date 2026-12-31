@@ -160,3 +160,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.gpu-allocator]
 opt-level = 3
+
+# Enable ThinLTO and strip symbols in release builds to shrink distributed binaries
+# and improve cross-crate optimization without the link-time/memory cost of fat LTO.
+[profile.release]
+lto = "thin"
+strip = "symbols"
