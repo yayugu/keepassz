@@ -214,9 +214,7 @@ pub struct EntryDraft {
     pub totp_uri: String,
     pub notes: String,
     pub custom_fields: Vec<CustomField>,
-    /// Attachment state to apply on save. `None` leaves existing attachments untouched (for
-    /// programmatic callers like browser `set-login`), while `Some(list)` reconciles the entry's
-    /// attachments to match `list`.
+    /// `None` leaves existing attachments untouched; `Some(list)` replaces them.
     pub attachments: Option<Vec<DraftAttachment>>,
     pub tags: Vec<String>,
     pub favorite: bool,

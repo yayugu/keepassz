@@ -4,9 +4,6 @@
 //! KeePassXC stores them (`KPEX_PASSKEY_*` string fields, PKCS#8 PEM private key), so a vault
 //! works with KeePassXC, KeePassDX, Strongbox, and KeePassZ alike.
 //!
-//! This module is UI- and transport-independent: the KeePassXC-Browser protocol uses it today,
-//! and native KeePassZ passkey support can reuse the same pieces.
-//!
 //! - [`parse_creation_options`] / [`parse_request_options`]: WebAuthn client-side validation of
 //!   `navigator.credentials.create/get` options (origin, RP ID, algorithms, challenge).
 //! - [`create_credential`] / [`get_assertion`]: authenticator operations producing
@@ -39,7 +36,6 @@ pub const ALG_ES256: i64 = -7;
 pub const ALG_EDDSA: i64 = -8;
 pub const ALG_RS256: i64 = -257;
 
-/// KeePassXC / KeePassXC-Browser entry attribute names.
 pub const ATTR_USERNAME: &str = "KPEX_PASSKEY_USERNAME";
 pub const ATTR_CREDENTIAL_ID: &str = "KPEX_PASSKEY_CREDENTIAL_ID";
 pub const ATTR_PRIVATE_KEY_PEM: &str = "KPEX_PASSKEY_PRIVATE_KEY_PEM";
@@ -66,7 +62,7 @@ pub fn is_passkey_field(key: &str) -> bool {
     key.starts_with("KPEX_PASSKEY") || key.starts_with("KPXC_PASSKEY")
 }
 
-/// KeePassXC-Browser passkey error codes (mapped to DOMExceptions by the extension).
+/// Mapped to WebAuthn DOMExceptions by the browser extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PasskeyError {
@@ -440,8 +436,7 @@ fn check_challenge(pk: &Value) -> PasskeyResult<String> {
     Ok(challenge.to_string())
 }
 
-/// Validate `PublicKeyCredentialCreationOptions` (binary fields already base64url, as sent by
-/// KeePassXC-Browser) for `origin`.
+/// Binary fields in `pk` are base64url-encoded.
 pub fn parse_creation_options(
     pk: &Value,
     origin: &str,
@@ -504,7 +499,6 @@ pub fn parse_creation_options(
     })
 }
 
-/// Validate `PublicKeyCredentialRequestOptions` for `origin`.
 pub fn parse_request_options(
     pk: &Value,
     origin: &str,

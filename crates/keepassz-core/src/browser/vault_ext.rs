@@ -836,7 +836,6 @@ pub enum BrowserPasskeyOutcome {
 }
 
 impl BrowserPasskeyOutcome {
-    /// The `response` object KeePassXC-Browser expects (`{"errorCode": n}` on failure).
     pub fn response(&self) -> Value {
         match self {
             Self::Registered { response, .. } | Self::Asserted { response, .. } => response.clone(),
@@ -888,7 +887,6 @@ impl Vault {
             .collect()
     }
 
-    /// Validate a `passkeys-register` request without changing anything.
     pub fn browser_passkey_plan_register(
         &self,
         public_key: &Value,
@@ -903,7 +901,6 @@ impl Vault {
         })
     }
 
-    /// Validate a `passkeys-get` request and list the passkeys it could use.
     pub fn browser_passkey_plan_get(
         &self,
         public_key: &Value,
@@ -961,11 +958,6 @@ impl Vault {
         }
     }
 
-    /// `passkeys-register`: always allowed for an associated browser. Re-registering an account
-    /// replaces its passkey; otherwise it is attached to `target_entry_uuid` (if explicitly
-    /// chosen by the KeePassZ extension), the matching login, or a new entry (in `group_name`
-    /// when the extension specifies one). `verified`: the app verified the user (required when
-    /// the RP demands user verification).
     pub fn browser_passkey_register(
         &mut self,
         public_key: &Value,

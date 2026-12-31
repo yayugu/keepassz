@@ -2,7 +2,7 @@
 Type=Application
 Name=KeePassZ
 GenericName=Password Manager
-Comment=Fast, modern, open-source KeePass (KDBX) password manager
+Comment=Local-first KDBX password manager
 Exec=keepassz %f
 Icon=org.keepassz.KeePassZ
 Terminal=false
