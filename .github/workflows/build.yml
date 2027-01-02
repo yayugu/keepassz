@@ -327,8 +327,6 @@ jobs:
           trap 'rm -f "$notes_file"' EXIT
           cat <<'EOF' | sed \
             -e "s|@VERSION@|${version}|g" \
-            -e "s|@TAG@|${tag}|g" \
-            -e "s|@REPO@|${GITHUB_REPOSITORY}|g" \
             -e "s|@BASE_URL@|${base}|g" > "$notes_file"
           ### Download
 
@@ -338,17 +336,6 @@ jobs:
           | **Windows** (x64, Portable) | [`KeePassZ-@VERSION@-windows-x64.zip`](@BASE_URL@/KeePassZ-@VERSION@-windows-x64.zip) |
           | **Linux** (x86_64) | [`KeePassZ-@VERSION@-linux-x86_64.AppImage`](@BASE_URL@/KeePassZ-@VERSION@-linux-x86_64.AppImage) |
           | **Linux** (ARM64) | [`KeePassZ-@VERSION@-linux-aarch64.AppImage`](@BASE_URL@/KeePassZ-@VERSION@-linux-aarch64.AppImage) |
-
-          Checksums: [`SHA256SUMS.txt`](@BASE_URL@/SHA256SUMS.txt)
-
-          ### Verify
-
-          Verify the downloaded package's SLSA build provenance or the immutable release with [GitHub CLI](https://cli.github.com/):
-
-          ```bash
-          gh attestation verify <downloaded-file> -R @REPO@
-          gh release verify @TAG@ -R @REPO@
-          ```
 
           ### Browser Extension
 
