@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Automatically fetch a macOS Development Provisioning Profile via Xcode (`xcodebuild`) so
-# `scripts/build-macos-app.sh` can sign `KeePassZ.app` with Data Protection Keychain / Secure
-# Enclave entitlements for persistent Touch ID Quick Unlock.
-#
-# Reads defaults from `data/macos/Signing.local.env` (if present); env vars take precedence:
-#   MACOS_TEAM_ID, MACOS_BUNDLE_ID, MACOS_PROVISIONING_PROFILE
 set -euo pipefail
 
 repo_root="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"

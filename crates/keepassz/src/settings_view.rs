@@ -83,9 +83,7 @@ enum RemotePathStatus {
 pub enum SettingsEvent {
     Close,
     SetTheme(ThemePreference),
-    /// UI language override (`None` = follow OS language).
     SetLanguage(Option<String>),
-    /// UI zoom in percent (one of `UI_ZOOM_STEPS`).
     SetUiZoom(u32),
     SetCompactDensity(bool),
     SetLaunchAtLogin(bool),
@@ -116,11 +114,9 @@ pub enum SettingsEvent {
     RefreshBrowsers,
     RemoveBrowserAssociation(String),
     SetQuickUnlock(bool),
-    /// Windows: keep Quick Unlock after a restart.
     SetQuickUnlockKeepAfterRestart(bool),
 }
 
-/// Dedicated full-window Settings screen (modeled after 1Password / Enpass settings).
 pub struct SettingsView {
     focus_handle: FocusHandle,
     section: SettingsSection,
@@ -137,7 +133,6 @@ pub struct SettingsView {
     clipboard_clear_secs: u64,
     auto_lock_minutes: u64,
 
-    // Sync state & fields
     sync_mode: SyncViewMode,
     sync_kind: SyncBackendKind,
     active_profile: Option<SyncProfile>,
@@ -159,7 +154,6 @@ pub struct SettingsView {
     last_state: SyncState,
     last_error: Option<String>,
     pending_profile: Option<SyncProfile>,
-    /// Live OAuth session acquired during the current Setup flow (cleared on provider change).
     oauth_session: Option<OAuthSession>,
     remote_files: Vec<RemoteVaultFile>,
     path_check_seq: u64,
@@ -181,7 +175,6 @@ pub struct SettingsView {
     od_path: Entity<InputState>,
     od_client_id: Entity<InputState>,
 
-    // Vault settings
     vault_name: String,
     vault_path: PathBuf,
     has_keyfile: bool,
@@ -201,12 +194,10 @@ pub struct SettingsView {
     import_error: Option<String>,
     _input_subs: Vec<Subscription>,
 
-    // Browser integration
     browser_enabled: bool,
     browser_status: BrowserServerStatus,
     quick_unlock: bool,
     quick_unlock_keep_after_restart: bool,
-    /// `None` while being probed.
     auth_availability: Option<Availability>,
     has_browser: bool,
     browser_associations: Vec<BrowserAssociation>,
@@ -799,15 +790,165 @@ impl SettingsView {
         cx.notify();
     }
 
+    fn render_vault_name_row(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let is_dark = theme.is_dark();
+        let name_val = self.vault_name_input.read(cx).value().trim().to_string();
+        let can_rename = !name_val.is_empty() && name_val != self.vault_name;
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_4()
+            .py_3p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_medium()
+                                            .text_color(fg)
+                                            .child(tr("settings.vault.name")),
+                                    )
+                                    .when(self.rename_saved, |row| {
+                                        row.child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .text_xs()
+                                                .font_medium()
+                                                .text_color(
+                                                    crate::palette::palette(is_dark).success,
+                                                )
+                                                .child(Icon::new(IconName::Check).size_3())
+                                                .child(tr("settings.vault.saved")),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(tr("settings.vault.name_desc")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .child(div().w(px(210.0)).child(Input::new(&self.vault_name_input)))
+                            .when(can_rename, |row| {
+                                row.child(
+                                    Button::new("vault-rename-save")
+                                        .primary()
+                                        .small()
+                                        .label(tr("common.save"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.submit_rename(cx);
+                                        })),
+                                )
+                            }),
+                    ),
+            )
+            .when_some(self.rename_error.clone(), |c, err| {
+                let danger = crate::palette::palette(is_dark).danger;
+                c.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(danger.opacity(0.14))
+                        .border_1()
+                        .border_color(danger.opacity(0.40))
+                        .text_xs()
+                        .text_color(danger)
+                        .child(SharedString::from(err)),
+                )
+            })
+    }
+
+    fn render_vault_file_row(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let path_display = self.vault_path.display().to_string();
+        let path_to_reveal = self.vault_path.clone();
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .px_4()
+            .py_3p5()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_medium()
+                            .text_color(fg)
+                            .child(tr("settings.vault.database_file")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(MONO_FONT_FAMILY)
+                            .font_weight(MONO_FONT_WEIGHT)
+                            .text_color(muted_fg)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(SharedString::from(path_display)),
+                    ),
+            )
+            .child(
+                div().flex_shrink_0().child(
+                    Button::new("vault-open-folder")
+                        .outline()
+                        .small()
+                        .icon(IconName::FolderOpen)
+                        .label(tr("settings.vault.open_folder"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            open_vault_folder(&path_to_reveal, cx);
+                        })),
+                ),
+            )
+    }
+
     fn render_vault_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let secondary = theme.secondary;
         let border = theme.border;
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
-
-        let name_val = self.vault_name_input.read(cx).value().trim().to_string();
-        let can_rename = !name_val.is_empty() && name_val != self.vault_name;
 
         let current_val = self.current_pw_input.read(cx).value().to_string();
         let new_val = self.new_pw_input.read(cx).value().to_string();
@@ -819,163 +960,10 @@ impl SettingsView {
             && !confirm_val.is_empty();
         let show_pw_form = self.show_password_form || self.password_error.is_some();
 
-        let path_display = self.vault_path.display().to_string();
-        let path_to_reveal = self.vault_path.clone();
-
         let details_card = grouped_card(secondary, border)
-            // Row 1: Vault Name
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .px_4()
-                    .py_3p5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_4()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_medium()
-                                                    .text_color(fg)
-                                                    .child(tr("settings.vault.name")),
-                                            )
-                                            .when(self.rename_saved, |row| {
-                                                row.child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_1()
-                                                        .text_xs()
-                                                        .font_medium()
-                                                        .text_color(
-                                                            crate::palette::palette(
-                                                                cx.theme().is_dark(),
-                                                            )
-                                                            .success,
-                                                        )
-                                                        .child(Icon::new(IconName::Check).size_3())
-                                                        .child(tr("settings.vault.saved")),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted_fg)
-                                            .child(tr("settings.vault.name_desc")),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .flex_shrink_0()
-                                    .child(
-                                        div()
-                                            .w(px(210.0))
-                                            .child(Input::new(&self.vault_name_input)),
-                                    )
-                                    .when(can_rename, |row| {
-                                        row.child(
-                                            Button::new("vault-rename-save")
-                                                .primary()
-                                                .small()
-                                                .label(tr("common.save"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.submit_rename(cx);
-                                                })),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .when_some(self.rename_error.clone(), |c, err| {
-                        c.child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .bg(crate::palette::palette(cx.theme().is_dark())
-                                    .danger
-                                    .opacity(0.14))
-                                .border_1()
-                                .border_color(
-                                    crate::palette::palette(cx.theme().is_dark())
-                                        .danger
-                                        .opacity(0.40),
-                                )
-                                .text_xs()
-                                .text_color(crate::palette::palette(cx.theme().is_dark()).danger)
-                                .child(SharedString::from(err)),
-                        )
-                    }),
-            )
+            .child(self.render_vault_name_row(cx))
             .child(grouped_divider(border))
-            // Row 2: Vault File Location
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
-                    .px_4()
-                    .py_3p5()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_medium()
-                                    .text_color(fg)
-                                    .child(tr("settings.vault.database_file")),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_family(MONO_FONT_FAMILY)
-                                    .font_weight(MONO_FONT_WEIGHT)
-                                    .text_color(muted_fg)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(SharedString::from(path_display)),
-                            ),
-                    )
-                    .child(
-                        div().flex_shrink_0().child(
-                            Button::new("vault-open-folder")
-                                .outline()
-                                .small()
-                                .icon(IconName::FolderOpen)
-                                .label(tr("settings.vault.open_folder"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    open_vault_folder(&path_to_reveal, cx);
-                                })),
-                        ),
-                    ),
-            );
+            .child(self.render_vault_file_row(cx));
 
         let password_card = grouped_card(secondary, border)
             .child(setting_row(
@@ -1290,10 +1278,8 @@ impl SettingsView {
             )
     }
 
-    /// Settings → Security: Quick Unlock through the OS and, on Windows, keeping it after a
-    /// restart. When OS authentication can't be used, the whole card is disabled and its
-    /// description says why.
     fn render_os_auth_card(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        const KEEP_ROW_TEXT_INDENT: f32 = 44.0;
         let theme = cx.theme();
         let secondary = theme.secondary;
         let border = theme.border;
@@ -1308,13 +1294,11 @@ impl SettingsView {
             .as_ref()
             .and_then(Availability::method);
         let available = method.is_some();
-        // Without a method, the icon of what the label below names.
-        let icon_method = method.unwrap_or(if cfg!(windows) {
+        let fallback_icon_method = method.unwrap_or(if cfg!(windows) {
             Method::WindowsHello
         } else {
             Method::Fingerprint
         });
-        // While probing, the card reads as available with its switches waiting.
         let unavailable_reason = match &self.auth_availability {
             Some(Availability::Unavailable(reason)) => Some(reason.clone()),
             _ => None,
@@ -1366,14 +1350,13 @@ impl SettingsView {
                             })
                             .text_color(if disabled_card { muted_fg } else { accent })
                             .child(
-                                // The frameless smile reads smaller and higher than the other
-                                // icons do in this tile, so it is drawn larger and lower.
+                                // Windows Hello's frameless SVG reads optically small/high; bump size and nudge down 1px.
                                 div()
-                                    .when(icon_method == Method::WindowsHello, |d| {
+                                    .when(fallback_icon_method == Method::WindowsHello, |d| {
                                         d.relative().top(px(1.0))
                                     })
-                                    .child(auth_method_icon(icon_method).size(px(
-                                        if icon_method == Method::WindowsHello {
+                                    .child(auth_method_icon(fallback_icon_method).size(px(
+                                        if fallback_icon_method == Method::WindowsHello {
                                             20.0
                                         } else {
                                             16.0
@@ -1414,14 +1397,13 @@ impl SettingsView {
                     })),
             );
 
-        // Windows: under the Quick Unlock switch, aligned with its text.
         let keep_row = (keep_supported && !disabled_card).then(|| {
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap_4()
-                .ml(px(44.0))
+                .ml(px(KEEP_ROW_TEXT_INDENT))
                 .child(
                     div()
                         .flex()
@@ -1522,7 +1504,6 @@ impl SettingsView {
         };
 
         let enabled = self.browser_enabled;
-        // Only show a status banner when integration is on and something needs attention.
         let issue: Option<(String, Hsla, Hsla, Hsla, bool)> = if !enabled {
             None
         } else if let BrowserServerStatus::Error(e) = &self.browser_status {
@@ -1895,7 +1876,6 @@ impl SettingsView {
         .detach();
     }
 
-    /// Reopen the active OAuth URL in the browser if a matching flow is already waiting.
     fn try_reopen_active_oauth(
         &mut self,
         expected_gd_upload: Option<bool>,
@@ -3533,6 +3513,172 @@ impl SettingsView {
         )
         .into_owned();
 
+        let header = window_chrome::closable_header(
+            cx,
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_base()
+                        .font_semibold()
+                        .text_color(fg)
+                        .child(SharedString::from(title)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(tr("settings.sync.browse_subtitle")),
+                ),
+            Button::new("remote-browser-close")
+                .ghost()
+                .w(px(28.0))
+                .h(px(28.0))
+                .icon(IconName::X)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.remote_browser_open = false;
+                    cx.notify();
+                })),
+        )
+        .gap_3()
+        .px_5()
+        .py_4()
+        .border_b_1()
+        .border_color(border);
+
+        let path_bar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_4()
+            .py_2p5()
+            .bg(secondary)
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        Button::new("remote-browser-up")
+                            .outline()
+                            .icon(IconName::ArrowLeft)
+                            .label(tr("settings.sync.browse_up"))
+                            .disabled(!can_go_up || self.remote_browser_loading)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_remote_browser(parent_dir.clone(), window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .font_family(MONO_FONT_FAMILY)
+                            .text_xs()
+                            .text_color(fg)
+                            .truncate()
+                            .child(SharedString::from(cur_dir)),
+                    ),
+            )
+            .when(self.remote_browser_loading, |bar| {
+                bar.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(tr("common.loading")),
+                )
+            });
+
+        let body = div()
+            .id("remote-browser-scroll")
+            .h(px(340.0))
+            .bg(bg)
+            .overflow_y_scrollbar()
+            .p_2()
+            .when(self.remote_browser_loading && !has_entries, |c| {
+                c.child(
+                    div()
+                        .px_3()
+                        .py_4()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(tr("settings.sync.browse_loading_folder")),
+                )
+            })
+            .when_some(
+                (!self.remote_browser_loading)
+                    .then(|| self.remote_browser_error.clone())
+                    .flatten(),
+                |c, err| {
+                    c.child(
+                        div()
+                            .px_3()
+                            .py_3()
+                            .text_xs()
+                            .text_color(crate::palette::palette(cx.theme().is_dark()).danger)
+                            .child(SharedString::from(err)),
+                    )
+                },
+            )
+            .when(
+                !self.remote_browser_loading && self.remote_browser_error.is_none() && !has_entries,
+                |c| {
+                    c.child(
+                        div()
+                            .px_3()
+                            .py_4()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(tr("settings.sync.browse_empty")),
+                    )
+                },
+            )
+            .when(has_entries && self.remote_browser_error.is_none(), |c| {
+                c.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .when(self.remote_browser_loading, |el| el.opacity(0.5))
+                        .children(rows),
+                )
+            });
+
+        let footer = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .px_5()
+            .py_3p5()
+            .border_t_1()
+            .border_color(border)
+            .child(
+                Button::new("remote-browser-cancel")
+                    .outline()
+                    .label(tr("common.cancel"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.remote_browser_open = false;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("remote-browser-use-dir")
+                    .primary()
+                    .label(tr("settings.sync.browse_use_folder"))
+                    .disabled(self.remote_browser_loading)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.apply_browser_folder(kind, &use_dir, window, cx);
+                        this.remote_browser_open = false;
+                        cx.notify();
+                    })),
+            );
+
         div()
             .id("remote-browser-backdrop")
             .absolute()
@@ -3565,189 +3711,10 @@ impl SettingsView {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
-                    // Header
-                    .child(
-                        window_chrome::closable_header(
-                            cx,
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(fg)
-                                        .child(SharedString::from(title)),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(muted_fg)
-                                        .child(tr("settings.sync.browse_subtitle")),
-                                ),
-                            Button::new("remote-browser-close")
-                                .ghost()
-                                .w(px(28.0))
-                                .h(px(28.0))
-                                .icon(IconName::X)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.remote_browser_open = false;
-                                    cx.notify();
-                                })),
-                        )
-                        .gap_3()
-                        .px_5()
-                        .py_4()
-                        .border_b_1()
-                        .border_color(border),
-                    )
-                    // Navigation / current path bar
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_4()
-                            .py_2p5()
-                            .bg(secondary)
-                            .border_b_1()
-                            .border_color(border)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(
-                                        Button::new("remote-browser-up")
-                                            .outline()
-                                            .icon(IconName::ArrowLeft)
-                                            .label(tr("settings.sync.browse_up"))
-                                            .disabled(!can_go_up || self.remote_browser_loading)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.open_remote_browser(
-                                                    parent_dir.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(MONO_FONT_FAMILY)
-                                            .text_xs()
-                                            .text_color(fg)
-                                            .truncate()
-                                            .child(SharedString::from(cur_dir)),
-                                    ),
-                            )
-                            .when(self.remote_browser_loading, |bar| {
-                                bar.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .text_color(muted_fg)
-                                        .child(tr("common.loading")),
-                                )
-                            }),
-                    )
-                    // Fixed-height scrollable body (keeps existing items dimmed while loading)
-                    .child(
-                        div()
-                            .id("remote-browser-scroll")
-                            .h(px(340.0))
-                            .bg(bg)
-                            .overflow_y_scrollbar()
-                            .p_2()
-                            .when(self.remote_browser_loading && !has_entries, |c| {
-                                c.child(
-                                    div()
-                                        .px_3()
-                                        .py_4()
-                                        .text_xs()
-                                        .text_color(muted_fg)
-                                        .child(tr("settings.sync.browse_loading_folder")),
-                                )
-                            })
-                            .when_some(
-                                (!self.remote_browser_loading)
-                                    .then(|| self.remote_browser_error.clone())
-                                    .flatten(),
-                                |c, err| {
-                                    c.child(
-                                        div()
-                                            .px_3()
-                                            .py_3()
-                                            .text_xs()
-                                            .text_color(
-                                                crate::palette::palette(cx.theme().is_dark())
-                                                    .danger,
-                                            )
-                                            .child(SharedString::from(err)),
-                                    )
-                                },
-                            )
-                            .when(
-                                !self.remote_browser_loading
-                                    && self.remote_browser_error.is_none()
-                                    && !has_entries,
-                                |c| {
-                                    c.child(
-                                        div()
-                                            .px_3()
-                                            .py_4()
-                                            .text_xs()
-                                            .text_color(muted_fg)
-                                            .child(tr("settings.sync.browse_empty")),
-                                    )
-                                },
-                            )
-                            .when(has_entries && self.remote_browser_error.is_none(), |c| {
-                                c.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_0p5()
-                                        .when(self.remote_browser_loading, |el| el.opacity(0.5))
-                                        .children(rows),
-                                )
-                            }),
-                    )
-                    // Footer
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap_2()
-                            .px_5()
-                            .py_3p5()
-                            .border_t_1()
-                            .border_color(border)
-                            .child(
-                                Button::new("remote-browser-cancel")
-                                    .outline()
-                                    .label(tr("common.cancel"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.remote_browser_open = false;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("remote-browser-use-dir")
-                                    .primary()
-                                    .label(tr("settings.sync.browse_use_folder"))
-                                    .disabled(self.remote_browser_loading)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.apply_browser_folder(kind, &use_dir, window, cx);
-                                        this.remote_browser_open = false;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
+                    .child(header)
+                    .child(path_bar)
+                    .child(body)
+                    .child(footer),
             )
     }
 
@@ -4946,7 +4913,65 @@ impl SettingsView {
         grouped_card(secondary, border).children(rows)
     }
 
+    fn render_sync_switch_overview(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let muted_fg = cx.theme().muted_foreground;
+        let current_label = self
+            .active_profile
+            .as_ref()
+            .map(|p| i18n::sync_backend_label(p.backend.kind()))
+            .unwrap_or_else(|| tr("settings.sync.title"));
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        Button::new("sync-overview-back-conn")
+                            .ghost()
+                            .icon(IconName::ArrowLeft)
+                            .label(tr("settings.sync.back_to_current"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.last_error = None;
+                                this.sync_mode = SyncViewMode::Connected;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child(SharedString::from(
+                                rust_i18n::t!(
+                                    "settings.sync.current_label",
+                                    name = current_label.as_ref()
+                                )
+                                .into_owned(),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(settings_group_label(
+                        tr("settings.sync.switch_service"),
+                        muted_fg,
+                    ))
+                    .child(self.render_sync_provider_list(cx)),
+            )
+    }
+
     fn render_sync_overview(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        if self.sync_configured {
+            return self.render_sync_switch_overview(cx).into_any_element();
+        }
+
         let theme = cx.theme();
         let is_dark = theme.is_dark();
         let secondary = theme.secondary;
@@ -4955,60 +4980,6 @@ impl SettingsView {
         let muted_fg = theme.muted_foreground;
         let ok = crate::palette::palette(theme.is_dark()).success;
         let vault_path_str = self.vault_path.display().to_string();
-
-        // When changing an already-configured sync connection, allow switching to any service
-        // or cancelling cleanly back to the current connection without disconnecting first.
-        if self.sync_configured {
-            let current_label = self
-                .active_profile
-                .as_ref()
-                .map(|p| i18n::sync_backend_label(p.backend.kind()))
-                .unwrap_or_else(|| tr("settings.sync.title"));
-            return div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            Button::new("sync-overview-back-conn")
-                                .ghost()
-                                .icon(IconName::ArrowLeft)
-                                .label(tr("settings.sync.back_to_current"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.last_error = None;
-                                    this.sync_mode = SyncViewMode::Connected;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted_fg)
-                                .child(SharedString::from(
-                                    rust_i18n::t!(
-                                        "settings.sync.current_label",
-                                        name = current_label.as_ref()
-                                    )
-                                    .into_owned(),
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(settings_group_label(
-                            tr("settings.sync.switch_service"),
-                            muted_fg,
-                        ))
-                        .child(self.render_sync_provider_list(cx)),
-                );
-        }
 
         if let Some(folder) = &self.detected_sync_folder {
             let provider = folder.provider.label();
@@ -5080,39 +5051,45 @@ impl SettingsView {
                         .child(SharedString::from(vault_path_str)),
                 );
 
-            return div().flex().flex_col().gap_5().child(detected_card).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(settings_group_label(
-                                tr("settings.sync.direct_cloud_optional"),
-                                muted_fg,
-                            ))
-                            .child(
-                                Button::new("sync-toggle-cloud-anyway")
-                                    .ghost()
-                                    .label(if self.show_cloud_options_anyway {
-                                        tr("settings.sync.hide")
-                                    } else {
-                                        tr("settings.sync.connect_cloud_instead")
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_cloud_options_anyway =
-                                            !this.show_cloud_options_anyway;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .when(self.show_cloud_options_anyway, |el| {
-                        el.child(self.render_sync_provider_list(cx))
-                    }),
-            );
+            return div()
+                .flex()
+                .flex_col()
+                .gap_5()
+                .child(detected_card)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(settings_group_label(
+                                    tr("settings.sync.direct_cloud_optional"),
+                                    muted_fg,
+                                ))
+                                .child(
+                                    Button::new("sync-toggle-cloud-anyway")
+                                        .ghost()
+                                        .label(if self.show_cloud_options_anyway {
+                                            tr("settings.sync.hide")
+                                        } else {
+                                            tr("settings.sync.connect_cloud_instead")
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_cloud_options_anyway =
+                                                !this.show_cloud_options_anyway;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .when(self.show_cloud_options_anyway, |el| {
+                            el.child(self.render_sync_provider_list(cx))
+                        }),
+                )
+                .into_any_element();
         }
 
         let synced_folder_callout = grouped_card(secondary, border).p_4().child(
@@ -5174,6 +5151,7 @@ impl SettingsView {
                     .child(self.render_sync_provider_list(cx)),
             )
             .child(synced_folder_callout)
+            .into_any_element()
     }
 
     fn render_sync_connected(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -5789,6 +5767,147 @@ impl SettingsView {
                     ),
             )
     }
+    fn render_top_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let sidebar_bg = cx.theme().sidebar;
+        let sidebar_border = cx.theme().sidebar_border;
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
+        let top_strip = window_chrome::leading_controls_top_strip(window, cx);
+        let has_top_strip = top_strip.is_some();
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .bg(sidebar_bg)
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .border_b_1()
+            .border_color(sidebar_border)
+            .children(top_strip)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(if has_top_strip { 40.0 } else { TOP_BAR_HEIGHT }))
+                    .pl_4()
+                    .when(!window_chrome::has_trailing_controls(window, cx), |el| {
+                        el.pr_4()
+                    })
+                    .child(
+                        div().flex_shrink_0().child(
+                            Button::new("settings-back-btn")
+                                .ghost()
+                                .small()
+                                .icon(IconName::ArrowLeft)
+                                .label(tr("settings.back_to_vault"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_oauth(cx);
+                                    cx.emit(SettingsEvent::Close);
+                                })),
+                        ),
+                    )
+                    .child(window_chrome::with_window_drag(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_1()
+                            .h_full()
+                            .min_w_0()
+                            .pl_3()
+                            .child(div().text_sm().font_semibold().child(tr("settings.title"))),
+                    ))
+                    .children(window_chrome::trailing_controls_reserve(window, cx)),
+            )
+    }
+
+    fn render_sidebar(
+        &self,
+        narrow: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let sidebar_bg = cx.theme().sidebar;
+        let sidebar_border = cx.theme().sidebar_border;
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
+        let p = crate::palette::palette(cx.theme().is_dark());
+
+        div()
+            .flex()
+            .when(narrow, |el| {
+                el.flex_row()
+                    .flex_wrap()
+                    .w_full()
+                    .border_b_1()
+                    .border_color(sidebar_border)
+                    .p_2()
+                    .gap_1()
+            })
+            .when(!narrow, |el| {
+                el.flex_col()
+                    .w(px(212.0))
+                    .h_full()
+                    .border_r_1()
+                    .border_color(sidebar_border)
+                    .p_3()
+                    .gap_1()
+                    .rounded_bl(radii.bottom_left)
+            })
+            .bg(sidebar_bg)
+            .child(self.nav_item(
+                "set-nav-general",
+                SettingsSection::General,
+                tr("settings.nav.general"),
+                IconName::Settings,
+                p.settings_nav_general.0,
+                p.settings_nav_general.1,
+                cx,
+            ))
+            .child(self.nav_item(
+                "set-nav-vault",
+                SettingsSection::Vault,
+                tr("settings.nav.vault"),
+                IconName::KeyRound,
+                p.settings_nav_vault.0,
+                p.settings_nav_vault.1,
+                cx,
+            ))
+            .child(self.nav_item(
+                "set-nav-sync",
+                SettingsSection::Sync,
+                tr("settings.nav.sync"),
+                IconName::Cloud,
+                p.settings_nav_sync.0,
+                p.settings_nav_sync.1,
+                cx,
+            ))
+            .child(self.nav_item(
+                "set-nav-browser",
+                SettingsSection::Browser,
+                tr("settings.nav.browser"),
+                IconName::Puzzle,
+                p.settings_nav_browser.0,
+                p.settings_nav_browser.1,
+                cx,
+            ))
+            .child(self.nav_item(
+                "set-nav-security",
+                SettingsSection::Security,
+                tr("settings.nav.security"),
+                IconName::Lock,
+                p.settings_nav_security.0,
+                p.settings_nav_security.1,
+                cx,
+            ))
+            .child(self.nav_item(
+                "set-nav-about",
+                SettingsSection::About,
+                tr("settings.nav.about"),
+                IconName::Info,
+                p.settings_nav_about.0,
+                p.settings_nav_about.1,
+                cx,
+            ))
+    }
 }
 
 fn field_group(
@@ -5813,66 +5932,8 @@ fn field_group(
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
-        let sidebar_bg = cx.theme().sidebar;
-        let sidebar_border = cx.theme().sidebar_border;
         let fg = cx.theme().foreground;
         let narrow = window.viewport_size().width < px(760.0);
-
-        let p = crate::palette::palette(cx.theme().is_dark());
-        let nav_general = self.nav_item(
-            "set-nav-general",
-            SettingsSection::General,
-            tr("settings.nav.general"),
-            IconName::Settings,
-            p.settings_nav_general.0,
-            p.settings_nav_general.1,
-            cx,
-        );
-        let nav_vault = self.nav_item(
-            "set-nav-vault",
-            SettingsSection::Vault,
-            tr("settings.nav.vault"),
-            IconName::KeyRound,
-            p.settings_nav_vault.0,
-            p.settings_nav_vault.1,
-            cx,
-        );
-        let nav_sync = self.nav_item(
-            "set-nav-sync",
-            SettingsSection::Sync,
-            tr("settings.nav.sync"),
-            IconName::Cloud,
-            p.settings_nav_sync.0,
-            p.settings_nav_sync.1,
-            cx,
-        );
-        let nav_browser = self.nav_item(
-            "set-nav-browser",
-            SettingsSection::Browser,
-            tr("settings.nav.browser"),
-            IconName::Puzzle,
-            p.settings_nav_browser.0,
-            p.settings_nav_browser.1,
-            cx,
-        );
-        let nav_security = self.nav_item(
-            "set-nav-security",
-            SettingsSection::Security,
-            tr("settings.nav.security"),
-            IconName::Lock,
-            p.settings_nav_security.0,
-            p.settings_nav_security.1,
-            cx,
-        );
-        let nav_about = self.nav_item(
-            "set-nav-about",
-            SettingsSection::About,
-            tr("settings.nav.about"),
-            IconName::Info,
-            p.settings_nav_about.0,
-            p.settings_nav_about.1,
-            cx,
-        );
 
         let active_section = match self.section {
             SettingsSection::General => self.render_general_section(cx).into_any_element(),
@@ -5884,6 +5945,26 @@ impl Render for SettingsView {
         };
 
         let radii = gpui_kit::component::window_corner_radii(window, cx);
+        let content_pane = div()
+            .id("settings-content-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scrollbar()
+            .px_8()
+            .py_6()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .max_w(px(660.0))
+                    .gap_5()
+                    .child(active_section),
+            );
+
         div()
             .relative()
             .key_context("KeePassZSettings")
@@ -5906,58 +5987,7 @@ impl Render for SettingsView {
             .rounded_bl(radii.bottom_left)
             .rounded_br(radii.bottom_right)
             .text_color(fg)
-            // Integrated top bar with Back to Vault + drag region + window controls
-            .child({
-                let top_strip = window_chrome::leading_controls_top_strip(window, cx);
-                let has_top_strip = top_strip.is_some();
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_shrink_0()
-                    .bg(sidebar_bg)
-                    .rounded_tl(radii.top_left)
-                    .rounded_tr(radii.top_right)
-                    .border_b_1()
-                    .border_color(sidebar_border)
-                    .children(top_strip)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .h(px(if has_top_strip { 40.0 } else { TOP_BAR_HEIGHT }))
-                            .pl_4()
-                            .when(!window_chrome::has_trailing_controls(window, cx), |el| {
-                                el.pr_4()
-                            })
-                            .child(
-                                div().flex_shrink_0().child(
-                                    Button::new("settings-back-btn")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::ArrowLeft)
-                                        .label(tr("settings.back_to_vault"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cancel_oauth(cx);
-                                            cx.emit(SettingsEvent::Close);
-                                        })),
-                                ),
-                            )
-                            .child(window_chrome::with_window_drag(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .flex_1()
-                                    .h_full()
-                                    .min_w_0()
-                                    .pl_3()
-                                    .child(
-                                        div().text_sm().font_semibold().child(tr("settings.title")),
-                                    ),
-                            ))
-                            .children(window_chrome::trailing_controls_reserve(window, cx)),
-                    )
-            })
-            // Body: left rail + right content (stacks neatly on narrow screens)
+            .child(self.render_top_bar(window, cx))
             .child(
                 div()
                     .flex()
@@ -5965,59 +5995,8 @@ impl Render for SettingsView {
                     .when(!narrow, |el| el.flex_row())
                     .flex_1()
                     .min_h_0()
-                    // Left category sidebar
-                    .child(
-                        div()
-                            .flex()
-                            .when(narrow, |el| {
-                                el.flex_row()
-                                    .flex_wrap()
-                                    .w_full()
-                                    .border_b_1()
-                                    .border_color(sidebar_border)
-                                    .p_2()
-                                    .gap_1()
-                            })
-                            .when(!narrow, |el| {
-                                el.flex_col()
-                                    .w(px(212.0))
-                                    .h_full()
-                                    .border_r_1()
-                                    .border_color(sidebar_border)
-                                    .p_3()
-                                    .gap_1()
-                                    .rounded_bl(radii.bottom_left)
-                            })
-                            .bg(sidebar_bg)
-                            .child(nav_general)
-                            .child(nav_vault)
-                            .child(nav_sync)
-                            .child(nav_browser)
-                            .child(nav_security)
-                            .child(nav_about),
-                    )
-                    // Right settings pane
-                    .child(
-                        div()
-                            .id("settings-content-scroll")
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_y_scrollbar()
-                            .px_8()
-                            .py_6()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .w_full()
-                                    .max_w(px(660.0))
-                                    .gap_5()
-                                    .child(active_section),
-                            ),
-                    ),
+                    .child(self.render_sidebar(narrow, window, cx))
+                    .child(content_pane),
             )
             .when(self.remote_browser_open, |root| {
                 root.child(self.render_remote_browser_modal(cx))
@@ -6030,7 +6009,6 @@ impl Render for SettingsView {
     }
 }
 
-/// Open the folder containing `vault_path` in the OS file manager.
 fn open_vault_folder(vault_path: &std::path::Path, cx: &App) {
     let dir = vault_path
         .parent()
@@ -6056,9 +6034,7 @@ fn strip_windows_verbatim_prefix(path: &std::path::Path) -> PathBuf {
     }
 }
 
-/// Whether the compositor only lets the focused window change the clipboard, so the timed clear
-/// can fail while KeePassZ is in the background. That is Mutter (GNOME, and Pantheon's Gala,
-/// which is built on it) on Wayland; the other major compositors and X11 accept the change.
+// Mutter (GNOME) and Gala (Pantheon) on Wayland reject background clipboard writes.
 fn clipboard_clear_needs_focus(cx: &App) -> bool {
     cx.compositor_name() == "Wayland"
         && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktops| {

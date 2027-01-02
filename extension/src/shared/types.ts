@@ -33,33 +33,26 @@ export interface EntrySummary {
   iconId: string | null;
   customIconUuid: string | null;
   matchedForUrl: boolean;
-  /** `login`, `credit_card`, `note`, … (older hosts omit it). */
   category?: string;
-  /** Credit cards only. */
   card?: { last4: string; brand: string } | null;
 }
 
-/** A payment card's fill data (`number` and `cvv` only with secrets). */
 export interface CardData {
   holder: string;
   number: string;
   last4: string;
-  /** `01`..`12` or empty. */
   expMonth: string;
-  /** Four digits or empty. */
   expYear: string;
   cvv: string;
   brand: string;
 }
 
-/** A username or email address used across the vault (sign-up suggestions). */
 export interface IdentitySuggestion {
   value: string;
   isEmail: boolean;
   count: number;
 }
 
-/** A passkey offered in the field menu while the page waits for one. */
 export interface PasskeyOffer {
   uuid: string;
   title: string;
@@ -85,7 +78,6 @@ export interface CustomField {
   protected: boolean;
 }
 
-/** The browser's light/dark mode (`prefers-color-scheme` of a top-level extension or web page). */
 export type ColorScheme = "light" | "dark";
 
 export type PasswordStrength = "Empty" | "Weak" | "Fair" | "Good" | "Strong" | "Fantastic";
@@ -110,7 +102,6 @@ export interface EntryDetail {
   customIconUuid: string | null;
   category?: string;
   card?: CardData | null;
-  /** Whether the entry belongs to the URL asked about (`matchUrl`). */
   matchesUrl?: boolean | null;
 }
 
@@ -119,7 +110,7 @@ export type BorderRgba = [number, number, number, number];
 export interface IconTile {
   lightBg: string;
   darkBg: string;
-  // Older native hosts omit these. An explicit null means a borderless tile.
+  // undefined = legacy host fallback; null = explicitly borderless.
   lightBorder?: BorderRgba | null;
   darkBorder?: BorderRgba | null;
   selectedBorder?: BorderRgba | null;
@@ -136,10 +127,8 @@ export interface IconBundle {
   customTile?: IconTile;
 }
 
-/** A page input filled with one of the entry's own fields. */
 export interface ExtraFieldMapping {
   selector: string;
-  /** Custom field name in the entry (matched loosely). */
   field: string;
 }
 
@@ -165,7 +154,6 @@ export interface ExtensionSettings {
   showContextMenu: boolean;
   enablePasskeys: boolean;
   enableSavePrompt: boolean;
-  /** Answer HTTP Basic/Digest sign-in dialogs with matching logins. */
   fillHttpAuth: boolean;
   defaultPmPromptDismissed: boolean;
   ignoredHosts: string[];
@@ -194,25 +182,17 @@ export interface PopupTransientState {
   generatorOpen: boolean;
 }
 
-/** A generated password that was copied or filled (`storage.session`, see generated-history.ts). */
 export interface GeneratedRecord {
   password: string;
-  /** Site of the first use; empty when copied outside a website. */
   host: string;
   createdAt: number;
   usedAt: number;
   filled: boolean;
-  /** Entry that holds this password, once it is saved from the browser. */
   savedUuid?: string;
 }
 
-/**
- * What the user signed in as on the first page of a multi-step login (username first, password
- * on the next page), per tab: the next page's suggestions and save prompt use it.
- */
 export interface MultiStepMemory {
   host: string;
-  /** Empty when the username was typed rather than filled from an entry. */
   entryUuid: string;
   username: string;
   timestamp: number;
@@ -221,9 +201,7 @@ export interface MultiStepMemory {
 export interface PendingCredentialSave {
   tabId: number;
   origin: string;
-  /** Normalized URL to store on the saved login (origin without transient auth query params). */
   url: string;
-  /** Raw page URL where the form was submitted (used to detect post-submit navigation). */
   submittedUrl?: string;
   title: string;
   username: string;

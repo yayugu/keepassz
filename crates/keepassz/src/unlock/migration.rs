@@ -1,12 +1,25 @@
 use super::*;
 use keepassz_core::IMPORT_GUIDE_URL;
 
-/// The exact snapshot the user reviewed. Nothing is written until Create, and
-/// replacing the export on disk after selection cannot change what gets saved.
+// Parsed snapshot so modifying the export file after selection cannot alter what gets saved.
 pub(super) struct StagedImport {
     pub vault: Vault,
     pub report: ImportReport,
     pub back_step: WizardStep,
+}
+
+fn import_source_matches(actual: ImportSource, expected: ImportSource) -> bool {
+    if expected == ImportSource::Csv {
+        matches!(
+            actual,
+            ImportSource::Csv
+                | ImportSource::Chrome
+                | ImportSource::Firefox
+                | ImportSource::ApplePasswords
+        )
+    } else {
+        actual == expected
+    }
 }
 
 impl StagedImport {
@@ -15,18 +28,7 @@ impl StagedImport {
         let report = vault
             .import_file(path)
             .map_err(|err| crate::workspace::format_import_error(&err))?;
-        let matches = if expected == ImportSource::Csv {
-            matches!(
-                report.source,
-                ImportSource::Csv
-                    | ImportSource::Chrome
-                    | ImportSource::Firefox
-                    | ImportSource::ApplePasswords
-            )
-        } else {
-            report.source == expected
-        };
-        if !matches {
+        if !import_source_matches(report.source, expected) {
             return Err(rust_i18n::t!(
                 "unlock.import_mismatch",
                 actual = report.source.label(),
@@ -130,7 +132,7 @@ impl UnlockView {
         self.copied_export_url = Some((url, seq));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(2)).await;
+            cx.background_executor().timer(COPY_FEEDBACK_DURATION).await;
             let _ = this.update(cx, |this, cx| {
                 if this.copied_export_url == Some((url, seq)) {
                     this.copied_export_url = None;
@@ -282,6 +284,60 @@ impl UnlockView {
             .child(number.to_string())
     }
 
+    fn render_export_address_pill(
+        &self,
+        url: &'static str,
+        is_copied: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let pal = crate::palette::palette(cx.theme().is_dark());
+        let mono = cx.theme().mono_font_family.clone();
+        div().flex().child(
+            div()
+                .min_w_0()
+                .max_w_full()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .rounded_md()
+                .pl_2p5()
+                .pr_1()
+                .py_0p5()
+                .bg(pal.card)
+                .border_1()
+                .border_color(pal.border)
+                .child(
+                    div()
+                        .min_w_0()
+                        .font_family(mono)
+                        .text_xs()
+                        .text_color(pal.fg)
+                        .child(SelectableText::new(url, url)),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("copy-export-addr-{url}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(
+                            Icon::new(if is_copied {
+                                IconName::Check
+                            } else {
+                                IconName::Copy
+                            })
+                            .size_3p5()
+                            .text_color(if is_copied {
+                                pal.success
+                            } else {
+                                pal.muted_fg
+                            }),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.copy_export_address(url, window, cx);
+                        })),
+                ),
+        )
+    }
+
     pub(super) fn render_import_file(
         &self,
         source: ImportSource,
@@ -296,12 +352,7 @@ impl UnlockView {
         } = guide(source);
         let pal = crate::palette::palette(cx.theme().is_dark());
         let step_border = pal.input_border;
-        let pill_bg = pal.card;
-        let pill_border = pal.border;
         let muted = pal.muted_fg;
-        let fg = pal.fg;
-        let mono_font = cx.theme().mono_font_family.clone();
-        let success_color = pal.success;
         let copied_url = self.copied_export_url.map(|(u, _)| u);
         let content = div()
             .flex()
@@ -309,7 +360,6 @@ impl UnlockView {
             .gap_4()
             .children(steps.into_iter().enumerate().map(|(index, line)| {
                 let show_addresses = index == 0 && !addresses.is_empty();
-                let mono = mono_font.clone();
                 div()
                     .flex()
                     .gap_3()
@@ -325,54 +375,10 @@ impl UnlockView {
                             .child(SelectableText::new(line, tr(line)))
                             .when(show_addresses, |col| {
                                 col.children(addresses.iter().copied().map(|url| {
-                                    let is_copied = copied_url == Some(url);
-                                    div().flex().child(
-                                        div()
-                                            .min_w_0()
-                                            .max_w_full()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .rounded_md()
-                                            .pl_2p5()
-                                            .pr_1()
-                                            .py_0p5()
-                                            .bg(pill_bg)
-                                            .border_1()
-                                            .border_color(pill_border)
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .font_family(mono.clone())
-                                                    .text_xs()
-                                                    .text_color(fg)
-                                                    .child(SelectableText::new(url, url)),
-                                            )
-                                            .child(
-                                                Button::new(SharedString::from(format!(
-                                                    "copy-export-addr-{url}"
-                                                )))
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(
-                                                    Icon::new(if is_copied {
-                                                        IconName::Check
-                                                    } else {
-                                                        IconName::Copy
-                                                    })
-                                                    .size_3p5()
-                                                    .text_color(if is_copied {
-                                                        success_color
-                                                    } else {
-                                                        muted
-                                                    }),
-                                                )
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.copy_export_address(url, window, cx);
-                                                    },
-                                                )),
-                                            ),
+                                    self.render_export_address_pill(
+                                        url,
+                                        copied_url == Some(url),
+                                        cx,
                                     )
                                 }))
                             }),
@@ -454,8 +460,10 @@ mod tests {
             mismatch.contains("Firefox") && mismatch.contains("Chrome, Edge & Chromium Browsers")
         );
         assert!(StagedImport::read(&fixture("missing.csv"), ImportSource::Chrome).is_err());
+    }
 
-        // "Other (.csv)" (Csv) accepts any CSV export and returns to ImportFile(Csv) on Back.
+    #[test]
+    fn generic_csv_accepts_any_csv_export_and_keeps_csv_back_step() {
         let staged_csv = StagedImport::read(&fixture("chrome.csv"), ImportSource::Csv).unwrap();
         assert_eq!(
             staged_csv.back_step,

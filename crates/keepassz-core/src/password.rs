@@ -1,13 +1,30 @@
 use std::collections::HashSet;
 
-// Look-alike characters (`0 O 1 l I |`) are left out of every set so generated
-// passwords can be read back and retyped without guessing.
+// Look-alike characters (`0 O 1 l I |`) are omitted for readability.
 const UPPERCASE: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
 const LOWERCASE: &[u8] = b"abcdefghijkmnopqrstuvwxyz";
 const DIGITS: &[u8] = b"23456789";
 const SYMBOLS: &[u8] = b"!@#$%^&*()-_=+[]{};:,.<>?";
 
-// Kept as a dense table: rustfmt would otherwise put each word on its own line.
+const DEFAULT_PASSWORD_LENGTH: usize = 20;
+const MIN_PASSWORD_LENGTH: usize = 4;
+const MAX_PASSWORD_LENGTH: usize = 128;
+
+const DEFAULT_PASSPHRASE_WORDS: usize = 5;
+const MIN_PASSPHRASE_WORDS: usize = 3;
+const MAX_PASSPHRASE_WORDS: usize = 12;
+
+const LOWERCASE_POOL_SIZE: f64 = 26.0;
+const UPPERCASE_POOL_SIZE: f64 = 26.0;
+const DIGIT_POOL_SIZE: f64 = 10.0;
+const SYMBOL_POOL_SIZE: f64 = 32.0;
+const MIN_UNIQUENESS_FACTOR: f64 = 0.4;
+const MIN_NON_WEAK_LENGTH: f64 = 8.0;
+const ENTROPY_FAIR_BITS: f64 = 36.0;
+const ENTROPY_GOOD_BITS: f64 = 52.0;
+const ENTROPY_STRONG_BITS: f64 = 72.0;
+const ENTROPY_FANTASTIC_BITS: f64 = 96.0;
+
 #[rustfmt::skip]
 const WORDLIST: &[&str] = &[
     "acorn", "agate", "alder", "amber", "anchor", "anise", "anvil", "apex", "apricot", "arbor",
@@ -57,7 +74,7 @@ pub struct PasswordOptions {
 impl Default for PasswordOptions {
     fn default() -> Self {
         Self {
-            length: 20,
+            length: DEFAULT_PASSWORD_LENGTH,
             uppercase: true,
             lowercase: true,
             digits: true,
@@ -77,7 +94,7 @@ pub struct PassphraseOptions {
 impl Default for PassphraseOptions {
     fn default() -> Self {
         Self {
-            word_count: 5,
+            word_count: DEFAULT_PASSPHRASE_WORDS,
             separator: "-".to_string(),
             capitalize: true,
             include_number: true,
@@ -108,25 +125,22 @@ impl PasswordStrength {
     }
 }
 
-/// Cryptographically secure random usize in `0..upper` using rejection sampling (no modulo bias).
 fn random_below(upper: usize) -> usize {
     assert!(upper > 0);
     let upper_u64 = upper as u64;
-    let limit = u64::MAX - (u64::MAX % upper_u64);
+    let rejection_limit = u64::MAX - (u64::MAX % upper_u64);
     let mut buf = [0u8; 8];
     loop {
         getrandom::fill(&mut buf).expect("OS CSPRNG failure");
         let n = u64::from_le_bytes(buf);
-        if n < limit {
+        if n < rejection_limit {
             return (n % upper_u64) as usize;
         }
     }
 }
 
-/// Generate a cryptographically secure random password matching the requested options.
-pub fn generate_password(opts: &PasswordOptions) -> String {
-    let length = opts.length.clamp(4, 128);
-    let mut sets: Vec<&[u8]> = Vec::new();
+fn enabled_charsets(opts: &PasswordOptions) -> Vec<&'static [u8]> {
+    let mut sets: Vec<&'static [u8]> = Vec::new();
     if opts.uppercase {
         sets.push(UPPERCASE);
     }
@@ -142,44 +156,42 @@ pub fn generate_password(opts: &PasswordOptions) -> String {
     if sets.is_empty() {
         sets.push(LOWERCASE);
     }
+    sets
+}
 
+fn fisher_yates_shuffle(bytes: &mut [u8]) {
+    for i in (1..bytes.len()).rev() {
+        let j = random_below(i + 1);
+        bytes.swap(i, j);
+    }
+}
+
+pub fn generate_password(opts: &PasswordOptions) -> String {
+    let length = opts.length.clamp(MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH);
+    let sets = enabled_charsets(opts);
     let pool: Vec<u8> = sets.iter().flat_map(|s| s.iter().copied()).collect();
     let mut chars: Vec<u8> = Vec::with_capacity(length);
 
-    // Guarantee at least one character from each enabled class (when length permits).
     for set in &sets {
         if chars.len() < length && !set.is_empty() {
             chars.push(set[random_below(set.len())]);
         }
     }
-
     while chars.len() < length {
         chars.push(pool[random_below(pool.len())]);
     }
-
-    // Fisher-Yates shuffle using CSPRNG.
-    for i in (1..chars.len()).rev() {
-        let j = random_below(i + 1);
-        chars.swap(i, j);
-    }
+    fisher_yates_shuffle(&mut chars);
 
     String::from_utf8(chars).expect("ASCII charset is valid UTF-8")
 }
 
-/// Generate a memorable random passphrase using the built-in wordlist.
 pub fn generate_passphrase(opts: &PassphraseOptions) -> String {
-    let count = opts.word_count.clamp(3, 12);
+    let count = opts
+        .word_count
+        .clamp(MIN_PASSPHRASE_WORDS, MAX_PASSPHRASE_WORDS);
     let mut words: Vec<String> = Vec::with_capacity(count);
-    let cap_index = if opts.capitalize {
-        Some(random_below(count))
-    } else {
-        None
-    };
-    let num_index = if opts.include_number {
-        Some(random_below(count))
-    } else {
-        None
-    };
+    let cap_index = opts.capitalize.then(|| random_below(count));
+    let num_index = opts.include_number.then(|| random_below(count));
 
     for i in 0..count {
         let raw = WORDLIST[random_below(WORDLIST.len())];
@@ -199,7 +211,6 @@ pub fn generate_passphrase(opts: &PassphraseOptions) -> String {
     words.join(&opts.separator)
 }
 
-/// Estimate password strength based on effective character pool and unique entropy.
 pub fn estimate_strength(password: &str) -> PasswordStrength {
     if password.is_empty() {
         return PasswordStrength::Empty;
@@ -226,29 +237,29 @@ pub fn estimate_strength(password: &str) -> PasswordStrength {
 
     let mut pool: f64 = 0.0;
     if has_lower {
-        pool += 26.0;
+        pool += LOWERCASE_POOL_SIZE;
     }
     if has_upper {
-        pool += 26.0;
+        pool += UPPERCASE_POOL_SIZE;
     }
     if has_digit {
-        pool += 10.0;
+        pool += DIGIT_POOL_SIZE;
     }
     if has_symbol {
-        pool += 32.0;
+        pool += SYMBOL_POOL_SIZE;
     }
 
     let len = password.chars().count() as f64;
-    let uniqueness_factor = (unique_chars.len() as f64 / len).clamp(0.4, 1.0);
+    let uniqueness_factor = (unique_chars.len() as f64 / len).clamp(MIN_UNIQUENESS_FACTOR, 1.0);
     let entropy_bits = len * pool.max(1.0).log2() * uniqueness_factor;
 
-    if entropy_bits < 36.0 || len < 8.0 {
+    if entropy_bits < ENTROPY_FAIR_BITS || len < MIN_NON_WEAK_LENGTH {
         PasswordStrength::Weak
-    } else if entropy_bits < 52.0 {
+    } else if entropy_bits < ENTROPY_GOOD_BITS {
         PasswordStrength::Fair
-    } else if entropy_bits < 72.0 {
+    } else if entropy_bits < ENTROPY_STRONG_BITS {
         PasswordStrength::Good
-    } else if entropy_bits < 96.0 {
+    } else if entropy_bits < ENTROPY_FANTASTIC_BITS {
         PasswordStrength::Strong
     } else {
         PasswordStrength::Fantastic

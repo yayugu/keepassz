@@ -8,20 +8,16 @@ export function postParent(data: Record<string, unknown>): void {
   window.parent.postMessage({ ...data, token }, "*");
 }
 
-/** Reports the content height now; for children that change size without a parent render. */
 export function reportHeight() {
   const height = Math.ceil(document.getElementById("root")!.getBoundingClientRect().height);
   if (height > 0) postParent({ type: "kpz-iframe-resize", height });
 }
 
-/** Iframe contents own their natural height. The host bounds it to available page space. */
 export function useOverlay(onMessage: (data: Record<string, unknown>) => void, autoSize = true) {
-  // The page script picks it, to suit what the frame covers.
   const [theme, setTheme] = useState<"light" | "dark">("light");
   useLocale();
   useLayoutEffect(() => applyThemeAttribute(theme), [theme]);
-  // The host hides unmeasured frames. Hidden cross-origin frames can have
-  // ResizeObserver and animation frames suspended, even on a same-size reopen.
+  // Hidden cross-origin frames can have ResizeObserver suspended, even on a same-size reopen.
   useLayoutEffect(() => {
     if (autoSize) reportHeight();
   });

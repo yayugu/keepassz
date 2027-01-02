@@ -1,23 +1,20 @@
-/** Frame identity for content scripts that also run in iframes and about:blank frames. */
+const HTTP_URL_RE = /^https?:/i;
 
 export const isTopFrame = window === window.top;
 
-/**
- * The page URL this frame stands for. about:blank and srcdoc frames have no URL of their own:
- * they belong to the same-origin document that created them.
- */
+// about:blank and srcdoc frames lack their own URL and inherit their same-origin creator's URL.
 export function frameUrl(): string {
   const href = window.location.href;
-  if (/^https?:/i.test(href)) return href;
-  let w: Window = window;
+  if (HTTP_URL_RE.test(href)) return href;
+  let cur: Window = window;
   try {
-    while (w !== w.parent) {
-      w = w.parent;
-      const parentHref = w.location.href; // throws once a parent is cross-origin
-      if (/^https?:/i.test(parentHref)) return parentHref;
+    while (cur !== cur.parent) {
+      cur = cur.parent;
+      const parentHref = cur.location.href;
+      if (HTTP_URL_RE.test(parentHref)) return parentHref;
     }
   } catch {
-    // Cross-origin creator: its origin is all this frame may know.
+    // Accessing location.href on a cross-origin ancestor throws; fall back to origin.
   }
   const origin = window.location.origin;
   return origin && origin !== "null" ? `${origin}/` : href;
@@ -31,17 +28,14 @@ export function frameHost(): string {
   }
 }
 
-/** The frame the user is typing in: it has focus, and not on a child frame. */
-export function frameHasFocus(): boolean {
-  if (!document.hasFocus()) return false;
-  let el = document.activeElement;
-  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
-  return !(el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement);
-}
-
-/** The focused element, through open shadow roots. */
 export function deepActiveElement(): Element | null {
   let el = document.activeElement;
   while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
   return el;
+}
+
+export function frameHasFocus(): boolean {
+  if (!document.hasFocus()) return false;
+  const active = deepActiveElement();
+  return !(active instanceof HTMLIFrameElement || active instanceof HTMLFrameElement);
 }

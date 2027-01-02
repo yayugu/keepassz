@@ -1,6 +1,5 @@
 import { type FormControl, getLabelTextForInput } from "./dom";
 
-/** Split camelCase and punctuation so `cardNumber`, `card[number]` and `card-number` read alike. */
 export function normalizeSignalText(raw: string): string {
   return raw
     .replace(/([a-z])([A-Z])/g, "$1 $2")
@@ -10,7 +9,6 @@ export function normalizeSignalText(raw: string): string {
     .trim();
 }
 
-/** Everything a field says about itself: name, id, placeholder, ARIA label, label text. */
 export function fieldSignalsText(input: FormControl): string {
   const attrs = [
     input.getAttribute("name") ?? "",

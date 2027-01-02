@@ -1,17 +1,7 @@
-//! Built-in item templates and KDBX4 `<CustomData>` template persistence.
-//!
-//! Templates stay 100% KDBX4-interoperable: entry data is always stored in standard KDBX4 fields
-//! (`UserName`, `Password`, `URL`, `Notes`, custom `<String>` fields), while KeePassZ records the
-//! template ID in `entry.custom_data["keepassz.template"]` (invisible in KeePassXC / KeePassium /
-//! KeePassDX and preserved across saves and merges). Entries without an explicit template fall
-//! back seamlessly to field-derived classification.
+use crate::vault::{CustomField, UNKNOWN_SEMANTIC_RANK, normalize_field_name, semantic_field_rank};
 
-use crate::vault::{CustomField, normalize_field_name, semantic_field_rank};
-
-/// KDBX4 `Entry.custom_data` key storing an entry's explicit [`EntryTemplate`] ID.
 pub const ENTRY_TEMPLATE_CUSTOM_DATA_KEY: &str = "keepassz.template";
 
-/// Definition of a custom field row suggested by an [`EntryTemplate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TemplateFieldSpec {
     pub name: &'static str,
@@ -19,14 +9,12 @@ pub struct TemplateFieldSpec {
     pub protected: bool,
 }
 
-/// Custom field paired with its editor placeholder after merging with a template's slots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TemplateEditorField {
     pub field: CustomField,
     pub placeholder: &'static str,
 }
 
-/// Curated item templates offered in the `+ New Item` picker and Editor type switcher.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EntryTemplate {
     Login,
@@ -40,7 +28,6 @@ pub enum EntryTemplate {
 }
 
 impl EntryTemplate {
-    /// Display order in the 2×4 New Item template picker and Editor type switcher.
     pub const ALL: [EntryTemplate; 8] = [
         EntryTemplate::Login,
         EntryTemplate::CreditCard,
@@ -52,7 +39,6 @@ impl EntryTemplate {
         EntryTemplate::Identity,
     ];
 
-    /// Canonical identifier stored in `entry.custom_data["keepassz.template"]`.
     pub fn id(self) -> &'static str {
         match self {
             EntryTemplate::Login => "login",
@@ -66,7 +52,6 @@ impl EntryTemplate {
         }
     }
 
-    /// Parse a stored `keepassz.template` ID (case-insensitive, accepts `-` or `_`).
     pub fn from_id(raw: &str) -> Option<Self> {
         let norm = raw.trim().to_ascii_lowercase().replace('-', "_");
         match norm.as_str() {
@@ -82,7 +67,6 @@ impl EntryTemplate {
         }
     }
 
-    /// Human-readable template title.
     pub fn label(self) -> &'static str {
         match self {
             EntryTemplate::Login => "Login",
@@ -96,7 +80,6 @@ impl EntryTemplate {
         }
     }
 
-    /// Concise 1-line description shown under the title in the New Item modal.
     pub fn description(self) -> &'static str {
         match self {
             EntryTemplate::Login => "Website, username & password",
@@ -110,7 +93,6 @@ impl EntryTemplate {
         }
     }
 
-    /// Context-aware placeholder for the Editor's Title input.
     pub fn title_placeholder(self) -> &'static str {
         match self {
             EntryTemplate::Login => "e.g. GitHub, Amazon",
@@ -124,7 +106,6 @@ impl EntryTemplate {
         }
     }
 
-    /// Context-aware placeholder for the standard Password input.
     pub fn password_placeholder(self) -> &'static str {
         match self {
             EntryTemplate::Wifi => "Wi-Fi password",
@@ -133,7 +114,6 @@ impl EntryTemplate {
         }
     }
 
-    /// Context-aware placeholder for the standard Website / URL input.
     pub fn url_placeholder(self) -> &'static str {
         match self {
             EntryTemplate::License => "https://vendor.example.com",
@@ -142,7 +122,6 @@ impl EntryTemplate {
         }
     }
 
-    /// Built-in Category EntryIcon ID for this template (`None` for Login, which uses service/monogram).
     pub fn builtin_icon_id(self) -> Option<&'static str> {
         match self {
             EntryTemplate::Login => None,
@@ -156,12 +135,10 @@ impl EntryTemplate {
         }
     }
 
-    /// Whether this template includes the standard KDBX `UserName` field by default.
     pub fn has_username(self) -> bool {
         matches!(self, EntryTemplate::Login)
     }
 
-    /// Whether this template includes the standard KDBX `Password` field by default.
     pub fn has_password(self) -> bool {
         matches!(
             self,
@@ -169,17 +146,14 @@ impl EntryTemplate {
         )
     }
 
-    /// Whether this template includes the standard KDBX `URL` (Website) field by default.
     pub fn has_url(self) -> bool {
         matches!(self, EntryTemplate::Login | EntryTemplate::License)
     }
 
-    /// Whether `Notes` is the primary field of this template (larger default editor area).
     pub fn prominent_notes(self) -> bool {
         matches!(self, EntryTemplate::Note)
     }
 
-    /// Predefined custom fields for this template in natural display order.
     pub fn custom_fields(self) -> &'static [TemplateFieldSpec] {
         match self {
             EntryTemplate::Login | EntryTemplate::Note | EntryTemplate::Password => &[],
@@ -301,8 +275,6 @@ impl EntryTemplate {
         }
     }
 
-    /// Return template custom fields not yet covered by `existing` (matching EN/JP/app aliases via
-    /// [`same_semantic_field`] so imported entries like `カード番号` never duplicate `Card Number`).
     pub fn missing_custom_fields(self, existing: &[CustomField]) -> Vec<TemplateFieldSpec> {
         self.custom_fields()
             .iter()
@@ -315,7 +287,6 @@ impl EntryTemplate {
             .collect()
     }
 
-    /// Look up the template's placeholder text for an existing custom field (if it matches a slot).
     pub fn placeholder_for_field(self, field_name: &str) -> Option<&'static str> {
         self.custom_fields()
             .iter()
@@ -323,9 +294,6 @@ impl EntryTemplate {
             .map(|spec| spec.placeholder)
     }
 
-    /// Merge existing custom fields with any missing slots from `self`, preserving the relative
-    /// order of `existing` while inserting each missing template slot at its natural position
-    /// within `self.custom_fields()`.
     pub fn merge_editor_custom_fields(
         self,
         existing: Vec<CustomField>,
@@ -370,7 +338,6 @@ impl EntryTemplate {
         out
     }
 
-    /// True if `field_name` matches one of this template's predefined custom field slots.
     pub fn owns_custom_field(self, field_name: &str) -> bool {
         self.custom_fields()
             .iter()
@@ -378,8 +345,6 @@ impl EntryTemplate {
     }
 }
 
-/// True when two custom field names refer to the same semantic slot across EN/JP/app aliases
-/// (e.g. `"カード番号"` and `"Card Number"`, `"有効期限"` and `"Expiration"`).
 pub fn same_semantic_field(a: &str, b: &str) -> bool {
     let na = normalize_field_name(a);
     let nb = normalize_field_name(b);
@@ -391,7 +356,7 @@ pub fn same_semantic_field(a: &str, b: &str) -> bool {
     }
     let ra = semantic_field_rank(a);
     let rb = semantic_field_rank(b);
-    ra == rb && ra.0 < 1000
+    ra == rb && ra.0 < UNKNOWN_SEMANTIC_RANK
 }
 
 #[cfg(test)]
@@ -419,7 +384,7 @@ mod tests {
             for spec in tpl.custom_fields() {
                 let rank = semantic_field_rank(spec.name);
                 assert!(
-                    rank.0 < 1000,
+                    rank.0 < UNKNOWN_SEMANTIC_RANK,
                     "template {tpl:?} field `{}` should have a known semantic rank",
                     spec.name
                 );
@@ -517,8 +482,6 @@ mod tests {
         assert!(merged[2].field.value.is_empty());
         assert_eq!(merged[3].field.value, "123");
 
-        // Fresh templates must keep their exact canonical order (e.g. PIN stays last on BankAccount,
-        // Issued/Expiry stay after Full Name & ID Number on Identity).
         for tpl in EntryTemplate::ALL {
             let fresh = tpl.merge_editor_custom_fields(Vec::new());
             let got: Vec<_> = fresh.iter().map(|r| r.field.name.as_str()).collect();
@@ -526,7 +489,6 @@ mod tests {
             assert_eq!(got, expected, "fresh template order mismatch for {tpl:?}");
         }
 
-        // Partial JP Bank Account inserts Branch Name & Account Type before 口座番号, PIN last.
         let jp_bank = vec![
             CustomField {
                 name: "銀行名".into(),

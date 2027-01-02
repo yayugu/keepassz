@@ -33,11 +33,11 @@ export async function loadSettings(): Promise<ExtensionSettings> {
   const data = await chrome.storage.local.get(KEY_SETTINGS);
   const stored = data[KEY_SETTINGS] as (Partial<ExtensionSettings> & { inlineIconMode?: string }) | undefined;
   const { inlineIconMode, ...raw } = stored ?? {};
+  const migratedShowInlineIcon = inlineIconMode !== "off";
   return {
     ...DEFAULT_SETTINGS,
     ...raw,
-    // Was a "focus" | "always" | "off" select; "always" never differed from "focus".
-    showInlineIcon: typeof raw.showInlineIcon === "boolean" ? raw.showInlineIcon : inlineIconMode !== "off",
+    showInlineIcon: typeof raw.showInlineIcon === "boolean" ? raw.showInlineIcon : migratedShowInlineIcon,
     language: isLanguageSetting(raw.language) ? raw.language : DEFAULT_SETTINGS.language,
     popupZoom: POPUP_ZOOM_STEPS.find((zoom) => zoom === raw.popupZoom) ?? DEFAULT_SETTINGS.popupZoom,
     ignoredHosts: Array.isArray(raw.ignoredHosts) ? raw.ignoredHosts : [],
@@ -53,7 +53,6 @@ export async function saveSettings(patch: Partial<ExtensionSettings>): Promise<E
   return next;
 }
 
-/** Item-list width the popup's divider was dragged to, in unzoomed popup pixels; null for the default split. */
 export async function loadPopupListWidth(): Promise<number | null> {
   const data = await chrome.storage.local.get(KEY_POPUP_LAYOUT);
   const width = (data[KEY_POPUP_LAYOUT] as { listWidth?: unknown } | undefined)?.listWidth;

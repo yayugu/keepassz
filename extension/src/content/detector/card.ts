@@ -2,13 +2,11 @@ import type { CardFieldKind } from "../../shared/types";
 import type { FormControl } from "./dom";
 import { autocompleteTokens, fieldSignalsText, inputType } from "./signals";
 
-/** Payment card fields of one form. Expiry and type can be selects. */
 export interface CardFields {
   name?: FormControl;
   givenName?: FormControl;
   familyName?: FormControl;
   number?: HTMLInputElement;
-  /** A number split over several boxes (`4111` `1111` `1111` `1111`). */
   numberParts?: HTMLInputElement[];
   exp?: HTMLInputElement;
   expMonth?: FormControl;
@@ -34,9 +32,17 @@ const AC_KINDS: Record<string, CardFieldKind> = {
   "cc-type": "cc-type",
 };
 
+const TEXT_INPUT_TYPES = new Set(["text", "tel", "number", ""]);
+const YEAR_LOOKBACK = 3;
+const YEAR_LOOKAHEAD = 40;
+const SPLIT_CARD_MIN_MAXLEN = 3;
+const SPLIT_CARD_MAX_MAXLEN = 6;
+const SPLIT_CARD_MIN_PARTS = 3;
+const SPLIT_CARD_MAX_PARTS = 5;
+
 const HOLDER_RE =
   /\b(card ?holder|holder ?name|name ?on ?(the )?card|cc ?name|card ?name|cardholder|card ?owner|cardowner|owner ?name|karteninhaber)\b|カード名義|名義人|名義|カード所有者/i;
-// CVV words nothing else uses. "Security code" alone is also a one-time-code word.
+// Unambiguous CVV terms; "security code" alone also matches OTP fields.
 const CSC_UNAMBIGUOUS_RE = /\b(cvv2?|cvc2?|csc|cvn)\b/i;
 const CSC_STRONG_RE =
   /\b(cvv2?|cvc2?|csc|cvn|card ?code|card ?verification( ?(code|number|value))?|card ?security ?code)\b|セキュリティ ?コード|セキュリティーコード/i;
@@ -73,20 +79,24 @@ function digitsOf(raw: string): string {
   return raw.normalize("NFKC").replace(/\D+/g, "");
 }
 
-/** What a select's options look like: 12 months, a run of years, or card brands. */
 export function selectShape(sel: HTMLSelectElement): "month" | "year" | "type" | null {
-  const opts = Array.from(sel.options).filter((o) => digitsOf(o.value) || digitsOf(o.text) || BRAND_RE.test(o.text));
+  const opts = Array.from(sel.options).filter(
+    (o) => digitsOf(o.value) || digitsOf(o.text) || BRAND_RE.test(o.text),
+  );
   if (opts.filter((o) => BRAND_RE.test(`${o.value} ${o.text}`)).length >= 2) return "type";
   const nums = opts.map((o) => Number(digitsOf(o.value) || digitsOf(o.text)));
   if (nums.length < 3 || nums.some((n) => !Number.isFinite(n))) return null;
   if (nums.length >= 12 && nums.length <= 13 && nums.every((n) => n >= 1 && n <= 12)) return "month";
   const now = new Date().getFullYear();
-  const full = nums.every((n) => n >= now - 3 && n <= now + 40);
-  const short = nums.every((n) => n >= (now % 100) - 3 && n <= (now % 100) + 40) && nums.some((n) => n > 12);
-  return full || short ? "year" : null;
+  const isFullYearRange = nums.every((n) => n >= now - YEAR_LOOKBACK && n <= now + YEAR_LOOKAHEAD);
+  const shortNow = now % 100;
+  const isShortYearRange =
+    nums.every((n) => n >= shortNow - YEAR_LOOKBACK && n <= shortNow + YEAR_LOOKAHEAD) &&
+    nums.some((n) => n > 12);
+  return isFullYearRange || isShortYearRange ? "year" : null;
 }
 
-function bySignal(el: FormControl, sig: string): CardFieldKind | null {
+function classifyBySignal(el: FormControl, sig: string): CardFieldKind | null {
   if (NOT_CARD_RE.test(sig)) return null;
   if (HOLDER_RE.test(sig)) return "cc-name";
   if (CSC_STRONG_RE.test(sig) || CSC_WEAK_RE.test(sig)) return "cc-csc";
@@ -100,9 +110,14 @@ function bySignal(el: FormControl, sig: string): CardFieldKind | null {
   if (COMBINED_EXP_RE.test(sig)) return "cc-exp";
   if (EXP_RE.test(sig) || MONTH_RE.test(sig) || YEAR_RE.test(sig)) {
     const placeholder = (el.getAttribute("placeholder") ?? "").trim().toLowerCase();
-    const short = el.maxLength > 0 && el.maxLength <= 2;
-    if (/^m{1,2}$|^月$/.test(placeholder) || (short && MONTH_RE.test(sig) && !YEAR_RE.test(sig))) return "cc-exp-month";
-    if (/^y{2,4}$|^年$/.test(placeholder) || ((short || el.maxLength === 4) && YEAR_RE.test(sig) && !MONTH_RE.test(sig))) {
+    const isShortMaxLen = el.maxLength > 0 && el.maxLength <= 2;
+    if (/^m{1,2}$|^月$/.test(placeholder) || (isShortMaxLen && MONTH_RE.test(sig) && !YEAR_RE.test(sig))) {
+      return "cc-exp-month";
+    }
+    if (
+      /^y{2,4}$|^年$/.test(placeholder) ||
+      ((isShortMaxLen || el.maxLength === 4) && YEAR_RE.test(sig) && !MONTH_RE.test(sig))
+    ) {
       return "cc-exp-year";
     }
     if (EXP_RE.test(sig)) return "cc-exp";
@@ -122,23 +137,23 @@ function refineAutocomplete(kind: CardFieldKind, el: FormControl): CardFieldKind
   return kind;
 }
 
-const TEXTISH = new Set(["text", "tel", "number", ""]);
+interface InitialCardScan {
+  kinds: Map<FormControl, CardFieldKind>;
+  explicitAcControls: Set<FormControl>;
+  candidates: FormControl[];
+  hasStrongCardSignal: boolean;
+}
 
-/**
- * Card fields among `controls` (one form's inputs and selects, in document order), or null
- * when the form takes no card. Explicit `autocomplete="cc-*"` or a card-number field makes a
- * card form; weaker hints (expiry, "security code", holder) only count inside one.
- */
-export function detectCardFields(controls: FormControl[], contextText = ""): CardDetection | null {
+function scanCardControls(controls: FormControl[]): InitialCardScan {
   const kinds = new Map<FormControl, CardFieldKind>();
   const explicitAcControls = new Set<FormControl>();
   const candidates: FormControl[] = [];
-  let strong = false;
+  let hasStrongCardSignal = false;
 
   for (const el of controls) {
     if (el instanceof HTMLInputElement) {
       const type = inputType(el);
-      if (!TEXTISH.has(type) && type !== "password") continue;
+      if (!TEXT_INPUT_TYPES.has(type) && type !== "password") continue;
     }
     const tokens = autocompleteTokens(el);
     if (tokens.some((t) => NOT_CARD_AC_TOKENS.has(t))) continue;
@@ -147,19 +162,19 @@ export function detectCardFields(controls: FormControl[], contextText = ""): Car
     if (ac) {
       kinds.set(el, refineAutocomplete(ac, el));
       explicitAcControls.add(el);
-      strong = true;
+      hasStrongCardSignal = true;
       continue;
     }
     const sig = fieldSignalsText(el);
     if (el instanceof HTMLInputElement && inputType(el) === "password") {
-      // Some checkouts mask the CVV.
+      // Some checkouts mask CVV with type="password".
       if (CSC_STRONG_RE.test(sig)) kinds.set(el, "cc-csc");
       continue;
     }
-    const kind = bySignal(el, sig);
+    const kind = classifyBySignal(el, sig);
     if (kind === "cc-number" && el instanceof HTMLInputElement) {
       kinds.set(el, kind);
-      strong = true;
+      hasStrongCardSignal = true;
     } else if (kind === "cc-csc" && CSC_STRONG_RE.test(sig)) {
       kinds.set(el, kind);
     } else if (kind) {
@@ -170,65 +185,95 @@ export function detectCardFields(controls: FormControl[], contextText = ""): Car
     }
   }
 
-  const hasCsc = [...kinds.values()].includes("cc-csc");
-  const hasName = [...kinds.values()].includes("cc-name");
+  return { kinds, explicitAcControls, candidates, hasStrongCardSignal };
+}
+
+function qualifiesAsCardForm(
+  controls: FormControl[],
+  scan: InitialCardScan,
+  contextText: string,
+): boolean {
+  if (scan.hasStrongCardSignal) return true;
+  const detectedKinds = [...scan.kinds.values()];
+  const hasCsc = detectedKinds.includes("cc-csc");
+  const hasName = detectedKinds.includes("cc-name");
   const hasExp =
-    [...kinds.values()].includes("cc-exp") ||
-    ([...kinds.values()].includes("cc-exp-month") && [...kinds.values()].includes("cc-exp-year"));
-  const weakCount = candidates.filter((el) => kinds.has(el)).length;
-  // A standalone single-control hosted payment iframe containing only an unambiguous CVV/CVC
-  // input (e.g. Payone / Adyen / Worldpay split iframes, no page headings/buttons) is a card form.
+    detectedKinds.includes("cc-exp") ||
+    (detectedKinds.includes("cc-exp-month") && detectedKinds.includes("cc-exp-year"));
+  const weakCount = scan.candidates.filter((el) => scan.kinds.has(el)).length;
+
+  // Hosted payment iframes may isolate a single CVV input or keep holder+expiry in the parent frame.
   const isStandaloneCscFrame =
     hasCsc &&
     controls.length === 1 &&
     !contextText.trim() &&
     controls.some((el) => CSC_UNAMBIGUOUS_RE.test(fieldSignalsText(el)));
-  // Split-iframe checkout parent frame: card number & CVV live in hosted iframes while
-  // cardholder name + expiry live in the top frame.
   const isSplitParentCardFrame = hasName && hasExp;
-  const isCardForm =
-    strong ||
+
+  return (
     isStandaloneCscFrame ||
     isSplitParentCardFrame ||
-    (hasCsc && (weakCount > 0 || CARD_CONTEXT_RE.test(contextText)));
-  if (!isCardForm) return null;
+    (hasCsc && (weakCount > 0 || CARD_CONTEXT_RE.test(contextText)))
+  );
+}
 
-  // Selects without a telling label next to the expiry: decide by their options.
+function inferUnlabeledExpirySelects(
+  candidates: FormControl[],
+  kinds: Map<FormControl, CardFieldKind>,
+): void {
   for (const el of candidates) {
-    if (kinds.has(el) || !(el instanceof HTMLSelectElement) || NOT_CARD_RE.test(fieldSignalsText(el))) continue;
+    if (kinds.has(el) || !(el instanceof HTMLSelectElement) || NOT_CARD_RE.test(fieldSignalsText(el))) {
+      continue;
+    }
     const shape = selectShape(el);
     if (shape === "month") kinds.set(el, "cc-exp-month");
     else if (shape === "year") kinds.set(el, "cc-exp-year");
   }
+}
 
-  const fields: CardFields = {};
-  const numbers = controls.filter((el): el is HTMLInputElement =>
-    el instanceof HTMLInputElement && kinds.get(el) === "cc-number");
-  const first = numbers.find((el) => explicitAcControls.has(el)) ?? numbers[0];
-  if (first && first.maxLength >= 3 && first.maxLength <= 6) {
-    // Boxes after the labelled first one belong to the number.
-    const parts = [first];
-    for (let i = controls.indexOf(first) + 1; i < controls.length && parts.length < 5; i++) {
-      const el = controls[i];
-      if (!(el instanceof HTMLInputElement) || !TEXTISH.has(inputType(el))) break;
-      if (el.maxLength < 3 || el.maxLength > 6) break;
-      const kind = kinds.get(el);
-      if (kind && kind !== "cc-number") break;
-      parts.push(el);
-    }
-    if (parts.length >= 3) {
-      for (const el of parts) kinds.set(el, "cc-number");
-      fields.numberParts = parts;
-    }
+function extractSplitNumberParts(
+  controls: FormControl[],
+  first: HTMLInputElement,
+  kinds: Map<FormControl, CardFieldKind>,
+): HTMLInputElement[] | undefined {
+  if (first.maxLength < SPLIT_CARD_MIN_MAXLEN || first.maxLength > SPLIT_CARD_MAX_MAXLEN) {
+    return undefined;
   }
-  if (!fields.numberParts && first) fields.number = first;
+  const parts = [first];
+  for (let i = controls.indexOf(first) + 1; i < controls.length && parts.length < SPLIT_CARD_MAX_PARTS; i++) {
+    const el = controls[i];
+    if (!(el instanceof HTMLInputElement) || !TEXT_INPUT_TYPES.has(inputType(el))) break;
+    if (el.maxLength < SPLIT_CARD_MIN_MAXLEN || el.maxLength > SPLIT_CARD_MAX_MAXLEN) break;
+    const kind = kinds.get(el);
+    if (kind && kind !== "cc-number") break;
+    parts.push(el);
+  }
+  if (parts.length < SPLIT_CARD_MIN_PARTS) return undefined;
+  for (const el of parts) kinds.set(el, "cc-number");
+  return parts;
+}
 
-  // Assign explicit autocomplete="cc-*" controls first so they beat heuristic guesses
-  const ordered = [
+function assembleCardFields(
+  controls: FormControl[],
+  kinds: Map<FormControl, CardFieldKind>,
+  explicitAcControls: Set<FormControl>,
+): CardFields {
+  const fields: CardFields = {};
+  const numbers = controls.filter(
+    (el): el is HTMLInputElement => el instanceof HTMLInputElement && kinds.get(el) === "cc-number",
+  );
+  const firstNumber = numbers.find((el) => explicitAcControls.has(el)) ?? numbers[0];
+  if (firstNumber) {
+    const splitParts = extractSplitNumberParts(controls, firstNumber, kinds);
+    if (splitParts) fields.numberParts = splitParts;
+    else fields.number = firstNumber;
+  }
+
+  const prioritizedControls = [
     ...controls.filter((el) => explicitAcControls.has(el)),
     ...controls.filter((el) => !explicitAcControls.has(el)),
   ];
-  for (const el of ordered) {
+  for (const el of prioritizedControls) {
     const kind = kinds.get(el);
     if (!kind) continue;
     const input = el instanceof HTMLInputElement ? el : undefined;
@@ -244,9 +289,21 @@ export function detectCardFields(controls: FormControl[], contextText = ""): Car
       default: break;
     }
   }
-  for (const [el] of kinds) {
-    const used = Object.values(fields).some((v) => v === el || (Array.isArray(v) && v.includes(el as HTMLInputElement)));
-    if (!used) kinds.delete(el);
+  return fields;
+}
+
+export function detectCardFields(controls: FormControl[], contextText = ""): CardDetection | null {
+  const scan = scanCardControls(controls);
+  if (!qualifiesAsCardForm(controls, scan, contextText)) return null;
+
+  inferUnlabeledExpirySelects(scan.candidates, scan.kinds);
+  const fields = assembleCardFields(controls, scan.kinds, scan.explicitAcControls);
+
+  for (const [el] of scan.kinds) {
+    const used = Object.values(fields).some(
+      (v) => v === el || (Array.isArray(v) && v.includes(el as HTMLInputElement)),
+    );
+    if (!used) scan.kinds.delete(el);
   }
-  return kinds.size ? { fields, kinds } : null;
+  return scan.kinds.size ? { fields, kinds: scan.kinds } : null;
 }

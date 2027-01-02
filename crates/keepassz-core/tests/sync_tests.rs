@@ -75,7 +75,6 @@ fn two_device_sync_with_conflict_merge_and_backup() {
     let dev_b_path = dir.path().join("dev_b").join("Vault.kdbx");
     let pw = master_pw();
 
-    // Device A creates vault with one entry and syncs (Uploaded).
     let mut vault_a = Vault::new("Shared");
     vault_a
         .add_entry(EntryDraft {
@@ -92,11 +91,9 @@ fn two_device_sync_with_conflict_merge_and_backup() {
     assert_eq!(res_a1.outcome, SyncOutcome::Uploaded);
     let state_a = res_a1.state;
 
-    // Immediate re-sync -> UpToDate.
     let res_a2 = sync_vault(&dev_a_path, &pw, None, &backend_a, &state_a).unwrap();
     assert_eq!(res_a2.outcome, SyncOutcome::UpToDate);
 
-    // Device B starts from an identical copy of the initial vault and syncs -> UpToDate.
     std::fs::create_dir_all(dev_b_path.parent().unwrap()).unwrap();
     std::fs::write(&dev_b_path, backend_a.download().unwrap()).unwrap();
     let backend_b = backend_a.clone();
@@ -104,7 +101,6 @@ fn two_device_sync_with_conflict_merge_and_backup() {
     assert_eq!(res_b1.outcome, SyncOutcome::UpToDate);
     let state_b = res_b1.state;
 
-    // Concurrent offline edits on BOTH Device A and Device B!
     vault_a
         .add_entry(EntryDraft {
             title: "From Desktop A".into(),
@@ -126,12 +122,10 @@ fn two_device_sync_with_conflict_merge_and_backup() {
         .unwrap();
     vault_b.save_file(&dev_b_path, &pw, None).unwrap();
 
-    // Device A pushes first.
     let res_a3 = sync_vault(&dev_a_path, &pw, None, &backend_a, &state_a).unwrap();
     assert_eq!(res_a3.outcome, SyncOutcome::Pushed);
     let state_a = res_a3.state;
 
-    // Device B syncs -> detects BOTH local & remote changed -> backs up & merges!
     let res_b2 = sync_vault(&dev_b_path, &pw, None, &backend_b, &state_b).unwrap();
     assert!(matches!(res_b2.outcome, SyncOutcome::Merged { .. }));
     assert!(
@@ -146,7 +140,6 @@ fn two_device_sync_with_conflict_merge_and_backup() {
         .collect();
     assert_eq!(titles_b, vec!["From Desktop A", "From Phone B", "Initial"]);
 
-    // Device A syncs again -> pulls merged vault cleanly!
     let res_a4 = sync_vault(&dev_a_path, &pw, None, &backend_a, &state_a).unwrap();
     assert_eq!(res_a4.outcome, SyncOutcome::Pulled);
     let pulled_a = res_a4.updated_vault.expect("pulled vault returned");
@@ -158,7 +151,6 @@ fn two_device_sync_with_conflict_merge_and_backup() {
     assert_eq!(titles_a, vec!["From Desktop A", "From Phone B", "Initial"]);
 }
 
-/// Minimal embedded HTTP server helper for testing WebDAV, Dropbox, and Google Drive backends.
 struct HttpReq {
     method: String,
     path: String,
@@ -260,7 +252,6 @@ fn webdav_backend_sync_and_412_conflict_merge() {
     let store_srv = Arc::clone(&store);
 
     let base = spawn_test_server(move |req| {
-        // Verify Basic auth header is sent
         if req.headers.get("authorization").map(String::as_str) != Some("Basic dXNlcjpzZWNyZXQ=") {
             return (401, vec![], b"unauthorized".to_vec());
         }
@@ -324,7 +315,6 @@ fn webdav_backend_sync_and_412_conflict_merge() {
     assert_eq!(r1.outcome, SyncOutcome::Uploaded);
     assert_eq!(r1.state.last_remote_rev.as_deref(), Some("\"v1\""));
 
-    // Simulate another device modifying the remote vault directly.
     let mut remote_v = Vault::open_file(&local_path, &pw, None).unwrap();
     remote_v
         .add_entry(EntryDraft {
@@ -340,7 +330,6 @@ fn webdav_backend_sync_and_412_conflict_merge() {
         st.data = Some(remote_v.save_bytes(&pw, None).unwrap());
     }
 
-    // Also modify local vault offline -> sync triggers merge!
     vault
         .add_entry(EntryDraft {
             title: "Local Entry".into(),
@@ -486,7 +475,6 @@ fn google_drive_backend_sync_lifecycle() {
         }
         if req.method == "POST" && req.path.starts_with("/upload/drive/v3/files") {
             st.ver += 1;
-            // Extract binary part from multipart body (simple split for mock)
             st.data = Some(req.body);
             return (
                 200,
@@ -539,7 +527,6 @@ fn google_drive_backend_sync_lifecycle() {
     assert_eq!(r1.state.last_remote_rev.as_deref(), Some("md5_1"));
     assert_eq!(r1.resolved_remote_id.as_deref(), Some("file123"));
 
-    // Modify locally & push -> PATCH update
     vault
         .add_entry(EntryDraft {
             title: "Drive Item".into(),
@@ -579,7 +566,6 @@ fn dropbox_auto_refreshes_expired_token_and_lists_kdbx_files() {
             }
             return (401, vec![], b"bad refresh".to_vec());
         }
-        // Reject expired token with 401, accept refreshed token!
         if req.headers.get("authorization").map(String::as_str) != Some("Bearer fresh_tok_999") {
             return (401, vec![], b"expired_access_token".to_vec());
         }
@@ -660,7 +646,6 @@ fn dropbox_auto_refreshes_expired_token_and_lists_kdbx_files() {
         .save_file(&local_path, &pw, None)
         .unwrap();
 
-    // Start with an expired access token + valid refresh token!
     let backend = DropboxBackend::with_endpoints(
         "/Apps/KeePassZ/Personal.kdbx",
         "expired_old_tok",
@@ -729,7 +714,6 @@ fn oauth_pkce_loopback_callback_and_dropbox_code_exchange() {
     let state = generate_state();
     let state_for_browser = state.clone();
 
-    // Simulate browser redirecting to loopback callback.
     thread::spawn(move || {
         thread::sleep(std::time::Duration::from_millis(80));
         let cb_url = format!(
@@ -761,7 +745,6 @@ fn oauth_pkce_loopback_callback_and_dropbox_code_exchange() {
     assert_eq!(tokens.refresh_token, "ref_456");
     assert_eq!(tokens.account_label, "yayugu@example.com");
 
-    // Verify cancellation exits immediately and frees the listener.
     let cancel_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cancel_trigger = Arc::clone(&cancel_flag);
@@ -959,7 +942,6 @@ fn onedrive_backend_sync_refresh_rotation_and_conflict_merge() {
         .unwrap();
     vault.save_file(&local_path, &pw, None).unwrap();
 
-    // Starts with expired access token -> triggers refresh & rotation.
     let backend = OneDriveBackend::with_endpoints(
         "/KeePassZ/Personal.kdbx",
         "",
@@ -977,7 +959,6 @@ fn onedrive_backend_sync_refresh_rotation_and_conflict_merge() {
     assert_eq!(r1.refreshed_refresh_token.as_deref(), Some("rt_rotated"));
     assert_eq!(r1.resolved_remote_id.as_deref(), Some("od_item_1"));
 
-    // Search lists the uploaded file with readable path.
     let files = backend.list_kdbx_files().unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].name, "Personal.kdbx");
@@ -987,13 +968,11 @@ fn onedrive_backend_sync_refresh_rotation_and_conflict_merge() {
         Some("/KeePassZ/Personal.kdbx")
     );
 
-    // Interactive folder listing returns folders + .kdbx files (filters out non-.kdbx).
     let root_entries = backend.list_folder("/").unwrap();
     assert_eq!(root_entries.len(), 1);
     assert!(root_entries[0].is_folder);
     assert_eq!(root_entries[0].display_path, "/KeePassZ");
 
-    // Concurrent remote + local edit -> 412 / divergence -> safe merge!
     let mut remote_v = Vault::open_file(&local_path, &pw, None).unwrap();
     remote_v
         .add_entry(EntryDraft {

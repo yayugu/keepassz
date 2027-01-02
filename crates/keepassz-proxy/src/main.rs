@@ -1,24 +1,15 @@
-//! `keepassz-proxy` — native messaging host for the KeePassZ browser extension.
-//!
-//! The browser spawns this process (via the `org.keepassz.keepassz_browser` host manifest)
-//! and talks length-prefixed JSON over stdin/stdout. We relay those frames unchanged to the
-//! running KeePassZ app over a local IPC socket/pipe, and relay replies (plus unsolicited
-//! `database-locked`/`database-unlocked` broadcasts) back. All protocol logic, encryption,
-//! and user prompts live in the app; this binary is a dependency-free byte pump.
-//!
-//! Exits non-zero immediately when KeePassZ is not running unless the first frame from the
-//! extension explicitly asks to launch the app (`kpz-launch-app`).
-
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-/// Must match `keepassz_core::browser::server::{SOCKET_NAME, socket_path}`.
+// Must match keepassz_core::browser::server::{SOCKET_NAME, socket_path}.
 const SOCKET_NAME: &str = "org.keepassz.KeePassZ.BrowserServer";
 #[cfg(not(any(windows, target_os = "macos")))]
 const APP_DIR: &str = "org.keepassz.KeePassZ";
 const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+const MAX_ANCESTOR_DEPTH: usize = 8;
 
 fn socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("KEEPASSZ_BROWSER_SOCKET").filter(|p| !p.is_empty()) {
@@ -160,7 +151,6 @@ fn send_launch_reply(launched: bool, error: Option<&str>) {
 const LAUNCH_WAIT_TIMEOUT: Duration = Duration::from_secs(6);
 const LAUNCH_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Map a process name to a friendly browser label.
 fn browser_label(comm: &str) -> Option<&'static str> {
     let c = comm.to_ascii_lowercase();
     let table: [(&str, &str); 14] = [
@@ -193,47 +183,44 @@ fn hello_frame(args: &[String]) -> String {
     )
 }
 
-/// Best-effort name of the browser that spawned us (walks up the process tree on Linux/macOS/Windows).
+#[cfg(target_os = "linux")]
+fn detect_parent_browser_linux() -> Option<&'static str> {
+    let mut pid = std::process::id();
+    for _ in 0..MAX_ANCESTOR_DEPTH {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let close = stat.rfind(')')?;
+        let comm = stat
+            .find('(')
+            .map(|open| &stat[open + 1..close])
+            .unwrap_or_default();
+        if let Some(label) = browser_label(comm) {
+            return Some(label);
+        }
+        let ppid = stat[close + 1..]
+            .split_whitespace()
+            .nth(1)
+            .and_then(|p| p.parse::<u32>().ok())
+            .unwrap_or(0);
+        if ppid <= 1 {
+            break;
+        }
+        pid = ppid;
+    }
+    None
+}
+
 fn detect_browser(args: &[String]) -> String {
     #[cfg(target_os = "linux")]
-    {
-        let mut pid = std::process::id();
-        for _ in 0..8 {
-            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-                break;
-            };
-            let Some(close) = stat.rfind(')') else {
-                break;
-            };
-            let comm = stat
-                .find('(')
-                .map(|open| &stat[open + 1..close])
-                .unwrap_or_default();
-            if let Some(label) = browser_label(comm) {
-                return label.to_string();
-            }
-            let ppid = stat[close + 1..]
-                .split_whitespace()
-                .nth(1)
-                .and_then(|p| p.parse::<u32>().ok())
-                .unwrap_or(0);
-            if ppid <= 1 {
-                break;
-            }
-            pid = ppid;
-        }
+    if let Some(label) = detect_parent_browser_linux() {
+        return label.to_string();
     }
     #[cfg(target_os = "macos")]
-    {
-        if let Some(label) = mac_proc::detect_parent_browser() {
-            return label.to_string();
-        }
+    if let Some(label) = mac_proc::detect_parent_browser() {
+        return label.to_string();
     }
     #[cfg(windows)]
-    {
-        if let Some(label) = win_pipe::detect_parent_browser() {
-            return label.to_string();
-        }
+    if let Some(label) = win_pipe::detect_parent_browser() {
+        return label.to_string();
     }
     // Chromium passes the caller origin, Firefox the manifest path + extension id.
     if args.iter().any(|a| a.starts_with("chrome-extension://")) {
@@ -247,15 +234,15 @@ fn detect_browser(args: &[String]) -> String {
 
 #[cfg(target_os = "macos")]
 mod mac_proc {
-    use std::ffi::{CStr, c_char, c_int, c_void};
+    use std::ffi::{c_char, c_int, c_void};
     use std::mem::{MaybeUninit, size_of};
 
-    use super::browser_label;
+    use super::{MAX_ANCESTOR_DEPTH, browser_label};
 
     const PROC_PIDTBSDINFO: c_int = 3;
     const MAXCOMLEN: usize = 16;
 
-    /// Matches `struct proc_bsdinfo` in `<sys/proc_info.h>`.
+    // Matches struct proc_bsdinfo in <sys/proc_info.h>.
     #[repr(C)]
     struct ProcBsdInfo {
         pbi_flags: u32,
@@ -295,16 +282,12 @@ mod mac_proc {
     fn c_buf_str(buf: &[c_char]) -> &str {
         let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
         let bytes: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), len) };
-        std::str::from_utf8(bytes).unwrap_or_else(|_| {
-            // Fallback for any non-UTF-8 byte; NUL-safe because we bounded by `len`.
-            let _ = CStr::from_bytes_until_nul;
-            ""
-        })
+        std::str::from_utf8(bytes).unwrap_or("")
     }
 
     pub(super) fn detect_parent_browser() -> Option<&'static str> {
         let mut pid = std::process::id() as c_int;
-        for _ in 0..8 {
+        for _ in 0..MAX_ANCESTOR_DEPTH {
             let mut info = MaybeUninit::<ProcBsdInfo>::zeroed();
             let sz = size_of::<ProcBsdInfo>() as c_int;
             let got = unsafe {
@@ -342,14 +325,13 @@ mod mac_proc {
     }
 }
 
-#[cfg(unix)]
-fn connect_unix_with_optional_launch(
+#[cfg(any(unix, windows))]
+fn connect_with_optional_launch<T>(
     path: &std::path::Path,
-) -> Result<(std::os::unix::net::UnixStream, Option<Vec<u8>>), ExitCode> {
-    use std::os::unix::net::UnixStream;
-
-    if let Ok(s) = UnixStream::connect(path) {
-        return Ok((s, None));
+    connect: impl Fn(&std::path::Path) -> io::Result<T>,
+) -> Result<(T, bool), ExitCode> {
+    if let Ok(conn) = connect(path) {
+        return Ok((conn, false));
     }
     let mut input = io::stdin().lock();
     let Ok(Some(first_frame)) = read_frame(&mut input) else {
@@ -368,8 +350,8 @@ fn connect_unix_with_optional_launch(
     }
     let deadline = Instant::now() + LAUNCH_WAIT_TIMEOUT;
     loop {
-        if let Ok(s) = UnixStream::connect(path) {
-            return Ok((s, Some(first_frame)));
+        if let Ok(conn) = connect(path) {
+            return Ok((conn, true));
         }
         if Instant::now() >= deadline {
             send_launch_reply(false, Some("Timed out waiting for KeePassZ browser server"));
@@ -379,50 +361,81 @@ fn connect_unix_with_optional_launch(
     }
 }
 
+#[cfg(any(unix, windows))]
+fn spawn_app_to_browser_relay(mut from_app: impl Read + Send + 'static) {
+    std::thread::spawn(move || {
+        let mut out = io::stdout().lock();
+        loop {
+            match read_frame(&mut from_app) {
+                Ok(Some(body)) => {
+                    if write_frame(&mut out, &body).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(_err) => {
+                    #[cfg(windows)]
+                    eprintln!("keepassz-proxy: pipe read error: {_err}");
+                    break;
+                }
+            }
+        }
+        // Exit immediately when the app disconnects so the blocked stdin reader terminates too.
+        std::process::exit(0);
+    });
+}
+
+#[cfg(any(unix, windows))]
+fn relay_browser_to_app(to_app: &mut impl Write, consumed_launch: bool) {
+    let mut input = io::stdin().lock();
+    loop {
+        match read_frame(&mut input) {
+            Ok(Some(body)) => {
+                if !consumed_launch && is_launch_app_frame(&body) {
+                    send_launch_reply(true, None);
+                    continue;
+                }
+                if let Err(_err) = write_frame(to_app, &body) {
+                    #[cfg(windows)]
+                    eprintln!("keepassz-proxy: pipe write error: {_err}");
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(_err) => {
+                #[cfg(windows)]
+                eprintln!("keepassz-proxy: stdin read error: {_err}");
+                break;
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 fn run() -> ExitCode {
+    use std::os::unix::net::UnixStream;
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     let path = socket_path();
-    let (mut stream, consumed_launch) = match connect_unix_with_optional_launch(&path) {
-        Ok(pair) => pair,
-        Err(code) => return code,
-    };
+    let (mut stream, consumed_launch) =
+        match connect_with_optional_launch(&path, |p| UnixStream::connect(p)) {
+            Ok(pair) => pair,
+            Err(code) => return code,
+        };
 
     let hello = hello_frame(&args);
     if write_frame(&mut stream, hello.as_bytes()).is_err() {
         return ExitCode::from(1);
     }
-    if consumed_launch.is_some() {
+    if consumed_launch {
         send_launch_reply(true, None);
     }
 
-    // App → browser
-    let mut from_app = match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return ExitCode::from(1),
+    let Ok(from_app) = stream.try_clone() else {
+        return ExitCode::from(1);
     };
-    std::thread::spawn(move || {
-        let mut out = io::stdout().lock();
-        while let Ok(Some(body)) = read_frame(&mut from_app) {
-            if write_frame(&mut out, &body).is_err() {
-                break;
-            }
-        }
-        // App went away (quit or integration disabled): end the native messaging port.
-        std::process::exit(0);
-    });
-
-    // Browser → app
-    let mut input = io::stdin().lock();
-    while let Ok(Some(body)) = read_frame(&mut input) {
-        if consumed_launch.is_none() && is_launch_app_frame(&body) {
-            send_launch_reply(true, None);
-            continue;
-        }
-        if write_frame(&mut stream, &body).is_err() {
-            break;
-        }
-    }
+    spawn_app_to_browser_relay(from_app);
+    relay_browser_to_app(&mut stream, consumed_launch);
     let _ = stream.shutdown(std::net::Shutdown::Both);
     ExitCode::SUCCESS
 }
@@ -448,6 +461,8 @@ mod win_pipe {
     const ERROR_PIPE_NOT_CONNECTED: u32 = 233;
     const ERROR_OPERATION_ABORTED: u32 = 995;
     const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PIPE_CONNECT_ATTEMPTS: usize = 5;
+    const PIPE_BUSY_WAIT_MS: u32 = 2000;
 
     #[repr(C)]
     #[derive(Default)]
@@ -574,7 +589,7 @@ mod win_pipe {
             ok = unsafe { Process32NextW(snap, &mut entry) };
         }
         let mut pid = unsafe { GetCurrentProcessId() };
-        for _ in 0..8 {
+        for _ in 0..MAX_ANCESTOR_DEPTH {
             let Some((ppid, name)) = procs.get(&pid) else {
                 break;
             };
@@ -587,6 +602,23 @@ mod win_pipe {
             pid = *ppid;
         }
         None
+    }
+
+    fn is_pipe_eof(err: u32) -> bool {
+        matches!(
+            err,
+            ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED | ERROR_OPERATION_ABORTED
+        )
+    }
+
+    unsafe fn wait_overlapped(pipe: Handle, ov: &Overlapped) -> Result<usize, u32> {
+        let mut transferred = 0u32;
+        let res = unsafe { GetOverlappedResult(pipe, ov, &mut transferred, 1) };
+        if res != 0 {
+            Ok(transferred as usize)
+        } else {
+            Err(unsafe { GetLastError() })
+        }
     }
 
     pub struct PipeReader {
@@ -610,7 +642,7 @@ mod win_pipe {
     pub fn connect(path: &Path) -> io::Result<(PipeReader, PipeWriter)> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut handle = INVALID_HANDLE_VALUE;
-        for _ in 0..5 {
+        for _ in 0..PIPE_CONNECT_ATTEMPTS {
             handle = unsafe {
                 CreateFileW(
                     wide.as_ptr(),
@@ -628,7 +660,7 @@ mod win_pipe {
             let err = unsafe { GetLastError() };
             if err == ERROR_PIPE_BUSY {
                 unsafe {
-                    WaitNamedPipeW(wide.as_ptr(), 2000);
+                    WaitNamedPipeW(wide.as_ptr(), PIPE_BUSY_WAIT_MS);
                 }
                 continue;
             }
@@ -671,44 +703,21 @@ mod win_pipe {
                     &mut ov,
                 )
             };
-            if ok != 0 {
-                let mut transferred = 0u32;
-                let res = unsafe { GetOverlappedResult(self.pipe.0, &ov, &mut transferred, 1) };
-                if res != 0 {
-                    return Ok(transferred as usize);
-                }
+            let result = if ok != 0 {
+                unsafe { wait_overlapped(self.pipe.0, &ov) }
+            } else {
                 let err = unsafe { GetLastError() };
-                if matches!(
-                    err,
-                    ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED | ERROR_OPERATION_ABORTED
-                ) {
-                    return Ok(0);
+                if err == ERROR_IO_PENDING {
+                    unsafe { wait_overlapped(self.pipe.0, &ov) }
+                } else {
+                    Err(err)
                 }
-                return Err(io::Error::from_raw_os_error(err as i32));
+            };
+            match result {
+                Ok(n) => Ok(n),
+                Err(err) if is_pipe_eof(err) => Ok(0),
+                Err(err) => Err(io::Error::from_raw_os_error(err as i32)),
             }
-            let err = unsafe { GetLastError() };
-            if err == ERROR_IO_PENDING {
-                let mut transferred = 0u32;
-                let res = unsafe { GetOverlappedResult(self.pipe.0, &ov, &mut transferred, 1) };
-                if res != 0 {
-                    return Ok(transferred as usize);
-                }
-                let err = unsafe { GetLastError() };
-                if matches!(
-                    err,
-                    ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED | ERROR_OPERATION_ABORTED
-                ) {
-                    return Ok(0);
-                }
-                return Err(io::Error::from_raw_os_error(err as i32));
-            }
-            if matches!(
-                err,
-                ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED | ERROR_OPERATION_ABORTED
-            ) {
-                return Ok(0);
-            }
-            Err(io::Error::from_raw_os_error(err as i32))
         }
     }
 
@@ -734,24 +743,17 @@ mod win_pipe {
                     &mut ov,
                 )
             };
-            if ok != 0 {
-                let mut transferred = 0u32;
-                let res = unsafe { GetOverlappedResult(self.pipe.0, &ov, &mut transferred, 1) };
-                if res != 0 {
-                    return Ok(transferred as usize);
+            let result = if ok != 0 {
+                unsafe { wait_overlapped(self.pipe.0, &ov) }
+            } else {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_IO_PENDING {
+                    unsafe { wait_overlapped(self.pipe.0, &ov) }
+                } else {
+                    Err(err)
                 }
-                return Err(io::Error::last_os_error());
-            }
-            let err = unsafe { GetLastError() };
-            if err == ERROR_IO_PENDING {
-                let mut transferred = 0u32;
-                let res = unsafe { GetOverlappedResult(self.pipe.0, &ov, &mut transferred, 1) };
-                if res != 0 {
-                    return Ok(transferred as usize);
-                }
-                return Err(io::Error::last_os_error());
-            }
-            Err(io::Error::from_raw_os_error(err as i32))
+            };
+            result.map_err(|err| io::Error::from_raw_os_error(err as i32))
         }
 
         fn flush(&mut self) -> io::Result<()> {
@@ -761,46 +763,11 @@ mod win_pipe {
 }
 
 #[cfg(windows)]
-fn connect_windows_with_optional_launch(
-    path: &std::path::Path,
-) -> Result<(win_pipe::PipeReader, win_pipe::PipeWriter, bool), ExitCode> {
-    if let Ok(pair) = win_pipe::connect(path) {
-        return Ok((pair.0, pair.1, false));
-    }
-    let mut input = io::stdin().lock();
-    let Ok(Some(first_frame)) = read_frame(&mut input) else {
-        return Err(ExitCode::from(1));
-    };
-    if !is_launch_app_frame(&first_frame) {
-        eprintln!(
-            "keepassz-proxy: KeePassZ is not running or browser integration is disabled ({})",
-            path.display()
-        );
-        return Err(ExitCode::from(1));
-    }
-    if let Err(err) = spawn_keepassz_detached() {
-        send_launch_reply(false, Some(&err.to_string()));
-        return Err(ExitCode::from(1));
-    }
-    let deadline = Instant::now() + LAUNCH_WAIT_TIMEOUT;
-    loop {
-        if let Ok(pair) = win_pipe::connect(path) {
-            return Ok((pair.0, pair.1, true));
-        }
-        if Instant::now() >= deadline {
-            send_launch_reply(false, Some("Timed out waiting for KeePassZ browser server"));
-            return Err(ExitCode::from(1));
-        }
-        std::thread::sleep(LAUNCH_POLL_INTERVAL);
-    }
-}
-
-#[cfg(windows)]
 fn run() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let path = socket_path();
-    let (mut from_app, mut to_app, consumed_launch) =
-        match connect_windows_with_optional_launch(&path) {
+    let ((from_app, mut to_app), consumed_launch) =
+        match connect_with_optional_launch(&path, win_pipe::connect) {
             Ok(res) => res,
             Err(code) => return code,
         };
@@ -813,47 +780,8 @@ fn run() -> ExitCode {
         send_launch_reply(true, None);
     }
 
-    // App → browser
-    std::thread::spawn(move || {
-        let mut out = io::stdout().lock();
-        loop {
-            match read_frame(&mut from_app) {
-                Ok(Some(body)) => {
-                    if write_frame(&mut out, &body).is_err() {
-                        break;
-                    }
-                }
-                Ok(None) => break,
-                Err(err) => {
-                    eprintln!("keepassz-proxy: pipe read error: {err}");
-                    break;
-                }
-            }
-        }
-        std::process::exit(0);
-    });
-
-    // Browser → app
-    let mut input = io::stdin().lock();
-    loop {
-        match read_frame(&mut input) {
-            Ok(Some(body)) => {
-                if !consumed_launch && is_launch_app_frame(&body) {
-                    send_launch_reply(true, None);
-                    continue;
-                }
-                if let Err(err) = write_frame(&mut to_app, &body) {
-                    eprintln!("keepassz-proxy: pipe write error: {err}");
-                    break;
-                }
-            }
-            Ok(None) => break,
-            Err(err) => {
-                eprintln!("keepassz-proxy: stdin read error: {err}");
-                break;
-            }
-        }
-    }
+    spawn_app_to_browser_relay(from_app);
+    relay_browser_to_app(&mut to_app, consumed_launch);
     to_app.shutdown();
     ExitCode::SUCCESS
 }
@@ -903,10 +831,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_socket_path_fits_sun_path_limit() {
-        // macOS sockaddr_un.sun_path is 104 bytes including the trailing NUL.
+        const MACOS_SUN_PATH_LEN: usize = 104;
         let path = socket_path();
         assert!(
-            path.as_os_str().len() < 104,
+            path.as_os_str().len() < MACOS_SUN_PATH_LEN,
             "socket path too long for macOS sun_path: {} ({} bytes)",
             path.display(),
             path.as_os_str().len()

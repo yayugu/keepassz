@@ -1,10 +1,3 @@
-//! Local IPC server speaking the KeePassZ browser extension protocol with `keepassz-proxy`.
-//!
-//! Transport: a local IPC socket/pipe carrying the same 4-byte little-endian length-prefixed
-//! JSON frames Chrome/Firefox native messaging uses, so the proxy is a thin byte pump.
-//! Each connection is one browser extension instance with its own ephemeral NaCl session.
-//! Vault access and user prompts are delegated to a [`BrowserHost`] (the GUI).
-
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,18 +12,18 @@ use super::protocol::{
     ACTION_PROXY_HELLO, ErrorCode, contains_placeholder, error_reply, success_payload,
 };
 
-/// IPC endpoint name.
 pub const SOCKET_NAME: &str = "org.keepassz.KeePassZ.BrowserServer";
 #[cfg(not(windows))]
 const APP_DIR: &str = "org.keepassz.KeePassZ";
-/// Frames above this size are rejected (Chrome caps host→browser messages at 1 MiB).
 pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
 
-/// Where the desktop app listens and `keepassz-proxy` connects.
-/// `$KEEPASSZ_BROWSER_SOCKET` overrides; otherwise `$XDG_RUNTIME_DIR/app/<id>/<name>` (Linux),
-/// `\\.\pipe\<name>.<user>` (Windows), `$TMPDIR/<name>` (macOS, where `$TMPDIR` is already a
-/// `0700` per-user directory and adding a subdirectory risks exceeding macOS's 104-byte
-/// `sun_path` limit), or `<temp_dir>/keepassz-<user>/<name>` as a fallback.
+const DEFAULT_SEARCH_LIMIT: u64 = 100;
+const DEFAULT_IDENTITY_LIMIT: u64 = 5;
+const MIN_IDENTITY_LIMIT: usize = 1;
+const MAX_IDENTITY_LIMIT: usize = 20;
+const MAX_BUILTIN_ICONS_PER_REQUEST: usize = 64;
+const MAX_CUSTOM_ICONS_PER_REQUEST: usize = 32;
+
 pub fn socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("KEEPASSZ_BROWSER_SOCKET").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
@@ -53,6 +46,7 @@ pub fn socket_path() -> PathBuf {
     }
     #[cfg(target_os = "macos")]
     {
+        // macOS $TMPDIR is already a 0700 per-user dir; a subdir risks exceeding the 104-byte sun_path limit.
         if let Some(tmpdir) = std::env::var_os("TMPDIR").filter(|p| !p.is_empty()) {
             return PathBuf::from(tmpdir).join(SOCKET_NAME);
         }
@@ -109,10 +103,8 @@ pub fn write_frame(w: &mut impl Write, body: &[u8]) -> io::Result<()> {
     w.flush()
 }
 
-/// Who is on the other end of a connection (reported by `keepassz-proxy`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClientInfo {
-    /// Human-readable browser name, e.g. `Chromium`, `Firefox` (empty if unknown).
     pub browser: String,
 }
 
@@ -120,16 +112,12 @@ pub struct ClientInfo {
 pub struct CallContext {
     pub trigger_unlock: bool,
     pub client: ClientInfo,
-    /// Stable per-connection id (lets the host coalesce duplicate prompts).
     pub connection_id: u64,
 }
 
-/// Validated, decrypted requests the host must answer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostRequest {
-    /// Also used as the "is a database unlocked?" probe before every encrypted action.
     DatabaseHash,
-    /// Ask the user to approve a new extension association (stores `id_key`).
     Associate {
         id_key: String,
     },
@@ -146,38 +134,28 @@ pub enum HostRequest {
     GetTotp {
         uuid: Uuid,
     },
-    /// `navigator.credentials.create()` (options with base64url binary fields).
     PasskeyRegister {
         public_key: Value,
         origin: String,
         related_origins: Vec<String>,
-        /// Optional passkey group name (may be empty).
         group_name: String,
-        /// Optional existing entry UUID to attach the new passkey to.
         target_entry_uuid: Option<Uuid>,
         keys: Vec<(String, String)>,
     },
-    /// `navigator.credentials.get()`.
     PasskeyGet {
         public_key: Value,
         origin: String,
         related_origins: Vec<String>,
         keys: Vec<(String, String)>,
-        /// Passkey entry the user already picked in the extension (KeePassZ extension's
-        /// autofill UI), so the app does not ask again.
         chosen: Option<Uuid>,
     },
-    /// KeePassZ extension (`kpz-passkey-candidates`): passkeys a `get()` request could use,
-    /// without signing anything (for the in-field autofill UI).
     KpzPasskeyCandidates {
         public_key: Value,
         origin: String,
         related_origins: Vec<String>,
         keys: Vec<(String, String)>,
     },
-    /// KeePassZ extension (`kpz-capabilities`): server capabilities and unlock status.
     KpzCapabilities,
-    /// KeePassZ extension (`kpz-search-entries`): search/filter active entries without secrets.
     KpzSearchEntries {
         query: String,
         filter: String,
@@ -186,27 +164,21 @@ pub enum HostRequest {
         limit: usize,
         offset: usize,
     },
-    /// KeePassZ extension (`kpz-get-entry`): single entry detail for right pane.
     KpzGetEntry {
         uuid: Uuid,
         include_secret: bool,
-        /// Page URL to report `matchesUrl` for (fill permission checks, "add this site").
         match_url: Option<String>,
     },
-    /// KeePassZ extension (`kpz-add-url`): remember a website on an existing entry.
     KpzAddUrl {
         uuid: Uuid,
         url: String,
     },
-    /// KeePassZ extension (`kpz-identity-suggestions`): the user's usual emails / usernames.
     KpzIdentitySuggestions {
         limit: usize,
     },
-    /// KeePassZ extension (`kpz-open-entry`): select and show an entry in the desktop app.
     KpzOpenEntry {
         uuid: Uuid,
     },
-    /// KeePassZ extension (`kpz-save-entry`): create or update an entry.
     KpzSaveEntry {
         uuid: Option<Uuid>,
         title: String,
@@ -218,7 +190,6 @@ pub enum HostRequest {
         group_uuid: Option<Uuid>,
         favorite: Option<bool>,
     },
-    /// KeePassZ extension (`kpz-get-icons`): local built-in brand SVGs and KDBX4 custom PNGs.
     KpzGetIcons {
         icon_ids: Vec<String>,
         custom_icon_uuids: Vec<Uuid>,
@@ -228,23 +199,16 @@ pub enum HostRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostReply {
     Hash(String),
-    Associated {
-        id: String,
-    },
+    Associated { id: String },
     Ok,
-    /// Prepared entry objects, best match first.
     Logins(Vec<Value>),
     Totp(String),
-    /// `PublicKeyCredential` JSON, or `{"errorCode": n}` on a passkey error.
     Passkey(Value),
-    /// Arbitrary JSON object merged into the encrypted success payload (`kpz-*` actions).
     Json(Value),
 }
 
 pub type HostResult = Result<HostReply, ErrorCode>;
 
-/// Implemented by the desktop app. Calls arrive on connection worker threads and may block
-/// (e.g. while the user answers a prompt).
 pub trait BrowserHost: Send + Sync + 'static {
     fn call(&self, request: HostRequest, ctx: &CallContext) -> HostResult;
 }
@@ -257,7 +221,6 @@ struct SessionState {
     associated: bool,
 }
 
-/// Protocol state of one extension connection (transport independent, unit-testable).
 pub struct Session {
     id: u64,
     state: Mutex<SessionState>,
@@ -277,6 +240,17 @@ fn str_field<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
+fn string_array_field(v: &Value, key: &str) -> Vec<String> {
+    v.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn uuid_field(v: &Value, key: &str) -> Result<Option<Uuid>, ErrorCode> {
     let s = str_field(v, key).trim();
     if s.is_empty() {
@@ -287,7 +261,6 @@ fn uuid_field(v: &Value, key: &str) -> Result<Option<Uuid>, ErrorCode> {
         .map_err(|_| ErrorCode::NoValidUuidProvided)
 }
 
-/// `keys: [{id, key}, ...]` — every association the extension holds.
 fn connection_keys(inner: &Value) -> Vec<(String, String)> {
     inner
         .get("keys")
@@ -306,8 +279,7 @@ fn connection_keys(inner: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// Requests are answered concurrently, so errors carry the incremented request nonce like
-/// successes do: it is the only way to tell two in-flight requests of one action apart.
+// Errors carry the incremented request nonce so the extension can match concurrent replies.
 fn with_reply_nonce(mut reply: Value, request: &Value) -> Value {
     if let Some(obj) = reply.as_object_mut()
         && !obj.contains_key("nonce")
@@ -340,7 +312,6 @@ impl Session {
         self.client.lock().unwrap().clone()
     }
 
-    /// Messages that must be processed in order on the reader thread (key exchange, hello).
     pub fn is_inline(msg: &Value) -> bool {
         matches!(
             str_field(msg, "action"),
@@ -348,7 +319,6 @@ impl Session {
         )
     }
 
-    /// Handle one incoming message; `None` means "no reply".
     pub fn handle(&self, msg: &Value, host: &dyn BrowserHost) -> Option<Value> {
         let Some(obj) = msg.as_object() else {
             return Some(error_reply("", ErrorCode::EmptyMessageReceived));
@@ -362,8 +332,7 @@ impl Session {
         }
         match action.as_str() {
             ACTION_PROXY_HELLO => {
-                // The proxy writes its hello before forwarding anything from the extension, so
-                // only the first one is trusted: a later "hello" is the extension speaking.
+                // Only the first hello is trusted (sent by keepassz-proxy before forwarding extension frames).
                 if !self.hello_seen.swap(true, Ordering::SeqCst) {
                     *self.client.lock().unwrap() = ClientInfo {
                         browser: str_field(msg, "browser").trim().to_string(),
@@ -426,15 +395,13 @@ impl Session {
             connection_id: self.id,
         };
 
-        // `kpz-capabilities` is allowed even while the database is locked so the extension can
-        // inspect connection state and lock status without popping up unlock.
+        // Allowed while locked so the extension can inspect lock state without prompting unlock.
         let hash = if action == "kpz-capabilities" {
             match host.call(HostRequest::DatabaseHash, &ctx) {
                 Ok(HostReply::Hash(h)) => h,
                 _ => String::new(),
             }
         } else {
-            // Every action below needs an unlocked vault.
             match host.call(HostRequest::DatabaseHash, &ctx) {
                 Ok(HostReply::Hash(h)) if !h.is_empty() => h,
                 Ok(_) => return error_reply(action, ErrorCode::DatabaseHashNotReceived),
@@ -550,53 +517,7 @@ impl Session {
                 }
             }
             "passkeys-get" | "kpz-passkey-register" | "kpz-passkey-candidates" => {
-                self.require_associated()?;
-                let public_key = inner.get("publicKey").cloned().unwrap_or(Value::Null);
-                let origin = str_field(inner, "origin").to_string();
-                let related_origins = inner
-                    .get("relatedOrigins")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|o| o.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let keys = connection_keys(inner);
-                if action == "kpz-passkey-candidates" {
-                    return match call(HostRequest::KpzPasskeyCandidates {
-                        public_key,
-                        origin,
-                        related_origins,
-                        keys,
-                    })? {
-                        HostReply::Json(Value::Object(map)) => Ok(map),
-                        other => Err(unexpected(other)),
-                    };
-                }
-                let request = if action == "passkeys-get" {
-                    HostRequest::PasskeyGet {
-                        public_key,
-                        origin,
-                        related_origins,
-                        keys,
-                        chosen: uuid_field(inner, "entryUuid").unwrap_or(None),
-                    }
-                } else {
-                    let target_entry_uuid = uuid_field(inner, "targetEntryUuid").unwrap_or(None);
-                    HostRequest::PasskeyRegister {
-                        public_key,
-                        origin,
-                        related_origins,
-                        group_name: str_field(inner, "groupName").to_string(),
-                        target_entry_uuid,
-                        keys,
-                    }
-                };
-                match call(request)? {
-                    HostReply::Passkey(response) => Ok(params(vec![("response", response)])),
-                    other => Err(unexpected(other)),
-                }
+                self.dispatch_passkey(action, inner, host, ctx)
             }
             "kpz-capabilities" => match call(HostRequest::KpzCapabilities)? {
                 HostReply::Json(Value::Object(mut map)) => {
@@ -608,26 +529,22 @@ impl Session {
                 HostReply::Json(v) => Ok(params(vec![("data", v)])),
                 other => Err(unexpected(other)),
             },
-            "kpz-request-unlock" => {
-                // DatabaseHash already waited for unlock because trigger_unlock=true.
-                Ok(params(vec![
-                    ("hash", json!(hash)),
-                    ("unlocked", json!(true)),
-                ]))
-            }
+            "kpz-request-unlock" => Ok(params(vec![
+                ("hash", json!(hash)),
+                ("unlocked", json!(true)),
+            ])),
             "kpz-search-entries" => {
                 self.require_associated()?;
-                let query = str_field(inner, "query").to_string();
-                let filter = str_field(inner, "filter").to_string();
-                let url = str_field(inner, "url").to_string();
-                let keys = connection_keys(inner);
-                let limit = inner.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+                let limit = inner
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(DEFAULT_SEARCH_LIMIT) as usize;
                 let offset = inner.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
                 match call(HostRequest::KpzSearchEntries {
-                    query,
-                    filter,
-                    url,
-                    keys,
+                    query: str_field(inner, "query").to_string(),
+                    filter: str_field(inner, "filter").to_string(),
+                    url: str_field(inner, "url").to_string(),
+                    keys: connection_keys(inner),
                     limit,
                     offset,
                 })? {
@@ -676,9 +593,12 @@ impl Session {
             }
             "kpz-identity-suggestions" => {
                 self.require_associated()?;
-                let limit = inner.get("limit").and_then(Value::as_u64).unwrap_or(5) as usize;
+                let limit = inner
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(DEFAULT_IDENTITY_LIMIT) as usize;
                 match call(HostRequest::KpzIdentitySuggestions {
-                    limit: limit.clamp(1, 20),
+                    limit: limit.clamp(MIN_IDENTITY_LIMIT, MAX_IDENTITY_LIMIT),
                 })? {
                     HostReply::Json(Value::Object(map)) => Ok(map),
                     other => Err(unexpected(other)),
@@ -694,90 +614,136 @@ impl Session {
                     other => Err(unexpected(other)),
                 }
             }
-            "kpz-save-entry" => {
-                self.require_associated()?;
-                let title = str_field(inner, "title").to_string();
-                let username = str_field(inner, "username").to_string();
-                let password = str_field(inner, "password").to_string();
-                if contains_placeholder(&username) || contains_placeholder(&password) {
-                    return Err(ErrorCode::CannotUseReferences);
-                }
-                let url = str_field(inner, "url").to_string();
-                let additional_urls = inner
-                    .get("additionalUrls")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let notes = inner
-                    .get("notes")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let uuid = uuid_field(inner, "uuid")?;
-                let group_uuid = uuid_field(inner, "groupUuid").unwrap_or(None);
-                let favorite = inner.get("favorite").and_then(Value::as_bool);
-                match call(HostRequest::KpzSaveEntry {
-                    uuid,
-                    title,
-                    username,
-                    password,
-                    url,
-                    additional_urls,
-                    notes,
-                    group_uuid,
-                    favorite,
-                })? {
-                    HostReply::Json(Value::Object(mut map)) => {
-                        map.insert("hash".into(), json!(hash));
-                        Ok(map)
-                    }
-                    other => Err(unexpected(other)),
-                }
-            }
-            "kpz-get-icons" => {
-                self.require_associated()?;
-                let mut icon_ids: Vec<String> = inner
-                    .get("iconIds")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(str::to_string))
-                            .take(64)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let site_icon = crate::resolve_service_icon_id(str_field(inner, "siteUrl"));
-                if let Some(id) = site_icon {
-                    icon_ids.insert(0, id.to_owned());
-                    icon_ids.truncate(64);
-                }
-                let custom_icon_uuids = inner
-                    .get("customIconUuids")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().and_then(|s| Uuid::parse_str(s).ok()))
-                            .take(32)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                match call(HostRequest::KpzGetIcons {
-                    icon_ids,
-                    custom_icon_uuids,
-                })? {
-                    HostReply::Json(Value::Object(mut map)) => {
-                        if let Some(id) = site_icon {
-                            map.insert("siteIconId".into(), json!(id));
-                        }
-                        Ok(map)
-                    }
-                    other => Err(unexpected(other)),
-                }
-            }
+            "kpz-save-entry" => self.dispatch_save_entry(inner, hash, host, ctx),
+            "kpz-get-icons" => self.dispatch_get_icons(inner, host, ctx),
             _ => Err(ErrorCode::IncorrectAction),
+        }
+    }
+
+    fn dispatch_passkey(
+        &self,
+        action: &str,
+        inner: &Value,
+        host: &dyn BrowserHost,
+        ctx: &CallContext,
+    ) -> Result<Map<String, Value>, ErrorCode> {
+        self.require_associated()?;
+        let public_key = inner.get("publicKey").cloned().unwrap_or(Value::Null);
+        let origin = str_field(inner, "origin").to_string();
+        let related_origins = string_array_field(inner, "relatedOrigins");
+        let keys = connection_keys(inner);
+        if action == "kpz-passkey-candidates" {
+            return match host.call(
+                HostRequest::KpzPasskeyCandidates {
+                    public_key,
+                    origin,
+                    related_origins,
+                    keys,
+                },
+                ctx,
+            )? {
+                HostReply::Json(Value::Object(map)) => Ok(map),
+                _ => Err(ErrorCode::UnknownError),
+            };
+        }
+        let request = if action == "passkeys-get" {
+            HostRequest::PasskeyGet {
+                public_key,
+                origin,
+                related_origins,
+                keys,
+                chosen: uuid_field(inner, "entryUuid").unwrap_or(None),
+            }
+        } else {
+            HostRequest::PasskeyRegister {
+                public_key,
+                origin,
+                related_origins,
+                group_name: str_field(inner, "groupName").to_string(),
+                target_entry_uuid: uuid_field(inner, "targetEntryUuid").unwrap_or(None),
+                keys,
+            }
+        };
+        match host.call(request, ctx)? {
+            HostReply::Passkey(response) => Ok(params(vec![("response", response)])),
+            _ => Err(ErrorCode::UnknownError),
+        }
+    }
+
+    fn dispatch_save_entry(
+        &self,
+        inner: &Value,
+        hash: &str,
+        host: &dyn BrowserHost,
+        ctx: &CallContext,
+    ) -> Result<Map<String, Value>, ErrorCode> {
+        self.require_associated()?;
+        let username = str_field(inner, "username").to_string();
+        let password = str_field(inner, "password").to_string();
+        if contains_placeholder(&username) || contains_placeholder(&password) {
+            return Err(ErrorCode::CannotUseReferences);
+        }
+        let request = HostRequest::KpzSaveEntry {
+            uuid: uuid_field(inner, "uuid")?,
+            title: str_field(inner, "title").to_string(),
+            username,
+            password,
+            url: str_field(inner, "url").to_string(),
+            additional_urls: string_array_field(inner, "additionalUrls"),
+            notes: inner
+                .get("notes")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            group_uuid: uuid_field(inner, "groupUuid").unwrap_or(None),
+            favorite: inner.get("favorite").and_then(Value::as_bool),
+        };
+        match host.call(request, ctx)? {
+            HostReply::Json(Value::Object(mut map)) => {
+                map.insert("hash".into(), json!(hash));
+                Ok(map)
+            }
+            _ => Err(ErrorCode::UnknownError),
+        }
+    }
+
+    fn dispatch_get_icons(
+        &self,
+        inner: &Value,
+        host: &dyn BrowserHost,
+        ctx: &CallContext,
+    ) -> Result<Map<String, Value>, ErrorCode> {
+        self.require_associated()?;
+        let mut icon_ids = string_array_field(inner, "iconIds");
+        icon_ids.truncate(MAX_BUILTIN_ICONS_PER_REQUEST);
+        let site_icon = crate::resolve_service_icon_id(str_field(inner, "siteUrl"));
+        if let Some(id) = site_icon {
+            icon_ids.insert(0, id.to_owned());
+            icon_ids.truncate(MAX_BUILTIN_ICONS_PER_REQUEST);
+        }
+        let custom_icon_uuids = inner
+            .get("customIconUuids")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().and_then(|s| Uuid::parse_str(s).ok()))
+                    .take(MAX_CUSTOM_ICONS_PER_REQUEST)
+                    .collect()
+            })
+            .unwrap_or_default();
+        match host.call(
+            HostRequest::KpzGetIcons {
+                icon_ids,
+                custom_icon_uuids,
+            },
+            ctx,
+        )? {
+            HostReply::Json(Value::Object(mut map)) => {
+                if let Some(id) = site_icon {
+                    map.insert("siteIconId".into(), json!(id));
+                }
+                Ok(map)
+            }
+            _ => Err(ErrorCode::UnknownError),
         }
     }
 }
@@ -819,8 +785,6 @@ mod unix_server {
         }
     }
 
-    /// Running listener. Dropping it (or calling [`BrowserServer::stop`]) closes the socket and
-    /// every browser connection.
     pub struct BrowserServer {
         path: PathBuf,
         stopped: Arc<AtomicBool>,
@@ -828,8 +792,6 @@ mod unix_server {
     }
 
     impl BrowserServer {
-        /// Bind `path` and start serving. Fails with `AddrInUse` if another live KeePassZ
-        /// instance already owns the socket.
         pub fn start(path: impl AsRef<Path>, host: Arc<dyn BrowserHost>) -> io::Result<Self> {
             let path = path.as_ref().to_path_buf();
             if let Some(dir) = path.parent() {
@@ -912,7 +874,6 @@ mod unix_server {
                 .count()
         }
 
-        /// Send an unsolicited plain message (e.g. `database-locked`) to every connection.
         pub fn broadcast(&self, msg: &Value) {
             let conns: Vec<Arc<Connection>> = self.connections.lock().unwrap().clone();
             for c in conns {
@@ -924,7 +885,7 @@ mod unix_server {
             if self.stopped.swap(true, Ordering::SeqCst) {
                 return;
             }
-            // Wake the blocking accept() so the thread observes `stopped`.
+            // Unblock listener.incoming() so the accept thread observes stopped.
             let _ = UnixStream::connect(&self.path);
             let _ = std::fs::remove_file(&self.path);
             for c in self.connections.lock().unwrap().drain(..) {
@@ -956,8 +917,7 @@ mod unix_server {
                 }
                 continue;
             }
-            // Other actions may block on user prompts: answer them concurrently so the
-            // extension's status polling keeps working meanwhile.
+            // Non-inline actions may block on UI prompts; dispatch concurrently so status polls stay responsive.
             let conn = conn.clone();
             let host = host.clone();
             let _ = thread::Builder::new()
@@ -1313,8 +1273,6 @@ mod windows_server {
         }
     }
 
-    /// Running Named Pipe listener. Dropping it (or calling [`BrowserServer::stop`]) closes the
-    /// pipe and every browser connection.
     pub struct BrowserServer {
         path: PathBuf,
         stopped: Arc<AtomicBool>,
@@ -1323,8 +1281,6 @@ mod windows_server {
     }
 
     impl BrowserServer {
-        /// Create the Named Pipe and start serving. Fails with `AddrInUse` if another live
-        /// KeePassZ instance already owns the pipe.
         pub fn start(path: impl AsRef<Path>, host: Arc<dyn BrowserHost>) -> io::Result<Self> {
             let path = path.as_ref().to_path_buf();
             let wide_name = to_wide_null(&path);
@@ -1439,7 +1395,6 @@ mod windows_server {
                 .count()
         }
 
-        /// Send an unsolicited plain message (e.g. `database-locked`) to every connection.
         pub fn broadcast(&self, msg: &Value) {
             let conns: Vec<Arc<Connection>> = self.connections.lock().unwrap().clone();
             for c in conns {
@@ -1507,7 +1462,6 @@ mod tests {
     use super::super::crypto::{KeyPair, random_nonce};
     use super::*;
 
-    /// Minimal stand-in for the browser extension's crypto side.
     struct FakeExtension {
         keys: KeyPair,
         sbox: Option<SessionBox>,
@@ -1550,7 +1504,6 @@ mod tests {
                     host,
                 )
                 .unwrap();
-            // Errors too: the extension matches every reply to its request by nonce.
             let inc = increment_nonce(&nonce).unwrap();
             assert_eq!(reply["nonce"], inc);
             if reply.get("errorCode").is_some() {
@@ -1624,7 +1577,6 @@ mod tests {
         let s = Session::new();
         let mut ext = FakeExtension::new();
 
-        // Encrypted action before key exchange
         let early = s
             .handle(
                 &json!({"action":"kpz-capabilities","message":"x","nonce":"y"}),
@@ -1638,7 +1590,6 @@ mod tests {
         assert_eq!(r["hash"], "abc123");
         assert_eq!(r["vaultUnlocked"], true);
 
-        // get-logins before association is refused
         let r = ext.request(
             &s,
             &h,
@@ -1646,7 +1597,6 @@ mod tests {
         );
         assert_eq!(r["errorCode"], "8");
 
-        // associate must carry the session public key
         let r = ext.request(
             &s,
             &h,
@@ -1763,7 +1713,6 @@ mod tests {
             .is_none()
         );
         assert_eq!(s.client().browser, "Firefox");
-        // A second hello can only come from the extension itself: ignored.
         s.handle(
             &json!({"action":ACTION_PROXY_HELLO,"browser":"Spoofed"}),
             &host(true),
@@ -1778,7 +1727,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("kpz.sock");
         let server = BrowserServer::start(&path, Arc::new(host(true))).unwrap();
-        // A second instance must not steal the socket
         assert!(BrowserServer::start(&path, Arc::new(host(true))).is_err());
 
         let mut c = UnixStream::connect(&path).unwrap();
@@ -1789,7 +1737,6 @@ mod tests {
         let reply: Value = serde_json::from_slice(&read_frame(&mut c).unwrap().unwrap()).unwrap();
         assert_eq!(reply["action"], "change-public-keys");
 
-        // Wait until the connection is registered, then broadcast
         for _ in 0..50 {
             if server.connection_count() == 1 {
                 break;
@@ -1848,10 +1795,8 @@ mod tests {
             assert_eq!(reply["errorCode"], "1");
         };
 
-        // Background poll without triggerUnlock must stay silent.
         send("get-logins", None);
         send("get-logins", Some("false"));
-        // Explicit triggerUnlock flag, associate, and passkey actions all trigger unlock.
         send("get-logins", Some("true"));
         send("associate", None);
         send("passkeys-get", None);
@@ -1869,7 +1814,6 @@ mod tests {
         use std::fs::OpenOptions;
         let pipe = PathBuf::from(format!(r"\\.\pipe\keepassz-test-{}", Uuid::new_v4()));
         let server = BrowserServer::start(&pipe, Arc::new(host(true))).unwrap();
-        // A second instance must not steal the pipe
         let second = BrowserServer::start(&pipe, Arc::new(host(true)));
         assert!(second.is_err());
         assert_eq!(second.err().unwrap().kind(), io::ErrorKind::AddrInUse);
@@ -1898,7 +1842,6 @@ mod tests {
         assert_eq!(b["action"], "database-locked");
 
         server.stop();
-        // After server stops, reading returns EOF (or broken pipe mapped to error/None)
         let after = read_frame(&mut c);
         assert!(matches!(after, Ok(None) | Err(_)));
     }

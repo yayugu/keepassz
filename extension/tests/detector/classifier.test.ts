@@ -369,7 +369,6 @@ describe("Smart Form Detection Engine", () => {
     expect((doc.getElementById("em") as HTMLInputElement).value).toBe("alice@example.com");
     expect((doc.getElementById("pw") as HTMLInputElement).value).toBe("s3cret");
 
-    // Non-email username fills the username/account field instead.
     (doc.getElementById("em") as HTMLInputElement).value = "";
     fillFormCredentials(forms[0], { username: "alice-corp", password: "s3cret" });
     expect((doc.getElementById("acct") as HTMLInputElement).value).toBe("alice-corp");
@@ -441,7 +440,6 @@ describe("Smart Form Detection Engine", () => {
   });
 
   it("groups inputs across nested Shadow DOMs and finds external, anchor, and sibling submit buttons", () => {
-    // 1. External button bound via HTML form="<id>"
     let doc = mount(`
       <form id="login-form">
         <input id="u" type="text" autocomplete="username" />
@@ -453,7 +451,6 @@ describe("Smart Form Detection Engine", () => {
     expect(forms).toHaveLength(1);
     expect(forms[0].submitElement?.id).toBe("ext-submit");
 
-    // 2. Shadow DOM slotted submit button & multi-shadow inputs inside custom form
     doc = mount(`<faceplate-form id="login"><div id="u-host"></div><div id="p-host"></div><button id="go" type="button">Anmelden</button></faceplate-form>`);
     const uShadow = doc.getElementById("u-host")!.attachShadow({ mode: "open" });
     uShadow.innerHTML = `<input id="su" type="text" name="username" autocomplete="username" />`;
@@ -466,7 +463,6 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].passwordField?.id).toBe("sp");
     expect(forms[0].submitElement?.id).toBe("go");
 
-    // 3. Anchor styled as submit button while skipping tab headers and question links
     doc = mount(`
       <form>
         <button role="tab" id="tab-0" type="button">ログイン</button>
@@ -529,7 +525,6 @@ describe("Smart Form Detection Engine", () => {
   });
 
   it("prefers disabled visible input[type=button] over hidden submit, skips OTP on signup, and rejects CSS-module newsletter inputs", () => {
-    // 1. Disabled visible input[type="button"] beats hidden input[type="submit"]
     let doc = mount(`
       <form>
         <input id="u" type="text" name="username" />
@@ -541,7 +536,6 @@ describe("Smart Form Detection Engine", () => {
     expect(forms).toHaveLength(1);
     expect(forms[0].submitElement?.id).toBe("continue-btn");
 
-    // 2. Signup form keeps signup intent but does not emit email/SMS verification code as TOTP
     doc = mount(`
       <form>
         <h1>Sign up</h1>
@@ -558,7 +552,6 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].totpField).toBeUndefined();
     expect(forms[0].fields.some((f) => f.kind === "otp-single")).toBe(false);
 
-    // 3. CSS-module newsletter / email opt-in inputs without password fields are rejected
     doc = mount(`
       <form>
         <input id="nl1" type="email" name="email" class="Newsletters_input__BTkfA" placeholder="Enter your email" />
@@ -573,7 +566,6 @@ describe("Smart Form Detection Engine", () => {
   });
 
   it("handles extended multilingual logins, Arabic sign-in vs signup, and non-ASCII forgot buttons", () => {
-    // Arabic sign-in ("تسجيل الدخول") must stay login-standard, not signup
     let doc = mount(`
       <form>
         <h1>تسجيل الدخول</h1>
@@ -587,7 +579,6 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].intent).toBe("login-standard");
     expect(forms[0].passwordField?.id).toBe("p");
 
-    // Multistep with forgot-email button inside wrapper and Next button in sibling (ar/fa/hi/th/vi/uk)
     for (const [label, forgotTxt, nextTxt] of [
       ["Arabic", "هل نسيت بريدك الإلكتروني؟", "التالي"],
       ["Persian", "ایمیلتان را فراموش کرده‌اید؟", "بعدی"],
@@ -615,7 +606,6 @@ describe("Smart Form Detection Engine", () => {
   });
 
   it("avoids hidden submit fallbacks, OTP false positives on email/pincode/captcha, and Devise login-as-signup", () => {
-    // 1. Never return a hidden <input type="submit"> when no visible submit exists
     let doc = mount(`
       <form>
         <input id="u" type="email" autocomplete="username" />
@@ -626,7 +616,6 @@ describe("Smart Form Detection Engine", () => {
     expect(forms).toHaveLength(1);
     expect(forms[0].submitElement).toBeUndefined();
 
-    // 2. Explicit email, postal pincode, and captcha must not be classified as otp-single
     doc = mount(`
       <form>
         <h1>Login</h1>
@@ -642,7 +631,6 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].emailField?.id).toBe("otp-email");
     expect(forms[0].totpField).toBeUndefined();
 
-    // 3. Rails Devise new_session_user_password with current-password + Log in stays login-standard
     doc = mount(`
       <form id="new_session">
         <input id="u" type="email" name="user[email]" />
@@ -655,7 +643,6 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].intent).toBe("login-standard");
     expect(forms[0].passwordField?.id).toBe("new_session_user_password");
 
-    // 4. Footer newsletter and explicit Newsletter-Body with German "anmelden" are rejected
     doc = mount(`
       <section class="Newsletter-Body">
         <input id="de-nl" type="email" name="email" placeholder="E-Mail-Adresse" />
@@ -670,7 +657,6 @@ describe("Smart Form Detection Engine", () => {
     `);
     expect(detectForms(doc, { host: "portal.example.de" })).toHaveLength(0);
 
-    // 5. Password-bearing form detects generic Submit / role="button" submit controls
     doc = mount(`
       <form>
         <h1>Sign up</h1>
@@ -686,7 +672,6 @@ describe("Smart Form Detection Engine", () => {
   });
 
   it("handles combined login/signup forms, empty readonly anti-autofill inputs, signup names, and email-vs-OTP", () => {
-    // 1. Combined "Sign up / Log in" button or "Sign In | Create Account" heading defaults to login-standard
     let doc = mount(`
       <form>
         <h1>Sign In | Create Account</h1>
@@ -700,7 +685,6 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].intent).toBe("login-standard");
     expect(forms[0].passwordField?.id).toBe("p");
 
-    // 2. Secondary "Sign up" role="button" before "Log in" inside a sign-in container picks "Log in"
     doc = mount(`
       <div class="ds-sign-in-form__main">
         <input id="u" type="text" placeholder="Email" />
@@ -714,7 +698,6 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].intent).toBe("login-standard");
     expect(forms[0].submitElement?.id).toBe("login");
 
-    // 3. Empty readonly anti-autofill inputs are detected, while pre-filled readonly inputs are skipped
     doc = mount(`
       <form>
         <input id="locked" type="text" name="email" value="fixed@example.com" readonly />
@@ -729,7 +712,6 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].usernameField?.id).toBe("u");
     expect(forms[0].passwordField?.id).toBe("p");
 
-    // 4. Rails user[name] with Chinese "姓名" is skipped in favor of user[username], and Russian nickname is picked
     doc = mount(`
       <form>
         <h1>立即注册</h1>
@@ -758,7 +740,6 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].intent).toBe("signup");
     expect(forms[0].usernameField?.id).toBe("nick");
 
-    // 5. Text input with own name/placeholder "email" is not hijacked as otp-single by nearby verification-code text
     doc = mount(`
       <form>
         <label for="em">Email <span>Email verification code</span></label>
@@ -773,7 +754,6 @@ describe("Smart Form Detection Engine", () => {
     expect(forms[0].emailField?.id).toBe("em");
     expect(forms[0].totpField).toBeUndefined();
 
-    // 6. Subscribe-wrap / has-subscription containers without passwords are rejected
     doc = mount(`
       <form class="wp-block-form has-subscription">
         <input id="sub" type="email" name="email" placeholder="Email Address" />

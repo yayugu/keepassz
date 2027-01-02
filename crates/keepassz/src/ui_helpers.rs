@@ -23,10 +23,8 @@ use keepassz_core::PasswordStrength;
 
 use crate::entry_icon::build_apple_squircle_gpui_path;
 
-/// Asset path of the bundled Windows Hello icon (served by the app's `AssetSource`).
 pub const WINDOWS_HELLO_ICON_PATH: &str = "icons/windows-hello.svg";
 
-/// Icon for an OS authentication [`Method`], wherever the UI names it.
 pub fn auth_method_icon(method: Method) -> Icon {
     match method {
         Method::WindowsHello => Icon::default().path(WINDOWS_HELLO_ICON_PATH),
@@ -35,30 +33,23 @@ pub fn auth_method_icon(method: Method) -> Icon {
     }
 }
 
-/// Short anti-double-click cooldown after launching the browser for OAuth, before the button
-/// re-enables so the user can reopen the sign-in page if the browser missed the URL or closed it.
 pub const OAUTH_RETRY_COOLDOWN: Duration = Duration::from_millis(1500);
 
-/// Open an external HTTP(S) URL in the user's default browser.
-///
-/// - **macOS**: uses `/usr/bin/open` (LaunchServices) instead of GPUI's deprecated
-///   `NSWorkspace.openURL:` so launch errors are surfaced instead of silently dropped.
-/// - **Linux / Windows**: uses GPUI's `cx.open_url` (passes an `xdg_activation_v1` focus token
-///   on Wayland and `ShellExecuteW` on Windows).
 pub fn open_browser_url(url: &str, cx: &mut App) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
+        // Use /usr/bin/open so LaunchServices errors surface (GPUI's NSWorkspace.openURL drops them).
         let _ = cx;
         keepassz_core::open_in_browser(url).map_err(|e| e.to_string())
     }
     #[cfg(not(target_os = "macos"))]
     {
+        // GPUI's open_url forwards xdg_activation_v1 on Wayland and ShellExecuteW on Windows.
         cx.open_url(url);
         Ok(())
     }
 }
 
-/// Semantic color for a password strength level, shared across detail rings, badges, and bars.
 pub fn strength_color(strength: PasswordStrength, dark: bool) -> Hsla {
     let p = crate::palette::palette(dark);
     match strength {
@@ -71,8 +62,6 @@ pub fn strength_color(strength: PasswordStrength, dark: bool) -> Hsla {
     }
 }
 
-/// Subtle, low-noise password strength indicator for detail & edit views (muted label + tiny colored ring).
-/// Placed on the right side of the Password row (like 1Password) when not hovered.
 pub fn strength_indicator(
     strength: PasswordStrength,
     muted_fg: Hsla,
@@ -101,7 +90,6 @@ pub fn strength_indicator(
         )
 }
 
-/// Slim 1Password-style horizontal strength bar (3px tall) for password generator previews.
 pub fn strength_bar(strength: PasswordStrength, dark: bool) -> impl IntoElement {
     let ratio = match strength {
         PasswordStrength::Empty => 0.0,
@@ -124,8 +112,6 @@ pub fn strength_bar(strength: PasswordStrength, dark: bool) -> impl IntoElement 
         })
 }
 
-/// Subtle neutral track for segmented controls.
-/// Uses a clean neutral recessed track so active selection stays calm without burning the accent color.
 pub fn segmented_track(dark: bool) -> Div {
     let track_bg = crate::palette::palette(dark).seg_track;
 
@@ -138,8 +124,6 @@ pub fn segmented_track(dark: bool) -> Div {
         .bg(track_bg)
 }
 
-/// Single tab option inside `segmented_track`.
-/// Uses an opaque active surface (avoiding translucent-on-translucent border seams).
 pub fn segmented_option(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -190,9 +174,6 @@ struct SliderThumbPointer {
     pressed: bool,
 }
 
-/// Range slider that applies the accent color strictly to the active filled portion,
-/// keeping the remaining track neutral gray and the thumb a clean neutral white circle
-/// at rest, with clear hover and mouse-down/drag visual feedback on the thumb.
 pub fn accent_slider(
     state: &Entity<SliderState>,
     dark: bool,
@@ -365,7 +346,6 @@ pub fn accent_slider(
         )
 }
 
-/// Grouped container card with 12px radius matching Detail's visual rhythm.
 pub fn grouped_card(bg: Hsla, border: Hsla) -> Div {
     div()
         .flex()
@@ -376,12 +356,10 @@ pub fn grouped_card(bg: Hsla, border: Hsla) -> Div {
         .border_color(border)
 }
 
-/// Hairline separator between rows inside a `grouped_card`.
 pub fn grouped_divider(border: Hsla) -> Div {
     div().h(px(1.0)).w_full().bg(with_alpha(border, 0.72))
 }
 
-/// Quiet section label placed above a `grouped_card` in Settings.
 pub fn settings_group_label(title: impl Into<SharedString>, muted_fg: Hsla) -> Div {
     div()
         .px_1()
@@ -391,7 +369,6 @@ pub fn settings_group_label(title: impl Into<SharedString>, muted_fg: Hsla) -> D
         .child(title.into())
 }
 
-/// Two-column horizontal setting row (left title + optional description, right control).
 pub fn setting_row(
     title: impl Into<SharedString>,
     description: Option<SharedString>,
@@ -427,21 +404,15 @@ pub fn setting_row(
         .child(div().flex_shrink_0().child(control))
 }
 
-/// Height of one option row inside an editor popover (Password Generator, Field Options).
 pub const POPOVER_ROW_HEIGHT: f32 = 40.0;
-/// Label column of popover rows whose control fills the rest of the row (sliders, inputs).
-/// 86px starts those controls where the generator's right-aligned 218px charset bar starts.
+// Aligns full-width controls (sliders/inputs) with the generator's 218px charset bar.
 pub const POPOVER_LABEL_WIDTH: f32 = 86.0;
 const POPOVER_ROW_INSET: f32 = 4.0;
 const POPOVER_ROW_GAP: f32 = 16.0;
-/// Left indent that lines secondary content (e.g. suggestion chips) up with the control column.
 pub const POPOVER_CONTROL_INDENT: f32 = POPOVER_ROW_INSET + POPOVER_LABEL_WIDTH + POPOVER_ROW_GAP;
-/// Gap between a popover and the row it is attached to.
 const POPOVER_GAP: f32 = 8.0;
-/// Distance gpui-kit's `Popup` keeps from the window edge.
 const POPOVER_WINDOW_MARGIN: f32 = 8.0;
 
-/// Floating surface shared by the editor popovers; callers set the width.
 pub fn popover_surface(bg: Hsla, border: Hsla) -> Div {
     div()
         .flex()
@@ -455,7 +426,6 @@ pub fn popover_surface(bg: Hsla, border: Hsla) -> Div {
         .shadow_xl()
 }
 
-/// Borderless option row inside a popover: muted label on the left, control on the right.
 pub fn popover_row() -> Div {
     div()
         .flex()
@@ -491,21 +461,18 @@ pub fn popover_switch_row(
         )
 }
 
-/// Paints nothing; records the window bounds of the `.relative()` element it is a child of.
 pub fn bounds_tracker(cell: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
     canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
         .absolute()
         .inset_0()
 }
 
-/// Calls `on_scroll` for each wheel/touchpad scroll over the `.relative()` element it is a child
-/// of, but not over a popover covering it. Listens in the capture phase because gpui-kit's
-/// scroll areas stop scroll events from bubbling once they've consumed them.
 pub fn scroll_observer(on_scroll: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hitbox, window, _| {
             window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
+                // Capture phase because gpui-kit scroll areas consume scroll events before bubble.
                 if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
                     on_scroll(window, cx);
                 }
@@ -516,8 +483,6 @@ pub fn scroll_observer(on_scroll: impl Fn(&mut Window, &mut App) + 'static) -> i
     .inset_0()
 }
 
-/// Whether a popover about `height` tall attached to `anchor` should open above it: only when
-/// it doesn't fit below and there is more room above.
 pub fn popover_opens_above(anchor: Option<Bounds<Pixels>>, height: f32, viewport_h: f32) -> bool {
     let Some(b) = anchor else { return false };
     let below = viewport_h - f32::from(b.bottom()) - POPOVER_GAP - POPOVER_WINDOW_MARGIN;
@@ -525,7 +490,6 @@ pub fn popover_opens_above(anchor: Option<Bounds<Pixels>>, height: f32, viewport
     below < height && above > below
 }
 
-/// Enter/exit motion for an attached popover: fades in while sliding 6px toward its row.
 pub fn popover_motion(progress: f32, above: bool) -> Div {
     let slide = 6.0 * (1.0 - progress);
     div()
@@ -534,11 +498,6 @@ pub fn popover_motion(progress: f32, above: bool) -> Div {
         .opacity(progress)
 }
 
-/// Attaches `content` to the `.relative()` element it is a child of, beneath it or (`above`)
-/// over it, never covering it. `align_right` lines the right edges up (triggers on the right),
-/// otherwise the left edges. The popover is deferred, so scroll clipping doesn't apply and it
-/// may cross into neighbouring panes, and its position is tracked within the frame, so it
-/// follows the element while the editor scrolls.
 pub fn attached_popover(
     id: impl Into<ElementId>,
     above: bool,
@@ -559,11 +518,6 @@ pub fn attached_popover(
         .content(content)
 }
 
-/// Three-tier typography classification for detail-pane field values:
-/// - `Normal`: standard `Inter` (names, brands, URLs, notes)
-/// - `Disambiguated`: `Inter` with OpenType `ss02` (+ `tnum` when numeric) for usernames, codes,
-///   expiration dates, masked card numbers, and non-protected IDs where `1/l/I` or `0/O` matter
-/// - `ProtectedMono`: bundled `Cascadia Mono` Light (300) for revealed protected secrets
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldFontTier {
     Normal,
@@ -571,17 +525,10 @@ pub enum FieldFontTier {
     ProtectedMono,
 }
 
-/// Determine whether a custom field represents a payment card number suitable for 1Password-style
-/// partial middle masking (`4532 •••• •••• 3333`) instead of opaque full masking.
 pub fn is_card_number_field(name: &str, value: &str) -> bool {
     keepassz_core::is_card_number_field(name, value)
 }
 
-/// Format a payment card number for display:
-/// - Masked (1Password style): keeps first 4 and last 4 digits visible and masks middle digits in
-///   4-character groups (`4532 •••• •••• 3333`).
-/// - Revealed: formats digits in clean 4-digit groups (`4532 1111 2222 3333`).
-/// Note: copying always uses the raw value stored in KDBX.
 pub fn format_card_number(value: &str, revealed: bool) -> String {
     let digits: String = value.chars().filter(char::is_ascii_digit).collect();
     if digits.len() < 13 {
@@ -609,11 +556,9 @@ fn group_chunks(s: &str, chunk_chars: usize) -> String {
     out
 }
 
-/// Consistent opaque bullet mask for non-card protected secrets (matches 1Password's fixed 10 dots
-/// so neither passwords nor short CVVs leak exact character lengths).
+// Fixed 10 dots so masked secrets never leak character length.
 pub const MASKED_SECRET_BULLETS: &str = "••••••••••";
 
-/// Pick the display font tier for a custom field in the detail pane.
 pub fn classify_custom_field_tier(
     name: &str,
     value: &str,
@@ -658,9 +603,6 @@ pub fn classify_custom_field_tier(
     }
 }
 
-/// Composite a translucent `overlay` over an opaque `base` color in sRGB and return the blended `Hsla`.
-/// Used so floating row-hover overlays match the exact surface tint of their row while staying
-/// semi-transparent (`with_alpha(surface, alpha)`).
 pub fn composite_over(base: Hsla, overlay: Hsla) -> Hsla {
     let b: Rgba = base.into();
     let f: Rgba = overlay.into();
@@ -675,13 +617,11 @@ pub fn composite_over(base: Hsla, overlay: Hsla) -> Hsla {
     .into()
 }
 
-/// Return a copy of `color` with its alpha channel replaced.
 pub fn with_alpha(mut color: Hsla, alpha: f32) -> Hsla {
     color.a = alpha.clamp(0.0, 1.0);
     color
 }
 
-/// Format a byte count into a compact human-readable file size (`512 B`, `14.2 KB`, `2.4 MB`).
 pub fn format_file_size(bytes: usize) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
@@ -709,11 +649,9 @@ pub enum AttachmentKind {
     Binary,
 }
 
-/// Maximum attachment byte size offered for in-memory preview (images up to 15 MiB, text up to 512 KiB).
 pub const MAX_IMAGE_PREVIEW_BYTES: usize = 15 * 1024 * 1024;
 pub const MAX_TEXT_PREVIEW_BYTES: usize = 512 * 1024;
 
-/// Classify an attachment filename by extension for icon choice and in-memory previewability.
 pub fn classify_attachment(name: &str) -> AttachmentKind {
     let ext = name
         .rsplit_once('.')
@@ -737,8 +675,6 @@ pub fn is_previewable_attachment(name: &str, size: usize) -> bool {
     }
 }
 
-/// Split a URL into `(scheme_prefix, display_rest)` so `https://` can be rendered in muted color
-/// while the host/path stands out in the link accent color (like 1Password).
 pub fn split_url_scheme(url: &str) -> (&str, &str) {
     if let Some(pos) = url.find("://") {
         let split = pos + 3;
@@ -748,26 +684,32 @@ pub fn split_url_scheme(url: &str) -> (&str, &str) {
     }
 }
 
-/// Build 1Password-inspired syntax color highlights for a revealed password:
-/// ASCII digits get a crisp blue/teal tint, punctuation/symbols get a warm amber/coral tint,
-/// and letters inherit the default foreground color.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PasswordCharKind {
+    Digit,
+    Symbol,
+}
+
 pub fn password_highlights(password: &str, dark: bool) -> Vec<(Range<usize>, HighlightStyle)> {
     let p = crate::palette::palette(dark);
     let digit_color = p.ch_digit;
     let symbol_color = p.ch_symbol;
 
     let mut runs: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-    let mut cur_kind: Option<u8> = None;
+    let mut cur_kind: Option<PasswordCharKind> = None;
     let mut cur_start: usize = 0;
 
     let flush = |runs: &mut Vec<(Range<usize>, HighlightStyle)>,
-                 kind: Option<u8>,
+                 kind: Option<PasswordCharKind>,
                  start: usize,
                  end: usize| {
         if let Some(k) = kind
             && end > start
         {
-            let color = if k == 1 { digit_color } else { symbol_color };
+            let color = match k {
+                PasswordCharKind::Digit => digit_color,
+                PasswordCharKind::Symbol => symbol_color,
+            };
             runs.push((
                 start..end,
                 HighlightStyle {
@@ -780,9 +722,9 @@ pub fn password_highlights(password: &str, dark: bool) -> Vec<(Range<usize>, Hig
 
     for (idx, ch) in password.char_indices() {
         let kind = if ch.is_ascii_digit() {
-            Some(1)
+            Some(PasswordCharKind::Digit)
         } else if ch.is_ascii_punctuation() || (!ch.is_alphanumeric() && !ch.is_whitespace()) {
-            Some(2)
+            Some(PasswordCharKind::Symbol)
         } else {
             None
         };
@@ -796,7 +738,6 @@ pub fn password_highlights(password: &str, dark: bool) -> Vec<(Range<usize>, Hig
     runs
 }
 
-/// Tasteful, legible color for password strength pills (used in create-vault wizard).
 pub fn strength_badge(strength: PasswordStrength, dark: bool) -> impl IntoElement {
     let fg = strength_color(strength, dark);
     let bg = fg.opacity(if dark { 0.20 } else { 0.14 });
@@ -812,13 +753,11 @@ pub fn strength_badge(strength: PasswordStrength, dark: bool) -> impl IntoElemen
         .child(crate::i18n::strength_label(strength))
 }
 
-/// Deterministic monogram avatar badge (similar to 1Password's clean entry icons).
-pub fn avatar_badge(title: &str, size_px: f32, dark: bool) -> impl IntoElement {
+pub fn monogram_badge(title: &str, size_px: f32, dark: bool) -> impl IntoElement {
     avatar_badge_styled(title, size_px, false, dark)
 }
 
-/// High-contrast avatar badge variant for active/selected list rows.
-pub fn avatar_badge_selected(title: &str, size_px: f32) -> impl IntoElement {
+pub fn monogram_badge_selected(title: &str, size_px: f32) -> impl IntoElement {
     avatar_badge_styled(title, size_px, true, true)
 }
 
@@ -872,16 +811,11 @@ fn avatar_badge_styled(title: &str, size_px: f32, selected: bool, dark: bool) ->
 }
 
 fn is_wide_script(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x3040..=0x30FF // Hiragana & Katakana
-            | 0x31F0..=0x31FF // Katakana Phonetic Extensions
-            | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
-            | 0x4E00..=0x9FFF // CJK Unified Ideographs
-            | 0xAC00..=0xD7AF // Hangul Syllables
-            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
-            | 0xFF66..=0xFF9F // Halfwidth Katakana
-    )
+    let cp = ch as u32;
+    let is_kana = matches!(cp, 0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F);
+    let is_cjk = matches!(cp, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF);
+    let is_hangul = matches!(cp, 0xAC00..=0xD7AF);
+    is_kana || is_cjk || is_hangul
 }
 
 fn extract_initials(title: &str) -> String {
@@ -907,14 +841,10 @@ fn extract_initials(title: &str) -> String {
     let mut first_chars = first_word.chars();
     let first = first_chars.next().unwrap();
 
-    // Wide CJK / Kana / Hangul characters read best as a single balanced glyph.
     if is_wide_script(first) {
         return first.to_string();
     }
 
-    // For Latin/numeric titles, prefer the first char of the second word only when it is
-    // non-CJK (avoids awkward mixed monograms like "Aマ" for "ANA マイレージクラブ");
-    // otherwise fall back to the second character of the first word.
     let second = words
         .get(1)
         .and_then(|w| w.chars().next())
@@ -952,13 +882,9 @@ mod tests {
     #[test]
     fn popovers_open_above_only_when_below_is_short_and_above_is_roomier() {
         let row_at = |top: f32| Some(Bounds::new(point(px(0.), px(top)), size(px(400.), px(60.))));
-        // Plenty of room below.
         assert!(!popover_opens_above(row_at(200.), 240., 760.));
-        // Near the bottom with room above.
         assert!(popover_opens_above(row_at(600.), 240., 760.));
-        // Short below but even shorter above: stay below and let the window edge clamp it.
         assert!(!popover_opens_above(row_at(80.), 700., 760.));
-        // Not measured yet (first frame of a new row).
         assert!(!popover_opens_above(None, 240., 760.));
     }
 
@@ -1041,8 +967,8 @@ mod tests {
     fn highlights_password_digits_and_symbols() {
         let runs = password_highlights("aB12!@c", false);
         assert_eq!(runs.len(), 2);
-        assert_eq!(runs[0].0, 2..4); // "12"
-        assert_eq!(runs[1].0, 4..6); // "!@"
+        assert_eq!(runs[0].0, 2..4);
+        assert_eq!(runs[1].0, 4..6);
     }
 
     #[test]

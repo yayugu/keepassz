@@ -1,203 +1,237 @@
-/** Reads how dark the page is where KeePassZ draws on it. */
-
 type Rgb = [number, number, number];
+type Rgba = [number, number, number, number];
 type Rect = Pick<DOMRect, "left" | "top" | "width" | "height">;
+
 export type Scheme = "light" | "dark";
 
-/** What the in-field icon sits on, read when the field gains focus. */
 export interface IconSurface {
-  /** Opaque `rgb()` behind the icon, or `null` when an image or gradient shows through. */
   color: string | null;
-  /** Light icon artwork is needed. */
   dark: boolean;
 }
 
-type Rgba = [number, number, number, number];
+const WCAG_CONTRAST_MIDPOINT_LUMINANCE = 0.179;
+const OPAQUE_ALPHA_THRESHOLD = 0.995;
+const MIN_VISIBLE_TEXT_CONTRAST = 1.25;
+const MIN_TEXT_ALPHA = 0.3;
+const OPAQUE_LAYER_ALPHA = 0.5;
+const MAX_TEXT_SEARCH_NODES = 400;
+const SAMPLE_GRID_X = [0.08, 0.5, 0.92] as const;
+const SAMPLE_GRID_Y = [0.1, 0.5, 0.9] as const;
 
-let canvas: CanvasRenderingContext2D | null | undefined;
+const RGBA_RE = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)\s*(?:[,/]\s*([\d.]+)(%?)\s*)?\)$/;
+const CSS_COLOR_STOP_RE = /(?:rgba?|hsla?|oklch|oklab|lch|lab|color)\([^()]*\)/g;
+const REPLACED_ELEMENT_RE = /^(IMG|VIDEO|CANVAS|IFRAME|OBJECT|EMBED|PICTURE)$/i;
+const NON_TEXT_TAG_RE = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE)$/;
 
-/** Computed colours are `rgb()`/`rgba()`, except modern syntaxes (`oklch()`, `color()` …),
- * which stay as authored; a 1×1 canvas converts those to sRGB. */
+let colorCanvas: CanvasRenderingContext2D | null | undefined;
+let canvasColorProbe: HTMLElement | undefined;
+let textOnMemo = new Map<Element, number | null>();
+
+// Modern CSS color syntaxes (oklch, color(), etc.) stay uncomputed; convert them via a 1x1 canvas.
 export function parseCssColor(value: string): Rgba | null {
-  const m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)\s*(?:[,/]\s*([\d.]+)(%?)\s*)?\)$/.exec(value);
+  const m = RGBA_RE.exec(value);
   if (m) return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4] / (m[5] ? 100 : 1)];
   if (!value) return null;
-  canvas ??= document.createElement("canvas").getContext("2d", { willReadFrequently: true });
-  if (!canvas) return null;
-  canvas.clearRect(0, 0, 1, 1);
-  canvas.fillStyle = "#0000";
-  canvas.fillStyle = value;
-  canvas.fillRect(0, 0, 1, 1);
-  const [r, g, b, a] = canvas.getImageData(0, 0, 1, 1).data;
+  colorCanvas ??= document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  if (!colorCanvas) return null;
+  colorCanvas.clearRect(0, 0, 1, 1);
+  colorCanvas.fillStyle = "#0000";
+  colorCanvas.fillStyle = value;
+  colorCanvas.fillRect(0, 0, 1, 1);
+  const [r, g, b, a] = colorCanvas.getImageData(0, 0, 1, 1).data;
   return [r, g, b, a / 255];
 }
 
-const lin = (c: number) => ((c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-const luminance = ([r, g, b]: Rgb) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-/** Where black and white text have equal contrast. */
-const MID = 0.179;
+const linearizeChannel = (c: number) =>
+  ((c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 
-let probe: HTMLElement | undefined;
+const relativeLuminance = ([r, g, b]: Rgb) =>
+  0.2126 * linearizeChannel(r) + 0.7152 * linearizeChannel(g) + 0.0722 * linearizeChannel(b);
 
-/** The element `canvasColor` adds for a moment: not a change of the page. */
-export const isProbe = (node: Node): boolean => node === probe;
+const contrastRatio = (a: number, b: number) =>
+  (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 
-/** The canvas behind the page: `Canvas` knows about `<meta name=color-scheme>` too. */
+export const isCanvasColorProbe = (node: Node): boolean => node === canvasColorProbe;
+
+// Subframes may show the embedder through; the CSS Canvas keyword reflects <meta name="color-scheme">.
 function canvasColor(): Rgb | null {
-  if (window.top !== window) return null; // May show the embedder through.
-  if (!probe) {
-    probe = document.createElement("div");
-    probe.style.cssText = "all:initial;display:none;color-scheme:inherit;background-color:Canvas";
+  if (window.top !== window) return null;
+  if (!canvasColorProbe) {
+    canvasColorProbe = document.createElement("div");
+    canvasColorProbe.style.cssText = "all:initial;display:none;color-scheme:inherit;background-color:Canvas";
   }
-  document.documentElement.appendChild(probe);
-  const c = parseCssColor(getComputedStyle(probe).backgroundColor);
-  probe.remove();
+  document.documentElement.appendChild(canvasColorProbe);
+  const c = parseCssColor(getComputedStyle(canvasColorProbe).backgroundColor);
+  canvasColorProbe.remove();
   return c && c[3] > 0 ? [c[0], c[1], c[2]] : [255, 255, 255];
 }
 
-/** Average of a gradient's colour stops; `null` for images. */
-function gradientColor(image: string): [number, number, number, number] | null {
-  if (image.includes("url(") || !image.includes("gradient(")) return null;
-  const stops = (image.match(/(?:rgba?|hsla?|oklch|oklab|lch|lab|color)\([^()]*\)/g) ?? [])
-    .map(parseCssColor).filter((c) => c !== null);
+function averageGradientColor(backgroundImage: string): Rgba | null {
+  if (backgroundImage.includes("url(") || !backgroundImage.includes("gradient(")) return null;
+  const stops = (backgroundImage.match(CSS_COLOR_STOP_RE) ?? [])
+    .map(parseCssColor)
+    .filter((c): c is Rgba => c !== null);
   if (!stops.length) return null;
-  const a = stops.reduce((s, c) => s + c[3], 0);
-  if (!a) return [0, 0, 0, 0];
-  const mean = (i: 0 | 1 | 2) => stops.reduce((s, c) => s + c[i] * c[3], 0) / a;
-  return [mean(0), mean(1), mean(2), a / stops.length];
+  const totalAlpha = stops.reduce((sum, c) => sum + c[3], 0);
+  if (!totalAlpha) return [0, 0, 0, 0];
+  const weightedMean = (channel: 0 | 1 | 2) =>
+    stops.reduce((sum, c) => sum + c[channel] * c[3], 0) / totalAlpha;
+  return [weightedMean(0), weightedMean(1), weightedMean(2), totalAlpha / stops.length];
 }
 
-const REPLACED = /^(IMG|VIDEO|CANVAS|IFRAME|OBJECT|EMBED|PICTURE)$/i;
-
-/** Colour painted at a viewport point (siblings included), or `null` when it cannot be told. */
-function colorAt(x: number, y: number, root: DocumentOrShadowRoot, canvas: () => Rgb | null): {
-  color: Rgb | null;
-  top?: Element;
-  /** Holds an image whose pixels cannot be read; `color` is then what lies behind it. */
-  image?: Element;
-} {
-  let r = 0, g = 0, b = 0, a = 0;
-  const add = (c: readonly number[], alpha: number) => {
-    const w = (1 - a) * alpha;
-    r += c[0] * w; g += c[1] * w; b += c[2] * w; a += w;
+function colorAt(
+  x: number,
+  y: number,
+  root: DocumentOrShadowRoot,
+  getCanvas: () => Rgb | null,
+): { color: Rgb | null; top?: Element; image?: Element } {
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let a = 0;
+  const composite = (c: readonly number[], alpha: number) => {
+    const weight = (1 - a) * alpha;
+    r += c[0] * weight;
+    g += c[1] * weight;
+    b += c[2] * weight;
+    a += weight;
   };
-  const stack = root.elementsFromPoint(x, y)
+  const stack = root
+    .elementsFromPoint(x, y)
     .filter((el) => !el.closest("[data-kpz-overlay], [data-kpz-custom-picker]"));
   const top = stack[0];
   let image: Element | undefined;
   for (const el of stack) {
-    if (a > 0.995) break;
-    if (REPLACED.test(el.tagName)) image ??= el.parentElement ?? el;
+    if (a > OPAQUE_ALPHA_THRESHOLD) break;
+    if (REPLACED_ELEMENT_RE.test(el.tagName)) image ??= el.parentElement ?? el;
     const style = getComputedStyle(el);
     if (style.backgroundImage && style.backgroundImage !== "none") {
-      const grad = gradientColor(style.backgroundImage);
-      if (grad) add(grad, grad[3]);
+      const grad = averageGradientColor(style.backgroundImage);
+      if (grad) composite(grad, grad[3]);
       else image ??= el;
     }
-    const c = parseCssColor(style.backgroundColor);
-    if (c) add(c, c[3]);
+    const bg = parseCssColor(style.backgroundColor);
+    if (bg) composite(bg, bg[3]);
   }
-  if (a <= 0.995) {
-    const c = canvas();
-    if (!c) return { color: null, top, image };
-    add(c, 1);
+  if (a <= OPAQUE_ALPHA_THRESHOLD) {
+    const base = getCanvas();
+    if (!base) return { color: null, top, image };
+    composite(base, 1);
   }
   return { color: [r, g, b], top, image };
 }
 
-/**
- * Luminance at a viewport point, or `null` when nothing tells. Real text rules out a background it
- * would vanish on (`elementsFromPoint` misses layers with `pointer-events: none`), and tells the
- * shade of an image under it. An inherited `color` that no text uses says nothing.
- */
-function luminanceAt(
-  x: number, y: number, root: DocumentOrShadowRoot, canvas: () => Rgb | null, anchor?: Element | null,
-): number | null {
-  const { color, top, image } = colorAt(x, y, root, canvas);
-  const text = image ? textOn(image) : hasText(top) ? textColor(top) : (top ? textOn(top) : null) ?? textColor(anchor);
-  const byText = text === null ? null : text > MID ? 0 : 1;
-  if (image && byText !== null) return byText;
-  if (!color) return byText;
-  const l = luminance(color);
-  return text !== null && contrast(l, text) < 1.25 ? byText : l;
+const hasOwnText = (el: Element | undefined): boolean =>
+  Boolean(
+    el &&
+      (el instanceof HTMLInputElement ||
+        [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && Boolean(n.textContent?.trim()))),
+  );
+
+function textLuminance(el: Element | null | undefined): number | null {
+  const c = el && parseCssColor(getComputedStyle(el).color);
+  return c && c[3] > MIN_TEXT_ALPHA ? relativeLuminance([c[0], c[1], c[2]]) : null;
 }
 
-const hasText = (el: Element | undefined): boolean =>
-  !!el && (el instanceof HTMLInputElement
-    || [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && !!n.textContent?.trim()));
-
-/** Luminance of text drawn straight on `backdrop`, i.e. with no opaque layer in between. */
-function textOn(backdrop: Element): number | null {
-  const known = textOnMemo.get(backdrop);
-  if (known !== undefined) return known;
-  const text = findTextOn(backdrop);
-  textOnMemo.set(backdrop, text);
-  return text;
-}
-
-/** Valid for one measurement; the grid mostly hits the same few elements. */
-let textOnMemo = new Map<Element, number | null>();
-
-function findTextOn(backdrop: Element): number | null {
+function findDirectTextLuminance(backdrop: Element): number | null {
   let seen = 0;
   for (const el of backdrop.querySelectorAll("*")) {
-    if (++seen > 400) break;
-    if (!hasText(el) || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE)$/.test(el.tagName) || !el.getClientRects().length) continue;
-    let clear = true;
+    if (++seen > MAX_TEXT_SEARCH_NODES) break;
+    if (!hasOwnText(el) || NON_TEXT_TAG_RE.test(el.tagName) || !el.getClientRects().length) continue;
+    let unobstructed = true;
     for (let up: Element | null = el; up && up !== backdrop; up = up.parentElement) {
-      const c = parseCssColor(getComputedStyle(up).backgroundColor);
-      if (c && c[3] > 0.5) { clear = false; break; }
+      const bg = parseCssColor(getComputedStyle(up).backgroundColor);
+      if (bg && bg[3] > OPAQUE_LAYER_ALPHA) {
+        unobstructed = false;
+        break;
+      }
     }
-    if (clear) return textColor(el);
+    if (unobstructed) return textLuminance(el);
   }
   return null;
 }
 
-const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-
-function textColor(el: Element | null | undefined): number | null {
-  const c = el && parseCssColor(getComputedStyle(el).color);
-  return c && c[3] > 0.3 ? luminance([c[0], c[1], c[2]]) : null;
+function textLuminanceOn(backdrop: Element): number | null {
+  const cached = textOnMemo.get(backdrop);
+  if (cached !== undefined) return cached;
+  const lum = findDirectTextLuminance(backdrop);
+  textOnMemo.set(backdrop, lum);
+  return lum;
 }
 
-/** The surface under the in-field icon. `color: null` = only light/dark is known. */
-export function iconSurface(input: HTMLElement, at: { x: number; y: number }): IconSurface {
-  textOnMemo = new Map();
-  const root = input.getRootNode() as unknown as DocumentOrShadowRoot;
-  const { color, image } = colorAt(at.x, at.y, root, canvasColor);
-  const text = textColor(input);
-  const l = color && !image ? luminance(color) : null;
-  if (l === null || (text !== null && contrast(l, text) < 1.25)) return { color: null, dark: text !== null && text > MID };
-  const flat = !hasGradientBehind(input);
-  const [r, g, b] = color!.map(Math.round);
-  return { color: flat ? `rgb(${r} ${g} ${b})` : null, dark: l < MID };
+// elementsFromPoint misses pointer-events:none layers and can't read image pixels; use visible text luminance to disambiguate.
+function luminanceAt(
+  x: number,
+  y: number,
+  root: DocumentOrShadowRoot,
+  getCanvas: () => Rgb | null,
+  anchor?: Element | null,
+): number | null {
+  const { color, top, image } = colorAt(x, y, root, getCanvas);
+  const textLum = image
+    ? textLuminanceOn(image)
+    : hasOwnText(top)
+      ? textLuminance(top)
+      : (top ? textLuminanceOn(top) : null) ?? textLuminance(anchor);
+  const inferredFromText = textLum === null ? null : textLum > WCAG_CONTRAST_MIDPOINT_LUMINANCE ? 0 : 1;
+  if (image && inferredFromText !== null) return inferredFromText;
+  if (!color) return inferredFromText;
+  const bgLum = relativeLuminance(color);
+  return textLum !== null && contrastRatio(bgLum, textLum) < MIN_VISIBLE_TEXT_CONTRAST
+    ? inferredFromText
+    : bgLum;
 }
 
-function hasGradientBehind(input: Element): boolean {
-  for (let el: Element | null = input; el; el = el.parentElement ?? ((el.getRootNode() as ShadowRoot).host ?? null)) {
+function hasBackgroundImageBehind(input: Element): boolean {
+  for (
+    let el: Element | null = input;
+    el;
+    el = el.parentElement ?? ((el.getRootNode() as ShadowRoot).host ?? null)
+  ) {
     const style = getComputedStyle(el);
     if (style.backgroundImage && style.backgroundImage !== "none") return true;
-    if ((parseCssColor(style.backgroundColor)?.[3] ?? 0) > 0.995) return false;
+    if ((parseCssColor(style.backgroundColor)?.[3] ?? 0) > OPAQUE_ALPHA_THRESHOLD) return false;
   }
   return false;
 }
 
-/** The scheme that suits `rect`: the majority of a grid of points, then `anchor`'s text colour. */
+export function iconSurface(input: HTMLElement, at: { x: number; y: number }): IconSurface {
+  textOnMemo = new Map();
+  const root = input.getRootNode() as unknown as DocumentOrShadowRoot;
+  const { color, image } = colorAt(at.x, at.y, root, canvasColor);
+  const textLum = textLuminance(input);
+  const bgLum = color && !image ? relativeLuminance(color) : null;
+  if (bgLum === null || (textLum !== null && contrastRatio(bgLum, textLum) < MIN_VISIBLE_TEXT_CONTRAST)) {
+    return { color: null, dark: textLum !== null && textLum > WCAG_CONTRAST_MIDPOINT_LUMINANCE };
+  }
+  const flatBackground = !hasBackgroundImageBehind(input);
+  const [r, g, b] = color!.map(Math.round);
+  return {
+    color: flatBackground ? `rgb(${r} ${g} ${b})` : null,
+    dark: bgLum < WCAG_CONTRAST_MIDPOINT_LUMINANCE,
+  };
+}
+
 export function schemeAt(rect: Rect, anchor?: Element | null): Scheme {
   textOnMemo = new Map();
-  let memo: Rgb | null | undefined;
-  const canvas = () => (memo === undefined ? (memo = canvasColor()) : memo);
+  let cachedCanvas: Rgb | null | undefined;
+  const getCanvas = () => (cachedCanvas === undefined ? (cachedCanvas = canvasColor()) : cachedCanvas);
   const root = (anchor?.getRootNode() as unknown as DocumentOrShadowRoot | undefined) ?? document;
-  let dark = 0, light = 0;
-  for (const fy of [0.1, 0.5, 0.9]) for (const fx of [0.08, 0.5, 0.92]) {
-    const x = rect.left + rect.width * fx, y = rect.top + rect.height * fy;
-    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
-    const l = luminanceAt(x, y, root, canvas, anchor);
-    if (l === null) continue;
-    if (l < MID) dark++; else light++;
+  let darkSamples = 0;
+  let lightSamples = 0;
+  for (const fy of SAMPLE_GRID_Y) {
+    for (const fx of SAMPLE_GRID_X) {
+      const x = rect.left + rect.width * fx;
+      const y = rect.top + rect.height * fy;
+      if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+      const lum = luminanceAt(x, y, root, getCanvas, anchor);
+      if (lum === null) continue;
+      if (lum < WCAG_CONTRAST_MIDPOINT_LUMINANCE) darkSamples++;
+      else lightSamples++;
+    }
   }
-  if (dark !== light) return dark > light ? "dark" : "light";
-  const text = textColor(anchor);
-  if (text !== null) return text > MID ? "dark" : "light";
+  if (darkSamples !== lightSamples) return darkSamples > lightSamples ? "dark" : "light";
+  const anchorTextLum = textLuminance(anchor);
+  if (anchorTextLum !== null) return anchorTextLum > WCAG_CONTRAST_MIDPOINT_LUMINANCE ? "dark" : "light";
   return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }

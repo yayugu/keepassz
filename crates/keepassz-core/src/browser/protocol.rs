@@ -1,14 +1,9 @@
-//! Browser extension protocol constants and plain (unencrypted) message builders.
-
 use serde_json::{Map, Value, json};
 
-/// Native messaging host name for the KeePassZ browser extension.
 pub const KPZ_NATIVE_HOST_NAME: &str = "org.keepassz.keepassz_browser";
 
-/// Protocol version for KeePassZ browser extension commands (`kpz-*`).
 pub const KPZ_PROTOCOL_VERSION: u32 = 1;
 
-/// `kpz-capabilities` feature flags the desktop app supports.
 pub const KPZ_FEATURES: &[&str] = &[
     "search-entries",
     "get-entry",
@@ -24,20 +19,16 @@ pub const KPZ_FEATURES: &[&str] = &[
     "http-auth",
 ];
 
-/// Extension IDs allowed to talk to KeePassZ's native host (`org.keepassz.keepassz_browser`).
-pub const KPZ_CHROME_EXTENSION_ORIGINS: [&str; 2] = [
-    // Chrome Web Store production extension
-    "chrome-extension://lmadjbefhiocnmhpcjaboejkcdjcfmmh/",
-    // Local unpacked development build (CHROME_DEV_KEY)
-    "chrome-extension://jmnmnjdnpnpckjmgepijpgffkobghkkc/",
-];
+const CHROME_WEB_STORE_ORIGIN: &str = "chrome-extension://lmadjbefhiocnmhpcjaboejkcdjcfmmh/";
+const CHROME_DEV_ORIGIN: &str = "chrome-extension://jmnmnjdnpnpckjmgepijpgffkobghkkc/";
+
+pub const KPZ_CHROME_EXTENSION_ORIGINS: [&str; 2] = [CHROME_WEB_STORE_ORIGIN, CHROME_DEV_ORIGIN];
 pub const KPZ_FIREFOX_EXTENSION_ID: &str = "keepassz-browser@keepassz.org";
 
-/// Unsolicited broadcast actions.
 pub const ACTION_DATABASE_LOCKED: &str = "database-locked";
 pub const ACTION_DATABASE_UNLOCKED: &str = "database-unlocked";
 
-/// First frame `keepassz-proxy` sends after connecting; never forwarded from the browser.
+// Initial frame sent by keepassz-proxy on connect; never forwarded from the browser.
 pub const ACTION_PROXY_HELLO: &str = "keepassz-proxy-hello";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +71,6 @@ impl ErrorCode {
     }
 }
 
-/// `{"action", "errorCode": "<n>", "error": "<msg>"}` — sent unencrypted.
 pub fn error_reply(action: &str, code: ErrorCode) -> Value {
     json!({
         "action": action,
@@ -89,12 +79,10 @@ pub fn error_reply(action: &str, code: ErrorCode) -> Value {
     })
 }
 
-/// Plain broadcast such as `{"action":"database-locked"}`.
 pub fn broadcast(action: &str) -> Value {
     json!({ "action": action })
 }
 
-/// Inner (to-be-encrypted) success payload: `{success: "true", nonce, ...params}`.
 pub fn success_payload(nonce: &str, params: Map<String, Value>) -> Value {
     let mut msg = Map::new();
     msg.insert("success".into(), Value::String("true".into()));
@@ -105,7 +93,6 @@ pub fn success_payload(nonce: &str, params: Map<String, Value>) -> Value {
     Value::Object(msg)
 }
 
-/// Reject KeePass field references / placeholders sent by the browser.
 pub fn contains_placeholder(s: &str) -> bool {
     let upper = s.to_ascii_uppercase();
     upper.contains("{REF:") || (s.starts_with('{') && s.ends_with('}') && s.len() > 2)

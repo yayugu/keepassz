@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# Package already-built `keepassz` + `keepassz-proxy` into an AppImage for the host architecture.
-#
-#   cargo build --release --locked -p keepassz -p keepassz-proxy
-#   scripts/build-appimage.sh [BIN_DIR] [OUT_DIR]   # defaults: target/release, target/dist
-#
-# No shared libraries are bundled. The binaries link only libc, libxcb, libxkbcommon(-x11) and
-# libfreetype, which every graphical Linux desktop ships; Wayland, Vulkan/EGL and fontconfig are
-# loaded at runtime and must come from the host (GPU drivers and the host's fontconfig config).
-# The minimum glibc is that of the build machine, so release builds run on Ubuntu 24.04.
-#
-# appimagetool and the AppImage runtime are pinned and checksum-verified.
 set -euo pipefail
 
 APPIMAGETOOL_VERSION=1.9.1
@@ -51,14 +40,16 @@ for bin in keepassz keepassz-proxy; do
   fi
 done
 
-# fetch <url> <dest> <sha256>
 fetch() {
-  if [ ! -f "$2" ] || ! echo "$3  $2" | sha256sum -c --status; then
-    curl -fsSL --retry 3 -o "$2.tmp" "$1"
-    echo "$3  $2.tmp" | sha256sum -c --quiet
-    mv "$2.tmp" "$2"
+  local url="$1"
+  local dest="$2"
+  local expected_sha256="$3"
+  if [ ! -f "$dest" ] || ! echo "$expected_sha256  $dest" | sha256sum -c --status; then
+    curl -fsSL --retry 3 -o "$dest.tmp" "$url"
+    echo "$expected_sha256  $dest.tmp" | sha256sum -c --quiet
+    mv "$dest.tmp" "$dest"
   fi
-  chmod +x "$2"
+  chmod +x "$dest"
 }
 
 mkdir -p "$tools_dir" "$out_dir"

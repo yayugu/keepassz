@@ -14,7 +14,6 @@ const CARD_BRANDS: Record<string, string> = {
   unionpay: "UnionPay",
 };
 
-/** "Visa •••• 4242" */
 export function cardSubtitle(card: { last4: string; brand: string }): string {
   const brand = CARD_BRANDS[card.brand] ?? (card.brand ? card.brand[0].toUpperCase() + card.brand.slice(1) : t("ext.entry.card_fallback"));
   return card.last4 ? `${brand} •••• ${card.last4}` : brand;

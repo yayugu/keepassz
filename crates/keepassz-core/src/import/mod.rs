@@ -14,7 +14,7 @@ use url::Url;
 
 use crate::error::Result;
 use crate::passkey::{PasskeyTarget, StoredPasskey};
-use crate::vault::{EntryDraft, SidebarFilter, SortField, Vault};
+use crate::vault::{CustomField, EntryDraft, SidebarFilter, SortField, Vault};
 
 pub const IMPORT_GUIDE_URL: &str = "https://keepassz.yayugu.net/docs/import";
 
@@ -101,39 +101,35 @@ struct DedupKey {
     primary_secret: String,
 }
 
+fn first_protected_field_value(fields: &[CustomField]) -> String {
+    fields
+        .iter()
+        .find(|f| f.protected && !f.value.trim().is_empty())
+        .map(|f| f.value.trim().to_string())
+        .unwrap_or_default()
+}
+
 impl DedupKey {
     fn from_draft(d: &EntryDraft) -> Self {
-        let primary_secret = d
-            .custom_fields
-            .iter()
-            .find(|f| f.protected && !f.value.trim().is_empty())
-            .map(|f| f.value.trim().to_string())
-            .unwrap_or_default();
         Self {
             title: d.title.trim().to_ascii_lowercase(),
             username: d.username.trim().to_string(),
             password: d.password.clone(),
             url: normalize_url_for_dedup(&d.url),
             notes: d.notes.trim().to_string(),
-            primary_secret,
+            primary_secret: first_protected_field_value(&d.custom_fields),
         }
     }
 
     fn from_existing(vault: &Vault, id: uuid::Uuid) -> Option<Self> {
         let d = vault.get_entry(id).ok()?;
-        let primary_secret = d
-            .custom_fields
-            .iter()
-            .find(|f| f.protected && !f.value.trim().is_empty())
-            .map(|f| f.value.trim().to_string())
-            .unwrap_or_default();
         Some(Self {
             title: d.title.trim().to_ascii_lowercase(),
             username: d.username.trim().to_string(),
             password: d.password.expose_secret().to_string(),
             url: normalize_url_for_dedup(&d.url),
             notes: d.notes.trim().to_string(),
-            primary_secret,
+            primary_secret: first_protected_field_value(&d.custom_fields),
         })
     }
 }
@@ -176,11 +172,13 @@ pub(crate) fn push_folder_tags(tags: &mut Vec<String>, folder: &str) {
     }
 }
 
-fn strip_utf8_bom(bytes: &[u8]) -> &[u8] {
-    bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)
-}
-
+const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
 const KDBX_MAGIC: &[u8] = &[0x03, 0xD9, 0xA2, 0x9A];
+const ZIP_LOCAL_HEADER_MAGIC: &[u8] = b"PK\x03\x04";
+
+fn strip_utf8_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes)
+}
 
 fn detect_and_parse(bytes: &[u8]) -> Result<ParsedImport> {
     if bytes.is_empty() {
@@ -191,7 +189,7 @@ fn detect_and_parse(bytes: &[u8]) -> Result<ParsedImport> {
         return Err(ImportError::KeePassDatabase.into());
     }
 
-    if bytes.starts_with(b"PK\x03\x04") {
+    if bytes.starts_with(ZIP_LOCAL_HEADER_MAGIC) {
         let mut archive =
             zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| ImportError::CorruptedFile)?;
         let has_1pux = archive.by_name("export.data").is_ok();

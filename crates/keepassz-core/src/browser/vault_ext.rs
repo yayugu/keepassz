@@ -1,11 +1,3 @@
-//! Vault operations backing the KeePassZ browser extension.
-//!
-//! KDBX4 storage stays compatible with KeePassXC so one vault works across KeePass apps:
-//! - Browser associations: `Meta/CustomData["KPXC_BROWSER_<name>"] = <base64 id public key>`
-//!   (+ `"_CREATED_<name>"` timestamp).
-//! - Additional URLs: `KP2A_URL*` string fields; per-entry/per-group `Browser*` options.
-//! - KeePassXC's per-entry `"KeePassXC-Browser Settings"` custom data is preserved untouched.
-
 use std::collections::{HashMap, HashSet};
 
 use chrono::Utc;
@@ -16,13 +8,14 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::card::card_fill;
-use super::matching::{handle_url, sort_priority, url_host_with_port};
+use super::matching::{matches_entry_url, sort_priority, url_host_with_port};
 use crate::entry_icon::{EntryCategory, EntryIcon};
 use crate::error::{Result, VaultError};
 use crate::passkey::{self, PasskeyError, PasskeyTarget};
 use crate::template::EntryTemplate;
 use crate::vault::{EntryDraft, Vault, custom_data_item_text, custom_data_str};
 
+// KeePassXC-compatible KDBX4 custom-data keys and field prefixes.
 pub const BROWSER_KEY_PREFIX: &str = "KPXC_BROWSER_";
 const BROWSER_CREATED_PREFIX: &str = "_CREATED_";
 const ADDITIONAL_URL_PREFIX: &str = "KP2A_URL";
@@ -35,7 +28,8 @@ const OPTION_NOT_HTTP_AUTH: &str = "BrowserNotHttpAuth";
 const OPTION_OMIT_WWW: &str = "BrowserOmitWww";
 const OPTION_RESTRICT_KEY: &str = "BrowserRestrictKey";
 
-/// A browser extension instance allowed to talk to this vault.
+const MAX_SEARCH_LIMIT: usize = 200;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserAssociation {
     pub id: String,
@@ -43,17 +37,14 @@ pub struct BrowserAssociation {
     pub created: Option<String>,
 }
 
-/// `get-logins` request parameters.
 #[derive(Debug, Clone, Default)]
 pub struct LoginQuery {
     pub site_url: String,
     pub form_url: String,
     pub http_auth: bool,
-    /// `(id, idKey)` pairs of every association the extension holds.
     pub keys: Vec<(String, String)>,
 }
 
-/// Entry offered to the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginCandidate {
     pub id: Uuid,
@@ -64,7 +55,6 @@ pub struct LoginCandidate {
 
 #[derive(Debug, Clone, Default)]
 pub struct LoginSearch {
-    /// Whether one of the extension's keys is associated with this vault.
     pub connected: bool,
     pub logins: Vec<LoginCandidate>,
 }
@@ -140,7 +130,18 @@ fn is_expired(entry: &keepass::db::Entry) -> bool {
     entry.times.expires == Some(true) && entry.times.expiry <= Utc::now().naive_utc()
 }
 
-/// Category id the KeePassZ extension uses (same ids as `keepassz.template`, plus `server`).
+fn is_browser_visible_entry(entry: &keepass::db::Entry) -> bool {
+    !is_expired(entry) && custom_flag(&entry.custom_data, OPTION_HIDE_ENTRY) != Some(true)
+}
+
+fn icon_json_fields(icon: &EntryIcon) -> (Option<&str>, Option<String>) {
+    match icon {
+        EntryIcon::BuiltIn(id) => (Some(id.as_str()), None),
+        EntryIcon::Custom(u) => (None, Some(u.simple().to_string())),
+        EntryIcon::Placeholder => (None, None),
+    }
+}
+
 fn category_id(category: EntryCategory) -> &'static str {
     match category {
         EntryCategory::Server => "server",
@@ -149,7 +150,7 @@ fn category_id(category: EntryCategory) -> &'static str {
 }
 
 impl Vault {
-    /// KeePassXC database hash: hex SHA-256 of the root group UUID (32 lowercase hex chars).
+    // KeePassXC formula: SHA-256 of the lowercase 32-char hex root group UUID.
     pub fn browser_database_hash(&self) -> String {
         let root_hex = self.root_group_id().simple().to_string();
         hex::encode(Sha256::digest(root_hex.as_bytes()))
@@ -216,7 +217,6 @@ impl Vault {
         removed
     }
 
-    /// Ids of the provided associations that are actually stored in this vault.
     fn browser_connected_ids(&self, keys: &[(String, String)]) -> Vec<String> {
         keys.iter()
             .filter(|(id, key)| self.browser_key(id).is_some_and(|k| &k == key))
@@ -224,7 +224,6 @@ impl Vault {
             .collect()
     }
 
-    /// Unique default name for a new association (`Chromium`, `Chromium 2`, ...).
     pub fn browser_suggest_association_name(&self, base: &str) -> String {
         let base = if base.trim().is_empty() {
             "Browser"
@@ -240,8 +239,6 @@ impl Vault {
             .unwrap_or_else(|| base.to_string())
     }
 
-    /// Find every login matching a page for an associated browser. There is no per-site
-    /// confirmation; Archive, Trash, expired, and `BrowserHideEntry` entries are never offered.
     pub fn browser_find_logins(&self, q: &LoginQuery) -> LoginSearch {
         let connected_ids = self.browser_connected_ids(&q.keys);
         if connected_ids.is_empty() {
@@ -314,8 +311,6 @@ impl Vault {
         search
     }
 
-    /// Whether a live entry's URLs match a page the way `get-logins` would offer it (group
-    /// "omit www" option included). Used to allow fills into frames of other sites.
     pub fn browser_entry_matches_url(&self, id: Uuid, url: &str) -> bool {
         let Some(entry) = self.db.entry(id.into()) else {
             return false;
@@ -333,13 +328,12 @@ impl Vault {
         omit_www: bool,
     ) -> bool {
         let (main, extra) = entry_urls(entry);
-        handle_url(&main, site_url, form_url, omit_www, false)
+        matches_entry_url(&main, site_url, form_url, omit_www, false)
             || extra
                 .iter()
-                .any(|u| handle_url(u, site_url, form_url, omit_www, true))
+                .any(|u| matches_entry_url(u, site_url, form_url, omit_www, true))
     }
 
-    /// Order entry ids by match priority (best first), keeping input order on ties.
     pub fn browser_sort_logins(&self, ids: &[Uuid], site_url: &str, form_url: &str) -> Vec<Uuid> {
         let mut scored: Vec<(i32, usize, Uuid)> = ids
             .iter()
@@ -365,7 +359,6 @@ impl Vault {
         scored.into_iter().map(|(_, _, id)| id).collect()
     }
 
-    /// JSON object for one `get-logins` entry (login, password, name, uuid, group, totp, ...).
     pub fn browser_login_json(&self, id: Uuid) -> Option<Value> {
         let entry = self.db.entry(id.into())?;
         let group = entry.parent();
@@ -423,7 +416,6 @@ impl Vault {
         Some(Value::Object(obj))
     }
 
-    /// Create every missing group along `path`; returns the deepest group.
     pub fn browser_create_group_path(&mut self, path: &str) -> Result<(String, Uuid)> {
         let parts: Vec<String> = path
             .split('/')
@@ -459,7 +451,6 @@ impl Vault {
         Ok(last)
     }
 
-    /// Current TOTP code for an entry, or an empty string.
     pub fn browser_totp(&self, id: Uuid) -> String {
         self.get_entry(id)
             .ok()
@@ -468,8 +459,6 @@ impl Vault {
             .unwrap_or_default()
     }
 
-    /// KeePassZ extension (`kpz-search-entries`): search/list active entries without exposing
-    /// passwords or TOTP secrets. Respects Archive, Trash, expiry, and `BrowserHideEntry`.
     pub fn browser_kpz_search_entries(
         &self,
         query: &str,
@@ -511,17 +500,9 @@ impl Vault {
             .into_iter()
             .filter(|s| !s.in_trash && !s.in_archive)
             .filter(|s| {
-                // Respect KeePassXC-compatible hide & expiry checks.
-                let Some(e) = self.db.entry(s.id.into()) else {
-                    return false;
-                };
-                if is_expired(&e) {
-                    return false;
-                }
-                if custom_flag(&e.custom_data, OPTION_HIDE_ENTRY) == Some(true) {
-                    return false;
-                }
-                true
+                self.db
+                    .entry(s.id.into())
+                    .is_some_and(|e| is_browser_visible_entry(&e))
             })
             .filter(|s| {
                 if !q.is_empty() {
@@ -572,17 +553,13 @@ impl Vault {
         });
 
         let total = rows.len();
-        let max_limit = limit.clamp(1, 200);
+        let max_limit = limit.clamp(1, MAX_SEARCH_LIMIT);
         let page: Vec<Value> = rows
             .into_iter()
             .skip(offset)
             .take(max_limit)
             .map(|s| {
-                let (icon_id, custom_icon_uuid) = match &s.icon {
-                    EntryIcon::BuiltIn(id) => (Some(id.as_str()), None),
-                    EntryIcon::Custom(u) => (None, Some(u.simple().to_string())),
-                    EntryIcon::Placeholder => (None, None),
-                };
+                let (icon_id, custom_icon_uuid) = icon_json_fields(&s.icon);
                 let card = (s.category == EntryCategory::CreditCard)
                     .then(|| self.get_entry(s.id).ok())
                     .flatten()
@@ -613,14 +590,11 @@ impl Vault {
             "entries": page,
             "total": total,
             "matchedCount": matched_set.len(),
-            // Older hosts ignore unknown filters and return unrelated entries.
+            // Signals to the extension that this host honors the http-auth filter.
             "httpAuth": http_auth,
         })
     }
 
-    /// KeePassZ extension (`kpz-get-entry`): full entry detail for the right pane.
-    /// Passwords and protected custom fields are returned only when `include_secret` is true.
-    /// With `match_url`, `matchesUrl` tells whether the entry belongs to that page.
     pub fn browser_kpz_get_entry(
         &self,
         id: Uuid,
@@ -631,11 +605,7 @@ impl Vault {
         if d.in_trash || d.in_archive {
             return Err(VaultError::EntryNotFound(id));
         }
-        let (icon_id, custom_icon_uuid) = match &d.icon {
-            EntryIcon::BuiltIn(s) => (Some(s.as_str()), None),
-            EntryIcon::Custom(u) => (None, Some(u.simple().to_string())),
-            EntryIcon::Placeholder => (None, None),
-        };
+        let (icon_id, custom_icon_uuid) = icon_json_fields(&d.icon);
         let totp = d.totp.as_ref().map(|t| {
             json!({
                 "code": t.code,
@@ -695,9 +665,6 @@ impl Vault {
         }))
     }
 
-    /// KeePassZ extension (`kpz-add-url`): remember a website on an entry the user filled
-    /// there: its main URL when it has none, else an additional URL. Everything else stays.
-    /// `Ok(false)` when the entry already matches the site.
     pub fn browser_add_entry_url(&mut self, id: Uuid, url: &str) -> Result<bool> {
         let url = url.trim();
         let d = self.get_entry(id)?;
@@ -730,8 +697,6 @@ impl Vault {
         Ok(true)
     }
 
-    /// KeePassZ extension (`kpz-identity-suggestions`): usernames and email addresses used
-    /// across the vault, most used first (offered in sign-up forms).
     pub fn browser_identity_suggestions(&self, limit: usize) -> Value {
         let items: Vec<Value> = self
             .identity_suggestions()
@@ -748,8 +713,6 @@ impl Vault {
         json!({ "items": items })
     }
 
-    /// KeePassZ extension (`kpz-save-entry`): create or update an entry while preserving KDBX4
-    /// custom fields, TOTP, tags, attachments, and passkeys on update.
     #[allow(clippy::too_many_arguments)]
     pub fn browser_kpz_save_entry(
         &mut self,
@@ -819,7 +782,6 @@ impl Vault {
     }
 }
 
-/// Result of a browser passkey operation.
 #[derive(Debug, Clone)]
 pub enum BrowserPasskeyOutcome {
     Registered {
@@ -845,13 +807,12 @@ impl BrowserPasskeyOutcome {
 }
 
 fn same_credential_id(a: &str, b: &str) -> bool {
-    match (passkey::b64url_decode(a), passkey::b64url_decode(b)) {
+    match (passkey::base64url_decode(a), passkey::base64url_decode(b)) {
         (Some(x), Some(y)) => x == y,
         _ => a == b,
     }
 }
 
-/// A passkey the user can pick in the account chooser.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PasskeyAccount {
     pub entry_id: Uuid,
@@ -859,19 +820,14 @@ pub struct PasskeyAccount {
     pub username: String,
 }
 
-/// What a passkey request needs from the user before it can be answered.
 #[derive(Debug, Clone)]
 pub struct PasskeyPlan {
     pub rp_id: String,
-    /// The RP sent `userVerification: "required"`: verify the user (OS authentication or
-    /// master password) and pass `verified = true`.
     pub verification_required: bool,
-    /// `passkeys-get`: usable passkeys, newest first (more than one → let the user choose).
     pub accounts: Vec<PasskeyAccount>,
 }
 
 impl Vault {
-    /// Passkeys of the RP that an assertion request may use, newest first.
     fn passkey_candidates(&self, req: &passkey::AssertionRequest) -> Vec<passkey::PasskeyMatch> {
         self.find_passkeys(&req.rp_id)
             .into_iter()
@@ -931,9 +887,6 @@ impl Vault {
         })
     }
 
-    /// KeePassZ extension (`kpz-passkey-candidates`): the passkeys a `get()` request could use,
-    /// for the in-field autofill UI (`mediation: "conditional"`). Nothing is signed; an
-    /// invalid request or no passkey gives an empty list.
     pub fn browser_passkey_candidates(
         &self,
         public_key: &Value,
@@ -1029,8 +982,6 @@ impl Vault {
         }
     }
 
-    /// `passkeys-get`: signs with `chosen` (from the account chooser) or, without a choice,
-    /// the newest passkey of the RP that the request allows.
     pub fn browser_passkey_get(
         &self,
         public_key: &Value,
@@ -1161,7 +1112,6 @@ mod tests {
             ),
             ("Mail", "carol", "c", "http://mail.other.test"),
         ]);
-        // Unknown key → nothing
         let unassociated = LoginQuery {
             site_url: "http://github.kpz.test/login.html".into(),
             keys: vec![("x".into(), "y".into())],
@@ -1169,7 +1119,6 @@ mod tests {
         };
         assert!(!v.browser_find_logins(&unassociated).connected);
 
-        // KeePassXC "Deny" decisions do not hide logins from KeePassZ
         v.db.entry_mut(ids[1].into()).unwrap().custom_data.insert(
             "KeePassXC-Browser Settings".into(),
             now_item(r#"{"Allow":[],"Deny":["github.kpz.test"],"Realm":""}"#.into()),
@@ -1304,9 +1253,9 @@ mod tests {
         v.browser_store_association("chromium", "IDKEY");
         let keys = vec![("chromium".to_string(), "IDKEY".to_string())];
         let create = json!({
-            "challenge": passkey::b64url(b"0123456789abcdef0123"),
+            "challenge": passkey::base64url_encode(b"0123456789abcdef0123"),
             "rp": {"name": "Example", "id": "example.com"},
-            "user": {"id": passkey::b64url(b"u1"), "name": "alice", "displayName": "Alice"},
+            "user": {"id": passkey::base64url_encode(b"u1"), "name": "alice", "displayName": "Alice"},
             "pubKeyCredParams": [{"type":"public-key","alg":-7}],
             "excludeCredentials": [],
         });
@@ -1324,7 +1273,6 @@ mod tests {
         assert_eq!(d.passkey.as_ref().unwrap().rp_id, "example.com");
         let cred_id = response["id"].as_str().unwrap().to_string();
 
-        // excludeCredentials blocks a duplicate registration
         let mut again = create.clone();
         again["excludeCredentials"] = json!([{"type":"public-key","id": cred_id}]);
         assert_eq!(
@@ -1333,9 +1281,8 @@ mod tests {
             21
         );
 
-        let get = json!({"challenge": passkey::b64url(b"fedcba9876543210fedc"), "rpId": "example.com",
+        let get = json!({"challenge": passkey::base64url_encode(b"fedcba9876543210fedc"), "rpId": "example.com",
                          "allowCredentials": []});
-        // The autofill UI lists the passkey without signing anything.
         let cands = v.browser_passkey_candidates(&get, "https://example.com", &[], &keys);
         assert_eq!(cands["rpId"], "example.com");
         assert_eq!(cands["accounts"][0]["uuid"], entry_id.simple().to_string());
@@ -1348,13 +1295,12 @@ mod tests {
         assert!(
             matches!(out, BrowserPasskeyOutcome::Asserted { entry_id: e, .. } if e == entry_id)
         );
-        // Unassociated browsers and other RPs get nothing
         assert_eq!(
             v.browser_passkey_get(&get, "https://example.com", &[], &[], None, false)
                 .response()["errorCode"],
             15
         );
-        let other = json!({"challenge": passkey::b64url(b"fedcba9876543210fedc")});
+        let other = json!({"challenge": passkey::base64url_encode(b"fedcba9876543210fedc")});
         assert_eq!(
             v.browser_passkey_get(&other, "https://other.example.org", &[], &keys, None, false)
                 .response()["errorCode"],
@@ -1369,16 +1315,15 @@ mod tests {
         let keys = vec![("chromium".to_string(), "IDKEY".to_string())];
         let create = |user: &[u8], name: &str, uv: &str| {
             json!({
-                "challenge": passkey::b64url(b"0123456789abcdef0123"),
+                "challenge": passkey::base64url_encode(b"0123456789abcdef0123"),
                 "rp": {"name": "Example", "id": "example.com"},
-                "user": {"id": passkey::b64url(user), "name": name, "displayName": name},
+                "user": {"id": passkey::base64url_encode(user), "name": name, "displayName": name},
                 "pubKeyCredParams": [{"type":"public-key","alg":-7}],
                 "authenticatorSelection": {"userVerification": uv},
             })
         };
         let origin = "https://example.com";
 
-        // UV "required": planned as such, refused unless the app verified the user.
         let strict = create(b"u1", "alice", "required");
         let plan = v
             .browser_passkey_plan_register(&strict, origin, &[])
@@ -1402,9 +1347,7 @@ mod tests {
             panic!("preferred UV needs no extra verification");
         };
 
-        // Two discoverable passkeys → both offered (newest first), the choice is honored.
-        let get =
-            json!({"challenge": passkey::b64url(b"fedcba9876543210fedc"), "rpId": "example.com"});
+        let get = json!({"challenge": passkey::base64url_encode(b"fedcba9876543210fedc"), "rpId": "example.com"});
         let plan = v
             .browser_passkey_plan_get(&get, origin, &[], &keys)
             .unwrap();
@@ -1418,13 +1361,11 @@ mod tests {
                 matches!(out, BrowserPasskeyOutcome::Asserted { entry_id, .. } if entry_id == pick)
             );
         }
-        // A choice outside the candidates is rejected.
         assert_eq!(
             v.browser_passkey_get(&get, origin, &[], &keys, Some(Uuid::new_v4()), false)
                 .response()["errorCode"],
             15
         );
-        // UV required on sign-in.
         let mut strict_get = get.clone();
         strict_get["userVerification"] = json!("required");
         assert!(
@@ -1442,7 +1383,6 @@ mod tests {
             BrowserPasskeyOutcome::Asserted { .. }
         ));
 
-        // Removing a passkey takes it out of the chooser and off the entry.
         assert!(v.remove_passkey(bob).unwrap());
         assert!(!v.remove_passkey(bob).unwrap());
         let d = v.get_entry(bob).unwrap();
@@ -1469,7 +1409,6 @@ mod tests {
         v.browser_store_association("kpz-ext", "KEY1");
         let keys = vec![("kpz-ext".into(), "KEY1".into())];
 
-        // Search returns URL matches first and omits passwords.
         let res =
             v.browser_kpz_search_entries("", "suggested", "https://github.com/login", &keys, 50, 0);
         let arr = res["entries"].as_array().unwrap();
@@ -1480,7 +1419,6 @@ mod tests {
         assert!(arr[0].get("passwordStrength").is_none());
         assert_eq!(arr[0]["attachmentCount"], 0);
 
-        // Get entry hides password unless include_secret = true.
         let safe = v.browser_kpz_get_entry(ids[0], false, None).unwrap();
         assert!(safe["password"].is_null());
         assert_eq!(safe["hasPassword"], true);
@@ -1491,7 +1429,6 @@ mod tests {
             crate::estimate_strength(full["password"].as_str().unwrap()).label()
         );
 
-        // Save creates and updates cleanly without dropping fields.
         let new_id = v
             .browser_kpz_save_entry(
                 None,
@@ -1523,10 +1460,9 @@ mod tests {
         .unwrap();
         let updated = v.browser_kpz_get_entry(new_id, true, None).unwrap();
         assert_eq!(updated["title"], "Example Updated");
-        assert_eq!(updated["password"], "pw-1"); // preserved when empty
+        assert_eq!(updated["password"], "pw-1");
         assert_eq!(updated["favorite"], true);
 
-        // The save prompt edits only the visible fields, not notes or the original URL.
         v.browser_kpz_save_entry(
             Some(new_id),
             "Example Updated",
@@ -1544,7 +1480,6 @@ mod tests {
         assert_eq!(detail.url, "https://example.org");
         assert_eq!(detail.password.expose_secret(), "pw-2");
 
-        // Suggested search orders URL matches first, then favorites, then remaining items.
         let ordered =
             v.browser_kpz_search_entries("", "suggested", "https://github.com/login", &keys, 50, 0);
         let titles: Vec<&str> = ordered["entries"]
@@ -1573,7 +1508,6 @@ mod tests {
         assert_eq!(got["category"], "login");
         assert!(got["card"].is_null());
 
-        // An entry without a URL takes it as its main URL; others get an additional URL.
         assert!(
             v.browser_add_entry_url(ids[1], "https://bank.example.jp")
                 .unwrap()
@@ -1591,7 +1525,6 @@ mod tests {
         );
         assert_eq!(d.username, "octo");
         assert_eq!(d.password.expose_secret(), "gh");
-        // Already matching: nothing to add.
         assert!(
             !v.browser_add_entry_url(gh, "https://github.com/settings")
                 .unwrap()

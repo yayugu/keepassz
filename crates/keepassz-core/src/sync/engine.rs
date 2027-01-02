@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use secrecy::SecretString;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -14,15 +14,10 @@ const MAX_ROTATING_BACKUPS: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncOutcome {
-    /// Local and remote already match last synced state.
     UpToDate,
-    /// Remote file did not exist; uploaded local vault.
     Uploaded,
-    /// Only local vault changed; pushed to remote.
     Pushed,
-    /// Only remote vault changed; pulled and replaced local vault.
     Pulled,
-    /// Both local and remote changed; merged entries & history and synced both sides.
     Merged { merged_events: usize },
 }
 
@@ -40,15 +35,11 @@ impl SyncOutcome {
 
 pub struct SyncResult {
     pub outcome: SyncOutcome,
-    /// Present when the local vault changed on disk (Pulled or Merged) so the UI reloads it.
     pub updated_vault: Option<Vault>,
     pub state: SyncState,
     pub backup_path: Option<PathBuf>,
-    /// Present when an OAuth backend refreshed its access token during sync.
     pub refreshed_access_token: Option<String>,
-    /// Present when an OAuth backend rotated its refresh token during sync (e.g. OneDrive).
     pub refreshed_refresh_token: Option<String>,
-    /// Present when a backend created or resolved a stable remote item ID (Google Drive / OneDrive).
     pub resolved_remote_id: Option<String>,
 }
 
@@ -58,10 +49,28 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Create a rotating timestamped backup in `<vault_dir>/.keepassz-backups/` before overwriting
-/// or merging a local `.kdbx` file.
 pub fn create_rotating_backup(local_path: &Path) -> SyncResultVal<Option<PathBuf>> {
     Ok(backup_file_io(local_path)?)
+}
+
+fn prune_old_backups(backup_dir: &Path, stem: &str) -> std::io::Result<()> {
+    let prefix = format!("{stem}.");
+    let mut existing: Vec<PathBuf> = fs::read_dir(backup_dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".kdbx"))
+        })
+        .collect();
+    existing.sort();
+    if existing.len() > MAX_ROTATING_BACKUPS {
+        let excess = existing.len() - MAX_ROTATING_BACKUPS;
+        for old in existing.into_iter().take(excess) {
+            let _ = fs::remove_file(old);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn backup_file_io(local_path: &Path) -> std::io::Result<Option<PathBuf>> {
@@ -82,24 +91,7 @@ pub(crate) fn backup_file_io(local_path: &Path) -> std::io::Result<Option<PathBu
     let ts = Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
     let backup_path = backup_dir.join(format!("{stem}.{ts}.kdbx"));
     fs::copy(local_path, &backup_path)?;
-
-    // Prune older backups for this vault stem.
-    let prefix = format!("{stem}.");
-    let mut existing: Vec<PathBuf> = fs::read_dir(&backup_dir)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".kdbx"))
-        })
-        .collect();
-    existing.sort();
-    if existing.len() > MAX_ROTATING_BACKUPS {
-        let excess = existing.len() - MAX_ROTATING_BACKUPS;
-        for old in existing.into_iter().take(excess) {
-            let _ = fs::remove_file(old);
-        }
-    }
+    prune_old_backups(&backup_dir, stem)?;
 
     Ok(Some(backup_path))
 }
@@ -125,8 +117,31 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> SyncResultVal<()> {
     Ok(())
 }
 
-/// Synchronize a local `.kdbx` vault file with any `SyncBackend` using conflict-safe
-/// entry-level KDBX merging and automatic rotating local backups.
+fn build_sync_result(
+    outcome: SyncOutcome,
+    local_hash: String,
+    remote_rev: String,
+    synced_at: DateTime<Utc>,
+    updated_vault: Option<Vault>,
+    backup_path: Option<PathBuf>,
+    backend: &dyn SyncBackend,
+) -> SyncResult {
+    SyncResult {
+        state: SyncState {
+            last_local_sha256: Some(local_hash),
+            last_remote_rev: Some(remote_rev),
+            last_synced_at: Some(synced_at),
+            last_summary: Some(outcome.summary()),
+        },
+        outcome,
+        updated_vault,
+        backup_path,
+        refreshed_access_token: backend.refreshed_access_token(),
+        refreshed_refresh_token: backend.refreshed_refresh_token(),
+        resolved_remote_id: backend.resolved_remote_id(),
+    }
+}
+
 pub fn sync_vault(
     local_path: &Path,
     password: &SecretString,
@@ -138,125 +153,85 @@ pub fn sync_vault(
     let local_hash = sha256_hex(&local_bytes);
     let now = Utc::now();
 
-    let remote_meta = backend.stat()?;
-
-    // Case 1: Remote file does not exist yet -> upload local vault.
-    let Some(meta) = remote_meta else {
+    let Some(meta) = backend.stat()? else {
         let uploaded = backend.upload(&local_bytes, None)?;
-        let outcome = SyncOutcome::Uploaded;
-        return Ok(SyncResult {
-            state: SyncState {
-                last_local_sha256: Some(local_hash),
-                last_remote_rev: Some(uploaded.revision),
-                last_synced_at: Some(now),
-                last_summary: Some(outcome.summary()),
-            },
-            outcome,
-            updated_vault: None,
-            backup_path: None,
-            refreshed_access_token: backend.refreshed_access_token(),
-            refreshed_refresh_token: backend.refreshed_refresh_token(),
-            resolved_remote_id: backend.resolved_remote_id(),
-        });
+        return Ok(build_sync_result(
+            SyncOutcome::Uploaded,
+            local_hash,
+            uploaded.revision,
+            now,
+            None,
+            None,
+            backend,
+        ));
     };
 
     let local_changed = prev_state.last_local_sha256.as_deref() != Some(local_hash.as_str());
     let remote_changed = prev_state.last_remote_rev.as_deref() != Some(meta.revision.as_str());
 
-    // Case 2: Neither side changed since last sync.
     if !local_changed && !remote_changed {
-        let outcome = SyncOutcome::UpToDate;
-        return Ok(SyncResult {
-            state: SyncState {
-                last_local_sha256: Some(local_hash),
-                last_remote_rev: Some(meta.revision),
-                last_synced_at: Some(now),
-                last_summary: Some(outcome.summary()),
-            },
-            outcome,
-            updated_vault: None,
-            backup_path: None,
-            refreshed_access_token: backend.refreshed_access_token(),
-            refreshed_refresh_token: backend.refreshed_refresh_token(),
-            resolved_remote_id: backend.resolved_remote_id(),
-        });
+        return Ok(build_sync_result(
+            SyncOutcome::UpToDate,
+            local_hash,
+            meta.revision,
+            now,
+            None,
+            None,
+            backend,
+        ));
     }
 
-    // Case 3: Only local changed -> push with optimistic concurrency check.
     if local_changed && !remote_changed {
         match backend.upload(&local_bytes, Some(&meta.revision)) {
             Ok(uploaded) => {
-                let outcome = SyncOutcome::Pushed;
-                return Ok(SyncResult {
-                    state: SyncState {
-                        last_local_sha256: Some(local_hash),
-                        last_remote_rev: Some(uploaded.revision),
-                        last_synced_at: Some(now),
-                        last_summary: Some(outcome.summary()),
-                    },
-                    outcome,
-                    updated_vault: None,
-                    backup_path: None,
-                    refreshed_access_token: backend.refreshed_access_token(),
-                    refreshed_refresh_token: backend.refreshed_refresh_token(),
-                    resolved_remote_id: backend.resolved_remote_id(),
-                });
+                return Ok(build_sync_result(
+                    SyncOutcome::Pushed,
+                    local_hash,
+                    uploaded.revision,
+                    now,
+                    None,
+                    None,
+                    backend,
+                ));
             }
-            Err(SyncError::Conflict) => {
-                // Remote raced between stat and upload; fall through to safe merge below!
-            }
+            // Remote raced between stat and upload; fall through to merge.
+            Err(SyncError::Conflict) => {}
             Err(err) => return Err(err),
         }
     }
 
-    // Download remote bytes for Pull or Merge.
     let remote_bytes = backend.download()?;
     let remote_hash = sha256_hex(&remote_bytes);
 
-    // If bytes happen to be identical (e.g., first sync against an already-copied file), no work needed.
     if remote_hash == local_hash {
-        let outcome = SyncOutcome::UpToDate;
-        return Ok(SyncResult {
-            state: SyncState {
-                last_local_sha256: Some(local_hash),
-                last_remote_rev: Some(meta.revision),
-                last_synced_at: Some(now),
-                last_summary: Some(outcome.summary()),
-            },
-            outcome,
-            updated_vault: None,
-            backup_path: None,
-            refreshed_access_token: backend.refreshed_access_token(),
-            refreshed_refresh_token: backend.refreshed_refresh_token(),
-            resolved_remote_id: backend.resolved_remote_id(),
-        });
+        return Ok(build_sync_result(
+            SyncOutcome::UpToDate,
+            local_hash,
+            meta.revision,
+            now,
+            None,
+            None,
+            backend,
+        ));
     }
 
-    // Decrypt remote BEFORE modifying local file to guarantee integrity & matching credentials.
+    // Verify decryption and credentials before modifying the local file.
     let remote_vault = Vault::open_bytes(&remote_bytes, password, keyfile)?;
 
-    // Case 4: Only remote changed -> backup local and replace atomically.
     if !local_changed && remote_changed {
         let backup_path = create_rotating_backup(local_path)?;
         write_bytes_atomic(local_path, &remote_bytes)?;
-        let outcome = SyncOutcome::Pulled;
-        return Ok(SyncResult {
-            state: SyncState {
-                last_local_sha256: Some(remote_hash),
-                last_remote_rev: Some(meta.revision),
-                last_synced_at: Some(now),
-                last_summary: Some(outcome.summary()),
-            },
-            outcome,
-            updated_vault: Some(remote_vault),
+        return Ok(build_sync_result(
+            SyncOutcome::Pulled,
+            remote_hash,
+            meta.revision,
+            now,
+            Some(remote_vault),
             backup_path,
-            refreshed_access_token: backend.refreshed_access_token(),
-            refreshed_refresh_token: backend.refreshed_refresh_token(),
-            resolved_remote_id: backend.resolved_remote_id(),
-        });
+            backend,
+        ));
     }
 
-    // Case 5: Both local and remote changed -> backup, entry-level KDBX merge, save local & upload.
     let backup_path = create_rotating_backup(local_path)?;
     let mut local_vault = Vault::open_bytes(&local_bytes, password, keyfile)?;
     let merged_events = local_vault.merge_from(&remote_vault)?;
@@ -266,19 +241,13 @@ pub fn sync_vault(
     write_bytes_atomic(local_path, &merged_bytes)?;
     let uploaded = backend.upload(&merged_bytes, None)?;
 
-    let outcome = SyncOutcome::Merged { merged_events };
-    Ok(SyncResult {
-        state: SyncState {
-            last_local_sha256: Some(merged_hash),
-            last_remote_rev: Some(uploaded.revision),
-            last_synced_at: Some(now),
-            last_summary: Some(outcome.summary()),
-        },
-        outcome,
-        updated_vault: Some(local_vault),
+    Ok(build_sync_result(
+        SyncOutcome::Merged { merged_events },
+        merged_hash,
+        uploaded.revision,
+        now,
+        Some(local_vault),
         backup_path,
-        refreshed_access_token: backend.refreshed_access_token(),
-        refreshed_refresh_token: backend.refreshed_refresh_token(),
-        resolved_remote_id: backend.resolved_remote_id(),
-    })
+        backend,
+    ))
 }

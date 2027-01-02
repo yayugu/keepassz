@@ -1,9 +1,3 @@
-//! Native macOS inline Touch ID (`LAAuthenticationView` from `LocalAuthenticationEmbeddedUI`).
-//!
-//! Attaches a compact 64×64 pt `LAAuthenticationView` directly inside the lock screen's GPUI
-//! `NSView` so users can rest a finger on Touch ID (or double-click Apple Watch) with no floating
-//! system popup — matching Apple's Passwords app.
-
 use std::ptr::NonNull;
 
 use gpui_kit::{Bounds, Pixels, Window};
@@ -15,24 +9,18 @@ use objc2_app_kit::{NSControlSize, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-/// Native macOS point size of `LAAuthenticationView` at `NSControlSize::Regular`.
 pub const EMBEDDED_VIEW_PT: f32 = 64.0;
+const FRAME_EPSILON_PT: f64 = 0.25;
 
 #[link(name = "LocalAuthenticationEmbeddedUI", kind = "framework")]
 unsafe extern "C" {}
 
-/// Handle to a live `LAAuthenticationView` subview paired with its `LAContext`.
-///
-/// Dropping it removes the native view from its superview and invalidates any unused `LAContext`
-/// so the Touch ID sensor is immediately disarmed.
 pub struct EmbeddedTouchId {
     view: Retained<NSView>,
     context: Option<MacAuthContext>,
 }
 
 impl EmbeddedTouchId {
-    /// Attach a new `LAAuthenticationView` centered inside `slot_bounds` and immediately start
-    /// listening for Touch ID / Apple Watch on its paired `LAContext`.
     pub fn attach(
         window: &Window,
         slot_bounds: Bounds<Pixels>,
@@ -78,20 +66,16 @@ impl EmbeddedTouchId {
         ))
     }
 
-    /// Cloned reference to the underlying `NSView` so a GPUI `canvas` prepaint callback can keep
-    /// its frame locked to the layout slot on every resize / zoom / animation frame.
     pub fn ns_view(&self) -> Retained<NSView> {
         self.view.clone()
     }
 
-    /// Detach the `LAAuthenticationView` after Touch ID succeeded and return the authenticated
-    /// `MacAuthContext` WITHOUT invalidating it so Secure Enclave decryption can reuse it.
+    // Detach without invalidating LAContext so Secure Enclave decryption can reuse the auth.
     pub fn take_authenticated_context(&mut self) -> Option<MacAuthContext> {
         self.view.removeFromSuperview();
         self.context.take()
     }
 
-    /// Detach the `LAAuthenticationView` and invalidate the `LAContext` to disarm Touch ID.
     pub fn stop(&mut self) {
         self.view.removeFromSuperview();
         if let Some(ctx) = self.context.take() {
@@ -106,21 +90,22 @@ impl Drop for EmbeddedTouchId {
     }
 }
 
-/// Reposition `view` to stay centered inside `slot_bounds` (main thread only).
 pub fn update_view_frame(view: &NSView, window: &Window, slot_bounds: Bounds<Pixels>) {
     let Some(parent_ptr) = parent_ns_view(window) else {
         return;
     };
     // SAFETY: `parent_ptr` is the live window's content view on the main thread.
     let next = unsafe { compute_view_frame(parent_ptr.as_ref(), view, slot_bounds, window.zoom()) };
-    let current = view.frame();
-    if (current.origin.x - next.origin.x).abs() > 0.25
-        || (current.origin.y - next.origin.y).abs() > 0.25
-        || (current.size.width - next.size.width).abs() > 0.25
-        || (current.size.height - next.size.height).abs() > 0.25
-    {
+    if frames_differ(view.frame(), next) {
         view.setFrame(next);
     }
+}
+
+fn frames_differ(a: NSRect, b: NSRect) -> bool {
+    (a.origin.x - b.origin.x).abs() > FRAME_EPSILON_PT
+        || (a.origin.y - b.origin.y).abs() > FRAME_EPSILON_PT
+        || (a.size.width - b.size.width).abs() > FRAME_EPSILON_PT
+        || (a.size.height - b.size.height).abs() > FRAME_EPSILON_PT
 }
 
 fn parent_ns_view(window: &Window) -> Option<NonNull<NSView>> {

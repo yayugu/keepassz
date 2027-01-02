@@ -1,17 +1,11 @@
-//! Shared vector rasterization for system tray icons (Color & Monochrome, Light & Dark).
-//!
-//! Keeps Linux SNI pixmaps and Windows dynamic monochrome `HICON`s visually identical across
-//! every `(TrayIconStyle, TrayIconTheme)` combination.
-
 use keepassz_core::{TrayIconStyle, TrayIconTheme};
 
-// Tray slots are 16–24 logical pixels. Both SNI densities and the 36px Retina menu-bar
-// raster must use the same flat mark; raster dimensions are not a design breakpoint.
+// Tray slots are 16-24 logical px; use the flat small mark at every raster size (including 36px Retina).
 const COLOR_LIGHT_SVG: &[u8] =
     include_bytes!("../../../../data/icons/src/keepassz-small-light.svg");
 const COLOR_DARK_SVG: &[u8] = include_bytes!("../../../../data/icons/src/keepassz-small-dark.svg");
 
-// Template icons need a transparent keyhole. Keep the stem two pixels wide even at 16px.
+// Template icons require a transparent keyhole with a >=2px stem even at 16px.
 macro_rules! mono_padlock {
     ($color:literal) => {
         concat!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill=""#, $color, r#"">
@@ -25,7 +19,9 @@ macro_rules! mono_padlock {
 const MONO_LIGHT_SVG: &[u8] = mono_padlock!("#1F242B");
 const MONO_DARK_SVG: &[u8] = mono_padlock!("#F2F5F8");
 
-/// Resolve whether the tray icon should render its dark-panel variant.
+#[cfg(any(target_os = "linux", test))]
+const SNI_ICON_SIDES: [u32; 2] = [24, 48];
+
 pub fn resolve_for_dark_panel(theme: TrayIconTheme, os_dark: bool) -> bool {
     match theme {
         TrayIconTheme::System => os_dark,
@@ -55,7 +51,6 @@ fn rasterize_pixmap(svg: &[u8], side: u32) -> Option<tiny_skia::Pixmap> {
     Some(pixmap)
 }
 
-/// Rasterize big-endian non-premultiplied ARGB32 buffers (`[A, R, G, B]`) at `(24, 48)` for SNI.
 #[cfg(any(target_os = "linux", test))]
 pub fn render_argb32_variants(
     style: TrayIconStyle,
@@ -64,8 +59,8 @@ pub fn render_argb32_variants(
 ) -> Vec<(i32, i32, Vec<u8>)> {
     let for_dark_panel = resolve_for_dark_panel(theme, os_dark);
     let svg = select_svg(style, for_dark_panel);
-    let mut out = Vec::with_capacity(2);
-    for side in [24u32, 48u32] {
+    let mut out = Vec::with_capacity(SNI_ICON_SIDES.len());
+    for side in SNI_ICON_SIDES {
         let Some(pixmap) = rasterize_pixmap(svg, side) else {
             continue;
         };
@@ -82,8 +77,6 @@ pub fn render_argb32_variants(
     out
 }
 
-/// Rasterize a PNG buffer at `side × side` (used on Windows via `CreateIconFromResourceEx`
-/// and on macOS via `NSImage::initWithData`).
 #[cfg(any(windows, target_os = "macos", test))]
 pub fn render_png(
     style: TrayIconStyle,
@@ -143,7 +136,6 @@ mod tests {
                     assert_eq!(argb[0].2.len(), 24 * 24 * 4);
                     assert_eq!(argb[1].0, 48);
                     assert_eq!(argb[1].2.len(), 48 * 48 * 4);
-                    // Must contain non-transparent pixels.
                     assert!(argb[0].2.chunks_exact(4).any(|p| p[0] > 0));
 
                     let png = render_png(style, theme, os_dark, 32).expect("png");

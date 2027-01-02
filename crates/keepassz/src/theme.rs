@@ -9,19 +9,19 @@ use keepassz_core::ThemePreference;
 
 use crate::palette::palette;
 
-/// Bundled cross-platform UI font family (`Inter`, static Regular 400 / Medium 500 / SemiBold 600).
 pub const UI_FONT_FAMILY: &str = "Inter";
 
-/// Bundled cross-platform monospace font family (`Cascadia Mono`, static SemiLight 350).
-/// SemiLight (350) sits cleanly between Light (300, too thin) and Regular (400, too heavy)
-/// so protected/monospace values feel visually matched next to `Inter` Regular (400).
 pub const MONO_FONT_FAMILY: &str = "Cascadia Mono";
 
-/// Explicit font weight matching the bundled `CascadiaMono-SemiLight.ttf` (`usWeightClass = 350`).
+// SemiLight (350) matches Inter Regular (400) optically; Light is too thin and Regular too heavy.
 pub const MONO_FONT_WEIGHT: FontWeight = FontWeight(350.0);
 
-/// Register bundled static UI and monospace fonts into GPUI's text system so rendering,
-/// weights, and vertical alignment are consistent across Linux, Windows, and macOS.
+const INTER_DISAMBIGUATION_SET: &str = "ss02";
+const TABULAR_FIGURES: &str = "tnum";
+const SLASHED_ZERO: &str = "zero";
+#[cfg(target_os = "linux")]
+const LINUX_WINDOW_CORNER_RADIUS: f32 = 10.0;
+
 pub fn register_bundled_fonts(cx: &mut App) {
     cx.text_system()
         .add_fonts(vec![
@@ -33,38 +33,30 @@ pub fn register_bundled_fonts(cx: &mut App) {
         .expect("failed to load bundled fonts");
 }
 
-/// Inter OpenType disambiguation features (`ss02`: tailed `l`, serifed `I`, slashed `0`, open digits)
-/// for values where visually similar characters must stay distinct without switching to monospace.
 pub fn disambiguated_font_features() -> FontFeatures {
     static FEATURES: OnceLock<FontFeatures> = OnceLock::new();
     FEATURES
-        .get_or_init(|| FontFeatures(Arc::new(vec![("ss02".into(), 1)])))
+        .get_or_init(|| FontFeatures(Arc::new(vec![(INTER_DISAMBIGUATION_SET.into(), 1)])))
         .clone()
 }
 
-/// Inter OpenType tabular numerals + disambiguation (`tnum`, `zero`, `ss02`) for numeric codes
-/// such as TOTP codes, card numbers, and timestamps so digits align steadily without jitter.
 pub fn tabular_font_features() -> FontFeatures {
     static FEATURES: OnceLock<FontFeatures> = OnceLock::new();
     FEATURES
         .get_or_init(|| {
             FontFeatures(Arc::new(vec![
-                ("tnum".into(), 1),
-                ("zero".into(), 1),
-                ("ss02".into(), 1),
+                (TABULAR_FIGURES.into(), 1),
+                (SLASHED_ZERO.into(), 1),
+                (INTER_DISAMBIGUATION_SET.into(), 1),
             ]))
         })
         .clone()
 }
 
-/// Calm teal-tinted label color for right-pane field headings, echoing 1Password's subtle
-/// accent-colored labels while staying harmonized with KeePassZ's `#34B5A2` brand palette.
 pub fn detail_label_color(dark: bool) -> Hsla {
     palette(dark).detail_label
 }
 
-/// Brand-harmonized filled-star color for Favorite icons across item list rows and the detail
-/// header: calm teal on standard surfaces and translucent white on the teal selection pill.
 pub fn favorite_star_color(dark: bool, on_primary: bool) -> Hsla {
     let p = palette(dark);
     if on_primary {
@@ -85,22 +77,21 @@ enum LocaleRegion {
 }
 
 fn parse_locale_region(raw: &str) -> LocaleRegion {
-    // Strip encoding/modifier suffixes such as `.UTF-8` or `@euro` and normalize `-` / `_`.
-    let base = raw
+    let normalized_tag = raw
         .split(['.', '@'])
         .next()
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase()
         .replace('_', "-");
-    if base.starts_with("ja") {
+    if normalized_tag.starts_with("ja") {
         LocaleRegion::Japanese
-    } else if base.starts_with("ko") {
+    } else if normalized_tag.starts_with("ko") {
         LocaleRegion::Korean
-    } else if base.starts_with("zh") {
-        if base.contains("-hk") || base.contains("-mo") {
+    } else if normalized_tag.starts_with("zh") {
+        if normalized_tag.contains("-hk") || normalized_tag.contains("-mo") {
             LocaleRegion::TraditionalChineseHk
-        } else if base.contains("-tw") || base.contains("-hant") {
+        } else if normalized_tag.contains("-tw") || normalized_tag.contains("-hant") {
             LocaleRegion::TraditionalChineseTw
         } else {
             LocaleRegion::SimplifiedChinese
@@ -138,29 +129,17 @@ fn detect_locale_region() -> LocaleRegion {
     }
 }
 
-/// Minimal locale-aware sans-serif fallbacks for glyphs not covered by bundled `Inter`.
-///
-/// Each platform delegates native UI fonts and all non-CJK scripts to its OS text engine:
-/// - **Windows (`DirectWrite`)**: `gpui-pre-windows` always appends `GetSystemFontFallback()`,
-///   which already handles `Yu Gothic UI`, `Microsoft YaHei UI`, `Malgun Gothic`, and all other
-///   scripts. We only prepend the single locale-matched Google Fonts Noto family so `Noto Sans JP`
-///   (etc.) is preferred when installed.
-/// - **Linux (`cosmic-text`)**: `cosmic-text` (patched via `[patch.crates-io]`) already handles
-///   subtag-aware Han unification (`Noto Sans CJK *`), non-CJK scripts, and weight-tolerant
-///   fallback matching. We still include the locale-matched `Noto Sans CJK *` / `Noto Sans *`
-///   pair so setups that install Google Fonts' `"Noto Sans JP"` (e.g. Arch `ttf-noto-sans-jp`)
-///   instead of `"Noto Sans CJK JP"` are also matched cleanly.
-/// - **macOS (`CoreText`)**: CoreText's native locale-aware cascade (`Hiragino Sans`, `PingFang`,
-///   `Apple SD Gothic Neo`, etc.) already runs automatically, so no overrides are needed.
 fn build_ui_font_fallbacks(region: LocaleRegion) -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
+        // CoreText's native locale cascade handles CJK without explicit overrides.
         let _ = region;
         Vec::new()
     }
 
     #[cfg(target_os = "windows")]
     {
+        // DirectWrite appends GetSystemFontFallback(); only prepend Noto if installed.
         let names: &[&str] = match region {
             LocaleRegion::Japanese => &["Noto Sans JP"],
             LocaleRegion::SimplifiedChinese => &["Noto Sans SC"],
@@ -174,6 +153,7 @@ fn build_ui_font_fallbacks(region: LocaleRegion) -> Vec<String> {
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
+        // Include both CJK and non-CJK Noto names (e.g. Arch ttf-noto-sans-jp vs noto-fonts-cjk).
         let names: &[&str] = match region {
             LocaleRegion::Japanese => &["Noto Sans CJK JP", "Noto Sans JP"],
             LocaleRegion::SimplifiedChinese => &["Noto Sans CJK SC", "Noto Sans SC"],
@@ -188,17 +168,12 @@ fn build_ui_font_fallbacks(region: LocaleRegion) -> Vec<String> {
 
 static UI_LOCALE_OVERRIDE: RwLock<Option<LocaleRegion>> = RwLock::new(None);
 
-/// Sync CJK font fallback preference with the app's active UI language.
-///
-/// When the user explicitly selects a CJK UI language (e.g. Japanese on an English OS), prefer
-/// that language's glyph variant. When set to `None` (System Default) or a non-CJK language
-/// (e.g. English on a Japanese OS), keep the OS locale so CJK vault content retains native glyphs.
 pub fn set_ui_locale_override(language: Option<&str>) {
-    let region = language
+    let cjk_override = language
         .map(parse_locale_region)
         .filter(|r| *r != LocaleRegion::Other);
     if let Ok(mut guard) = UI_LOCALE_OVERRIDE.write() {
-        *guard = region;
+        *guard = cjk_override;
     }
 }
 
@@ -239,7 +214,6 @@ fn fallbacks_for_region(region: LocaleRegion) -> Option<FontFallbacks> {
     table[idx].clone()
 }
 
-/// Global UI font (`Inter`) paired with minimal locale-aware fallbacks.
 pub fn ui_font() -> Font {
     Font {
         family: UI_FONT_FAMILY.into(),
@@ -248,7 +222,6 @@ pub fn ui_font() -> Font {
     }
 }
 
-/// Whether a GPUI [`WindowAppearance`] represents a dark OS appearance.
 pub fn appearance_is_dark(appearance: WindowAppearance) -> bool {
     matches!(
         appearance,
@@ -256,7 +229,6 @@ pub fn appearance_is_dark(appearance: WindowAppearance) -> bool {
     )
 }
 
-/// Resolve whether the active UI palette should be dark for `pref` given the OS `appearance`.
 pub fn resolve_theme_dark(pref: ThemePreference, appearance: WindowAppearance) -> bool {
     match pref {
         ThemePreference::System => appearance_is_dark(appearance),
@@ -265,41 +237,8 @@ pub fn resolve_theme_dark(pref: ThemePreference, appearance: WindowAppearance) -
     }
 }
 
-/// Apply KeePassZ's refined Light or Dark palette for `pref`, syncing native OS window appearance
-/// (e.g. macOS `NSApplication.appearance` so traffic lights, window borders, and native dialogs
-/// match the active theme—or follow the OS automatically when `pref == ThemePreference::System`).
-pub fn apply_keepassz_theme(pref: ThemePreference, window: Option<&mut Window>, cx: &mut App) {
-    // Sync native window appearance first so `cx.window_appearance()` immediately reflects the
-    // OS setting when `pref == ThemePreference::System` clears a prior Light/Dark override.
-    let appearance_override = match pref {
-        ThemePreference::System => None,
-        ThemePreference::Light => Some(WindowAppearance::Light),
-        ThemePreference::Dark => Some(WindowAppearance::Dark),
-    };
-    cx.set_window_appearance(appearance_override);
-
-    let os_appearance = if cfg!(target_os = "macos") {
-        // On macOS `cx.window_appearance()` reads `NSApp.effectiveAppearance`, which reflects
-        // `set_window_appearance(None)` synchronously before the window finishes its next pass.
-        cx.window_appearance()
-    } else {
-        // On Linux/Windows prefer `window.appearance()` when a window exists (more reliable under
-        // XDG desktop portals than the pre-window fallback).
-        window
-            .as_ref()
-            .map(|w| w.appearance())
-            .unwrap_or_else(|| cx.window_appearance())
-    };
-    let dark = resolve_theme_dark(pref, os_appearance);
-
-    let mode = if dark {
-        ThemeMode::Dark
-    } else {
-        ThemeMode::Light
-    };
-    Theme::change(mode, window, cx);
-
-    let colors = &mut Theme::global_mut(cx).colors;
+fn apply_palette_to_theme(theme: &mut Theme, dark: bool) {
+    let colors = &mut theme.colors;
     let p = palette(dark);
 
     colors.background = p.bg;
@@ -358,18 +297,43 @@ pub fn apply_keepassz_theme(pref: ThemePreference, window: Option<&mut Window>, 
         colors.selection = p.selection;
     }
 
-    // Apply bundled cross-platform fonts and re-derive ThemeTokens + gpui-base defaults
-    // so every widget (buttons, inputs, tooltips, overlays) uses our exact palette & typography.
-    let theme = Theme::global_mut(cx);
     theme.font_family = UI_FONT_FAMILY.into();
     theme.mono_font_family = MONO_FONT_FAMILY.into();
     #[cfg(target_os = "linux")]
     {
-        // Native-feeling rounded window corners for Linux client-side decorations;
-        // `gpui-kit`'s `WindowBorder` automatically flattens tiled/maximized edges to 0px.
-        theme.window_radius = gpui_kit::px(10.0);
+        theme.window_radius = gpui_kit::px(LINUX_WINDOW_CORNER_RADIUS);
     }
     theme.tokens = ThemeTokens::from(&theme.colors);
+}
+
+pub fn apply_keepassz_theme(pref: ThemePreference, window: Option<&mut Window>, cx: &mut App) {
+    // Sync native appearance first so System reads the OS appearance below.
+    let appearance_override = match pref {
+        ThemePreference::System => None,
+        ThemePreference::Light => Some(WindowAppearance::Light),
+        ThemePreference::Dark => Some(WindowAppearance::Dark),
+    };
+    cx.set_window_appearance(appearance_override);
+
+    let os_appearance = if cfg!(target_os = "macos") {
+        // NSApp.effectiveAppearance updates synchronously; window.appearance() lags a frame.
+        cx.window_appearance()
+    } else {
+        // window.appearance() reflects XDG portals more reliably than the pre-window fallback.
+        window
+            .as_ref()
+            .map(|w| w.appearance())
+            .unwrap_or_else(|| cx.window_appearance())
+    };
+    let dark = resolve_theme_dark(pref, os_appearance);
+
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    Theme::change(mode, window, cx);
+    apply_palette_to_theme(Theme::global_mut(cx), dark);
     Theme::sync_base(cx);
 }
 

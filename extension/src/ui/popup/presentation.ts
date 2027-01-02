@@ -1,8 +1,7 @@
 import { activeLocale, tFor, type Locale } from "../../shared/i18n";
 import type { CustomField, EntrySummary, GeneratedRecord, PasswordStrength } from "../../shared/types";
 
-// ui_helpers.rs::strength_color and strength_bar. The native host supplies only
-// a rating for saved passwords; never fetch a secret to populate the indicator.
+// Matches ui_helpers.rs::strength_color/strength_bar; never fetch secrets for ratings.
 export const strengthStyle: Record<PasswordStrength, { ratio: number; color: string }> = {
   Empty: { ratio: 0, color: "transparent" },
   Weak: { ratio: 22, color: "var(--kpz-strength-weak)" },
@@ -12,7 +11,7 @@ export const strengthStyle: Record<PasswordStrength, { ratio: number; color: str
   Fantastic: { ratio: 100, color: "var(--kpz-strength-fantastic)" },
 };
 
-/** ui_helpers.rs::classify_custom_field_tier for the unprotected values sent to the popup. */
+// Matches ui_helpers.rs::classify_custom_field_tier.
 export function fieldTypography(field: CustomField): string {
   if (field.protected) return "";
   const value = field.value.trim();
@@ -21,9 +20,6 @@ export function fieldTypography(field: CustomField): string {
   return hasDigit || /id|user|login|email|key|code|account|license/i.test(field.name) ? "kpz-disambig" : "";
 }
 
-// The list/detail split is resizable like the app's (workspace.rs LIST_PANE_* / DETAIL_PANE_MIN_WIDTH),
-// in unzoomed popup pixels. The detail pane keeps the app's minimum; the list may go narrower than
-// the app's 240px because the popup is only 640px wide.
 export const POPUP_LIST_MIN_WIDTH = 200;
 export const POPUP_DETAIL_MIN_WIDTH = 300;
 
@@ -62,7 +58,6 @@ export function groupPopupEntries(entries: EntrySummary[], query: string): Popup
   };
 }
 
-/** Generated-password history with the current site's records first (newest first in each). */
 export function splitGeneratedHistory(items: GeneratedRecord[], host: string) {
   const sorted = [...items].sort((a, b) => b.usedAt - a.usedAt);
   const site = host ? sorted.filter((r) => r.host === host) : [];

@@ -1,6 +1,3 @@
-//! macOS LocalAuthentication (Touch ID / Face ID / Optic ID with account password or Apple Watch
-//! fallback) and Secure Enclave / Data Protection Keychain persistence for Keep after restart.
-
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::{OnceLock, mpsc};
@@ -33,10 +30,8 @@ use zeroize::Zeroizing;
 use crate::{AuthError, Availability, Method, Purpose};
 
 const POLICY: LAPolicy = LAPolicy::DeviceOwnerAuthentication;
-
-/// Stable application tag identifying KeePassZ's Secure Enclave quick-unlock key inside the
-/// signed app's Data Protection Keychain access group.
 const SE_KEY_TAG: &[u8] = b"org.keepassz.KeePassZ.quick-unlock";
+const SE_KEY_SIZE_BITS: i32 = 256;
 
 pub fn availability() -> Availability {
     let context = unsafe { LAContext::new() };
@@ -102,12 +97,6 @@ fn map_la_error(error: &NSError) -> AuthError {
     }
 }
 
-// ------------------------------------------------------------------ Secure Enclave persistence
-
-/// Whether this macOS process is signed with Data Protection Keychain entitlements (so Secure
-/// Enclave persistent Quick Unlock works across restarts without `-34018`).
-///
-/// Probed once with a non-interactive read-only `SecItemCopyMatching` query (never prompts UI).
 pub fn persist_supported() -> bool {
     static SUPPORTED: OnceLock<bool> = OnceLock::new();
     *SUPPORTED.get_or_init(probe_data_protection_keychain)
@@ -120,12 +109,8 @@ fn probe_data_protection_keychain() -> bool {
     has_data_protection_keychain_entitlement()
 }
 
-/// Inspect our own code-signing entitlements (`SecCodeCopySelf` -> `SecCodeCopySigningInformation`).
-///
-/// `SecItemCopyMatching` alone returns `errSecItemNotFound` even on unsigned binaries when no key
-/// exists yet, whereas `SecKeyCreateRandomKey` fails with `errSecMissingEntitlement (-34018)`.
-/// Checking `keychain-access-groups` or `com.apple.application-identifier` directly distinguishes
-/// signed/provisioned bundles from unsigned / ad-hoc builds with zero UI prompt.
+// SecItemCopyMatching returns errSecItemNotFound even on unsigned binaries when no key exists;
+// check entitlements directly so we don't fail later with errSecMissingEntitlement (-34018).
 fn has_data_protection_keychain_entitlement() -> bool {
     unsafe {
         let mut code_ptr: *mut SecCode = ptr::null_mut();
@@ -181,9 +166,6 @@ fn has_data_protection_keychain_entitlement() -> bool {
     }
 }
 
-/// Create (or replace) a Secure Enclave EC P-256 key gated by Touch ID / user presence and
-/// encrypt `secret` to its public key without prompting the user. Decryption still requires Touch
-/// ID / user presence inside the Secure Enclave.
 pub fn se_wrap_secret_silent(secret: &[u8]) -> Result<Vec<u8>, AuthError> {
     if !persist_supported() {
         return Err(AuthError::Unavailable(
@@ -238,14 +220,10 @@ pub fn se_wrap_secret_silent(secret: &[u8]) -> Result<Vec<u8>, AuthError> {
     }
 }
 
-/// Create (or replace) a Secure Enclave EC P-256 key gated by Touch ID / user presence, encrypt
-/// `secret` to its public key, and verify decryption once (prompting Touch ID immediately so
-/// creating the persistent key confirms both user presence and hardware round-trip).
 pub fn se_wrap_secret(secret: &[u8]) -> Result<Vec<u8>, AuthError> {
     let wrapped = se_wrap_secret_silent(secret)?;
 
-    // Verify decryption once immediately: prompts Touch ID / user presence and proves the saved
-    // key actually opens before KeePassZ writes `quick-unlock.json`.
+    // Verify decryption immediately so Touch ID is confirmed before persisting the key.
     match se_unwrap_secret(&wrapped) {
         Ok(roundtrip) if roundtrip.as_slice() == secret => Ok(wrapped),
         Ok(_) => {
@@ -261,11 +239,6 @@ pub fn se_wrap_secret(secret: &[u8]) -> Result<Vec<u8>, AuthError> {
     }
 }
 
-/// An `LAContext` handle shared between an embedded `LAAuthenticationView` (AppKit) and
-/// `keepassz-auth` (LocalAuthentication / Secure Enclave decryption).
-///
-/// Pairing this context with `LAAuthenticationView` causes `evaluate_embedded` to listen for Touch
-/// ID / Apple Watch inline inside the window without displaying a floating system alert.
 pub struct MacAuthContext {
     ctx: Retained<LAContext>,
 }
@@ -287,19 +260,14 @@ impl MacAuthContext {
         Self { ctx }
     }
 
-    /// Raw pointer to the underlying `LAContext` for pairing with `LAAuthenticationView`.
     pub fn as_raw_ptr(&self) -> *const c_void {
         Retained::as_ptr(&self.ctx).cast::<c_void>()
     }
 
-    /// Cancel any in-flight evaluation and disarm the Touch ID sensor immediately.
     pub fn invalidate(&self) {
         unsafe { self.ctx.invalidate() };
     }
 
-    /// Whether Touch ID or Apple Watch is currently usable for an inline `LAAuthenticationView`
-    /// (returns `false` in clamshell mode with no Touch ID keyboard / Apple Watch, or when
-    /// biometry is locked out).
     pub fn can_evaluate_embedded(&self) -> bool {
         unsafe {
             self.ctx
@@ -310,15 +278,6 @@ impl MacAuthContext {
         }
     }
 
-    /// Start an inline Touch ID / Apple Watch evaluation on this context (which must already be
-    /// paired with a visible `LAAuthenticationView`).
-    ///
-    /// - When `for_se_decrypt` is `true`, evaluates the Secure Enclave key's `SecAccessControl`
-    ///   for `LAAccessControlOperation::UseKeyKeyExchange` (which Secure Enclave EC P-256 ECIES
-    ///   decryption uses under the hood) so a subsequent `SecKeyCreateDecryptedData` using this
-    ///   same context decrypts without a second prompt.
-    /// - When `for_se_decrypt` is `false`, evaluates `LAPolicy::DeviceOwnerAuthentication`
-    ///   (which `LAAuthenticationView` scopes to Touch ID / Apple Watch inline).
     pub fn evaluate_embedded(
         &self,
         for_se_decrypt: bool,
@@ -338,6 +297,7 @@ impl MacAuthContext {
             let _ = tx.try_send(result);
         });
         let reason_ns = NSString::from_str(reason);
+        // Secure Enclave ECIES decryption checks UseKeyKeyExchange; pre-evaluating it avoids a second prompt.
         if for_se_decrypt {
             let ac = unsafe {
                 let mut err: *mut CFError = ptr::null_mut();
@@ -370,15 +330,10 @@ impl MacAuthContext {
     }
 }
 
-/// Decrypt `wrapped` using the Secure Enclave private key in the Data Protection Keychain.
-/// Triggers the native Touch ID / Apple Watch / macOS password prompt.
 pub fn se_unwrap_secret(wrapped: &[u8]) -> Result<Zeroizing<Vec<u8>>, AuthError> {
     se_unwrap_secret_with_context(wrapped, None)
 }
 
-/// Decrypt `wrapped` using the Secure Enclave private key, optionally reusing an already
-/// Touch-ID-authenticated [`MacAuthContext`] (from `LAAuthenticationView`) so no floating system
-/// popup appears.
 pub fn se_unwrap_secret_with_context(
     wrapped: &[u8],
     existing_context: Option<&MacAuthContext>,
@@ -439,7 +394,6 @@ pub fn se_unwrap_secret_with_context(
     Ok(decrypted)
 }
 
-/// Delete the Secure Enclave quick-unlock key from the Data Protection Keychain (best effort).
 pub fn delete_se_key() {
     let Some(dict) = new_cf_dict() else {
         return;
@@ -475,7 +429,7 @@ fn create_se_private_key(
 
     let tag = CFData::from_bytes(SE_KEY_TAG);
     let label = CFString::from_str("KeePassZ Quick Unlock");
-    let key_size = CFNumber::new_i32(256);
+    let key_size = CFNumber::new_i32(SE_KEY_SIZE_BITS);
 
     unsafe {
         dict_set_bool(&priv_attrs, kSecAttrIsPermanent, kCFBooleanTrue);

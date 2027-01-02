@@ -8,41 +8,32 @@ use crate::error::{Result, VaultError};
 use crate::sync::SyncProfile;
 use crate::vault::SortField;
 
-/// Persisted main-window geometry restored across restarts and tray reopens.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SavedWindowBounds {
     pub width: f32,
     pub height: f32,
     #[serde(default)]
     pub maximized: bool,
-    /// Window origin in logical screen pixels (persisted and restored on Windows only;
-    /// Wayland compositors manage window placement).
+    // Restored on Windows only; Wayland compositors manage window placement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y: Option<f32>,
 }
 
-/// Application color theme preference (`system`, `light`, or `dark`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreference {
-    /// Automatically follow the OS light or dark appearance (updates live).
     #[default]
     System,
-    /// Always use the light theme.
     Light,
-    /// Always use the dark theme.
     Dark,
 }
 
-/// Visual style of the system tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrayIconStyle {
-    /// Branded teal padlock (default on Windows and Linux).
     Color,
-    /// Single-tone silhouette padlock (default on macOS).
     Monochrome,
 }
 
@@ -59,20 +50,15 @@ impl Default for TrayIconStyle {
     }
 }
 
-/// Light/dark variant used for the system tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrayIconTheme {
-    /// Automatically follow the OS / taskbar light or dark theme (updates live).
     #[default]
     System,
-    /// Icon tuned for a light panel or taskbar.
     Light,
-    /// Icon tuned for a dark panel or taskbar.
     Dark,
 }
 
-/// Persisted collapsed state for collapsible sidebar sections.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidebarCollapsed {
     #[serde(default)]
@@ -90,10 +76,8 @@ pub struct SidebarCollapsed {
 pub struct AppConfig {
     #[serde(default)]
     pub recent_vaults: Vec<PathBuf>,
-    /// Application color theme (`system`, `light`, or `dark`). Defaults to `system`.
     #[serde(default)]
     pub theme: ThemePreference,
-    /// UI language override (`"en"`, `"ja"`, …). `None` follows the OS language automatically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     #[serde(default)]
@@ -112,73 +96,50 @@ pub struct AppConfig {
     pub oauth_google_client_secret: String,
     #[serde(default)]
     pub oauth_onedrive_client_id: String,
-    /// Serve KeePassZ browser extension requests (via `keepassz-proxy`) while the app runs.
-    /// On by default.
     #[serde(default = "default_true")]
     pub browser_integration: bool,
-    /// After a master-password unlock, allow unlocking again with OS authentication
-    /// (fingerprint / Touch ID / Windows Hello) until the app quits (on Windows, also after a
-    /// restart: `quick_unlock_keep_after_restart`). On by default; only takes effect when
-    /// system authentication is available.
     #[serde(default = "default_true")]
     pub quick_unlock: bool,
-    /// Windows: keep Quick Unlock after KeePassZ or Windows restarts, with the master password
-    /// saved on this PC behind a TPM-backed Windows Hello key. On by default; only takes effect
-    /// with `quick_unlock`.
     #[serde(default = "default_true")]
     pub quick_unlock_keep_after_restart: bool,
-    /// Keep KeePassZ running in the system tray when the window is closed. On by default;
-    /// falls back to quitting when the desktop environment has no system tray host.
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
-    /// Visual style of the system tray icon (`color` or `monochrome`).
     #[serde(default)]
     pub tray_icon_style: TrayIconStyle,
-    /// Light/dark variant of the system tray icon (`system`, `light`, or `dark`).
     #[serde(default)]
     pub tray_icon_theme: TrayIconTheme,
-    /// Last saved main-window size, maximized state, and (on Windows) position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<SavedWindowBounds>,
-    /// Preferred item list sort field.
     #[serde(default, deserialize_with = "deserialize_sort_field")]
     pub sort: SortField,
-    /// UI zoom in percent (`Ctrl` + `+` / `-` / `0`), one of [`UI_ZOOM_STEPS`].
     #[serde(default = "default_ui_zoom_percent")]
     pub ui_zoom_percent: u32,
-    /// Collapsed state of sidebar navigation sections (`Categories`, `Groups`, `Tags`, `Others`).
     #[serde(default)]
     pub sidebar_collapsed: SidebarCollapsed,
-    /// Settings overridden for this run only ([`AppConfig::override_for_session`]). Never
-    /// serialized.
     #[serde(skip)]
     session_overrides: Vec<SessionOverride>,
 }
 
-/// One setting overridden for this run: its JSON field with the in-memory value and the value
-/// `save` writes instead (`None` = field omitted).
 #[derive(Debug, Clone)]
 struct SessionOverride {
     key: String,
-    session: Option<serde_json::Value>,
-    persisted: Option<serde_json::Value>,
+    active_value: Option<serde_json::Value>,
+    original_value: Option<serde_json::Value>,
 }
 
-/// Zoom levels offered by the zoom shortcuts and the Settings stepper, in percent.
 pub const UI_ZOOM_STEPS: [u32; 9] = [75, 80, 90, 100, 110, 125, 150, 175, 200];
 pub const DEFAULT_UI_ZOOM_PERCENT: u32 = 100;
+const DEFAULT_AUTO_LOCK_MINUTES: u64 = 15;
+const MAX_RECENT_VAULTS: usize = 10;
 
 fn default_ui_zoom_percent() -> u32 {
     DEFAULT_UI_ZOOM_PERCENT
 }
 
-/// Clamps a (possibly hand-edited) zoom percentage into the supported range.
 pub fn normalize_ui_zoom_percent(percent: u32) -> u32 {
     percent.clamp(UI_ZOOM_STEPS[0], UI_ZOOM_STEPS[UI_ZOOM_STEPS.len() - 1])
 }
 
-/// The next zoom step above (`zoom_in`) or below the current percentage, staying put at the ends.
-/// A value between steps (e.g. hand-edited `95`) moves to the nearest step in that direction.
 pub fn step_ui_zoom_percent(current: u32, zoom_in: bool) -> u32 {
     let current = normalize_ui_zoom_percent(current);
     if zoom_in {
@@ -212,8 +173,7 @@ where
     }
 }
 
-/// Skip sync profiles that no longer parse (e.g. a backend that was removed, such as SFTP)
-/// instead of failing the whole config, which would reset every other setting to defaults.
+// Drop unparseable profiles (e.g. removed backends) rather than failing the whole config.
 fn deserialize_sync_profiles<'de, D>(
     deserializer: D,
 ) -> std::result::Result<BTreeMap<String, SyncProfile>, D::Error>
@@ -231,7 +191,6 @@ fn default_true() -> bool {
     true
 }
 
-/// The only clipboard auto-clear delay offered (besides never, stored as `0`).
 pub const CLIPBOARD_CLEAR_SECS: u64 = 90;
 
 fn default_clipboard_clear_secs() -> u64 {
@@ -239,7 +198,15 @@ fn default_clipboard_clear_secs() -> u64 {
 }
 
 fn default_auto_lock_minutes() -> u64 {
-    15
+    DEFAULT_AUTO_LOCK_MINUTES
+}
+
+fn apply_legacy_dark_mode_migration(raw: &serde_json::Value, config: &mut AppConfig) {
+    let explicit_theme_missing = raw.get("theme").is_none();
+    let legacy_dark_mode = raw.get("dark_mode").and_then(|v| v.as_bool()) == Some(true);
+    if explicit_theme_missing && legacy_dark_mode {
+        config.theme = ThemePreference::Dark;
+    }
 }
 
 impl Default for AppConfig {
@@ -287,19 +254,12 @@ impl<'de> Deserialize<'de> for AppConfig {
     {
         let value = serde_json::Value::deserialize(deserializer)?;
         let mut config = Self::deserialize(&value).map_err(serde::de::Error::custom)?;
-        // Migrate legacy `"dark_mode": true` configs written before `theme` existed.
-        // Legacy `"dark_mode": false` (the old default) upgrades cleanly to `ThemePreference::System`.
-        if value.get("theme").is_none()
-            && value.get("dark_mode").and_then(|v| v.as_bool()) == Some(true)
-        {
-            config.theme = ThemePreference::Dark;
-        }
+        apply_legacy_dark_mode_migration(&value, &mut config);
         Ok(config)
     }
 }
 
 impl AppConfig {
-    /// UI zoom factor (`1.0` = 100%).
     pub fn ui_zoom(&self) -> f32 {
         normalize_ui_zoom_percent(self.ui_zoom_percent) as f32 / 100.0
     }
@@ -322,8 +282,7 @@ impl AppConfig {
         }
         #[cfg(target_os = "macos")]
         {
-            // Honor explicit XDG_CONFIG_HOME overrides (e.g. sandboxed test runs); otherwise use
-            // the native macOS location `~/Library/Application Support/KeePassZ/config.json`.
+            // Honor XDG_CONFIG_HOME (used by sandboxed test runs) before the native macOS path.
             if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
                 && !xdg.is_empty()
             {
@@ -361,8 +320,7 @@ impl AppConfig {
 
     #[cfg(target_os = "macos")]
     fn legacy_macos_xdg_path() -> Option<PathBuf> {
-        // Never cross-read the user's real `~/.config/keepassz/config.json` when `XDG_CONFIG_HOME`
-        // explicitly isolates this run.
+        // Do not read the real ~/.config when XDG_CONFIG_HOME isolates this run.
         if std::env::var("XDG_CONFIG_HOME")
             .ok()
             .is_some_and(|v| !v.is_empty())
@@ -387,8 +345,6 @@ impl AppConfig {
         if let Ok(cfg) = Self::load_from(&path) {
             return cfg;
         }
-        // On macOS, transparently migrate an earlier `~/.config/keepassz/config.json` into
-        // `~/Library/Application Support/KeePassZ/config.json` on first load.
         #[cfg(target_os = "macos")]
         if !path.exists()
             && let Some(legacy) = Self::legacy_macos_xdg_path()
@@ -405,7 +361,7 @@ impl AppConfig {
         let raw = fs::read_to_string(path)?;
         let mut config: Self =
             serde_json::from_str(&raw).map_err(|e| VaultError::Config(e.to_string()))?;
-        // Earlier versions offered 15/30/60s; any non-zero delay now means the standard one.
+        // Any non-zero legacy delay collapses to the single supported auto-clear duration.
         if config.clipboard_clear_secs != 0 {
             config.clipboard_clear_secs = CLIPBOARD_CLEAR_SECS;
         }
@@ -438,10 +394,6 @@ impl AppConfig {
         Ok(())
     }
 
-    /// Applies `change` for this run only (debug launch overrides such as theme or zoom). The app
-    /// sees the new values, but `save` keeps writing the previous value of each setting `change`
-    /// touched for as long as that setting still holds the overridden value. Changing it to
-    /// anything else in the app is saved as usual.
     pub fn override_for_session(&mut self, change: impl FnOnce(&mut Self)) {
         let before = self.json_fields();
         change(self);
@@ -453,12 +405,11 @@ impl AppConfig {
                 continue;
             }
             match self.session_overrides.iter_mut().find(|o| &o.key == key) {
-                // Overridden twice: keep the value from disk.
-                Some(o) => o.session = new.cloned(),
+                Some(entry) => entry.active_value = new.cloned(),
                 None => self.session_overrides.push(SessionOverride {
                     key: key.clone(),
-                    session: new.cloned(),
-                    persisted: old.cloned(),
+                    active_value: new.cloned(),
+                    original_value: old.cloned(),
                 }),
             }
         }
@@ -471,17 +422,16 @@ impl AppConfig {
         }
     }
 
-    /// The config as `save` writes it: settings still at their session override get the value
-    /// they hid back.
     fn persisted_json(&self) -> serde_json::Value {
         let mut fields = self.json_fields();
-        for o in &self.session_overrides {
-            if fields.get(&o.key) != o.session.as_ref() {
-                continue; // changed in the app since: save the new value
+        for entry in &self.session_overrides {
+            let still_at_override = fields.get(&entry.key) == entry.active_value.as_ref();
+            if !still_at_override {
+                continue;
             }
-            match &o.persisted {
-                Some(value) => fields.insert(o.key.clone(), value.clone()),
-                None => fields.remove(&o.key),
+            match &entry.original_value {
+                Some(value) => fields.insert(entry.key.clone(), value.clone()),
+                None => fields.remove(&entry.key),
             };
         }
         serde_json::Value::Object(fields)
@@ -490,7 +440,7 @@ impl AppConfig {
     pub fn remember_vault(&mut self, vault_path: PathBuf) {
         self.recent_vaults.retain(|p| p != &vault_path);
         self.recent_vaults.insert(0, vault_path);
-        self.recent_vaults.truncate(10);
+        self.recent_vaults.truncate(MAX_RECENT_VAULTS);
     }
 
     pub fn vault_key(vault_path: &Path) -> String {
@@ -528,7 +478,6 @@ mod tests {
         assert_eq!(step_ui_zoom_percent(100, false), 90);
         assert_eq!(step_ui_zoom_percent(200, true), 200);
         assert_eq!(step_ui_zoom_percent(75, false), 75);
-        // Off-step values (hand-edited config) snap to the next step in that direction.
         assert_eq!(step_ui_zoom_percent(95, true), 100);
         assert_eq!(step_ui_zoom_percent(95, false), 90);
         assert_eq!(normalize_ui_zoom_percent(10), 75);
@@ -557,7 +506,6 @@ mod tests {
         });
         assert_eq!(cfg.theme, ThemePreference::Dark);
 
-        // Unrelated changes are saved; the overridden settings keep their previous values.
         cfg.remember_vault(PathBuf::from("/vaults/a.kdbx"));
         cfg.save_to(&path).unwrap();
         let on_disk = saved();
@@ -567,14 +515,12 @@ mod tests {
         assert_eq!(on_disk.ui_zoom_percent, 100);
         assert!(!fs::read_to_string(&path).unwrap().contains("\"language\""));
 
-        // A setting changed in the app after the override is saved.
         cfg.ui_zoom_percent = 175;
         cfg.save_to(&path).unwrap();
         let on_disk = saved();
         assert_eq!(on_disk.ui_zoom_percent, 175);
         assert_eq!(on_disk.theme, ThemePreference::Light);
 
-        // Overriding the same setting again still restores the value from disk.
         cfg.override_for_session(|c| c.theme = ThemePreference::System);
         cfg.save_to(&path).unwrap();
         assert_eq!(saved().theme, ThemePreference::Light);
@@ -668,12 +614,10 @@ mod tests {
             serde_json::from_str(r#"{"dark_mode": true}"#).expect("parse legacy dark");
         assert_eq!(legacy_dark.theme, ThemePreference::Dark);
 
-        // Legacy default `"dark_mode": false` (no explicit `theme`) upgrades to `System`.
         let legacy_default: AppConfig =
             serde_json::from_str(r#"{"dark_mode": false}"#).expect("parse legacy default");
         assert_eq!(legacy_default.theme, ThemePreference::System);
 
-        // Explicit `theme` always wins over any stale `dark_mode` field.
         let explicit_light: AppConfig =
             serde_json::from_str(r#"{"theme": "light", "dark_mode": true}"#)
                 .expect("parse explicit light");

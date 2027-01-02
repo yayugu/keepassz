@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { iconSurface, isProbe, parseCssColor, schemeAt } from "../src/content/surface";
+import { iconSurface, isCanvasColorProbe, parseCssColor, schemeAt } from "../src/content/surface";
 
 const RECT = { left: 0, top: 0, width: 300, height: 100 };
 
-/** jsdom has no layout: hit-testing returns `stack` (topmost first), or `el` and its ancestors. */
-function hits(el: Element, stack?: Element[]) {
+function mockHitTestStack(el: Element, stack?: Element[]) {
   const chain: Element[] = [];
   for (let cur: Element | null = el; cur; cur = cur.parentElement ?? (cur.getRootNode() as ShadowRoot).host ?? null) chain.push(cur);
   const from = () => stack ?? chain;
@@ -17,7 +16,7 @@ function hits(el: Element, stack?: Element[]) {
 function mount(html: string): HTMLInputElement {
   document.body.innerHTML = html;
   const input = document.querySelector("input")!;
-  if (input) hits(input);
+  if (input) mockHitTestStack(input);
   return input;
 }
 const icon = (input: HTMLInputElement) => iconSurface(input, { x: 1, y: 1 });
@@ -56,7 +55,7 @@ describe("in-field icon", () => {
     const root = $("span").attachShadow({ mode: "open" });
     root.innerHTML = `<input style="background:none;color:#fff">`;
     const input = root.querySelector("input")!;
-    hits(input);
+    mockHitTestStack(input);
     expect(icon(input).color).toBe("rgb(17 34 51)");
   });
 
@@ -80,32 +79,33 @@ describe("overlay scheme", () => {
 
   it("sees backdrops that are not ancestors", () => {
     document.body.innerHTML = `<div id="bg" style="background-color:#10131f"></div><p style="color:#fff">Hi</p>`;
-    hits($("p"), [$("p"), $("#bg"), document.body]);
+    mockHitTestStack($("p"), [$("p"), $("#bg"), document.body]);
     expect(schemeAt(RECT)).toBe("dark");
   });
 
   it("does not believe a background the page's text would vanish on", () => {
-    // The dark layer has `pointer-events: none`, so hit-testing misses it.
     document.body.innerHTML = `<main style="background-color:#fff"><p style="color:#fff">Hi</p></main>`;
-    hits($("main"));
+    mockHitTestStack($("main"));
     expect(schemeAt(RECT)).toBe("dark");
   });
 
-  it("goes by text drawn on an image, else by the colour behind it", () => {
+  it("goes by text drawn on an image", () => {
     document.body.innerHTML = `<main style="background:#fff url(x.png)"><p style="color:#fff">Hi</p></main>`;
-    hits($("main"));
+    mockHitTestStack($("main"));
     expect(schemeAt(RECT)).toBe("dark");
-    // Discord: a textless wrapper inherits a dark `color`; the only text sits on an opaque card.
+  });
+
+  it("falls back to the color behind an image when a textless wrapper inherits dark text", () => {
     document.body.innerHTML = `<div id="app" style="background-color:#111214;color:#111214"><div id="art"><img></div>
       <div id="card" style="background-color:#fff"><p style="color:#111">Welcome</p></div><div id="top"></div></div>`;
-    hits($("#top"), [$("#top"), $("img"), $("#art"), $("#app"), document.body]);
+    mockHitTestStack($("#top"), [$("#top"), $("img"), $("#art"), $("#app"), document.body]);
     expect(schemeAt(RECT)).toBe("dark");
   });
 
   it("ignores KeePassZ's own overlays", () => {
     document.body.innerHTML = `<div id="page" style="background-color:#fff"></div>
       <div data-kpz-overlay="toast.html" style="background-color:#000"></div>`;
-    hits($("#page"), [$("[data-kpz-overlay]"), $("#page")]);
+    mockHitTestStack($("#page"), [$("[data-kpz-overlay]"), $("#page")]);
     expect(schemeAt(RECT)).toBe("light");
   });
 
@@ -114,11 +114,11 @@ describe("overlay scheme", () => {
     const mo = new MutationObserver((rs) => rs.forEach((r) => nodes.push(...r.addedNodes, ...r.removedNodes)));
     document.body.innerHTML = `<p>Hi</p>`;
     mo.observe(document.documentElement, { childList: true, subtree: true });
-    hits($("p"));
+    mockHitTestStack($("p"));
     schemeAt(RECT);
     await Promise.resolve();
     mo.disconnect();
     expect(nodes.length).toBeGreaterThan(0);
-    expect(nodes.every(isProbe)).toBe(true);
+    expect(nodes.every(isCanvasColorProbe)).toBe(true);
   });
 });

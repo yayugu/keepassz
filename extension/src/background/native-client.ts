@@ -22,6 +22,15 @@ import type {
 
 export const KPZ_HOST_NAME = "org.keepassz.keepassz_browser";
 
+const HANDSHAKE_TIMEOUT_MS = 5_000;
+const LAUNCH_TIMEOUT_MS = 10_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+const USER_INTERACTION_TIMEOUT_MS = 120_000;
+
+const ERROR_CODE_DATABASE_LOCKED = "1";
+const ERROR_CODE_NOT_ASSOCIATED = "8";
+const ERROR_CODE_NO_LOGINS_FOUND = "15";
+
 interface PendingRequest {
   action: string;
   expectedNonce: string;
@@ -30,12 +39,6 @@ interface PendingRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
-/**
- * `locked` / `unlocked` are the app's broadcasts and `disconnected` ends an established session.
- * `status` fires when `getCapabilities` sees a different connection / lock / association state
- * than its previous answer (and on the first answer after the worker starts), which also catches
- * changes nothing announced: the app started, an association revoked in the app.
- */
 export type ClientEvent = "locked" | "unlocked" | "disconnected" | "status";
 type EventListener = (event: ClientEvent) => void;
 
@@ -58,7 +61,6 @@ export class NativeClient {
   private latestSeq = 0;
   private latest: Capabilities | null = null;
 
-  /** The newest `getCapabilities` answer, if any. */
   get latestCapabilities(): Capabilities | null {
     return this.latest;
   }
@@ -73,7 +75,6 @@ export class NativeClient {
       try {
         fn(ev);
       } catch {
-        // ignore listener errors
       }
     }
   }
@@ -103,9 +104,7 @@ export class NativeClient {
       return;
     }
 
-    // The host answers requests concurrently, so replies (errors included) are matched by the
-    // incremented request nonce. Only the proxy's own `kpz-launch-app` reply has no nonce, and
-    // it is registered with an empty one.
+    // Replies match by incremented nonce since the host answers concurrently; kpz-launch-app uses an empty nonce.
     const replyNonce = typeof msg.nonce === "string" ? msg.nonce : "";
     const idx = this.pending.findIndex((p) => p.action === action && p.expectedNonce === replyNonce);
     if (idx === -1) return;
@@ -149,13 +148,32 @@ export class NativeClient {
     port.onDisconnect.addListener(() => {
       const msg = chrome.runtime.lastError?.message ?? "Native host disconnected";
       if (this.port === port) {
-        // A host that exits during the handshake (app not running) was never connected.
-        const established = this.serverPublicKey !== null;
+        const wasEstablished = this.serverPublicKey !== null;
         this.resetSession(msg);
-        if (established) this.emit("disconnected");
+        if (wasEstablished) this.emit("disconnected");
       }
     });
     return port;
+  }
+
+  private async performPublicKeyHandshake(): Promise<void> {
+    const nonceB64 = toBase64(randomNonce());
+    const expectedNonce = incrementNonce(nonceB64);
+    const resp = await this.sendRaw(
+      {
+        action: "change-public-keys",
+        publicKey: toBase64(this.keyPair.publicKey),
+        nonce: nonceB64,
+        clientID: this.clientId,
+      },
+      "change-public-keys",
+      expectedNonce,
+      HANDSHAKE_TIMEOUT_MS,
+    );
+    const pk = typeof resp.publicKey === "string" ? resp.publicKey : "";
+    if (!pk) throw new Error("Missing server public key");
+    this.serverPublicKey = fromBase64(pk);
+    this.lastError = undefined;
   }
 
   async ensureConnected(): Promise<void> {
@@ -168,25 +186,8 @@ export class NativeClient {
       this.serverPublicKey = null;
       this.associated = false;
 
-      const port = this.openPort(KPZ_HOST_NAME);
-      this.port = port;
-      const nonceB64 = toBase64(randomNonce());
-      const expectedNonce = incrementNonce(nonceB64);
-      const resp = await this.sendRaw(
-        {
-          action: "change-public-keys",
-          publicKey: toBase64(this.keyPair.publicKey),
-          nonce: nonceB64,
-          clientID: this.clientId,
-        },
-        "change-public-keys",
-        expectedNonce,
-        5000,
-      );
-      const pk = typeof resp.publicKey === "string" ? resp.publicKey : "";
-      if (!pk) throw new Error("Missing server public key");
-      this.serverPublicKey = fromBase64(pk);
-      this.lastError = undefined;
+      this.port = this.openPort(KPZ_HOST_NAME);
+      await this.performPublicKeyHandshake();
     })();
 
     try {
@@ -208,13 +209,12 @@ export class NativeClient {
       this.keyPair = generateKeyPair();
       this.clientId = randomClientId();
 
-      const port = this.openPort(KPZ_HOST_NAME);
-      this.port = port;
+      this.port = this.openPort(KPZ_HOST_NAME);
       const launchResp = await this.sendRaw(
         { action: "kpz-launch-app" },
         "kpz-launch-app",
         "",
-        10000,
+        LAUNCH_TIMEOUT_MS,
       );
       if (launchResp.launched !== true) {
         const msg =
@@ -224,23 +224,7 @@ export class NativeClient {
         throw new Error(msg);
       }
 
-      const nonceB64 = toBase64(randomNonce());
-      const expectedNonce = incrementNonce(nonceB64);
-      const resp = await this.sendRaw(
-        {
-          action: "change-public-keys",
-          publicKey: toBase64(this.keyPair.publicKey),
-          nonce: nonceB64,
-          clientID: this.clientId,
-        },
-        "change-public-keys",
-        expectedNonce,
-        5000,
-      );
-      const pk = typeof resp.publicKey === "string" ? resp.publicKey : "";
-      if (!pk) throw new Error("Missing server public key");
-      this.serverPublicKey = fromBase64(pk);
-      this.lastError = undefined;
+      await this.performPublicKeyHandshake();
     })();
 
     try {
@@ -305,7 +289,7 @@ export class NativeClient {
     if (opts.triggerUnlock) {
       outer.triggerUnlock = "true";
     }
-    return this.sendRaw(outer, action, expectedNonce, opts.timeoutMs ?? 15000);
+    return this.sendRaw(outer, action, expectedNonce, opts.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
   }
 
   async testStoredAssociations(): Promise<AssociationKey | null> {
@@ -326,8 +310,7 @@ export class NativeClient {
         }
       } catch (e) {
         const code = (e as { errorCode?: string }).errorCode;
-        if (code === "1") {
-          // Database locked — propagate so caller knows vault is locked rather than unassociated.
+        if (code === ERROR_CODE_DATABASE_LOCKED) {
           throw e;
         }
       }
@@ -342,7 +325,7 @@ export class NativeClient {
     const ok = await this.testStoredAssociations();
     if (!ok) {
       const err = new Error("Not associated with KeePassZ") as Error & { errorCode?: string };
-      err.errorCode = "8";
+      err.errorCode = ERROR_CODE_NOT_ASSOCIATED;
       throw err;
     }
     return loadAssociations();
@@ -358,7 +341,7 @@ export class NativeClient {
         key: toBase64(this.keyPair.publicKey),
         idKey,
       },
-      { triggerUnlock: true, timeoutMs: 120000 },
+      { triggerUnlock: true, timeoutMs: USER_INTERACTION_TIMEOUT_MS },
     );
     const id = typeof resp.id === "string" ? resp.id : "";
     const hash = typeof resp.hash === "string" ? resp.hash : undefined;
@@ -372,8 +355,8 @@ export class NativeClient {
   async getCapabilities(): Promise<Capabilities> {
     const seq = ++this.capabilitiesSeq;
     const cap = await this.queryCapabilities();
-    // A query that started later already answered: its state is the newer one.
-    if (seq < this.latestSeq && this.latest) return this.latest;
+    const isStaleQuery = seq < this.latestSeq && this.latest !== null;
+    if (isStaleQuery) return this.latest!;
     const prev = this.latest;
     this.latest = cap;
     this.latestSeq = seq;
@@ -384,10 +367,9 @@ export class NativeClient {
   private async queryCapabilities(): Promise<Capabilities> {
     try {
       await this.ensureConnected();
-      const resp = await this.sendEncrypted("kpz-capabilities", {}, { timeoutMs: 5000 });
+      const resp = await this.sendEncrypted("kpz-capabilities", {}, { timeoutMs: HANDSHAKE_TIMEOUT_MS });
       const vaultUnlocked = Boolean(resp.vaultUnlocked);
-      // Checked every time, not only while unassociated: the app can revoke the association
-      // (Settings → Browser) without telling the connection.
+      // Re-verify every time because the app can revoke associations without pushing an event.
       let associated = false;
       if (vaultUnlocked) {
         try {
@@ -423,7 +405,7 @@ export class NativeClient {
       const resp = await this.sendEncrypted(
         "kpz-request-unlock",
         {},
-        { triggerUnlock: true, timeoutMs: 120000 },
+        { triggerUnlock: true, timeoutMs: USER_INTERACTION_TIMEOUT_MS },
       );
       if (resp.unlocked === true || resp.success === "true") {
         await this.testStoredAssociations().catch(() => null);
@@ -451,7 +433,7 @@ export class NativeClient {
       limit: params.limit ?? 100,
       offset: params.offset ?? 0,
     });
-    // Older apps treat an unknown filter as "all". Leave authentication to the browser.
+    // Older hosts ignore unknown filters and return all entries; require explicit httpAuth support.
     if (params.filter === "http-auth" && resp.httpAuth !== true) {
       return { entries: [], total: 0, matchedCount: 0 };
     }
@@ -462,7 +444,6 @@ export class NativeClient {
     };
   }
 
-  /** `matchUrl` asks whether the entry belongs to that page (`matchesUrl`). */
   async getEntry(uuid: string, includeSecret = false, matchUrl = ""): Promise<EntryDetail> {
     await this.ensureAssociated();
     const resp = await this.sendEncrypted("kpz-get-entry", {
@@ -473,7 +454,6 @@ export class NativeClient {
     return resp.entry as EntryDetail;
   }
 
-  /** Adds `url` to the entry's websites; false when it already matched. */
   async addEntryUrl(uuid: string, url: string): Promise<boolean> {
     await this.ensureAssociated();
     const resp = await this.sendEncrypted("kpz-add-url", { uuid, url });
@@ -486,7 +466,6 @@ export class NativeClient {
     return Array.isArray(resp.items) ? (resp.items as IdentitySuggestion[]) : [];
   }
 
-  /** Passkeys this vault could answer `publicKey` with, without signing anything. */
   async passkeyCandidates(params: {
     publicKey: unknown;
     origin: string;
@@ -523,7 +502,7 @@ export class NativeClient {
       return Array.isArray(resp.entries) ? (resp.entries as never[]) : [];
     } catch (e) {
       const code = (e as { errorCode?: string }).errorCode;
-      if (code === "15") return [];
+      if (code === ERROR_CODE_NO_LOGINS_FOUND) return [];
       throw e;
     }
   }
@@ -558,7 +537,6 @@ export class NativeClient {
     await this.sendEncrypted("kpz-open-entry", { uuid });
   }
 
-  /** Resolve a site's badge using the desktop catalog, without fetching a favicon. */
   async getSiteIcons(siteUrl: string): Promise<IconBundle & { siteIconId?: string }> {
     await this.ensureAssociated();
     const resp = await this.sendEncrypted("kpz-get-icons", { siteUrl });
@@ -614,7 +592,7 @@ export class NativeClient {
         targetEntryUuid: params.targetEntryUuid ?? "",
         keys: keys.map((k) => ({ id: k.id, key: k.key })),
       },
-      { triggerUnlock: true, timeoutMs: 120000 },
+      { triggerUnlock: true, timeoutMs: USER_INTERACTION_TIMEOUT_MS },
     );
     return (resp.response as Record<string, unknown>) ?? resp;
   }
@@ -623,7 +601,6 @@ export class NativeClient {
     publicKey: unknown;
     origin: string;
     relatedOrigins?: string[];
-    /** The passkey picked in the page (conditional mediation). */
     entryUuid?: string;
   }): Promise<Record<string, unknown>> {
     const keys = await this.ensureAssociated();
@@ -636,7 +613,7 @@ export class NativeClient {
         ...(params.entryUuid ? { entryUuid: params.entryUuid } : {}),
         keys: keys.map((k) => ({ id: k.id, key: k.key })),
       },
-      { triggerUnlock: true, timeoutMs: 120000 },
+      { triggerUnlock: true, timeoutMs: USER_INTERACTION_TIMEOUT_MS },
     );
     return (resp.response as Record<string, unknown>) ?? resp;
   }

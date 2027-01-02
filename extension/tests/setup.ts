@@ -1,5 +1,4 @@
-// jsdom has no layout, so no `ResizeObserver`; every supported browser has one.
-// Components that observe sizes get an observer that never fires.
+// jsdom lacks ResizeObserver; provide a no-op stub for components that observe layout.
 if (typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = class {
     observe(): void {}

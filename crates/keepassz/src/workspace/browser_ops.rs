@@ -1,10 +1,3 @@
-//! Vault-side handling of browser extension requests for the unlocked workspace.
-//!
-//! Policy: a paired browser is trusted. Filling, saving/updating logins, and routine passkeys
-//! never ask in the app. Only pairing a new browser shows a prompt — plus, for passkeys, an
-//! account chooser when several match and user verification (OS authentication or master
-//! password) when the site requires it.
-
 use base64::Engine as _;
 use gpui_kit::Context;
 use keepassz_core::browser::{
@@ -23,25 +16,18 @@ use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// Minimum gap between two browser-originated usage counts for the same entry.
-const BROWSER_USAGE_INTERVAL: Duration = Duration::from_secs(30 * 60);
+const BROWSER_USAGE_COOLDOWN: Duration = Duration::from_secs(30 * 60);
 
-/// Rate limit for usage counted from browser requests.
-///
-/// The extension sends `get-logins` on every page load with login fields and fills from its
-/// per-tab cache. Counting each request
-/// would measure page loads, so an entry counts at most once per [`BROWSER_USAGE_INTERVAL`]
-/// (one login visit, including a following `get-totp`).
+// Extensions send `get-logins` on every page load; count each entry at most once per cooldown.
 #[derive(Default)]
 pub(super) struct BrowserUsageThrottle {
     last_counted: HashMap<Uuid, Instant>,
 }
 
 impl BrowserUsageThrottle {
-    /// The entries among `ids` that should be counted now (and marks them as counted).
-    fn take(&mut self, ids: impl IntoIterator<Item = Uuid>, now: Instant) -> Vec<Uuid> {
+    fn take_due(&mut self, ids: impl IntoIterator<Item = Uuid>, now: Instant) -> Vec<Uuid> {
         self.last_counted
-            .retain(|_, t| now.saturating_duration_since(*t) < BROWSER_USAGE_INTERVAL);
+            .retain(|_, t| now.saturating_duration_since(*t) < BROWSER_USAGE_COOLDOWN);
         ids.into_iter()
             .filter(|id| {
                 let fresh = !self.last_counted.contains_key(id);
@@ -52,6 +38,10 @@ impl BrowserUsageThrottle {
             })
             .collect()
     }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 impl VaultWorkspace {
@@ -72,7 +62,6 @@ impl VaultWorkspace {
         }
     }
 
-    /// Answer a browser request immediately, or describe the prompt the user must answer.
     pub fn browser_request(
         &mut self,
         request: HostRequest,
@@ -126,7 +115,6 @@ impl VaultWorkspace {
                 }
             }
             HostRequest::GetTotp { uuid } => {
-                // Sent only when the user actually fills a TOTP field.
                 let totp = self.unlocked.vault.browser_totp(uuid);
                 if !totp.is_empty() {
                     self.record_browser_usage([uuid], cx);
@@ -186,6 +174,9 @@ impl VaultWorkspace {
                     Ok(p) => p,
                     Err(e) => return BrowserStep::Done(passkey_error(e)),
                 };
+                let chosen_account = chosen
+                    .filter(|id| plan.accounts.iter().any(|a| a.entry_id == *id))
+                    .or_else(|| (plan.accounts.len() == 1).then(|| plan.accounts[0].entry_id));
                 let pending = PendingPasskey {
                     op: PasskeyOp::Get {
                         public_key,
@@ -194,10 +185,7 @@ impl VaultWorkspace {
                         keys,
                     },
                     rp_id: plan.rp_id,
-                    // Picked in the extension's autofill UI, or the only one.
-                    chosen: chosen
-                        .filter(|id| plan.accounts.iter().any(|a| a.entry_id == *id))
-                        .or_else(|| (plan.accounts.len() == 1).then(|| plan.accounts[0].entry_id)),
+                    chosen: chosen_account,
                     verification_required: plan.verification_required,
                 };
                 if pending.chosen.is_none() {
@@ -339,65 +327,71 @@ impl VaultWorkspace {
             HostRequest::KpzGetIcons {
                 icon_ids,
                 custom_icon_uuids,
-            } => {
-                use crate::entry_icon::{custom_border_rgba, custom_tile_bg_hex};
-
-                let mut builtin = Map::new();
-                for id in icon_ids {
-                    if let Some(spec) = crate::entry_icon::find_entry_icon(&id) {
-                        let (light_bg, light_border) = spec.tile_hex_and_border_rgba(false, false);
-                        let (dark_bg, dark_border) = spec.tile_hex_and_border_rgba(true, false);
-                        let (_, selected_border) = spec.tile_hex_and_border_rgba(false, true);
-                        let svg = String::from_utf8_lossy(spec.svg_bytes).into_owned();
-                        let dark_svg = spec
-                            .dark_svg_bytes
-                            .map(|b| String::from_utf8_lossy(b).into_owned());
-                        builtin.insert(
-                            id,
-                            json!({
-                                "lightBg": format!("#{light_bg:06x}"),
-                                "darkBg": format!("#{dark_bg:06x}"),
-                                "lightBorder": light_border,
-                                "darkBorder": dark_border,
-                                "selectedBorder": selected_border,
-                                "svg": svg,
-                                "darkSvg": dark_svg,
-                            }),
-                        );
-                    }
-                }
-                let mut custom = Map::new();
-                for uuid in custom_icon_uuids {
-                    if let Some(bytes) = self.unlocked.vault.custom_icon_bytes(uuid) {
-                        let mime = if crate::entry_icon::is_svg_bytes(&bytes) {
-                            "image/svg+xml"
-                        } else {
-                            "image/png"
-                        };
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-                        custom.insert(
-                            uuid.simple().to_string(),
-                            json!(format!("data:{mime};base64,{b64}")),
-                        );
-                    }
-                }
-                Ok(HostReply::Json(json!({
-                    "builtin": builtin,
-                    "custom": custom,
-                    "customTile": {
-                        "lightBg": format!("#{:06x}", custom_tile_bg_hex(false)),
-                        "darkBg": format!("#{:06x}", custom_tile_bg_hex(true)),
-                        "lightBorder": custom_border_rgba(false, false),
-                        "darkBorder": custom_border_rgba(true, false),
-                        "selectedBorder": custom_border_rgba(false, true),
-                    },
-                })))
-            }
+            } => Ok(HostReply::Json(
+                self.browser_icons_json(icon_ids, custom_icon_uuids),
+            )),
         })
     }
 
-    /// Next step for a passkey request whose account (if any) is settled: verify the user when
-    /// the site requires it, else answer.
+    fn browser_icons_json(
+        &self,
+        icon_ids: Vec<String>,
+        custom_icon_uuids: Vec<Uuid>,
+    ) -> serde_json::Value {
+        use crate::entry_icon::{custom_border_rgba, custom_tile_bg_hex};
+
+        let mut builtin = Map::new();
+        for id in icon_ids {
+            if let Some(spec) = crate::entry_icon::find_entry_icon(&id) {
+                let (light_bg, light_border) = spec.tile_hex_and_border_rgba(false, false);
+                let (dark_bg, dark_border) = spec.tile_hex_and_border_rgba(true, false);
+                let (_, selected_border) = spec.tile_hex_and_border_rgba(false, true);
+                let svg = String::from_utf8_lossy(spec.svg_bytes).into_owned();
+                let dark_svg = spec
+                    .dark_svg_bytes
+                    .map(|b| String::from_utf8_lossy(b).into_owned());
+                builtin.insert(
+                    id,
+                    json!({
+                        "lightBg": format!("#{light_bg:06x}"),
+                        "darkBg": format!("#{dark_bg:06x}"),
+                        "lightBorder": light_border,
+                        "darkBorder": dark_border,
+                        "selectedBorder": selected_border,
+                        "svg": svg,
+                        "darkSvg": dark_svg,
+                    }),
+                );
+            }
+        }
+        let mut custom = Map::new();
+        for uuid in custom_icon_uuids {
+            if let Some(bytes) = self.unlocked.vault.custom_icon_bytes(uuid) {
+                let mime = if crate::entry_icon::is_svg_bytes(&bytes) {
+                    "image/svg+xml"
+                } else {
+                    "image/png"
+                };
+                let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                custom.insert(
+                    uuid.simple().to_string(),
+                    json!(format!("data:{mime};base64,{b64}")),
+                );
+            }
+        }
+        json!({
+            "builtin": builtin,
+            "custom": custom,
+            "customTile": {
+                "lightBg": format!("#{:06x}", custom_tile_bg_hex(false)),
+                "darkBg": format!("#{:06x}", custom_tile_bg_hex(true)),
+                "lightBorder": custom_border_rgba(false, false),
+                "darkBorder": custom_border_rgba(true, false),
+                "selectedBorder": custom_border_rgba(false, true),
+            },
+        })
+    }
+
     pub fn browser_passkey_continue(
         &mut self,
         pending: PendingPasskey,
@@ -410,7 +404,6 @@ impl VaultWorkspace {
         BrowserStep::Done(self.browser_passkey_finish(pending, verified, cx))
     }
 
-    /// Perform the passkey operation and produce the browser reply.
     pub fn browser_passkey_finish(
         &mut self,
         pending: PendingPasskey,
@@ -474,30 +467,22 @@ impl VaultWorkspace {
         Ok(HostReply::Passkey(outcome.response()))
     }
 
-    /// Count usage for entries served to the browser, rate-limited per entry.
     fn record_browser_usage(
         &mut self,
         ids: impl IntoIterator<Item = Uuid>,
         cx: &mut Context<Self>,
     ) {
-        let ids = self.browser_usage.take(ids, Instant::now());
+        let ids = self.browser_usage.take_due(ids, Instant::now());
         self.record_entries_usage(ids, cx);
     }
 
-    /// Check a re-entered master password (passkey user verification without OS auth).
     pub fn verify_master_password(&self, candidate: &SecretString) -> bool {
-        let expected = self.unlocked.master_password.expose_secret().as_bytes();
-        let given = candidate.expose_secret().as_bytes();
-        // Constant-time over the common length.
-        expected.len() == given.len()
-            && expected
-                .iter()
-                .zip(given)
-                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-                == 0
+        constant_time_eq(
+            self.unlocked.master_password.expose_secret().as_bytes(),
+            candidate.expose_secret().as_bytes(),
+        )
     }
 
-    /// Apply the user's answer to a prompt and produce the next step for the browser request.
     pub fn browser_resolve(
         &mut self,
         kind: PromptKind,
@@ -530,7 +515,7 @@ impl VaultWorkspace {
                 pending.chosen = Some(id);
                 return self.browser_passkey_continue(pending, false, cx);
             }
-            // The caller checked the password before resolving.
+            // Caller verified the password before resolving.
             (PromptKind::VerifyPassword { pending }, PromptDecision::Password(_)) => {
                 self.browser_passkey_finish(pending, true, cx)
             }
@@ -546,24 +531,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn browser_usage_counts_each_entry_once_per_interval() {
+    fn browser_usage_counts_each_entry_once_per_cooldown() {
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         let t0 = Instant::now();
         let mut throttle = BrowserUsageThrottle::default();
-        assert_eq!(throttle.take([a, b], t0), vec![a, b]);
-        // Page reloads / a following get-totp within the window do not count again.
-        assert!(throttle.take([a], t0 + Duration::from_secs(5)).is_empty());
+        assert_eq!(throttle.take_due([a, b], t0), vec![a, b]);
         assert!(
             throttle
-                .take([a, b], t0 + BROWSER_USAGE_INTERVAL / 2)
+                .take_due([a], t0 + Duration::from_secs(5))
                 .is_empty()
         );
-        // The window is measured from the last count, not the last request.
-        let later = t0 + BROWSER_USAGE_INTERVAL;
-        assert_eq!(throttle.take([b, a], later), vec![b, a]);
         assert!(
             throttle
-                .take([a], later + Duration::from_secs(1))
+                .take_due([a, b], t0 + BROWSER_USAGE_COOLDOWN / 2)
+                .is_empty()
+        );
+        let at_cooldown_end = t0 + BROWSER_USAGE_COOLDOWN;
+        assert_eq!(throttle.take_due([b, a], at_cooldown_end), vec![b, a]);
+        assert!(
+            throttle
+                .take_due([a], at_cooldown_end + Duration::from_secs(1))
                 .is_empty()
         );
     }

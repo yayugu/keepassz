@@ -1,21 +1,5 @@
-//! Native OS window & taskbar icon synchronization.
-//!
-//! - **Windows**: `build.rs` embeds Light/Dark icons in regular and compact groups. At runtime
-//!   we query the Windows taskbar theme (`SystemUsesLightTheme`) and apply the matching icon via
-//!   `WM_SETICON` (`ICON_BIG` and `ICON_SMALL`), updating live whenever OS appearance changes.
-//! - **Linux**: Window icons are resolved by the compositor (Wayland/X11) from
-//!   `app_id = "org.keepassz.KeePassZ"` via `org.keepassz.KeePassZ.desktop` and the `hicolor`
-//!   icon theme (`data/icons/linux/hicolor/`).
-//! - **macOS**: App bundle icons are packaged with `Assets.car` (Light + Dark appearances) and
-//!   `KeePassZ.icns` from `data/icons/macos/`. At runtime, [`sync_app_icon`] applies the matching
-//!   Apple HIG Light or Dark Dock icon (`NSApplication.applicationIconImage`) following macOS's
-//!   system appearance (`AppleInterfaceStyle`) and updates live when macOS switches Light/Dark.
-//!   [`set_dock_visible`] toggles `NSApplicationActivationPolicy` between `Regular` (Dock + menu
-//!   bar while a window is open) and `Accessory` (menu bar only while closed to tray).
-
 use gpui_kit::Window;
 
-/// Apply the OS-appropriate application icon at startup and subscribe to live OS theme changes.
 #[cfg(target_os = "macos")]
 pub fn sync_app_icon() {
     mac_impl::sync_app_icon();
@@ -24,7 +8,6 @@ pub fn sync_app_icon() {
 #[cfg(not(target_os = "macos"))]
 pub fn sync_app_icon() {}
 
-/// Show (`Regular`) or hide (`Accessory`) KeePassZ in the macOS Dock and App Switcher.
 #[cfg(target_os = "macos")]
 pub fn set_dock_visible(visible: bool) {
     mac_impl::set_dock_visible(visible);
@@ -33,7 +16,6 @@ pub fn set_dock_visible(visible: bool) {
 #[cfg(not(target_os = "macos"))]
 pub fn set_dock_visible(_visible: bool) {}
 
-/// Apply the OS-appropriate runtime window icon for the current system taskbar/shell theme.
 #[cfg(windows)]
 pub fn sync_window_icon(window: &Window) {
     win_impl::sync_window_icon(window);
@@ -42,19 +24,25 @@ pub fn sync_window_icon(window: &Window) {
 #[cfg(not(windows))]
 pub fn sync_window_icon(_window: &Window) {}
 
-/// Embedded Win32 icon resource IDs (`1` = light taskbar, `2` = dark taskbar; defined in `build.rs`).
 #[cfg(windows)]
 pub const ICON_RES_LIGHT: u16 = 1;
 #[cfg(windows)]
 pub const ICON_RES_DARK: u16 = 2;
+#[cfg(windows)]
+const ICON_RES_SMALL_LIGHT: u16 = 3;
+#[cfg(windows)]
+const ICON_RES_SMALL_DARK: u16 = 4;
 
-/// ICON_SMALL and notification icons stay compact even at high display scale.
+// ICON_SMALL and notification icons use compact artwork even at high display scale.
 #[cfg(windows)]
 pub fn small_icon_resource_id(dark: bool) -> u16 {
-    if dark { 4 } else { 3 }
+    if dark {
+        ICON_RES_SMALL_DARK
+    } else {
+        ICON_RES_SMALL_LIGHT
+    }
 }
 
-/// Detect whether the Windows taskbar currently uses Dark mode (`SystemUsesLightTheme == 0`).
 #[cfg(windows)]
 pub fn is_taskbar_dark() -> bool {
     win_impl::is_windows_taskbar_dark(None)
@@ -88,8 +76,7 @@ mod win_impl {
             let Ok(module) = GetModuleHandleW(None) else {
                 return;
             };
-            // The taskbar and Alt+Tab use the detailed mark even when ICON_BIG is 32px.
-            // DPI selects the frame within the group, not the artwork.
+            // Taskbar and Alt+Tab use the detailed mark; DPI selects the frame, not the artwork.
             let big_id = if dark { ICON_RES_DARK } else { ICON_RES_LIGHT };
             let res_name = PCWSTR(usize::from(big_id) as *const u16);
 
@@ -137,10 +124,7 @@ mod win_impl {
         }
     }
 
-    /// Detect whether the Windows taskbar uses Dark mode.
-    ///
-    /// On Windows 11, taskbar color is controlled by `SystemUsesLightTheme` (independent of
-    /// `AppsUseLightTheme` in Custom color mode). Falls back to GPUI's `window.appearance()`.
+    // Windows 11 taskbar theme follows SystemUsesLightTheme, independent of AppsUseLightTheme.
     pub(super) fn is_windows_taskbar_dark(window: Option<&Window>) -> bool {
         #[cfg(debug_assertions)]
         if let Ok(override_theme) = std::env::var("KEEPASSZ_ICON_THEME") {
@@ -264,8 +248,6 @@ mod mac_impl {
         });
     }
 
-    /// Sync the Dock / App Switcher icon to macOS's Light or Dark appearance and keep it updated
-    /// live when macOS switches appearance.
     pub fn sync_app_icon() {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
@@ -274,8 +256,6 @@ mod mac_impl {
         apply_icon(mtm);
     }
 
-    /// Toggle whether KeePassZ appears in the Dock and App Switcher (`Regular`) or runs strictly
-    /// in the menu bar (`Accessory`).
     pub fn set_dock_visible(visible: bool) {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
@@ -290,8 +270,7 @@ mod mac_impl {
             app.setActivationPolicy(target);
         }
         if visible {
-            // Re-apply after transitioning Accessory -> Regular so the Dock tile picks up the
-            // matching Light/Dark icon immediately.
+            // Re-apply after Accessory -> Regular so the Dock tile refreshes immediately.
             apply_icon(mtm);
         }
     }

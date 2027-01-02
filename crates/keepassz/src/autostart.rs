@@ -1,23 +1,12 @@
-//! Cross-platform login autostart management.
-//!
-//! Launches KeePassZ with `--minimized` when the user signs in:
-//! - **Linux**: XDG Autostart desktop entry (`$XDG_CONFIG_HOME/autostart/org.keepassz.KeePassZ.desktop`).
-//! - **Windows**: Registry Run value (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\KeePassZ`).
-//! - **macOS**: User LaunchAgent plist (`~/Library/LaunchAgents/org.keepassz.KeePassZ.plist`).
-
 use std::io;
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 use std::path::Path;
 use std::path::PathBuf;
 
-/// CLI flag passed by autostart entries so KeePassZ opens directly in the system tray.
 pub const MINIMIZED_FLAG: &str = "--minimized";
 
-/// Resolve the executable path to register for login autostart.
-///
-/// On Linux AppImage runs, `current_exe()` points inside a transient `/tmp/.mount_*` directory
-/// that disappears on reboot; prefer `$APPIMAGE` when present.
 fn autostart_executable() -> io::Result<PathBuf> {
+    // AppImage's current_exe() points inside a transient /tmp/.mount_* directory.
     #[cfg(target_os = "linux")]
     if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(appimage));
@@ -25,7 +14,6 @@ fn autostart_executable() -> io::Result<PathBuf> {
     std::env::current_exe()
 }
 
-/// Escape an executable path for a freedesktop `.desktop` `Exec=` field.
 #[cfg(any(target_os = "linux", test))]
 fn format_desktop_exec(exe: &Path) -> String {
     let raw = exe.to_string_lossy();
@@ -194,7 +182,7 @@ mod imp {
                 Some(&mut size),
             )
         };
-        rc == ERROR_SUCCESS && size > 2
+        rc == ERROR_SUCCESS && size > std::mem::size_of::<u16>() as u32
     }
 
     pub fn set_enabled(enabled: bool) -> io::Result<()> {
@@ -358,12 +346,10 @@ mod imp {
     }
 }
 
-/// Whether KeePassZ is currently registered to start at OS login.
 pub fn is_enabled() -> bool {
     imp::is_enabled()
 }
 
-/// Register or unregister KeePassZ login autostart (minimized in the system tray).
 pub fn set_enabled(enabled: bool) -> io::Result<()> {
     imp::set_enabled(enabled)
 }

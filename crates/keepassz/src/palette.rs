@@ -1,19 +1,11 @@
-//! Centralized UI color palette defined in OKLCH.
-//!
-//! All application UI colors live here in one place so Light and Dark tokens can be read and
-//! compared side-by-side. External service/brand icon hexes stay in `entry_icon.rs` /
-//! `brand_icon.rs`.
-
 use std::sync::OnceLock;
 
 use gpui_kit::{Hsla, Rgba};
 
-/// Convert an opaque OKLCH color (`l` in `0..=1`, `c >= 0`, `h` in degrees) to GPUI [`Hsla`].
 pub fn oklch(l: f32, c: f32, h: f32) -> Hsla {
     oklcha(l, c, h, 1.0)
 }
 
-/// Convert an OKLCH color with alpha (`a` in `0..=1`) to GPUI [`Hsla`].
 pub fn oklcha(l: f32, c: f32, h: f32, a: f32) -> Hsla {
     let h_rad = h.to_radians();
     let lab_a = c * h_rad.cos();
@@ -50,15 +42,12 @@ fn linear_to_srgb(c: f32) -> f32 {
     }
 }
 
-/// Complete UI color palette for a theme mode (Light or Dark).
 pub struct Palette {
-    // ── Primitives ───────────────────────────────────────────────────────────
     pub transparent: Hsla,
     pub white: Hsla,
     pub on_primary_muted: Hsla,
     pub window_border: Hsla,
 
-    // ── Surfaces & Borders ───────────────────────────────────────────────────
     pub bg: Hsla,
     pub sidebar: Hsla,
     pub card: Hsla,
@@ -79,13 +68,11 @@ pub struct Palette {
     pub tag_chip_hover: Hsla,
     pub tag_chip_active: Hsla,
 
-    // ── Text & Scrollbar ─────────────────────────────────────────────────────
     pub fg: Hsla,
     pub muted_fg: Hsla,
     pub scrollbar_thumb: Hsla,
     pub scrollbar_thumb_hover: Hsla,
 
-    // ── Brand Teal (H = 181°) ────────────────────────────────────────────────
     pub primary: Hsla,
     pub primary_hover: Hsla,
     pub primary_active: Hsla,
@@ -94,7 +81,6 @@ pub struct Palette {
     pub link_hover: Hsla,
     pub detail_label: Hsla,
     pub favorite_star: Hsla,
-    /// Shared teal base for translucent tints (apply `.opacity(...)` at call sites).
     pub teal_tint: Hsla,
     pub list_active: Hsla,
     pub selection: Hsla,
@@ -102,7 +88,6 @@ pub struct Palette {
     pub teal_fg_bright: Hsla,
     pub search_banner_fg: Hsla,
 
-    // ── Controls, Overlays & Window Chrome ───────────────────────────────────
     pub strength_track: Hsla,
     pub slider_track: Hsla,
     pub slider_thumb_border: Hsla,
@@ -114,7 +99,6 @@ pub struct Palette {
     pub scrim: Hsla,
     pub settings_scrim: Hsla,
 
-    // ── Semantic / Status ────────────────────────────────────────────────────
     pub danger: Hsla,
     pub success: Hsla,
     pub success_tint: Hsla,
@@ -126,7 +110,6 @@ pub struct Palette {
     pub keyfile_badge_bg: Hsla,
     pub keyfile_badge_fg: Hsla,
 
-    // ── Password Syntax & Strength ───────────────────────────────────────────
     pub ch_digit: Hsla,
     pub ch_symbol: Hsla,
 
@@ -136,11 +119,9 @@ pub struct Palette {
     pub strength_strong: Hsla,
     pub strength_fantastic: Hsla,
 
-    // ── Browser Prompt Header Accents (bg, fg) ───────────────────────────────
     pub browser_associate: (Hsla, Hsla),
     pub browser_access: (Hsla, Hsla),
 
-    // ── Settings Navigation Icon Badges (bg, fg) ─────────────────────────────
     pub settings_nav_general: (Hsla, Hsla),
     pub settings_nav_vault: (Hsla, Hsla),
     pub settings_nav_sync: (Hsla, Hsla),
@@ -148,12 +129,10 @@ pub struct Palette {
     pub settings_nav_security: (Hsla, Hsla),
     pub settings_nav_about: (Hsla, Hsla),
 
-    // ── Monogram Avatar Palettes (bg, fg) ────────────────────────────────────
     pub avatar_selected: (Hsla, Hsla),
     pub avatars: [(Hsla, Hsla); 7],
 }
 
-/// Cached Light / Dark UI palette.
 pub fn palette(dark: bool) -> &'static Palette {
     static LIGHT: OnceLock<Palette> = OnceLock::new();
     static DARK: OnceLock<Palette> = OnceLock::new();
@@ -169,8 +148,6 @@ impl Palette {
     fn build(dark: bool) -> Self {
         let pick = |light: Hsla, dark_c: Hsla| if dark { dark_c } else { light };
 
-        // Core hue anchors:
-        //   Light neutrals: H = 264°   Dark neutrals: H = 271°   Brand teal: H = 181°
         let white = oklch(1.000, 0.000, 0.0);
         let teal_tint = oklch(0.708, 0.121, 181.0);
         let fg = pick(oklch(0.210, 0.032, 264.0), oklch(0.961, 0.005, 271.0));
@@ -179,19 +156,45 @@ impl Palette {
         let input_bg = pick(oklch(1.000, 0.000, 0.0), oklch(0.294, 0.013, 271.0));
         let border = pick(oklch(0.918, 0.009, 264.0), oklch(0.338, 0.016, 271.0));
 
-        // Mode-matched semantic colors.
         let danger  = pick(oklch(0.580, 0.210,  26.5), oklch(0.710, 0.175,  24.0));
         let success = pick(oklch(0.688, 0.152, 156.7), oklch(0.750, 0.165, 152.0));
         let info    = oklch(0.665, 0.135, 239.1);
 
+        let avatar_blue = (
+            pick(oklcha(0.615, 0.150, 250.3, 0.16), oklcha(0.660, 0.140, 250.0, 0.22)),
+            pick(oklch(0.513, 0.133, 251.0),        oklch(0.790, 0.105, 250.0)),
+        );
+        let avatar_emerald = (
+            pick(oklcha(0.698, 0.162, 154.0, 0.16), oklcha(0.660, 0.140, 154.0, 0.22)),
+            pick(oklch(0.552, 0.130, 153.8),        oklch(0.790, 0.105, 154.0)),
+        );
+        let avatar_violet = (
+            pick(oklcha(0.572, 0.197, 307.0, 0.16), oklcha(0.660, 0.140, 307.0, 0.22)),
+            pick(oklch(0.461, 0.189, 305.7),        oklch(0.790, 0.105, 307.0)),
+        );
+        let avatar_amber = (
+            pick(oklcha(0.680, 0.162,  51.0, 0.16), oklcha(0.660, 0.140,  55.0, 0.22)),
+            pick(oklch(0.566, 0.137,  50.7),        oklch(0.790, 0.105,  55.0)),
+        );
+        let avatar_rose = (
+            pick(oklcha(0.599, 0.197,   7.8, 0.16), oklcha(0.660, 0.140,   6.0, 0.22)),
+            pick(oklch(0.508, 0.181,   9.8),        oklch(0.790, 0.105,   6.0)),
+        );
+        let avatar_cyan = (
+            pick(oklcha(0.725, 0.117, 201.7, 0.16), oklcha(0.660, 0.105, 201.0, 0.22)),
+            pick(oklch(0.585, 0.094, 201.7),        oklch(0.790, 0.095, 201.0)),
+        );
+        let avatar_indigo = (
+            pick(oklcha(0.521, 0.191, 273.0, 0.16), oklcha(0.660, 0.140, 273.0, 0.22)),
+            pick(oklch(0.410, 0.188, 270.3),        oklch(0.790, 0.105, 273.0)),
+        );
+
         Self {
-            // ── Primitives ───────────────────────────────────────────────────
             transparent:      oklcha(0.000, 0.000,   0.0, 0.00),
             white,
             on_primary_muted: oklcha(1.000, 0.000,   0.0, 0.80),
             window_border:    pick(oklcha(0.000, 0.000,   0.0, 0.14), oklcha(1.000, 0.000,   0.0, 0.14)),
 
-            // ── Surfaces & Borders                  Light                          Dark
             bg:               pick(oklch(1.000, 0.000,   0.0), oklch(0.240, 0.006, 271.0)),
             sidebar:          pick(oklch(0.970, 0.003, 264.0), oklch(0.209, 0.006, 271.0)),
             card,
@@ -212,13 +215,11 @@ impl Palette {
             tag_chip_hover:   pick(oklch(0.933, 0.010, 264.0), oklch(0.340, 0.018, 271.0)),
             tag_chip_active:  pick(oklch(0.901, 0.016, 264.0), oklch(0.384, 0.022, 271.0)),
 
-            // ── Text & Scrollbar                    Light                          Dark
             fg,
             muted_fg:              pick(oklch(0.554, 0.041, 264.0), oklch(0.683, 0.020, 271.0)),
             scrollbar_thumb:       pick(oklcha(0.465, 0.000,  0.0, 0.28), oklcha(0.724, 0.000,  0.0, 0.25)),
             scrollbar_thumb_hover: pick(oklcha(0.371, 0.000,  0.0, 0.48), oklcha(0.805, 0.000,  0.0, 0.42)),
 
-            // ── Brand Teal (H = 181°)               Light                          Dark
             primary,
             primary_hover:    pick(oklch(0.522, 0.089, 181.0), oklch(0.692, 0.116, 181.0)),
             primary_active:   pick(oklch(0.460, 0.078, 181.0), oklch(0.554, 0.092, 181.0)),
@@ -234,7 +235,6 @@ impl Palette {
             teal_fg_bright:   oklch(0.860, 0.105, 181.0),
             search_banner_fg: pick(fg,                         oklch(0.951, 0.018, 181.0)),
 
-            // ── Controls, Overlays & Window Chrome  Light                          Dark
             strength_track:      pick(oklcha(0.000, 0.000, 0.0, 0.07),  oklcha(1.000, 0.000, 0.0, 0.08)),
             slider_track:        pick(oklcha(0.000, 0.000, 0.0, 0.12),  oklcha(1.000, 0.000, 0.0, 0.14)),
             slider_thumb_border: pick(oklcha(0.000, 0.000, 0.0, 0.18),  oklcha(0.000, 0.000, 0.0, 0.35)),
@@ -246,7 +246,6 @@ impl Palette {
             scrim:               pick(oklcha(0.000, 0.000, 0.0, 0.38),  oklcha(0.000, 0.000, 0.0, 0.52)),
             settings_scrim:      pick(oklcha(0.000, 0.000, 0.0, 0.36),  oklcha(0.000, 0.000, 0.0, 0.56)),
 
-            // ── Semantic / Status                   Light                          Dark
             danger,
             success,
             success_tint:      oklch(0.706, 0.168, 153.6),
@@ -258,7 +257,6 @@ impl Palette {
             keyfile_badge_bg:  oklcha(0.684, 0.123, 225.5, 0.14),
             keyfile_badge_fg:  pick(oklch(0.541, 0.099, 225.9), oklch(0.828, 0.090, 220.3)),
 
-            // ── Password Syntax & Strength          Light                          Dark
             ch_digit:  pick(oklch(0.540, 0.155, 255.0), oklch(0.760, 0.130, 247.0)),
             ch_symbol: pick(oklch(0.550, 0.155,  42.0), oklch(0.765, 0.125,  50.0)),
 
@@ -268,12 +266,9 @@ impl Palette {
             strength_strong:    oklch(0.700, 0.185, 148.0),
             strength_fantastic: oklch(0.650, 0.190, 149.0),
 
-            // ── Browser Prompt Header Accents (bg, fg) ───────────────────────
             browser_associate: (oklcha(0.618, 0.159, 250.9, 0.16), oklch(0.648, 0.155, 250.2)),
             browser_access:    (oklcha(0.802, 0.187, 155.6, 0.16), oklch(0.826, 0.186, 156.4)),
 
-            // ── Settings Navigation Icon Badges ──────────────────────────────
-            // Light: crisp original hues; Dark: uniform L=0.750 across all 6 icons.
             settings_nav_general: (
                 pick(oklcha(0.623, 0.208, 355.7, 0.16), oklcha(0.680, 0.140, 355.0, 0.16)),
                 pick(oklch(0.664, 0.198, 354.2),        oklch(0.750, 0.125, 355.0)),
@@ -299,45 +294,15 @@ impl Palette {
                 pick(oklch(0.781, 0.183, 155.5),        oklch(0.750, 0.125, 154.0)),
             ),
 
-            // ── Monogram Avatar Palettes (bg, fg) ────────────────────────────
-            // Light: crisp original hues; Dark: uniform L=0.790 / C across all 7 hues.
             avatar_selected: (oklcha(1.000, 0.000, 0.0, 0.22), white),
             avatars: [
-                // Blue
-                (
-                    pick(oklcha(0.615, 0.150, 250.3, 0.16), oklcha(0.660, 0.140, 250.0, 0.22)),
-                    pick(oklch(0.513, 0.133, 251.0),        oklch(0.790, 0.105, 250.0)),
-                ),
-                // Emerald
-                (
-                    pick(oklcha(0.698, 0.162, 154.0, 0.16), oklcha(0.660, 0.140, 154.0, 0.22)),
-                    pick(oklch(0.552, 0.130, 153.8),        oklch(0.790, 0.105, 154.0)),
-                ),
-                // Violet
-                (
-                    pick(oklcha(0.572, 0.197, 307.0, 0.16), oklcha(0.660, 0.140, 307.0, 0.22)),
-                    pick(oklch(0.461, 0.189, 305.7),        oklch(0.790, 0.105, 307.0)),
-                ),
-                // Amber
-                (
-                    pick(oklcha(0.680, 0.162,  51.0, 0.16), oklcha(0.660, 0.140,  55.0, 0.22)),
-                    pick(oklch(0.566, 0.137,  50.7),        oklch(0.790, 0.105,  55.0)),
-                ),
-                // Rose
-                (
-                    pick(oklcha(0.599, 0.197,   7.8, 0.16), oklcha(0.660, 0.140,   6.0, 0.22)),
-                    pick(oklch(0.508, 0.181,   9.8),        oklch(0.790, 0.105,   6.0)),
-                ),
-                // Cyan
-                (
-                    pick(oklcha(0.725, 0.117, 201.7, 0.16), oklcha(0.660, 0.105, 201.0, 0.22)),
-                    pick(oklch(0.585, 0.094, 201.7),        oklch(0.790, 0.095, 201.0)),
-                ),
-                // Indigo
-                (
-                    pick(oklcha(0.521, 0.191, 273.0, 0.16), oklcha(0.660, 0.140, 273.0, 0.22)),
-                    pick(oklch(0.410, 0.188, 270.3),        oklch(0.790, 0.105, 273.0)),
-                ),
+                avatar_blue,
+                avatar_emerald,
+                avatar_violet,
+                avatar_amber,
+                avatar_rose,
+                avatar_cyan,
+                avatar_indigo,
             ],
         }
     }

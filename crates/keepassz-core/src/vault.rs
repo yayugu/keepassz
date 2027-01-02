@@ -34,36 +34,30 @@ pub const ARCHIVE_GROUP_NAME: &str = "Archive";
 const ARCHIVE_ROLE_KEY: &str = "keepassz.role";
 const ARCHIVE_ROLE_VALUE: &str = "archive";
 const ARCHIVED_FROM_KEY: &str = "keepassz.archived_from";
-/// KDBX4 `Entry/CustomData` key storing the ordered JSON array of custom field names.
 pub const FIELD_ORDER_CUSTOM_DATA_KEY: &str = "keepassz.field_order";
 
-/// Prefix for KeePassXC / KeePass2Android / KeePassium / KeePassDX additional URL string fields
-/// (`KP2A_URL`, `KP2A_URL_1`, `KP2A_URL_2`, ...).
+// KeePassXC / KeePass2Android / KeePassium / KeePassDX additional URL field prefix.
 pub const ADDITIONAL_URL_PREFIX: &str = "KP2A_URL";
 
-/// True when a KDBX `<String>` field key represents an additional browser-matching URL.
+const DEFAULT_KDF_ITERATIONS: u64 = 3;
+const DEFAULT_KDF_MEMORY_BYTES: u64 = 32 * 1024 * 1024;
+const DEFAULT_KDF_PARALLELISM: u32 = 2;
+
 pub fn is_additional_url_field(key: &str) -> bool {
     key.starts_with(ADDITIONAL_URL_PREFIX)
 }
 
-/// KeePassZ's KDF for new vaults and for vaults upgraded from KDBX 3.x / 4.0.
-///
-/// Argon2id, 32 MiB, 3 passes, 2 lanes:
-/// - 32 MiB keeps iOS AutoFill (KeePassium/Strongbox, ~120 MB budget shared with the XML DOM)
-///   working while still forcing a GPU/ASIC attacker to hold 32 MiB per guess.
-/// - 3 passes keeps unlock well under a second on low-end phones (Snapdragon 680 class);
-///   ~30–50 ms on an M1-class desktop.
-/// - 2 lanes: up to ~1.7x faster on multi-core devices, ~5% slower when forced single-threaded.
+// 32 MiB stays within iOS AutoFill's ~120 MB budget (KeePassium/Strongbox) alongside the XML DOM;
+// 3 passes / 2 lanes keep unlock under 1s on low-end phones.
 pub fn default_kdf_config() -> KdfConfig {
     KdfConfig::Argon2id {
-        iterations: 3,
-        memory: 32 * 1024 * 1024,
-        parallelism: 2,
+        iterations: DEFAULT_KDF_ITERATIONS,
+        memory: DEFAULT_KDF_MEMORY_BYTES,
+        parallelism: DEFAULT_KDF_PARALLELISM,
         version: argon2::Version::Version13,
     }
 }
 
-/// Sidebar navigation filter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarFilter {
     All,
@@ -109,14 +103,12 @@ impl SortField {
     }
 }
 
-/// Summary of an auto-classified category across active entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CategorySummary {
     pub category: EntryCategory,
     pub count: usize,
 }
 
-/// Summary of a user-visible group (excluding Recycle Bin).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupSummary {
     pub id: Uuid,
@@ -124,14 +116,12 @@ pub struct GroupSummary {
     pub count: usize,
 }
 
-/// Summary of a tag across active entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagSummary {
     pub name: String,
     pub count: usize,
 }
 
-/// Precomputed sidebar statistics captured in a single traversal (fast even for 1,000+ entries).
 #[derive(Debug, Clone, Default)]
 pub struct SidebarSnapshot {
     pub active_count: usize,
@@ -146,7 +136,6 @@ pub struct SidebarSnapshot {
     pub tags: Vec<TagSummary>,
 }
 
-/// User-defined custom KDBX string field (plain or memory-protected secret).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomField {
     pub name: String,
@@ -154,8 +143,6 @@ pub struct CustomField {
     pub protected: bool,
 }
 
-/// Metadata for a KDBX4 binary file attachment on an entry.
-/// Raw bytes are loaded on demand via [`Vault::get_attachment_data`] so `EntryDetail` stays cheap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentInfo {
     pub name: String,
@@ -163,12 +150,12 @@ pub struct AttachmentInfo {
     pub protected: bool,
 }
 
-/// Attachment entry submitted in [`EntryDraft`] when creating or updating an entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DraftAttachment {
-    /// Keep an existing attachment on the entry (optionally renaming it).
-    Existing { original_name: String, name: String },
-    /// Attach new raw bytes (stored as KDBX4 inner-header binary, memory-protected by default).
+    Existing {
+        original_name: String,
+        name: String,
+    },
     New {
         name: String,
         data: Vec<u8>,
@@ -176,14 +163,12 @@ pub enum DraftAttachment {
     },
 }
 
-/// Lightweight summary of a vault entry for list views and search results.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntrySummary {
     pub id: Uuid,
     pub title: String,
     pub username: String,
     pub url: String,
-    /// Best secondary preview text for list rows (username -> url -> first plain custom field).
     pub subtitle: String,
     pub group_id: Uuid,
     pub group_name: String,
@@ -202,30 +187,24 @@ pub struct EntrySummary {
     pub usage_count: usize,
 }
 
-/// Editable fields for creating or updating an entry.
 #[derive(Debug, Clone, Default)]
 pub struct EntryDraft {
     pub title: String,
     pub username: String,
     pub password: String,
     pub url: String,
-    /// Additional URLs persisted in KDBX4 `KP2A_URL_1`, `KP2A_URL_2`, ... fields (browser autofill).
     pub additional_urls: Vec<String>,
     pub totp_uri: String,
     pub notes: String,
     pub custom_fields: Vec<CustomField>,
-    /// `None` leaves existing attachments untouched; `Some(list)` replaces them.
     pub attachments: Option<Vec<DraftAttachment>>,
     pub tags: Vec<String>,
     pub favorite: bool,
     pub group_id: Option<Uuid>,
     pub icon_choice: EntryIconChoice,
-    /// Optional explicit template to persist in `entry.custom_data["keepassz.template"]`.
-    /// `None` leaves any existing `keepassz.template` value untouched.
     pub template: Option<EntryTemplate>,
 }
 
-/// Current TOTP code snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TotpSnapshot {
     pub code: String,
@@ -234,7 +213,6 @@ pub struct TotpSnapshot {
     pub period_secs: u64,
 }
 
-/// Full view of a single entry (password remains wrapped until explicitly exposed).
 #[derive(Debug, Clone)]
 pub struct EntryDetail {
     pub id: Uuid,
@@ -242,7 +220,6 @@ pub struct EntryDetail {
     pub username: String,
     pub password: SecretString,
     pub url: String,
-    /// Additional URLs read from KDBX4 `KP2A_URL*` fields in natural key order.
     pub additional_urls: Vec<String>,
     pub totp_uri: String,
     pub totp: Option<TotpSnapshot>,
@@ -256,65 +233,44 @@ pub struct EntryDetail {
     pub group_id: Uuid,
     pub group_name: String,
     pub icon: EntryIcon,
-    /// Explicit built-in `EntryIcon` override stored in `custom_data["keepassz.icon"]`, if any.
     pub explicit_builtin_icon: Option<String>,
-    /// KDBX4 `CustomIcon` UUID attached to this entry, if any.
     pub custom_icon_id: Option<Uuid>,
-    /// Effective [`EntryTemplate`] (explicit `keepassz.template` if stored, else field-inferred).
     pub template: EntryTemplate,
-    /// Explicit [`EntryTemplate`] stored in `custom_data["keepassz.template"]`, if any.
     pub explicit_template: Option<EntryTemplate>,
     pub created: Option<NaiveDateTime>,
     pub last_modified: Option<NaiveDateTime>,
-    /// Intermediate historical modification timestamps (newest-first, deduplicated against
-    /// `last_modified` and `created`), populated from KDBX entry history.
     pub history_timestamps: Vec<NaiveDateTime>,
-    /// Passkey stored in this entry (KeePassXC `KPEX_PASSKEY_*` fields), if any.
     pub passkey: Option<PasskeySummary>,
 }
 
 impl EntryDetail {
-    /// True when the entry has an explicit user-chosen icon (built-in override or KDBX4 custom icon).
     pub fn has_manual_icon(&self) -> bool {
         self.explicit_builtin_icon.is_some() || self.custom_icon_id.is_some()
     }
 }
 
-/// Display info for an entry's passkey (the private key never leaves the vault).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PasskeySummary {
     pub rp_id: String,
     pub username: String,
 }
 
-/// Outcome of saving a vault to disk.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SaveReport {
-    /// Original format label (e.g. `"KDBX 3.1"`) when this save upgraded an on-disk
-    /// KDBX 3.x vault to KDBX 4.1.
     pub upgraded_from: Option<String>,
-    /// Automatic backup created in `.keepassz-backups/` before upgrading or merging, if any.
     pub backup_path: Option<PathBuf>,
-    /// SHA-256 (hex) of the bytes now on disk. Pass it as `known_sha256` to the next
-    /// [`Vault::save_file_merging`] call.
     pub sha256: String,
-    /// `Some(merge events)` when another app had rewritten the file since it was opened or last
-    /// saved, and its changes were merged into this vault before writing.
     pub merged_external: Option<usize>,
 }
 
-/// Rewrites of the file between our check and our rename that a merging save absorbs before
-/// giving up (another app saving several times within one KDF run).
 const MAX_MERGING_SAVE_ATTEMPTS: usize = 3;
 
-/// In-memory unlocked KeePassZ vault backed by `keepass-rs`.
 #[derive(Clone)]
 pub struct Vault {
     pub(crate) db: Database,
 }
 
 impl Vault {
-    /// Create a brand-new empty KDBX4 vault with Recycle Bin enabled.
     pub fn new(name: impl Into<String>) -> Self {
         let mut db = Database::new();
         db.config.kdf_config = default_kdf_config();
@@ -323,7 +279,6 @@ impl Vault {
         Self { db }
     }
 
-    /// Open an existing `.kdbx` file from disk using a master password (and optional keyfile).
     pub fn open_file(
         path: impl AsRef<Path>,
         password: &SecretString,
@@ -335,8 +290,6 @@ impl Vault {
         Ok(Self::from_opened(db))
     }
 
-    /// Like [`Vault::open_file`], also returning the SHA-256 (hex) of the bytes that were read,
-    /// for the `known_sha256` of a later [`Vault::save_file_merging`].
     pub fn open_file_with_sha256(
         path: impl AsRef<Path>,
         password: &SecretString,
@@ -347,7 +300,6 @@ impl Vault {
         Ok((vault, sha256_hex(&bytes)))
     }
 
-    /// Open a `.kdbx` database directly from encrypted bytes in memory.
     pub fn open_bytes(
         bytes: &[u8],
         password: &SecretString,
@@ -359,14 +311,8 @@ impl Vault {
         Ok(Self::from_opened(db))
     }
 
-    /// `keepass-rs` only writes KDBX 4.1:
-    /// - KDBX 4.0 (KeePassXC's default) is upgraded silently in memory on open.
-    /// - KDBX 3.x is also upgraded in memory so saves and sync merges succeed; the first
-    ///   `save_file*` call that overwrites an on-disk KDBX 3.x file backs it up first.
-    /// - KeePass 1 (`.kdb`) and newer KDBX 4.2+ files are intentionally NOT auto-converted.
-    /// - Upgraded files also switch to [`default_kdf_config`] unconditionally (legacy AES-KDF with
-    ///   tens of millions of rounds unlocks slowly and is not memory-hard). Existing KDBX 4.1
-    ///   files keep their KDF.
+    // keepass-rs only writes KDBX 4.1; upgrade KDBX 3.x/4.0 (and legacy KDFs) on open,
+    // leaving KDB 1 and KDBX 4.2+ untouched so they stay read-only.
     fn from_opened(mut db: Database) -> Self {
         if matches!(
             db.config.version,
@@ -396,7 +342,6 @@ impl Vault {
         }
     }
 
-    /// Encrypt and serialize this vault into KDBX4 bytes in memory.
     pub fn save_bytes(&self, password: &SecretString, keyfile: Option<&Path>) -> Result<Vec<u8>> {
         self.ensure_writable_version()?;
         let key = build_database_key(password, keyfile)?;
@@ -405,11 +350,8 @@ impl Vault {
         Ok(buf)
     }
 
-    /// Perform an entry-level KDBX merge from another decrypted vault into `self`.
-    /// Returns the number of merged events applied.
     pub fn merge_from(&mut self, other: &Vault) -> Result<usize> {
-        // The merge points `Meta/RecycleBinUUID` at the source's bin when the source changed it
-        // later, so remember ours to reconcile the two afterwards.
+        // Snapshot before merge because db.merge may overwrite Meta/RecycleBinUUID.
         let our_bin = RecycleBin::of(&self.db.meta);
 
         let log = self
@@ -417,25 +359,13 @@ impl Vault {
             .merge(&other.db)
             .map_err(|e| VaultError::Merge(e.to_string()))?;
 
-        // `keepass-rs` ignores `usage_count` and `last_access` during merges: keep the higher
-        // count and the later access.
-        for other_entry in other.db.iter_all_entries() {
-            if let Some(mut dest_entry) = self.db.entry_mut(other_entry.id()) {
-                let other_times = &other_entry.times;
-                dest_entry.times.usage_count =
-                    dest_entry.times.usage_count.max(other_times.usage_count);
-                dest_entry.times.last_access =
-                    dest_entry.times.last_access.max(other_times.last_access);
-            }
-        }
-
+        merge_usage_stats(&mut self.db, &other.db);
         let group_changes =
             reconcile_special_groups(&mut self.db, our_bin, RecycleBin::of(&other.db.meta))?;
         Ok(log.events.len() + group_changes)
     }
 
-    /// Increment an entry's standard KDBX4 `<UsageCount>` and update `<LastAccessTime>` without
-    /// modifying `<LastModificationTime>` (so usage tracking never creates KDBX merge conflicts).
+    // Intentionally leaves last_modification untouched so usage tracking never causes merge conflicts.
     pub fn record_entry_usage(&mut self, id: Uuid) -> bool {
         let Some(mut entry) = self.db.entry_mut(id.into()) else {
             return false;
@@ -446,9 +376,6 @@ impl Vault {
         true
     }
 
-    /// Atomically save the vault to disk (write temp file in same directory -> sync -> rename).
-    /// When overwriting an on-disk KDBX 3.x file for the first time, automatically creates a
-    /// rotating backup in `.keepassz-backups/` before upgrading it to KDBX 4.1.
     pub fn save_file(
         &self,
         path: impl AsRef<Path>,
@@ -459,8 +386,6 @@ impl Vault {
             .map(|_| ())
     }
 
-    /// Like [`Vault::save_file`], returning details if this save upgraded an on-disk KDBX 3.x file.
-    /// Overwrites whatever is on disk: an open vault saves with [`Vault::save_file_merging`].
     pub fn save_file_with_report(
         &self,
         path: impl AsRef<Path>,
@@ -470,16 +395,6 @@ impl Vault {
         self.save_file_inner(path.as_ref(), password, keyfile, false, None)
     }
 
-    /// Save over `path` without losing what another app (KeePassXC, a phone syncing the file
-    /// through Syncthing / Dropbox, a second KeePassZ) wrote since this vault last saw the file.
-    ///
-    /// `known_sha256` is the file's hash as this vault last saw it
-    /// ([`Vault::open_file_with_sha256`] or the previous [`SaveReport::sha256`]). When the file no
-    /// longer matches, it is backed up to `.keepassz-backups/`, decrypted with the same
-    /// credentials, and merged into `self` before writing, so `self` ends up holding the merged
-    /// vault ([`SaveReport::merged_external`]). `None`, or a file that no longer exists, writes
-    /// unconditionally. A changed file that can't be decrypted is never overwritten
-    /// ([`VaultError::ExternalChangeUnreadable`]).
     pub fn save_file_merging(
         &mut self,
         path: impl AsRef<Path>,
@@ -497,9 +412,6 @@ impl Vault {
         )
     }
 
-    /// [`Vault::save_file_merging`] for a master password change: the file on disk is read with
-    /// `current_password`, the vault is written with `new_password`, and the previous file is
-    /// always backed up to `.keepassz-backups/` first.
     pub fn save_file_merging_with_new_password(
         &mut self,
         path: impl AsRef<Path>,
@@ -518,6 +430,33 @@ impl Vault {
         )
     }
 
+    fn merge_external_disk_change(
+        &mut self,
+        path: &Path,
+        disk_password: &SecretString,
+        keyfile: Option<&Path>,
+        known_sha: &str,
+        merge_backup: &mut Option<PathBuf>,
+        merged_external: &mut Option<usize>,
+    ) -> Result<Option<String>> {
+        match fs::read(path) {
+            Ok(disk) => {
+                let disk_sha = sha256_hex(&disk);
+                if disk_sha != known_sha {
+                    let theirs = Vault::open_bytes(&disk, disk_password, keyfile)
+                        .map_err(|e| VaultError::ExternalChangeUnreadable(e.to_string()))?;
+                    if merge_backup.is_none() {
+                        *merge_backup = crate::sync::engine::backup_file_io(path)?;
+                    }
+                    *merged_external.get_or_insert(0) += self.merge_from(&theirs)?;
+                }
+                Ok(Some(disk_sha))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     fn save_merging_inner(
         &mut self,
         path: &Path,
@@ -531,29 +470,19 @@ impl Vault {
         let mut merged_external: Option<usize> = None;
         let mut merge_backup: Option<PathBuf> = None;
         for _ in 0..MAX_MERGING_SAVE_ATTEMPTS {
-            // Hash the file must still have right before our rename (`None`: no check).
-            let mut on_disk = None;
-            if let Some(known_sha) = &known {
-                match fs::read(path) {
-                    Ok(disk) => {
-                        let disk_sha = sha256_hex(&disk);
-                        if &disk_sha != known_sha {
-                            let theirs = Vault::open_bytes(&disk, disk_password, keyfile)
-                                .map_err(|e| VaultError::ExternalChangeUnreadable(e.to_string()))?;
-                            if merge_backup.is_none() {
-                                merge_backup = crate::sync::engine::backup_file_io(path)?;
-                            }
-                            *merged_external.get_or_insert(0) += self.merge_from(&theirs)?;
-                        }
-                        on_disk = Some(disk_sha);
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e.into()),
-                }
-            }
+            let on_disk = match &known {
+                Some(known_sha) => self.merge_external_disk_change(
+                    path,
+                    disk_password,
+                    keyfile,
+                    known_sha,
+                    &mut merge_backup,
+                    &mut merged_external,
+                )?,
+                None => None,
+            };
             let backup = always_backup && merge_backup.is_none();
             match self.save_file_inner(path, password, keyfile, backup, on_disk.as_deref()) {
-                // Rewritten again while we encrypted: merge that version too, then retry.
                 Err(VaultError::ExternalChangeRace) => known = on_disk,
                 Ok(mut report) => {
                     report.merged_external = merged_external;
@@ -568,8 +497,6 @@ impl Vault {
         Err(VaultError::ExternalChangeRace)
     }
 
-    /// Write atomically (temp file in the same directory, fsync, rename). With `expect_on_disk`,
-    /// the rename only happens while the file still has that hash (else `ExternalChangeRace`).
     fn save_file_inner(
         &self,
         path: &Path,
@@ -592,50 +519,17 @@ impl Vault {
 
         let bytes = self.save_bytes(password, keyfile)?;
         let written = (|| -> Result<SaveReport> {
-            let mut tmp_file = File::create(&tmp_path)?;
-            // Keep the vault's existing permissions (owner-only for new vaults) instead of the
-            // umask default the fresh temp file gets.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let mode = fs::metadata(path)
-                    .map(|m| m.permissions().mode() & 0o7777)
-                    .unwrap_or(0o600);
-                tmp_file.set_permissions(fs::Permissions::from_mode(mode))?;
-            }
-            #[cfg(not(unix))]
-            if let Ok(meta) = fs::metadata(path) {
-                tmp_file.set_permissions(meta.permissions())?;
-            }
-            tmp_file.write_all(&bytes)?;
-            tmp_file.flush()?;
-            tmp_file.sync_all()?;
-            drop(tmp_file);
-
+            write_synced_temp_file(&tmp_path, path, &bytes)?;
             if let Some(expected) = expect_on_disk {
-                match fs::read(path) {
-                    Ok(disk) if sha256_hex(&disk) == expected => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Ok(_) => return Err(VaultError::ExternalChangeRace),
-                    Err(e) => return Err(e.into()),
-                }
+                verify_expected_disk_hash(path, expected)?;
             }
-
-            // Back up the previous on-disk file when requested (e.g. master password change) or
-            // once before upgrading an on-disk KDBX 3.x file to KDBX 4.1.
-            let upgraded_from = on_disk_kdb3_version(path).map(|prev| format_db_version(&prev));
-            let backup_path = if always_backup || upgraded_from.is_some() {
-                crate::sync::engine::backup_file_io(path)?
-            } else {
-                None
-            };
+            let (upgraded_from, backup_path) = backup_before_overwrite(path, always_backup)?;
             let report = SaveReport {
                 upgraded_from,
                 backup_path,
                 sha256: sha256_hex(&bytes),
                 merged_external: None,
             };
-
             fs::rename(&tmp_path, path)?;
             Ok(report)
         })();
@@ -654,8 +548,6 @@ impl Vault {
             .unwrap_or("Vault")
     }
 
-    /// Rename the vault (`Meta/DatabaseName` + `DatabaseNameChanged`).
-    /// Returns `false` if the trimmed name is empty or unchanged.
     pub fn set_name(&mut self, name: impl Into<String>) -> bool {
         let trimmed = name.into().trim().to_string();
         if trimmed.is_empty() || self.db.meta.database_name.as_deref() == Some(trimmed.as_str()) {
@@ -666,7 +558,6 @@ impl Vault {
         true
     }
 
-    /// Record the current timestamp in KDBX4 `Meta/MasterKeyChanged`.
     pub fn mark_master_key_changed(&mut self) {
         self.db.meta.master_key_changed = Some(Times::now());
     }
@@ -679,8 +570,6 @@ impl Vault {
         self.db.recycle_bin().map(|g| g.id())
     }
 
-    /// Locate the KDBX4-interoperable Archive group (prefers explicit `keepassz.role=archive`,
-    /// falling back to a top-level `"Archive"` group with `EnableSearching=false`).
     pub(crate) fn archive_group_id(&self) -> Option<GroupId> {
         let bin_id = self.recycle_bin_id();
         let mut fallback: Option<GroupId> = None;
@@ -701,6 +590,12 @@ impl Vault {
             }
         }
         fallback
+    }
+
+    fn is_builtin_group(&self, target: GroupId) -> bool {
+        target == self.db.root().id()
+            || Some(target) == self.archive_group_id()
+            || Some(target) == self.recycle_bin_id()
     }
 
     fn ensure_archive_group(&mut self) -> GroupId {
@@ -737,7 +632,6 @@ impl Vault {
         bin_id
     }
 
-    /// Add a top-level group under the root group.
     pub fn add_group(&mut self, name: impl Into<String>) -> Uuid {
         let mut root = self.db.root_mut();
         let mut group = root.add_group();
@@ -745,7 +639,6 @@ impl Vault {
         group.id().uuid()
     }
 
-    /// Rename a user group (rejects empty names and special groups such as Root, Archive, Trash).
     pub fn rename_group(&mut self, id: Uuid, new_name: impl Into<String>) -> Result<()> {
         let trimmed = new_name.into().trim().to_string();
         if trimmed.is_empty() {
@@ -754,10 +647,7 @@ impl Vault {
             ));
         }
         let target = GroupId::from_uuid(id);
-        if target == self.db.root().id()
-            || Some(target) == self.archive_group_id()
-            || Some(target) == self.recycle_bin_id()
-        {
+        if self.is_builtin_group(target) {
             return Err(VaultError::InvalidInput(
                 "Cannot rename this built-in group".to_string(),
             ));
@@ -772,15 +662,9 @@ impl Vault {
         Ok(())
     }
 
-    /// Delete a user group after safely moving any contained entries to either Root
-    /// (`move_entries_to_root == true`) or the Recycle Bin (`false`). Returns the number of
-    /// entries moved before removing the group.
     pub fn delete_group(&mut self, id: Uuid, move_entries_to_root: bool) -> Result<usize> {
         let target = GroupId::from_uuid(id);
-        if target == self.db.root().id()
-            || Some(target) == self.archive_group_id()
-            || Some(target) == self.recycle_bin_id()
-        {
+        if self.is_builtin_group(target) {
             return Err(VaultError::InvalidInput(
                 "Cannot delete this built-in group".to_string(),
             ));
@@ -806,8 +690,7 @@ impl Vault {
                 }
             }
         }
-        // Tracked removal records the group (and any empty subgroups) in `DeletedObjects`, so a
-        // merge with a copy that still has it deletes it there instead of bringing it back.
+        // Tracked removal records DeletedObjects so merges propagate the deletion.
         if let Some(mut group) = self.db.group_mut(target) {
             group
                 .track_changes()
@@ -817,8 +700,6 @@ impl Vault {
         Ok(moved)
     }
 
-    /// Rename a user tag across all entries in the vault (merges cleanly if `new_tag` already exists).
-    /// Returns the number of entries updated.
     pub fn rename_tag(&mut self, old_tag: &str, new_tag: impl Into<String>) -> Result<usize> {
         let old_trimmed = old_tag.trim();
         let new_trimmed = new_tag.into().trim().to_string();
@@ -878,7 +759,6 @@ impl Vault {
         Ok(updated)
     }
 
-    /// Remove a user tag from all entries in the vault. Returns the number of entries updated.
     pub fn delete_tag(&mut self, tag: &str) -> Result<usize> {
         let trimmed = tag.trim();
         if trimmed.is_empty() || is_internal_tag(trimmed) {
@@ -908,7 +788,6 @@ impl Vault {
         Ok(updated)
     }
 
-    /// Add a new entry and return its UUID.
     pub fn add_entry(&mut self, draft: EntryDraft) -> Result<Uuid> {
         let target_group_id = draft
             .group_id
@@ -934,7 +813,6 @@ impl Vault {
         Ok(entry_uuid)
     }
 
-    /// Update an existing entry while recording its prior version in KDBX history.
     pub fn update_entry(&mut self, id: Uuid, draft: EntryDraft) -> Result<()> {
         let now = Times::now();
         {
@@ -965,7 +843,6 @@ impl Vault {
         Ok(())
     }
 
-    /// Read the raw binary bytes of a named attachment on an entry.
     pub fn get_attachment_data(&self, entry_id: Uuid, name: &str) -> Result<Vec<u8>> {
         let entry = self
             .db
@@ -977,8 +854,6 @@ impl Vault {
         Ok(att.get().to_vec())
     }
 
-    /// Attach a file directly to an existing entry (memory-protected in KDBX4).
-    /// Returns the stored filename (deduplicated with ` (2)`, ` (3)`, ... if a collision occurs).
     pub fn add_attachment(
         &mut self,
         entry_id: Uuid,
@@ -1003,7 +878,6 @@ impl Vault {
         Ok(unique)
     }
 
-    /// Remove a named attachment from an existing entry (cleaning up unreferenced KDBX4 binaries).
     pub fn remove_attachment(&mut self, entry_id: Uuid, name: &str) -> Result<()> {
         let exists = self
             .db
@@ -1021,12 +895,10 @@ impl Vault {
         Ok(())
     }
 
-    /// Total number of binary attachments currently stored in the KDBX4 database pool.
     pub fn attachment_pool_count(&self) -> usize {
         self.db.num_attachments()
     }
 
-    /// Retrieve raw image bytes (typically PNG) for a KDBX4 `CustomIcon` stored in the vault.
     pub fn custom_icon_bytes(&self, icon_uuid: Uuid) -> Option<Vec<u8>> {
         self.db
             .iter_all_custom_icons()
@@ -1034,12 +906,10 @@ impl Vault {
             .map(|ci| ci.data.clone())
     }
 
-    /// Number of KDBX4 `CustomIcons` currently stored in `Meta/CustomIcons`.
     pub fn custom_icon_count(&self) -> usize {
         self.db.num_custom_icons()
     }
 
-    /// Toggle whether an entry is marked as Favorite.
     pub fn toggle_favorite(&mut self, id: Uuid) -> Result<bool> {
         let now = Times::now();
         let mut entry = self
@@ -1056,7 +926,6 @@ impl Vault {
         Ok(!is_fav)
     }
 
-    /// Explicitly set an entry's Favorite state. Returns `Ok(true)` if the state changed.
     pub fn set_entry_favorite(&mut self, id: Uuid, favorite: bool) -> Result<bool> {
         let now = Times::now();
         let mut entry = self
@@ -1076,7 +945,6 @@ impl Vault {
         Ok(true)
     }
 
-    /// Move an entry to a specific group (e.g. via drag-and-drop). Returns `Ok(true)` if moved.
     pub fn move_entry_to_group(&mut self, id: Uuid, target_group_id: Uuid) -> Result<bool> {
         let target = GroupId::from_uuid(target_group_id);
         if self.db.group(target).is_none() {
@@ -1105,7 +973,6 @@ impl Vault {
         Ok(true)
     }
 
-    /// Attach a user tag to an entry (no-op if already present). Returns `Ok(true)` if added.
     pub fn add_tag_to_entry(&mut self, id: Uuid, tag: &str) -> Result<bool> {
         let trimmed = tag.trim();
         if trimmed.is_empty() || is_internal_tag(trimmed) {
@@ -1143,8 +1010,6 @@ impl Vault {
         Ok(true)
     }
 
-    /// Move an entry into the KDBX4-interoperable Archive group (`EnableSearching=false`,
-    /// `EnableAutoType=false`), remembering its original group so `unarchive_entry` restores it.
     pub fn archive_entry(&mut self, id: Uuid) -> Result<()> {
         if self.is_entry_in_archive(id) {
             return Ok(());
@@ -1184,7 +1049,6 @@ impl Vault {
         Ok(())
     }
 
-    /// Restore an archived entry back to its original group (or root if that group no longer exists).
     pub fn unarchive_entry(&mut self, id: Uuid) -> Result<()> {
         let bin_id = self.recycle_bin_id();
         let archive_id = self.archive_group_id();
@@ -1217,7 +1081,6 @@ impl Vault {
         Ok(())
     }
 
-    /// Move an entry to the Recycle Bin (or delete permanently if already in Trash).
     pub fn move_to_trash(&mut self, id: Uuid) -> Result<()> {
         if self.is_entry_in_trash(id) {
             return self.delete_permanently(id);
@@ -1226,25 +1089,22 @@ impl Vault {
         move_entry_stamped(&mut self.db, id, bin_id)
     }
 
-    /// Restore an entry from the Recycle Bin back to the root group.
     pub fn restore_from_trash(&mut self, id: Uuid) -> Result<()> {
         let root_id = self.db.root().id();
         move_entry_stamped(&mut self.db, id, root_id)
     }
 
-    /// Permanently delete an entry from the database, recording it in `DeletedObjects` so a
-    /// merge with a copy that still has it deletes it there too instead of bringing it back.
     pub fn delete_permanently(&mut self, id: Uuid) -> Result<()> {
         let entry = self
             .db
             .entry_mut(id.into())
             .ok_or(VaultError::EntryNotFound(id))?;
         entry.remove();
+        // Record in DeletedObjects so merges propagate the deletion.
         self.db.deleted_objects.insert(id, Some(Times::now()));
         Ok(())
     }
 
-    /// Permanently delete all entries currently in the Recycle Bin.
     pub fn empty_trash(&mut self) {
         let Some(bin_id) = self.recycle_bin_id() else {
             return;
@@ -1288,7 +1148,6 @@ impl Vault {
         self.is_entry_in_group_subtree(id, self.archive_group_id())
     }
 
-    /// List all non-trash, non-archive subgroups under root with recursive entry counts.
     pub fn groups(&self) -> Vec<GroupSummary> {
         let bin_id = self.recycle_bin_id();
         let archive_id = self.archive_group_id();
@@ -1307,7 +1166,6 @@ impl Vault {
         out
     }
 
-    /// List all user tags across active (non-trash) entries, excluding internal tags (`Favorite`, `Passkey`).
     pub fn tags(&self) -> Vec<TagSummary> {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         for item in self.list_entries(&SidebarFilter::All, "", SortField::Title) {
@@ -1343,101 +1201,11 @@ impl Vault {
             .len()
     }
 
-    /// Compute all sidebar counts, categories, groups, and tags in one pass for smooth UI rendering.
     pub fn sidebar_snapshot(&self) -> SidebarSnapshot {
         let bin_id = self.recycle_bin_id();
         let archive_id = self.archive_group_id();
-        let mut active_count = 0usize;
-        let mut favorites_count = 0usize;
-        let mut passkeys_count = 0usize;
-        let mut totp_count = 0usize;
-        let mut attachments_count = 0usize;
-        let mut category_counts: BTreeMap<EntryCategory, usize> = BTreeMap::new();
-        let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
-
-        fn walk_active(
-            group: GroupRef<'_>,
-            bin_id: Option<GroupId>,
-            archive_id: Option<GroupId>,
-            active_count: &mut usize,
-            favorites_count: &mut usize,
-            passkeys_count: &mut usize,
-            totp_count: &mut usize,
-            attachments_count: &mut usize,
-            category_counts: &mut BTreeMap<EntryCategory, usize>,
-            tag_counts: &mut BTreeMap<String, usize>,
-        ) {
-            if Some(group.id()) == bin_id || Some(group.id()) == archive_id {
-                return;
-            }
-            for entry in group.entries() {
-                *active_count += 1;
-                if has_favorite_tag(&entry.tags) {
-                    *favorites_count += 1;
-                }
-                let has_passkey = entry_has_passkey(&entry);
-                if has_passkey {
-                    *passkeys_count += 1;
-                }
-                let has_totp = entry.get(fields::OTP).is_some();
-                if has_totp {
-                    *totp_count += 1;
-                }
-                if entry.attachments_named().next().is_some() {
-                    *attachments_count += 1;
-                }
-                let title = entry.get(fields::TITLE).unwrap_or_default();
-                let url = entry.get(fields::URL).unwrap_or_default();
-                let username = entry.get(fields::USERNAME).unwrap_or_default();
-                let has_password = !entry.get(fields::PASSWORD).unwrap_or_default().is_empty();
-                let custom_fields = extract_custom_fields(&entry);
-                let explicit_template = parse_entry_template(&entry.custom_data);
-                let category = classify_entry_category_with_template(
-                    explicit_template,
-                    title,
-                    url,
-                    username,
-                    has_password,
-                    has_totp,
-                    has_passkey,
-                    &custom_fields,
-                );
-                *category_counts.entry(category).or_insert(0) += 1;
-
-                for tag in &entry.tags {
-                    if !is_internal_tag(tag) {
-                        *tag_counts.entry(tag.clone()).or_insert(0) += 1;
-                    }
-                }
-            }
-            for sub in group.groups() {
-                walk_active(
-                    sub,
-                    bin_id,
-                    archive_id,
-                    active_count,
-                    favorites_count,
-                    passkeys_count,
-                    totp_count,
-                    attachments_count,
-                    category_counts,
-                    tag_counts,
-                );
-            }
-        }
-
-        walk_active(
-            self.db.root(),
-            bin_id,
-            archive_id,
-            &mut active_count,
-            &mut favorites_count,
-            &mut passkeys_count,
-            &mut totp_count,
-            &mut attachments_count,
-            &mut category_counts,
-            &mut tag_counts,
-        );
+        let mut stats = ActiveSidebarStats::default();
+        stats.visit_group(self.db.root(), bin_id, archive_id);
 
         let archive_count = archive_id
             .and_then(|aid| self.db.group(aid))
@@ -1451,7 +1219,7 @@ impl Vault {
         let categories = EntryCategory::ALL
             .into_iter()
             .filter_map(|cat| {
-                let count = category_counts.get(&cat).copied().unwrap_or(0);
+                let count = stats.category_counts.get(&cat).copied().unwrap_or(0);
                 (count > 0).then_some(CategorySummary {
                     category: cat,
                     count,
@@ -1459,17 +1227,18 @@ impl Vault {
             })
             .collect();
         let groups = self.groups();
-        let tags = tag_counts
+        let tags = stats
+            .tag_counts
             .into_iter()
             .map(|(name, count)| TagSummary { name, count })
             .collect();
 
         SidebarSnapshot {
-            active_count,
-            favorites_count,
-            passkeys_count,
-            totp_count,
-            attachments_count,
+            active_count: stats.active_count,
+            favorites_count: stats.favorites_count,
+            passkeys_count: stats.passkeys_count,
+            totp_count: stats.totp_count,
+            attachments_count: stats.attachments_count,
             archive_count,
             trash_count,
             categories,
@@ -1478,7 +1247,6 @@ impl Vault {
         }
     }
 
-    /// List entries matching the sidebar filter, search query, and sort field.
     pub fn list_entries(
         &self,
         filter: &SidebarFilter,
@@ -1566,12 +1334,10 @@ impl Vault {
         out
     }
 
-    /// Convenience search across all active entries sorted alphabetically.
     pub fn search_entries(&self, query: &str) -> Vec<EntrySummary> {
         self.list_entries(&SidebarFilter::All, query, SortField::Title)
     }
 
-    /// Retrieve full entry details (including current live TOTP snapshot) by UUID.
     pub fn get_entry(&self, id: Uuid) -> Result<EntryDetail> {
         let entry = self
             .db
@@ -1707,7 +1473,6 @@ impl Vault {
         })
     }
 
-    /// Return the total number of entries in the vault (including trash).
     pub fn len(&self) -> usize {
         self.db.num_entries()
     }
@@ -1717,7 +1482,133 @@ impl Vault {
     }
 }
 
-/// Normalize user TOTP input: accepts either a full `otpauth://` URI or a raw Base32 secret.
+#[derive(Default)]
+struct ActiveSidebarStats {
+    active_count: usize,
+    favorites_count: usize,
+    passkeys_count: usize,
+    totp_count: usize,
+    attachments_count: usize,
+    category_counts: BTreeMap<EntryCategory, usize>,
+    tag_counts: BTreeMap<String, usize>,
+}
+
+impl ActiveSidebarStats {
+    fn visit_group(
+        &mut self,
+        group: GroupRef<'_>,
+        bin_id: Option<GroupId>,
+        archive_id: Option<GroupId>,
+    ) {
+        if Some(group.id()) == bin_id || Some(group.id()) == archive_id {
+            return;
+        }
+        for entry in group.entries() {
+            self.record_entry(&entry);
+        }
+        for sub in group.groups() {
+            self.visit_group(sub, bin_id, archive_id);
+        }
+    }
+
+    fn record_entry(&mut self, entry: &EntryRef<'_>) {
+        self.active_count += 1;
+        if has_favorite_tag(&entry.tags) {
+            self.favorites_count += 1;
+        }
+        let has_passkey = entry_has_passkey(entry);
+        if has_passkey {
+            self.passkeys_count += 1;
+        }
+        let has_totp = entry.get(fields::OTP).is_some();
+        if has_totp {
+            self.totp_count += 1;
+        }
+        if entry.attachments_named().next().is_some() {
+            self.attachments_count += 1;
+        }
+        let title = entry.get(fields::TITLE).unwrap_or_default();
+        let url = entry.get(fields::URL).unwrap_or_default();
+        let username = entry.get(fields::USERNAME).unwrap_or_default();
+        let has_password = !entry.get(fields::PASSWORD).unwrap_or_default().is_empty();
+        let custom_fields = extract_custom_fields(entry);
+        let explicit_template = parse_entry_template(&entry.custom_data);
+        let category = classify_entry_category_with_template(
+            explicit_template,
+            title,
+            url,
+            username,
+            has_password,
+            has_totp,
+            has_passkey,
+            &custom_fields,
+        );
+        *self.category_counts.entry(category).or_insert(0) += 1;
+
+        for tag in &entry.tags {
+            if !is_internal_tag(tag) {
+                *self.tag_counts.entry(tag.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+}
+
+// keepass-rs ignores usage_count and last_access during merges.
+fn merge_usage_stats(dest: &mut Database, other: &Database) {
+    for other_entry in other.iter_all_entries() {
+        if let Some(mut dest_entry) = dest.entry_mut(other_entry.id()) {
+            let other_times = &other_entry.times;
+            dest_entry.times.usage_count =
+                dest_entry.times.usage_count.max(other_times.usage_count);
+            dest_entry.times.last_access =
+                dest_entry.times.last_access.max(other_times.last_access);
+        }
+    }
+}
+
+fn write_synced_temp_file(tmp_path: &Path, target_path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut tmp_file = File::create(tmp_path)?;
+    // Preserve existing permissions (owner-only 0600 for new vaults) rather than the umask default.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(target_path)
+            .map(|m| m.permissions().mode() & 0o7777)
+            .unwrap_or(0o600);
+        tmp_file.set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    if let Ok(meta) = fs::metadata(target_path) {
+        tmp_file.set_permissions(meta.permissions())?;
+    }
+    tmp_file.write_all(bytes)?;
+    tmp_file.flush()?;
+    tmp_file.sync_all()?;
+    Ok(())
+}
+
+fn verify_expected_disk_hash(path: &Path, expected: &str) -> Result<()> {
+    match fs::read(path) {
+        Ok(disk) if sha256_hex(&disk) == expected => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(VaultError::ExternalChangeRace),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn backup_before_overwrite(
+    path: &Path,
+    always_backup: bool,
+) -> Result<(Option<String>, Option<PathBuf>)> {
+    let upgraded_from = on_disk_kdb3_version(path).map(|prev| format_db_version(&prev));
+    let backup_path = if always_backup || upgraded_from.is_some() {
+        crate::sync::engine::backup_file_io(path)?
+    } else {
+        None
+    };
+    Ok((upgraded_from, backup_path))
+}
+
 pub fn normalize_totp_uri(input: &str, title: &str, username: &str) -> String {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -1776,8 +1667,6 @@ fn has_favorite_tag(tags: &[String]) -> bool {
     tags.iter().any(|t| t.eq_ignore_ascii_case(FAVORITE_TAG))
 }
 
-/// Internal/auto-managed KDBX tags that have dedicated UI affordances (`Favorites`, `Passkeys`)
-/// and should stay out of the user's manual tag list.
 pub fn is_internal_tag(tag: &str) -> bool {
     tag.eq_ignore_ascii_case(FAVORITE_TAG) || tag.eq_ignore_ascii_case(PASSKEY_TAG)
 }
@@ -1794,7 +1683,10 @@ fn is_standard_field(key: &str) -> bool {
     )
 }
 
-fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: NaiveDateTime) {
+fn apply_draft_standard_fields<'a>(
+    entry: &mut keepass::db::Entry,
+    draft: &'a EntryDraft,
+) -> Vec<&'a str> {
     entry.set_unprotected(fields::TITLE, draft.title.trim());
     if draft.username.trim().is_empty() {
         entry.fields.remove(fields::USERNAME);
@@ -1807,7 +1699,7 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: N
         entry.set_protected(fields::PASSWORD, draft.password.clone());
     }
 
-    let mut all_urls: Vec<&str> = Vec::with_capacity(1 + draft.additional_urls.len());
+    let mut all_urls: Vec<&'a str> = Vec::with_capacity(1 + draft.additional_urls.len());
     let primary_url = draft.url.trim();
     if !primary_url.is_empty() {
         all_urls.push(primary_url);
@@ -1837,16 +1729,24 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: N
         entry.set_protected(fields::OTP, otp_uri);
     }
 
-    // Replace all non-standard custom fields cleanly (keeping KDBX history via track_changes).
-    // Passkey fields are not editable custom fields and must survive edits.
+    all_urls.into_iter().skip(1).collect()
+}
+
+fn apply_draft_custom_fields(
+    entry: &mut keepass::db::Entry,
+    extra_urls: &[&str],
+    custom_fields: &[CustomField],
+    now: NaiveDateTime,
+) {
+    // Preserve passkey fields across normal entry edits.
     entry
         .fields
         .retain(|k, _| is_standard_field(k) || is_passkey_field(k));
-    for (idx, extra_url) in all_urls.iter().skip(1).enumerate() {
-        entry.set_unprotected(&format!("{ADDITIONAL_URL_PREFIX}_{}", idx + 1), *extra_url);
+    for (idx, extra_url) in extra_urls.iter().enumerate() {
+        entry.set_unprotected(format!("{ADDITIONAL_URL_PREFIX}_{}", idx + 1), *extra_url);
     }
-    let mut ordered_custom_names: Vec<String> = Vec::with_capacity(draft.custom_fields.len());
-    for cf in &draft.custom_fields {
+    let mut ordered_custom_names: Vec<String> = Vec::with_capacity(custom_fields.len());
+    for cf in custom_fields {
         let name = cf.name.trim();
         if name.is_empty()
             || is_standard_field(name)
@@ -1875,14 +1775,16 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: N
             },
         );
     }
+}
 
+fn apply_draft_tags(entry: &mut keepass::db::Entry, tags: &[String], favorite: bool) {
     let keep_passkey_tag = entry_has_passkey(entry)
         || entry
             .tags
             .iter()
             .any(|t| t.eq_ignore_ascii_case(PASSKEY_TAG));
     let mut clean_tags: Vec<String> = Vec::new();
-    for raw in &draft.tags {
+    for raw in tags {
         let t = raw.trim();
         if t.is_empty() || is_internal_tag(t) {
             continue;
@@ -1892,14 +1794,16 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: N
         }
     }
     clean_tags.sort();
-    if draft.favorite {
+    if favorite {
         clean_tags.push(FAVORITE_TAG.to_string());
     }
     if keep_passkey_tag {
         clean_tags.push(PASSKEY_TAG.to_string());
     }
     entry.tags = clean_tags;
+}
 
+fn apply_draft_metadata(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: NaiveDateTime) {
     if let Some(tpl) = draft.template {
         entry.custom_data.insert(
             ENTRY_TEMPLATE_CUSTOM_DATA_KEY.to_string(),
@@ -1925,6 +1829,13 @@ fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: N
             );
         }
     }
+}
+
+fn apply_draft_fields(entry: &mut keepass::db::Entry, draft: &EntryDraft, now: NaiveDateTime) {
+    let extra_urls = apply_draft_standard_fields(entry, draft);
+    apply_draft_custom_fields(entry, &extra_urls, &draft.custom_fields, now);
+    apply_draft_tags(entry, &draft.tags, draft.favorite);
+    apply_draft_metadata(entry, draft, now);
 }
 
 fn find_matching_custom_icon(db: &Database, png_bytes: &[u8]) -> Option<CustomIconId> {
@@ -1997,7 +1908,6 @@ fn apply_kdbx_custom_icon(db: &mut Database, id: Uuid, choice: &EntryIconChoice)
     Ok(())
 }
 
-/// Generate a collision-free attachment filename (`file.txt`, `file (2).txt`, `file (3).txt`, ...).
 pub fn unique_attachment_name(raw_name: &str, existing: &[String]) -> String {
     let trimmed = raw_name.trim();
     let base_name = if trimmed.is_empty() {
@@ -2025,9 +1935,7 @@ pub fn unique_attachment_name(raw_name: &str, existing: &[String]) -> String {
     }
 }
 
-/// Remove a named attachment from an entry without leaving dangling `AttachmentId`s in KDBX
-/// entry history. When no other entry or filename references the underlying binary, deletes it
-/// from the database pool and all historical snapshots of this entry.
+// Delete from pool only when unreferenced elsewhere to avoid dangling KDBX history references.
 fn remove_entry_attachment_cleanly(db: &mut Database, entry_id: Uuid, name: &str) {
     db.remove_unused_attachments();
     let Some(att_id) = db
@@ -2153,9 +2061,6 @@ fn parse_field_order(
     }
 }
 
-/// Sort custom fields using explicit persisted order (`keepassz.field_order`) when present,
-/// falling back to semantic field ordering (Credit Card, Bank Account, Wi-Fi, Server, License,
-/// Identity, Security Q&A) and natural case-insensitive sorting.
 pub fn sort_custom_fields(fields: &mut [CustomField], explicit_order: Option<&[String]>) {
     fields.sort_by(|a, b| compare_custom_field_names(&a.name, &b.name, explicit_order));
 }
@@ -2181,8 +2086,6 @@ fn compare_custom_field_names(
         .then_with(|| natural_cmp(a, b))
 }
 
-/// Normalize a custom field name across English, Japanese, and punctuation variants
-/// (`_`, `-`, full-width space, extra whitespace) for semantic matching and display ordering.
 pub(crate) fn normalize_field_name(raw_name: &str) -> String {
     raw_name
         .trim()
@@ -2257,9 +2160,7 @@ fn is_license_key_field_name(norm: &str) -> bool {
         || norm.contains("プロダクトキー")
 }
 
-/// Custom fields whose values are user-searchable identifiers even when stored as `Protected`
-/// (payment card numbers, bank account / routing numbers, software license / serial keys).
-/// Short/noisy secrets like CVV, PIN, passwords, and private keys intentionally stay excluded.
+// Protected identifiers (card/account/license numbers) remain searchable; short secrets like CVV/PIN do not.
 fn is_searchable_formatted_field(name: &str, value: &str) -> bool {
     if is_card_number_field(name, value) {
         return true;
@@ -2277,20 +2178,12 @@ fn strip_separators_lower(s: &str) -> String {
         .collect()
 }
 
-/// Semantic display rank for common custom field names across English, Japanese, 1Password,
-/// Enpass, Bitwarden, and KeePassXC templates so unordered KDBX `<String>` maps display in
-/// natural human order (e.g. Cardholder -> Brand -> Card Number -> Expiration -> CVV -> PIN).
-pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
-    let norm = normalize_field_name(raw_name);
+pub(crate) const UNKNOWN_SEMANTIC_RANK: u16 = 1000;
+const SECURITY_QA_RANK: u16 = 600;
 
-    // Security Question / Answer pairs stay adjacent and ordered numerically (Q1, A1, Q2, A2...).
-    if let Some((is_answer, idx)) = parse_security_qa(&norm) {
-        return (600, idx.saturating_mul(2) + u32::from(is_answer));
-    }
-
-    // --- Payment / Credit Card ---
+fn card_field_rank(norm: &str) -> Option<u16> {
     if matches!(
-        norm.as_str(),
+        norm,
         "cardholder"
             | "cardholder name"
             | "card holder"
@@ -2306,10 +2199,10 @@ pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
         || norm.contains("name on card")
         || norm.contains("カード名義")
     {
-        return (10, 0);
+        return Some(10);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "brand"
             | "card brand"
             | "card type"
@@ -2323,10 +2216,10 @@ pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
             | "種別"
             | "種類"
     ) {
-        return (20, 0);
+        return Some(20);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "card number"
             | "number"
             | "cc"
@@ -2337,10 +2230,10 @@ pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
     ) || norm.contains("card number")
         || norm.contains("カード番号")
     {
-        return (30, 0);
+        return Some(30);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "valid from"
             | "issue date"
             | "issued date"
@@ -2350,10 +2243,10 @@ pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
             | "有効開始"
             | "開始日"
     ) {
-        return (35, 0);
+        return Some(35);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "expiration"
             | "expiration date"
             | "expiry"
@@ -2370,10 +2263,10 @@ pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
         || norm.contains("valid thru")
         || norm.contains("有効期限")
     {
-        return (40, 0);
+        return Some(40);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "cvv"
             | "cvc"
             | "cvv2"
@@ -2389,40 +2282,42 @@ pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
         || norm.contains("verification number")
         || norm.contains("セキュリティコード")
     {
-        return (45, 0);
+        return Some(45);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "pin" | "card pin" | "atm pin" | "pin code" | "pin number" | "暗証番号"
     ) || norm.contains("暗証番号")
     {
-        return (50, 0);
+        return Some(50);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "credit limit" | "limit" | "spending limit" | "利用限度額" | "限度額" | "利用枠"
     ) {
-        return (55, 0);
+        return Some(55);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "cash withdrawal limit" | "cash limit" | "キャッシング枠" | "キャッシング限度額"
     ) {
-        return (57, 0);
+        return Some(57);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "issuing bank" | "issuer" | "発行会社" | "発行銀行" | "カード会社"
     ) {
-        return (60, 0);
+        return Some(60);
     }
-    if matches!(norm.as_str(), "billing address" | "請求先住所") {
-        return (65, 0);
+    if matches!(norm, "billing address" | "請求先住所") {
+        return Some(65);
     }
+    None
+}
 
-    // --- Bank Account ---
+fn bank_field_rank(norm: &str) -> Option<u16> {
     if matches!(
-        norm.as_str(),
+        norm,
         "bank name"
             | "bank"
             | "financial institution"
@@ -2432,35 +2327,34 @@ pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
             | "金融機関"
             | "金融機関名"
     ) {
-        return (110, 0);
+        return Some(110);
     }
-    if matches!(norm.as_str(), "branch name" | "branch" | "支店名" | "支店") {
-        return (120, 0);
+    if matches!(norm, "branch name" | "branch" | "支店名" | "支店") {
+        return Some(120);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "branch code" | "branch number" | "支店番号" | "支店コード" | "店番"
     ) {
-        return (125, 0);
+        return Some(125);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "account type" | "口座種別" | "預金種別" | "口座種類" | "科目"
     ) {
-        return (130, 0);
+        return Some(130);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "account holder" | "name on account" | "口座名義" | "口座名義人"
     ) {
-        return (135, 0);
+        return Some(135);
     }
-    if matches!(norm.as_str(), "account number" | "口座番号") || norm.contains("account number")
-    {
-        return (140, 0);
+    if matches!(norm, "account number" | "口座番号") || norm.contains("account number") {
+        return Some(140);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "bank code"
             | "routing number"
             | "sort code"
@@ -2469,28 +2363,30 @@ pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
             | "金融機関コード"
             | "銀行コード"
     ) {
-        return (145, 0);
+        return Some(145);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "swift" | "bic" | "swift/bic" | "swift code" | "bic code"
     ) {
-        return (150, 0);
+        return Some(150);
     }
     if norm == "iban" {
-        return (155, 0);
+        return Some(155);
     }
+    None
+}
 
-    // --- Wi-Fi / Router ---
+fn wifi_field_rank(norm: &str) -> Option<u16> {
     if matches!(
-        norm.as_str(),
+        norm,
         "network name" | "ssid" | "base station name" | "wi fi name" | "wifi name"
     ) || norm.contains("ssid")
     {
-        return (210, 0);
+        return Some(210);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "wireless password"
             | "network password"
             | "wifi password"
@@ -2500,53 +2396,51 @@ pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
             | "wpa2"
             | "wpa3"
     ) {
-        return (220, 0);
+        return Some(220);
+    }
+    if matches!(norm, "wireless security" | "encryption" | "security type") {
+        return Some(230);
     }
     if matches!(
-        norm.as_str(),
-        "wireless security" | "encryption" | "security type"
-    ) {
-        return (230, 0);
-    }
-    if matches!(
-        norm.as_str(),
+        norm,
         "base station password" | "router password" | "admin password"
     ) {
-        return (240, 0);
+        return Some(240);
     }
-    if matches!(norm.as_str(), "gateway" | "router ip") {
-        return (250, 0);
+    if matches!(norm, "gateway" | "router ip") {
+        return Some(250);
     }
+    None
+}
 
-    // --- Server / Database / SSH ---
+fn server_field_rank(norm: &str) -> Option<u16> {
     if matches!(
-        norm.as_str(),
+        norm,
         "server" | "host" | "hostname" | "endpoint" | "ip address" | "ip"
     ) {
-        return (310, 0);
+        return Some(310);
     }
-    if matches!(norm.as_str(), "port" | "ポート" | "ポート番号") {
-        return (320, 0);
+    if matches!(norm, "port" | "ポート" | "ポート番号") {
+        return Some(320);
     }
-    if matches!(
-        norm.as_str(),
-        "database" | "db" | "schema" | "sid" | "alias"
-    ) {
-        return (330, 0);
+    if matches!(norm, "database" | "db" | "schema" | "sid" | "alias") {
+        return Some(330);
     }
-    if matches!(norm.as_str(), "public key" | "ssh public key") {
-        return (340, 0);
+    if matches!(norm, "public key" | "ssh public key") {
+        return Some(340);
     }
-    if matches!(norm.as_str(), "private key" | "ssh private key") {
-        return (350, 0);
+    if matches!(norm, "private key" | "ssh private key") {
+        return Some(350);
     }
+    None
+}
 
-    // --- Software License ---
-    if matches!(norm.as_str(), "version" | "バージョン") {
-        return (410, 0);
+fn license_field_rank(norm: &str) -> Option<u16> {
+    if matches!(norm, "version" | "バージョン") {
+        return Some(410);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "license key"
             | "product key"
             | "serial number"
@@ -2558,45 +2452,44 @@ pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
             | "シリアル番号"
             | "プロダクトキー"
     ) {
-        return (420, 0);
+        return Some(420);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "licensed to" | "registered to" | "registered name" | "登録名"
     ) {
-        return (430, 0);
+        return Some(430);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "registered email" | "登録メール" | "登録メールアドレス"
     ) {
-        return (440, 0);
+        return Some(440);
     }
-    if matches!(norm.as_str(), "order number" | "注文番号") {
-        return (450, 0);
+    if matches!(norm, "order number" | "注文番号") {
+        return Some(450);
     }
-    if matches!(norm.as_str(), "purchase date" | "購入日") {
-        return (460, 0);
+    if matches!(norm, "purchase date" | "購入日") {
+        return Some(460);
     }
+    None
+}
 
-    // --- Identity / Contact / General ---
-    if matches!(norm.as_str(), "full name" | "name" | "氏名" | "名前") {
-        return (510, 0);
+fn identity_field_rank(norm: &str) -> Option<u16> {
+    if matches!(norm, "full name" | "name" | "氏名" | "名前") {
+        return Some(510);
     }
-    if matches!(norm.as_str(), "first name" | "given name" | "名") {
-        return (512, 0);
+    if matches!(norm, "first name" | "given name" | "名") {
+        return Some(512);
     }
     if norm == "middle name" {
-        return (514, 0);
+        return Some(514);
+    }
+    if matches!(norm, "last name" | "family name" | "surname" | "姓") {
+        return Some(516);
     }
     if matches!(
-        norm.as_str(),
-        "last name" | "family name" | "surname" | "姓"
-    ) {
-        return (516, 0);
-    }
-    if matches!(
-        norm.as_str(),
+        norm,
         "id number"
             | "passport number"
             | "driver license"
@@ -2615,22 +2508,22 @@ pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
         || norm.contains("パスポート番号")
         || norm.contains("免許証番号")
     {
-        return (518, 0);
+        return Some(518);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "email" | "e mail" | "email address" | "メールアドレス" | "メール"
     ) {
-        return (520, 0);
+        return Some(520);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "recovery email" | "secondary email" | "backup email" | "予備メール"
     ) {
-        return (525, 0);
+        return Some(525);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "phone"
             | "phone number"
             | "telephone"
@@ -2641,19 +2534,19 @@ pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
             | "連絡先"
     ) || norm.starts_with("phone (")
     {
-        return (530, 0);
+        return Some(530);
     }
-    if matches!(norm.as_str(), "recovery phone" | "backup phone") {
-        return (535, 0);
+    if matches!(norm, "recovery phone" | "backup phone") {
+        return Some(535);
     }
-    if matches!(norm.as_str(), "address" | "street" | "住所") {
-        return (540, 0);
+    if matches!(norm, "address" | "street" | "住所") {
+        return Some(540);
     }
-    if matches!(norm.as_str(), "website" | "support url" | "login url") {
-        return (545, 0);
+    if matches!(norm, "website" | "support url" | "login url") {
+        return Some(545);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "member id"
             | "customer id"
             | "user id"
@@ -2662,10 +2555,10 @@ pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
             | "顧客番号"
             | "契約番号"
     ) {
-        return (550, 0);
+        return Some(550);
     }
     if matches!(
-        norm.as_str(),
+        norm,
         "recovery code"
             | "recovery codes"
             | "recovery key"
@@ -2674,10 +2567,27 @@ pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
             | "リカバリーコード"
             | "バックアップコード"
     ) {
-        return (700, 0);
+        return Some(700);
     }
+    None
+}
 
-    (1000, 0)
+pub(crate) fn semantic_field_rank(raw_name: &str) -> (u16, u32) {
+    let norm = normalize_field_name(raw_name);
+    if let Some((is_answer, idx)) = parse_security_qa(&norm) {
+        return (
+            SECURITY_QA_RANK,
+            idx.saturating_mul(2) + u32::from(is_answer),
+        );
+    }
+    let rank = card_field_rank(&norm)
+        .or_else(|| bank_field_rank(&norm))
+        .or_else(|| wifi_field_rank(&norm))
+        .or_else(|| server_field_rank(&norm))
+        .or_else(|| license_field_rank(&norm))
+        .or_else(|| identity_field_rank(&norm))
+        .unwrap_or(UNKNOWN_SEMANTIC_RANK);
+    (rank, 0)
 }
 
 fn parse_security_qa(norm: &str) -> Option<(bool, u32)> {
@@ -2703,7 +2613,6 @@ fn parse_security_qa(norm: &str) -> Option<(bool, u32)> {
     Some((is_answer, idx))
 }
 
-/// Natural case-insensitive comparison so numbered names (`Field 2` vs `Field 10`) sort intuitively.
 fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let a_low = a.to_lowercase();
@@ -2845,9 +2754,8 @@ fn build_database_key(password: &SecretString, keyfile: Option<&Path>) -> Result
     Ok(key)
 }
 
-/// Text value of a custom data item. `keepass-rs` parses any value that happens to be valid
-/// base64 (e.g. KeePassXC browser keys, `"true"`) as `Binary`; re-encoding restores the exact
-/// original text because the decoder only accepts canonical base64.
+// keepass-rs decodes any canonical base64 CustomData string (e.g. "true", browser keys)
+// as Binary; re-encoding restores the exact original text.
 pub(crate) fn custom_data_str(
     map: &std::collections::HashMap<String, CustomDataItem>,
     key: &str,
@@ -2889,9 +2797,7 @@ fn collect_entry_ids(group: GroupRef<'_>, out: &mut Vec<Uuid>) {
     }
 }
 
-/// Move an entry and stamp `LocationChanged`. `EntryMut::move_to` leaves the timestamp alone,
-/// which hides the move from every KDBX merge (ours, KeePassXC's, KeePassDX's): they only apply
-/// a move from the side whose `LocationChanged` is newer.
+// EntryMut::move_to leaves LocationChanged unset, which KDBX merges require to apply moves.
 fn move_entry_stamped(db: &mut Database, id: Uuid, target: GroupId) -> Result<()> {
     let mut entry = db
         .entry_mut(id.into())
@@ -2903,7 +2809,7 @@ fn move_entry_stamped(db: &mut Database, id: Uuid, target: GroupId) -> Result<()
     Ok(())
 }
 
-/// Move a group and stamp `LocationChanged` (see [`move_entry_stamped`]).
+// GroupMut::move_to leaves LocationChanged unset, which KDBX merges require to apply moves.
 fn move_group_stamped(db: &mut Database, id: GroupId, target: GroupId) -> Result<()> {
     let mut group = db
         .group_mut(id)
@@ -2915,7 +2821,6 @@ fn move_group_stamped(db: &mut Database, id: GroupId, target: GroupId) -> Result
     Ok(())
 }
 
-/// A side's `Meta/RecycleBinUUID` before a merge, with the time it was set.
 #[derive(Clone, Copy)]
 struct RecycleBin {
     uuid: Option<Uuid>,
@@ -2931,31 +2836,19 @@ impl RecycleBin {
             enabled: meta.recyclebin_enabled,
         }
     }
-}
 
-/// After a merge, make sure `Meta/RecycleBinUUID` points at a recycle bin group, and that the
-/// vault has at most one recycle bin and one Archive.
-///
-/// - Only one side's bin is left (e.g. only the source trashed something yet): use it. Otherwise
-///   it would be an ordinary group and its entries would leave Trash.
-/// - Both sides created their own (each trashed or archived something for the first time
-///   before syncing): keep the older one (ties: smaller UUID, so every copy picks the same),
-///   move the other's contents into it, and delete the other with a `DeletedObjects` record.
-///
-/// Returns the number of changes applied.
-fn reconcile_special_groups(
-    db: &mut Database,
-    ours: RecycleBin,
-    theirs: RecycleBin,
-) -> Result<usize> {
-    let mut changes = 0;
-    let exists = |db: &Database, bin: &RecycleBin| {
-        bin.uuid.is_some_and(|u| {
+    fn exists_in(&self, db: &Database) -> bool {
+        self.uuid.is_some_and(|u| {
             u != db.root().id().uuid() && db.group(GroupId::from_uuid(u)).is_some()
         })
-    };
-    let keep = match (exists(db, &ours), exists(db, &theirs)) {
+    }
+}
+
+fn reconcile_recycle_bin(db: &mut Database, ours: RecycleBin, theirs: RecycleBin) -> Result<usize> {
+    let mut changes = 0;
+    let keep = match (ours.exists_in(db), theirs.exists_in(db)) {
         (true, true) if ours.uuid != theirs.uuid => {
+            // Keep the older bin (smaller UUID on tie) so every replica converges.
             let (keep, drop) = if (theirs.changed, theirs.uuid) < (ours.changed, ours.uuid) {
                 (theirs, ours)
             } else {
@@ -2979,7 +2872,10 @@ fn reconcile_special_groups(
         db.meta.recyclebin_enabled = keep.enabled.or(Some(true));
         changes += 1;
     }
+    Ok(changes)
+}
 
+fn reconcile_archive_groups(db: &mut Database) -> Result<usize> {
     let bin = db.meta.recyclebin_uuid.map(GroupId::from_uuid);
     let mut archives: Vec<(Option<NaiveDateTime>, Uuid)> = db
         .root()
@@ -2991,6 +2887,7 @@ fn reconcile_special_groups(
         .map(|g| (g.times.creation, g.id().uuid()))
         .collect();
     archives.sort();
+    let mut changes = 0;
     if let Some(&(_, keep)) = archives.first() {
         for &(_, drop) in &archives[1..] {
             consolidate_group_into(db, GroupId::from_uuid(drop), GroupId::from_uuid(keep))?;
@@ -3000,8 +2897,16 @@ fn reconcile_special_groups(
     Ok(changes)
 }
 
-/// Move every entry and subgroup of `from` into `into` (stamping `LocationChanged`), then delete
-/// `from` with a `DeletedObjects` record.
+fn reconcile_special_groups(
+    db: &mut Database,
+    ours: RecycleBin,
+    theirs: RecycleBin,
+) -> Result<usize> {
+    let bin_changes = reconcile_recycle_bin(db, ours, theirs)?;
+    let archive_changes = reconcile_archive_groups(db)?;
+    Ok(bin_changes + archive_changes)
+}
+
 fn consolidate_group_into(db: &mut Database, from: GroupId, into: GroupId) -> Result<()> {
     let Some(group) = db.group(from) else {
         return Ok(());
@@ -3173,20 +3078,54 @@ fn compute_entry_subtitle(
         return pk_rp.to_string();
     }
 
-    // First non-empty unprotected custom field in display order (e.g., Bank Name / Licensed To)
+    if let Some(line) = first_plain_custom_field_value(custom_fields, explicit_order) {
+        return line;
+    }
+
+    first_non_empty_line(notes).unwrap_or_default()
+}
+
+fn first_plain_custom_field_value(
+    custom_fields: &[CustomField],
+    explicit_order: Option<&[String]>,
+) -> Option<String> {
     let mut plain_customs: Vec<(&str, &str)> = custom_fields
         .iter()
         .filter(|cf| !cf.protected && !cf.value.trim().is_empty())
         .map(|cf| (cf.name.as_str(), cf.value.trim()))
         .collect();
     plain_customs.sort_by(|a, b| compare_custom_field_names(a.0, b.0, explicit_order));
-    if let Some((_, val)) = plain_customs.first()
-        && let Some(line) = first_non_empty_line(val)
-    {
-        return line;
-    }
+    plain_customs
+        .first()
+        .and_then(|(_, val)| first_non_empty_line(val))
+}
 
-    first_non_empty_line(notes).unwrap_or_default()
+fn custom_fields_match_query(entry: &EntryRef<'_>, query_lower: &str, query_compact: &str) -> bool {
+    entry.fields.iter().any(|(k, v)| {
+        if is_standard_field(k) || is_passkey_field(k) {
+            return false;
+        }
+        if !is_additional_url_field(k) && k.to_lowercase().contains(query_lower) {
+            return true;
+        }
+        match v {
+            Value::Unprotected(s) => {
+                s.to_lowercase().contains(query_lower)
+                    || (!query_compact.is_empty()
+                        && is_searchable_formatted_field(k, s)
+                        && strip_separators_lower(s).contains(query_compact))
+            }
+            Value::Protected(sec) => {
+                let s = sec.expose_secret();
+                if !is_searchable_formatted_field(k, s) {
+                    return false;
+                }
+                s.to_lowercase().contains(query_lower)
+                    || (!query_compact.is_empty()
+                        && strip_separators_lower(s).contains(query_compact))
+            }
+        }
+    })
 }
 
 fn collect_entries(
@@ -3220,33 +3159,6 @@ fn collect_entries(
             .cloned()
             .collect();
 
-        let matches_custom = !query_lower.is_empty()
-            && entry.fields.iter().any(|(k, v)| {
-                if is_standard_field(k) || is_passkey_field(k) {
-                    return false;
-                }
-                if !is_additional_url_field(k) && k.to_lowercase().contains(query_lower) {
-                    return true;
-                }
-                match v {
-                    Value::Unprotected(s) => {
-                        s.to_lowercase().contains(query_lower)
-                            || (!query_compact.is_empty()
-                                && is_searchable_formatted_field(k, s)
-                                && strip_separators_lower(s).contains(&query_compact))
-                    }
-                    Value::Protected(sec) => {
-                        let s = sec.expose_secret();
-                        if !is_searchable_formatted_field(k, s) {
-                            return false;
-                        }
-                        s.to_lowercase().contains(query_lower)
-                            || (!query_compact.is_empty()
-                                && strip_separators_lower(s).contains(&query_compact))
-                    }
-                }
-            });
-
         let matches_attachment = !query_lower.is_empty()
             && entry
                 .attachments_named()
@@ -3260,7 +3172,8 @@ fn collect_entries(
             || passkey_username.to_lowercase().contains(query_lower)
             || passkey_rp.to_lowercase().contains(query_lower)
             || tags.iter().any(|t| t.to_lowercase().contains(query_lower))
-            || matches_custom
+            || (!query_lower.is_empty()
+                && custom_fields_match_query(&entry, query_lower, &query_compact))
             || matches_attachment;
 
         if matches {
@@ -3397,7 +3310,6 @@ mod tests {
     fn kdf_defaults_for_new_and_upgraded_vaults_only() {
         assert_eq!(Vault::new("x").db.config.kdf_config, default_kdf_config());
 
-        // KDBX 3.1 with legacy AES-KDF switches to Argon2id on upgrade.
         let mut db3 = Database::new();
         db3.config.version = DatabaseVersion::KDB3(1);
         db3.config.kdf_config = KdfConfig::Aes { rounds: 60_000 };
@@ -3406,7 +3318,6 @@ mod tests {
             default_kdf_config()
         );
 
-        // An existing KDBX 4.1 file keeps whatever KDF it already has.
         let mut db41 = Database::new();
         db41.config.version = DatabaseVersion::KDB4(1);
         db41.config.kdf_config = KdfConfig::Aes { rounds: 60_000 };
@@ -3452,13 +3363,9 @@ mod tests {
         let path = dir.path().join("legacy.kdbx");
         let pw = SecretString::from("pw".to_string());
 
-        // Write a KDBX 3.1 header (magic + latest id + minor=1 + major=3) with dummy body.
         let original_bytes = [
-            0x03, 0xd9, 0xa2, 0x9a, // KDBX_IDENTIFIER
-            0x67, 0xfb, 0x4b, 0xb5, // KEEPASS_LATEST_ID
-            0x01, 0x00, // minor = 1
-            0x03, 0x00, // major = 3
-            0xde, 0xad, 0xbe, 0xef,
+            0x03, 0xd9, 0xa2, 0x9a, 0x67, 0xfb, 0x4b, 0xb5, 0x01, 0x00, 0x03, 0x00, 0xde, 0xad,
+            0xbe, 0xef,
         ];
         fs::write(&path, original_bytes).unwrap();
 
@@ -3467,7 +3374,6 @@ mod tests {
         db.meta.database_name = Some("Legacy".into());
         let vault = Vault::from_opened(db);
 
-        // First save backs up the original KDBX 3.1 bytes and upgrades the file to KDBX 4.1.
         let report1 = vault.save_file_with_report(&path, &pw, None).unwrap();
         assert_eq!(report1.upgraded_from.as_deref(), Some("KDBX 3.1"));
         let backup = report1
@@ -3484,7 +3390,6 @@ mod tests {
         let reopened = Vault::open_file(&path, &pw, None).unwrap();
         assert_eq!(reopened.name(), "Legacy");
 
-        // Second save sees KDBX 4.1 on disk: no duplicate backup or upgrade notice.
         let report2 = vault.save_file_with_report(&path, &pw, None).unwrap();
         assert_eq!(report2.upgraded_from, None);
         assert_eq!(report2.backup_path, None);
@@ -3499,7 +3404,6 @@ mod tests {
         let path = dir.path().join("v40.kdbx");
         let pw = SecretString::from("pw".to_string());
 
-        // Write a KDBX 4.0 header (minor=0, major=4).
         let header40 = [
             0x03, 0xd9, 0xa2, 0x9a, 0x67, 0xfb, 0x4b, 0xb5, 0x00, 0x00, 0x04, 0x00,
         ];
@@ -3522,7 +3426,6 @@ mod tests {
 
     #[test]
     fn otpauth_uri_without_digits_yields_six_digit_code() {
-        // Providers usually omit `digits`; the Key Uri Format default is 6 (was 8 in keepass-rs).
         let mut vault = Vault::new("Personal");
         let digits_of = |vault: &mut Vault, uri: &str| {
             let id = vault
@@ -3595,7 +3498,6 @@ mod tests {
         assert_eq!(vault.search_entries("backup@example.com").len(), 1);
         assert!(vault.get_entry(id).unwrap().totp.is_some());
 
-        // Update entry & verify TOTP + custom field persistence
         vault
             .update_entry(
                 id,
@@ -3636,9 +3538,8 @@ mod tests {
         assert!(detail.custom_fields[1].protected);
         let totp = detail.totp.expect("TOTP should compute from base32 secret");
         assert_eq!(totp.code.len(), 6);
-        assert_eq!(totp.formatted.len(), 7); // "123 456"
+        assert_eq!(totp.formatted.len(), 7);
 
-        // Save atomically & reopen
         vault.save_file(&path, &master, None).unwrap();
         let mut reopened = Vault::open_file(&path, &master, None).unwrap();
         assert_eq!(reopened.name(), "Personal");
@@ -3649,7 +3550,6 @@ mod tests {
         assert_eq!(reopened_detail.custom_fields[1].value, "742");
         assert!(reopened_detail.custom_fields[1].protected);
 
-        // Archive & Unarchive (KDBX4 EnableSearching=false + original group restore)
         reopened.archive_entry(id).unwrap();
         assert_eq!(reopened.active_count(), 0);
         assert_eq!(reopened.archive_count(), 1);
@@ -3661,7 +3561,6 @@ mod tests {
             1
         );
         assert!(reopened.get_entry(id).unwrap().in_archive);
-        // Persist & verify Archive group preserves KDBX4 flags across save/reopen
         reopened.save_file(&path, &master, None).unwrap();
         let mut reopened = Vault::open_file(&path, &master, None).unwrap();
         assert_eq!(reopened.archive_count(), 1);
@@ -3678,7 +3577,6 @@ mod tests {
         assert!(!restored.in_archive);
         assert_eq!(restored.group_name, "Work");
 
-        // Move to Trash & Restore
         reopened.move_to_trash(id).unwrap();
         assert_eq!(reopened.active_count(), 0);
         assert_eq!(reopened.trash_count(), 1);
@@ -3688,13 +3586,11 @@ mod tests {
         assert_eq!(reopened.active_count(), 1);
         assert_eq!(reopened.trash_count(), 0);
 
-        // Permanent delete via second move_to_trash
         reopened.move_to_trash(id).unwrap();
         reopened.empty_trash();
         assert_eq!(reopened.trash_count(), 0);
         assert!(reopened.is_empty());
 
-        // Optional KDBX4 interoperability check with keepassxc-cli when installed.
         if let Ok(mut child) = Command::new("keepassxc-cli")
             .args(["ls", "-q", "-R", path.to_str().unwrap()])
             .stdin(std::process::Stdio::piped())
@@ -3758,12 +3654,10 @@ mod tests {
         assert_eq!(freq[1].usage_count, 1);
         assert_eq!(freq[2].usage_count, 0);
 
-        // Save & reopen preserves standard KDBX4 <UsageCount> & <LastAccessTime>.
         let master = SecretString::from("usage-pw".to_string());
         let bytes = vault.save_bytes(&master, None).unwrap();
         let mut remote = Vault::open_bytes(&bytes, &master, None).unwrap();
 
-        // Device A uses Alpha 3 times; Device B uses Beta 4 more times (total 6) without editing.
         for _ in 0..3 {
             vault.record_entry_usage(a);
         }
@@ -3813,7 +3707,6 @@ mod tests {
             .and_hms_opt(13, 0, 0)
             .unwrap();
 
-        // Seed distinct timestamps across creation and two edits so history captures t1 & t2.
         {
             let mut e = vault.db.entry_mut(id.into()).unwrap();
             e.times.creation = Some(t0);
@@ -3868,7 +3761,6 @@ mod tests {
         let detail = vault.get_entry(id).unwrap();
         assert_eq!(detail.created, Some(t0));
         assert_eq!(detail.last_modified, Some(t3));
-        // Intermediate edits only (t0 == created and t3 == last_modified are excluded), newest-first.
         assert_eq!(detail.history_timestamps, vec![t2, t1]);
     }
 
@@ -3881,7 +3773,6 @@ mod tests {
         let mut vault = Vault::new("Icons");
         let fake_png = vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4];
 
-        // 1. Auto-matched entry writes zero CustomIcons into the vault.
         let id_auto = vault
             .add_entry(EntryDraft {
                 title: "GitHub".into(),
@@ -3897,7 +3788,6 @@ mod tests {
             EntryIcon::BuiltIn("github".into())
         );
 
-        // 2. Two entries sharing identical CustomPng bytes deduplicate to 1 CustomIcon.
         let id_custom_a = vault
             .add_entry(EntryDraft {
                 title: "Custom A".into(),
@@ -3925,7 +3815,6 @@ mod tests {
             .unwrap();
         assert_eq!(cid_a, cid_b);
 
-        // 3. Explicit BuiltIn choice with KDBX PNG sets both keepassz.icon and CustomIcon.
         let builtin_png = vec![0x89, b'P', b'N', b'G', 9, 9, 9, 9];
         let id_manual_builtin = vault
             .add_entry(EntryDraft {
@@ -3939,7 +3828,6 @@ mod tests {
             .unwrap();
         assert_eq!(vault.custom_icon_count(), 2);
 
-        // Save & reload KDBX4 from disk.
         vault.save_file(&path, &pw, None).unwrap();
         let mut reopened = Vault::open_file(&path, &pw, None).unwrap();
         assert_eq!(reopened.custom_icon_count(), 2);
@@ -3953,7 +3841,6 @@ mod tests {
         assert_eq!(d_manual.explicit_builtin_icon.as_deref(), Some("wifi"));
         assert!(d_manual.custom_icon_id.is_some());
 
-        // 4. Editing other fields with EntryIconChoice::Unchanged preserves custom icon.
         reopened
             .update_entry(
                 id_custom_a,
@@ -3968,7 +3855,6 @@ mod tests {
             EntryIcon::Custom(cid_a)
         );
 
-        // 5. Resetting manual builtin to Automatic clears both keepassz.icon and CustomIcon.
         reopened
             .update_entry(
                 id_manual_builtin,
@@ -3981,7 +3867,7 @@ mod tests {
             .unwrap();
         let d_reset = reopened.get_entry(id_manual_builtin).unwrap();
         assert!(!d_reset.has_manual_icon());
-        assert_eq!(d_reset.icon, EntryIcon::BuiltIn("wifi".into())); // auto-detected from title
+        assert_eq!(d_reset.icon, EntryIcon::BuiltIn("wifi".into()));
     }
 
     #[test]
@@ -4033,13 +3919,11 @@ mod tests {
             .expect("backup should be created before replacing vault");
         assert!(backup.exists());
 
-        // Main vault now requires the new master password and records MasterKeyChanged.
         assert!(Vault::open_file(&path, &old_pw, None).is_err());
         let reopened = Vault::open_file(&path, &new_pw, None).unwrap();
         assert_eq!(reopened.len(), 1);
         assert!(reopened.db.meta.master_key_changed.is_some());
 
-        // Backup still decrypts with the old master password.
         let from_backup = Vault::open_file(&backup, &old_pw, None).unwrap();
         assert_eq!(from_backup.len(), 1);
     }
@@ -4052,7 +3936,6 @@ mod tests {
 
         let mut vault = Vault::new("OrderTest");
 
-        // 1. Entry without explicit keepassz.field_order (simulates Enpass/KeePassXC import).
         let imported_id = {
             let mut root = vault.db.root_mut();
             let mut e = root.add_entry();
@@ -4085,11 +3968,9 @@ mod tests {
                 "Issuing Bank",
             ]
         );
-        // Credit card subtitle should show masked last 4 digits (`**** 3333`) rather than cardholder name.
         let summaries = vault.list_entries(&SidebarFilter::All, "", SortField::Title);
         assert_eq!(summaries[0].subtitle, "**** 3333");
 
-        // 2. Entry created with explicit custom order persists that exact order across save/reopen.
         let custom_id = vault
             .add_entry(EntryDraft {
                 title: "Custom Order".into(),
@@ -4125,7 +4006,6 @@ mod tests {
             .collect();
         assert_eq!(custom_names, vec!["Zebra", "Alpha", "CVV"]);
 
-        // 3. Field added externally (not in keepassz.field_order) appends cleanly after ordered ones.
         {
             let mut e = reopened.db.entry_mut(custom_id.into()).unwrap();
             e.set_unprotected("Extra 10", "ten");
@@ -4143,7 +4023,6 @@ mod tests {
             vec!["Zebra", "Alpha", "CVV", "Extra 2", "Extra 10"]
         );
 
-        // 4. Security Q&A pairs stay adjacent and numerically ordered.
         let mut qa = vec![
             CustomField {
                 name: "Security Answer 2".into(),
@@ -4231,12 +4110,10 @@ mod tests {
             vault.get_attachment_data(id, "recovery (2).txt").unwrap(),
             b"second copy"
         );
-        // Search matches attachment filenames & summary reports attachment_count.
         let found = vault.search_entries("recovery");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].attachment_count, 2);
 
-        // Save & reopen KDBX4.
         vault.save_file(&path, &pw, None).unwrap();
         let mut reopened = Vault::open_file(&path, &pw, None).unwrap();
         assert_eq!(reopened.attachment_pool_count(), 2);
@@ -4245,7 +4122,6 @@ mod tests {
             b"code-1\ncode-2\n"
         );
 
-        // Editing entry with `attachments: None` preserves existing attachments untouched.
         reopened
             .update_entry(
                 id,
@@ -4258,7 +4134,6 @@ mod tests {
             .unwrap();
         assert_eq!(reopened.get_entry(id).unwrap().attachments.len(), 2);
 
-        // Removing one attachment & adding a new one via EntryDraft leaves zero orphans/dangling refs.
         reopened
             .update_entry(
                 id,
@@ -4297,7 +4172,6 @@ mod tests {
                 .is_err()
         );
 
-        // Save & reopen again (verifies dense IDs & clean history).
         reopened.save_file(&path, &pw, None).unwrap();
         let reopened2 = Vault::open_file(&path, &pw, None).unwrap();
         assert_eq!(reopened2.attachment_pool_count(), 2);
@@ -4308,7 +4182,6 @@ mod tests {
             b"code-1\ncode-2\n"
         );
 
-        // Merge sync: another replica creates a new entry with an attachment and merges cleanly.
         let mut replica_a = Vault::open_file(&path, &pw, None).unwrap();
         let mut replica_b = Vault::open_file(&path, &pw, None).unwrap();
         let new_id = replica_b
@@ -4327,7 +4200,6 @@ mod tests {
             replica_a.get_attachment_data(new_id, "scan.png").unwrap(),
             vec![0x89, b'P', b'N', b'G', 42]
         );
-        // Existing entry's attachments in replica_a remain intact.
         assert_eq!(
             replica_a
                 .get_attachment_data(id, "backup-codes.txt")
@@ -4335,7 +4207,6 @@ mod tests {
             b"code-1\ncode-2\n"
         );
 
-        // Verify KDBX4 attachment interoperability with keepassxc-cli when installed.
         let exported = dir.path().join("exported.txt");
         if let Ok(mut child) = Command::new("keepassxc-cli")
             .args([
@@ -4376,14 +4247,12 @@ mod tests {
             })
             .unwrap();
 
-        // Reject empty name and built-in root group
         assert!(vault.rename_group(gid, "   ").is_err());
         assert!(vault.rename_group(vault.root_group_id(), "Hack").is_err());
 
         vault.rename_group(gid, "  NewName  ").unwrap();
         assert_eq!(vault.groups()[0].name, "NewName");
 
-        // Delete moving entries back to root (default safe mode)
         let moved = vault.delete_group(gid, true).unwrap();
         assert_eq!(moved, 1);
         assert!(vault.groups().is_empty());
@@ -4393,7 +4262,6 @@ mod tests {
             vault.root_group_id()
         );
 
-        // Delete moving entries to trash
         let gid2 = vault.add_group("Disposable");
         let eid2 = vault
             .add_entry(EntryDraft {
@@ -4426,18 +4294,15 @@ mod tests {
             })
             .unwrap();
 
-        // Reserved internal tags cannot be renamed or deleted
         assert!(vault.rename_tag("Favorite", "Star").is_err());
         assert!(vault.rename_tag("work", "Passkey").is_err());
         assert!(vault.delete_tag("Passkey").is_err());
 
-        // Rename "work" -> "finance" (merges cleanly on e2 without duplicate)
         let updated = vault.rename_tag("work", "finance").unwrap();
         assert_eq!(updated, 2);
         assert_eq!(vault.get_entry(e1).unwrap().tags, vec!["aws", "finance"]);
         assert_eq!(vault.get_entry(e2).unwrap().tags, vec!["finance"]);
 
-        // Delete "finance" from all entries
         let removed = vault.delete_tag("finance").unwrap();
         assert_eq!(removed, 2);
         assert_eq!(vault.get_entry(e1).unwrap().tags, vec!["aws"]);
@@ -4546,7 +4411,6 @@ mod tests {
             })
             .unwrap();
 
-        // Store a passkey on the login entry (also sets KeePassXC-compatible "Passkey" tag)
         let pk = crate::passkey::StoredPasskey {
             rp_id: "github.com".into(),
             username: "octocat".into(),
@@ -4582,7 +4446,6 @@ mod tests {
             );
         }
 
-        // Others filters return exact matches
         assert_eq!(
             vault
                 .list_entries(&SidebarFilter::Passkeys, "", SortField::Title)
@@ -4602,7 +4465,6 @@ mod tests {
             1
         );
 
-        // Internal "Passkey" tag is hidden from UI tag list, but survives entry edits for KeePassXC compat
         assert_eq!(snap.tags.len(), 1);
         assert_eq!(snap.tags[0].name, "dev");
         let detail = vault.get_entry(login_id).unwrap();
@@ -4622,7 +4484,6 @@ mod tests {
                 },
             )
             .unwrap();
-        // Still has Passkey tag in raw KDBX entry and still shows up under Passkeys
         assert!(
             vault
                 .db
@@ -4647,35 +4508,29 @@ mod tests {
             })
             .unwrap();
 
-        // Favorite idempotency
         assert!(vault.set_entry_favorite(eid, true).unwrap());
         assert!(!vault.set_entry_favorite(eid, true).unwrap());
         assert!(vault.get_entry(eid).unwrap().favorite);
 
-        // Group move + idempotency
         assert!(vault.move_entry_to_group(eid, work_gid).unwrap());
         assert!(!vault.move_entry_to_group(eid, work_gid).unwrap());
         assert_eq!(vault.get_entry(eid).unwrap().group_id, work_gid);
 
-        // Moving out of Archive clears archived state
         vault.archive_entry(eid).unwrap();
         assert!(vault.get_entry(eid).unwrap().in_archive);
         assert!(vault.move_entry_to_group(eid, work_gid).unwrap());
         assert!(!vault.get_entry(eid).unwrap().in_archive);
 
-        // Add tag + idempotency + internal tag guard
         assert!(vault.add_tag_to_entry(eid, "dev").unwrap());
         assert!(!vault.add_tag_to_entry(eid, "DEV").unwrap());
         assert!(vault.add_tag_to_entry(eid, "Passkey").is_err());
         assert_eq!(vault.get_entry(eid).unwrap().tags, vec!["dev"]);
 
-        // Remove tag + case-insensitivity + idempotency + internal tag guard
         assert!(vault.remove_tag_from_entry(eid, "DEV").unwrap());
         assert!(!vault.remove_tag_from_entry(eid, "dev").unwrap());
         assert!(vault.remove_tag_from_entry(eid, "Passkey").is_err());
         assert!(vault.get_entry(eid).unwrap().tags.is_empty());
 
-        // Updating an entry with Some(root_group_id()) moves it back to the root group
         vault
             .update_entry(
                 eid,
@@ -4696,7 +4551,6 @@ mod tests {
     fn search_scope_matches_notes_passkey_and_selected_protected_identifiers() {
         let mut vault = Vault::new("SearchScope");
 
-        // 1. Credit card with protected Card Number, CVV, and PIN
         vault
             .add_entry(EntryDraft {
                 title: "Rakuten VISA".into(),
@@ -4726,7 +4580,6 @@ mod tests {
             })
             .unwrap();
 
-        // 2. Bank account with protected Japanese/English account numbers
         vault
             .add_entry(EntryDraft {
                 title: "SMBC Main".into(),
@@ -4751,7 +4604,6 @@ mod tests {
             })
             .unwrap();
 
-        // 3. Software license with protected license key & serial
         vault
             .add_entry(EntryDraft {
                 title: "Sublime Text".into(),
@@ -4771,7 +4623,6 @@ mod tests {
             })
             .unwrap();
 
-        // 4. Login with password + notes + passkey
         let login_id = vault
             .add_entry(EntryDraft {
                 title: "GitHub".into(),
@@ -4792,7 +4643,6 @@ mod tests {
             );
         }
 
-        // 5. Plain note without hyphens to verify separator-only queries don't match everything
         vault
             .add_entry(EntryDraft {
                 title: "Plain Note".into(),
@@ -4801,33 +4651,27 @@ mod tests {
             })
             .unwrap();
 
-        // Card number matches last 4, middle digits, and hyphen/space-stripped queries
         assert_eq!(vault.search_entries("3333").len(), 1);
         assert_eq!(vault.search_entries("3333")[0].title, "Rakuten VISA");
         assert_eq!(vault.search_entries("1111").len(), 1);
         assert_eq!(vault.search_entries("45321111").len(), 1);
         assert_eq!(vault.search_entries("2222 3333").len(), 1);
 
-        // Bank account & IBAN match with or without separators
         assert_eq!(vault.search_entries("3456789").len(), 1);
         assert_eq!(vault.search_entries("0123456789")[0].title, "SMBC Main");
         assert_eq!(vault.search_entries("de893704")[0].title, "SMBC Main");
 
-        // License key matches case-insensitively with or without hyphens
         assert_eq!(vault.search_entries("cd34-ef56")[0].title, "Sublime Text");
         assert_eq!(vault.search_entries("ab12cd34")[0].title, "Sublime Text");
 
-        // Notes match
         assert_eq!(vault.search_entries("yubikey")[0].title, "GitHub");
 
-        // Passkey username & RP ID match
         assert_eq!(vault.search_entries("passkey-alice")[0].title, "GitHub");
         assert_eq!(
             vault.search_entries("passkey.github.dev")[0].title,
             "GitHub"
         );
 
-        // Excluded secrets MUST NOT match
         assert!(vault.search_entries("749").is_empty(), "CVV must not match");
         assert!(
             vault.search_entries("8642").is_empty(),
@@ -4846,7 +4690,6 @@ mod tests {
             "Passkey private key must not match"
         );
 
-        // Separator-only query must not falsely match entries without '-' via empty compact query
         assert_eq!(vault.search_entries("-").len(), 4);
         assert!(vault.search_entries("---").is_empty());
     }
@@ -4855,7 +4698,6 @@ mod tests {
     fn subtitles_adapt_to_entry_category_and_fallbacks() {
         let mut vault = Vault::new("Subtitles");
 
-        // 1. Credit Card: prefers masked last 4 digits even if URL and Cardholder exist
         let card_id = vault
             .add_entry(EntryDraft {
                 title: "My VISA".into(),
@@ -4876,7 +4718,6 @@ mod tests {
             })
             .unwrap();
 
-        // 2. Secure Note: uses first non-empty line of Notes
         let note_id = vault
             .add_entry(EntryDraft {
                 title: "Apartment Info".into(),
@@ -4885,7 +4726,6 @@ mod tests {
             })
             .unwrap();
 
-        // 3. Password-only with Notes: falls back to first line of Notes
         let pw_id = vault
             .add_entry(EntryDraft {
                 title: "FileVault Key".into(),
@@ -4895,7 +4735,6 @@ mod tests {
             })
             .unwrap();
 
-        // 4. Server with username + SSH URL: `user@host`
         let srv_id = vault
             .add_entry(EntryDraft {
                 title: "Prod Bastion".into(),
@@ -4905,7 +4744,6 @@ mod tests {
             })
             .unwrap();
 
-        // 5. Server with port & no username: `host:port`
         let db_id = vault
             .add_entry(EntryDraft {
                 title: "Analytics DB".into(),
@@ -4914,7 +4752,6 @@ mod tests {
             })
             .unwrap();
 
-        // 6. Wi-Fi with SSID + router URL + admin user: prefers SSID
         let wifi_id = vault
             .add_entry(EntryDraft {
                 title: "Home Wi-Fi".into(),
@@ -4929,7 +4766,6 @@ mod tests {
             })
             .unwrap();
 
-        // 7. Passkey-only entry (no standard username/url): uses KPEX_PASSKEY_USERNAME
         let pk_id = vault
             .add_entry(EntryDraft {
                 title: "Passkey Site".into(),
@@ -4945,7 +4781,6 @@ mod tests {
             e.set_protected(crate::passkey::ATTR_USER_HANDLE, "uh");
         }
 
-        // 8. Login with URL only (no username): strips https:// and trailing slash
         let url_only_id = vault
             .add_entry(EntryDraft {
                 title: "Docs Portal".into(),
@@ -4955,7 +4790,6 @@ mod tests {
             })
             .unwrap();
 
-        // 9. Bank account (unprotected Bank Name + protected Account Number): picks Bank Name
         let bank_id = vault
             .add_entry(EntryDraft {
                 title: "Main Bank".into(),
@@ -4999,7 +4833,6 @@ mod tests {
         let pw = SecretString::from("test1234".to_string());
         let mut vault = Vault::new("Templates");
 
-        // 1. Software License with a Website URL stays License (never misclassified as Login)
         let lic_id = vault
             .add_entry(EntryDraft {
                 title: "Sublime Text".into(),
@@ -5009,7 +4842,6 @@ mod tests {
             })
             .unwrap();
 
-        // 2. Credit Card without a card number yet still classifies as CreditCard with `card` icon
         let card_id = vault
             .add_entry(EntryDraft {
                 title: "Upcoming Card".into(),
@@ -5018,7 +4850,6 @@ mod tests {
             })
             .unwrap();
 
-        // 3. Login template with ssh:// URL still auto-classifies as Server
         let ssh_id = vault
             .add_entry(EntryDraft {
                 title: "Bastion".into(),
@@ -5029,7 +4860,6 @@ mod tests {
             })
             .unwrap();
 
-        // 4. Imported bank website login (no explicit template) with Account Number stays Login
         let bank_login_id = vault
             .add_entry(EntryDraft {
                 title: "SMBC Direct".into(),
@@ -5045,7 +4875,6 @@ mod tests {
             })
             .unwrap();
 
-        // 5. Explicit BankAccount with known bank URL still gets authentic service icon
         let smbc_acct_id = vault
             .add_entry(EntryDraft {
                 title: "SMBC Account".into(),
@@ -5127,11 +4956,9 @@ mod tests {
                 "https://console.aws.amazon.com".to_string()
             ]
         );
-        // KP2A_URL_* fields must never leak into user custom fields
         assert_eq!(detail.custom_fields.len(), 1);
         assert_eq!(detail.custom_fields[0].name, "Account ID");
 
-        // Search matches additional URL values, not the internal `KP2A_URL_1` key name.
         assert_eq!(
             reopened
                 .list_entries(&SidebarFilter::All, "aws.amazon.com", SortField::default())
@@ -5144,7 +4971,6 @@ mod tests {
                 .is_empty()
         );
 
-        // Clearing the primary URL promotes the first additional URL to primary `URL`.
         let mut v2 = reopened;
         v2.update_entry(
             id,
@@ -5168,7 +4994,6 @@ mod tests {
             vec!["https://signin.aws.amazon.com".to_string()]
         );
 
-        // Browser password update preserves additional URLs.
         v2.browser_kpz_save_entry(
             Some(id),
             "",

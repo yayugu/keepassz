@@ -1,11 +1,3 @@
-//! Merge tests: two copies of one vault (two devices, or KeePassZ and another app on the same
-//! file) change independently and are then merged, the way `sync_vault` and
-//! `Vault::save_file_merging` do.
-//!
-//! KDBX timestamps have one-second resolution and every operation stamps `Times::now()`, so
-//! after each operation [`stamp`] rewrites what it wrote to a logical clock. That makes "which
-//! side changed it last" deterministic without sleeping.
-
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::DateTime;
@@ -15,22 +7,21 @@ use proptest::prelude::*;
 
 use super::*;
 
-const LOGICAL_EPOCH: i64 = 1_600_000_000; // 2020-09-13
-/// Timestamps after this were written by the operation under test (wall clock).
-const FRESH_AFTER: i64 = 1_700_000_000; // 2023-11-14
+const LOGICAL_EPOCH_SECS: i64 = 1_600_000_000;
+const WALL_CLOCK_CUTOFF_SECS: i64 = 1_700_000_000;
 
 fn at(k: u32) -> NaiveDateTime {
-    DateTime::from_timestamp(LOGICAL_EPOCH + i64::from(k) * 60, 0)
+    DateTime::from_timestamp(LOGICAL_EPOCH_SECS + i64::from(k) * 60, 0)
         .unwrap()
         .naive_utc()
 }
 
-fn is_fresh(t: &NaiveDateTime) -> bool {
-    t.and_utc().timestamp() > FRESH_AFTER
+fn is_wall_clock_timestamp(t: &NaiveDateTime) -> bool {
+    t.and_utc().timestamp() > WALL_CLOCK_CUTOFF_SECS
 }
 
 fn restamp(t: &mut Option<NaiveDateTime>, to: NaiveDateTime) {
-    if t.as_ref().is_some_and(is_fresh) {
+    if t.as_ref().is_some_and(is_wall_clock_timestamp) {
         *t = Some(to);
     }
 }
@@ -40,7 +31,7 @@ fn restamp_times(times: &mut Times, to: NaiveDateTime) {
     restamp(&mut times.last_modification, to);
     restamp(&mut times.last_access, to);
     restamp(&mut times.location_changed, to);
-    if is_fresh(&times.expiry) {
+    if is_wall_clock_timestamp(&times.expiry) {
         times.expiry = to;
     }
 }
@@ -51,7 +42,7 @@ fn restamp_custom_data(items: &mut HashMap<String, CustomDataItem>, to: NaiveDat
     }
 }
 
-/// Rewrite every timestamp the last operation wrote (wall clock) to logical time `k`.
+// KDBX timestamps have 1s resolution; restamping wall-clock writes to a logical clock avoids sleeping.
 fn stamp(v: &mut Vault, k: u32) {
     let to = at(k);
     let db = &mut v.db;
@@ -60,10 +51,12 @@ fn stamp(v: &mut Vault, k: u32) {
         let mut e = db.entry_mut(id).unwrap();
         restamp_times(&mut e.times, to);
         restamp_custom_data(&mut e.custom_data, to);
-        // Versions are filed before an edit, so they only ever carry logical times.
         for old in e.history.iter().flat_map(|h| h.get_entries()) {
             assert!(
-                !old.times.last_modification.as_ref().is_some_and(is_fresh),
+                !old.times
+                    .last_modification
+                    .as_ref()
+                    .is_some_and(is_wall_clock_timestamp),
                 "a history version carries a wall-clock timestamp"
             );
         }
@@ -92,8 +85,6 @@ fn stamp(v: &mut Vault, k: u32) {
     restamp_custom_data(&mut m.custom_data, to);
 }
 
-/// The common starting point of both copies: two groups, four logins, no Recycle Bin or Archive
-/// yet (they are created on first use).
 fn base() -> Vault {
     let mut v = Vault::new("Base");
     v.db.config.kdf_config = KdfConfig::Aes { rounds: 1 };
@@ -129,8 +120,6 @@ fn entry_ids(v: &Vault) -> Vec<Uuid> {
     ids
 }
 
-/// Entries ordered by title (UUIDs are random per run, titles are not), so a generated
-/// operation always picks the same entry.
 fn entries_by_title(v: &Vault) -> Vec<Uuid> {
     let mut entries: Vec<(String, Uuid)> =
         v.db.iter_all_entries()
@@ -207,7 +196,6 @@ fn set_password(v: &mut Vault, id: Uuid, password: &str) {
     v.update_entry(id, draft).unwrap();
 }
 
-/// `dest` with `source` merged in, as `sync_vault` does with (local, remote).
 fn merged(dest: &Vault, source: &Vault, k: u32) -> Vault {
     let mut m = dest.clone();
     m.merge_from(source).unwrap();
@@ -215,7 +203,6 @@ fn merged(dest: &Vault, source: &Vault, k: u32) -> Vault {
     m
 }
 
-/// Everything a user could see, keyed by UUID (no timestamps, usage counts, or history).
 #[derive(Debug, PartialEq, Eq)]
 struct Snapshot {
     name: String,
@@ -281,8 +268,6 @@ fn snapshot(v: &Vault) -> Snapshot {
             .collect(),
     }
 }
-
-// --- Scenarios -------------------------------------------------------------------------------
 
 #[test]
 fn concurrent_edits_keep_the_newer_version_and_file_the_older_in_history() {
@@ -529,7 +514,6 @@ fn recycle_bins_created_on_both_sides_become_one() {
         assert!(m.is_entry_in_trash(mail) && m.is_entry_in_trash(shop));
         assert_eq!(m.groups().len(), 2, "{:?}", m.groups());
     }
-    // Merging either result back into an original copy converges too.
     assert_eq!(snapshot(&merged(&b, &ab, 4)), snapshot(&ab));
 }
 
@@ -587,8 +571,6 @@ fn attachments_and_protected_custom_fields_from_the_other_side_are_kept() {
     }
 }
 
-// --- Saving over a file another app changed --------------------------------------------------
-
 #[test]
 fn merging_save_keeps_what_another_app_wrote() {
     let dir = tempfile::tempdir().unwrap();
@@ -599,7 +581,6 @@ fn merging_save_keeps_what_another_app_wrote() {
     assert_eq!(sha, first.sha256);
     let mut ours = opened;
 
-    // Another app adds an entry and saves while we hold the vault in memory.
     let mut theirs = Vault::open_file(&path, &pw(), None).unwrap();
     theirs
         .add_entry(EntryDraft {
@@ -620,13 +601,11 @@ fn merging_save_keeps_what_another_app_wrote() {
     assert!(Vault::open_file(&backup, &pw(), None).is_ok());
     assert_eq!(report.sha256, sha256_hex(&fs::read(&path).unwrap()));
 
-    // `ours` now holds the merged vault, and so does the file.
     for v in [&ours, &Vault::open_file(&path, &pw(), None).unwrap()] {
         assert_eq!(password_of(v, mail), "from-desktop");
         assert_eq!(password_of(v, id_of(v, "From phone")), "phone-pw");
     }
 
-    // The next save sees the file it wrote itself: no merge, no backup.
     let report2 = ours
         .save_file_merging(&path, &pw(), None, Some(&report.sha256))
         .unwrap();
@@ -644,7 +623,6 @@ fn merging_save_never_overwrites_a_file_it_cannot_read() {
         .unwrap()
         .sha256;
 
-    // Another device changed the master password.
     let other_pw = SecretString::from("changed-elsewhere".to_string());
     Vault::open_file(&path, &pw(), None)
         .unwrap()
@@ -715,8 +693,6 @@ fn master_password_change_merges_what_another_app_wrote() {
     assert_eq!(reopened.len(), 5);
 }
 
-// --- Random concurrent histories -------------------------------------------------------------
-
 #[derive(Debug, Clone)]
 enum Op {
     Add { group: usize },
@@ -739,7 +715,6 @@ enum Op {
     DeleteGroup { group: usize, to_root: bool },
 }
 
-/// Number of [`Op`] kinds.
 const OP_KINDS: u8 = 18;
 
 impl Op {
@@ -769,7 +744,6 @@ impl Op {
         }
     }
 
-    /// Apply as KeePassZ would at logical time `k` (operations that don't apply are no-ops).
     fn apply(&self, v: &mut Vault, k: u32) {
         fn pick<T: Copy>(items: &[T], i: usize) -> Option<T> {
             (!items.is_empty()).then(|| items[i % items.len()])
@@ -881,7 +855,6 @@ fn steps(kinds: u8) -> impl Strategy<Value = Vec<(bool, Op)>> {
     prop::collection::vec((any::<bool>(), op), 1..16)
 }
 
-/// Replay `steps` on two copies of [`base`] (`true`: copy A), one logical tick per step.
 fn diverge(steps: &[(bool, Op)]) -> (Vault, Vault, u32) {
     let base = base();
     let (mut a, mut b) = (base.clone(), base);
@@ -899,79 +872,121 @@ fn updated_at(e: &keepass::db::Entry) -> Option<NaiveDateTime> {
     e.times.last_modification.or(e.times.location_changed)
 }
 
-/// Properties every merge of two diverged copies must have, in both directions.
+fn assert_entry_preserved_unless_deleted_later(
+    entry: &EntryRef<'_>,
+    other: &Vault,
+    merges: &[&Vault],
+) -> std::result::Result<(), TestCaseError> {
+    let id = entry.id().uuid();
+    let title = entry.get_title().unwrap_or_default();
+    let deleted_later = other.db.deleted_objects.get(&id).is_some_and(|deleted| {
+        match (deleted, updated_at(entry)) {
+            (Some(deleted), Some(updated)) => *deleted >= updated,
+            _ => true,
+        }
+    });
+    if !deleted_later && other.db.entry(id.into()).is_none() {
+        for m in merges {
+            prop_assert!(has_entry(m, id), "{title} (only on one side) lost");
+        }
+    }
+    Ok(())
+}
+
+fn assert_newer_content_wins_with_history(
+    entry: &EntryRef<'_>,
+    other: &Vault,
+    merges: &[&Vault],
+) -> std::result::Result<(), TestCaseError> {
+    let id = entry.id().uuid();
+    let title = entry.get_title().unwrap_or_default();
+    let Some(other_entry) = other.db.entry(id.into()) else {
+        return Ok(());
+    };
+    if content(entry) == content(&other_entry) {
+        return Ok(());
+    }
+    let (newer, older): (&keepass::db::Entry, &keepass::db::Entry) =
+        if entry.times.last_modification > other_entry.times.last_modification {
+            (&**entry, &*other_entry)
+        } else {
+            (&*other_entry, &**entry)
+        };
+    for m in merges {
+        prop_assert!(has_entry(m, id), "{title} (changed on both sides) lost");
+        let merged_entry = m.db.entry(id.into()).unwrap();
+        prop_assert_eq!(content(&merged_entry), content(newer), "{} content", title);
+        let filed = merged_entry
+            .history
+            .iter()
+            .flat_map(|h| h.get_entries())
+            .any(|old| content(old).fields == content(older).fields);
+        prop_assert!(filed, "{title}: older version missing from history");
+    }
+    Ok(())
+}
+
+fn assert_unique_special_groups(
+    a: &Vault,
+    b: &Vault,
+    merged: &Vault,
+) -> std::result::Result<(), TestCaseError> {
+    let had_bin = a.recycle_bin_id().is_some() || b.recycle_bin_id().is_some();
+    prop_assert_eq!(merged.recycle_bin_id().is_some(), had_bin);
+    let archives = merged
+        .db
+        .root()
+        .groups()
+        .filter(|g| {
+            custom_data_str(&g.custom_data, ARCHIVE_ROLE_KEY).as_deref() == Some(ARCHIVE_ROLE_VALUE)
+        })
+        .count();
+    prop_assert!(archives <= 1, "{archives} archives");
+    Ok(())
+}
+
+fn assert_merge_idempotent(
+    a: &Vault,
+    b: &Vault,
+    merged: &Vault,
+    k: u32,
+) -> std::result::Result<(), TestCaseError> {
+    let mut again = merged.clone();
+    again.merge_from(a).unwrap();
+    again.merge_from(b).unwrap();
+    stamp(&mut again, k + 1);
+    prop_assert_eq!(
+        snapshot(&again),
+        snapshot(merged),
+        "merging again changed the vault"
+    );
+    Ok(())
+}
+
+fn assert_kdbx_roundtrip(merged: &Vault) -> std::result::Result<(), TestCaseError> {
+    let bytes = merged.save_bytes(&pw(), None).unwrap();
+    let reopened = Vault::open_bytes(&bytes, &pw(), None).unwrap();
+    prop_assert_eq!(snapshot(&reopened), snapshot(merged), "KDBX round trip");
+    Ok(())
+}
+
 fn check_merges(
     a: &Vault,
     b: &Vault,
     k: u32,
 ) -> std::result::Result<(Vault, Vault), TestCaseError> {
     let (ab, ba) = (merged(a, b, k), merged(b, a, k));
+    let merges = [&ab, &ba];
     for (side, other) in [(a, b), (b, a)] {
         for e in side.db.iter_all_entries() {
-            let id = e.id().uuid();
-            let title = e.get_title().unwrap_or_default();
-            // 1. Nothing is lost unless the other side deleted it after this side's last change.
-            let deleted_later = other.db.deleted_objects.get(&id).is_some_and(|deleted| {
-                match (deleted, updated_at(&e)) {
-                    (Some(deleted), Some(updated)) => *deleted >= updated,
-                    _ => true,
-                }
-            });
-            if !deleted_later && other.db.entry(id.into()).is_none() {
-                for m in [&ab, &ba] {
-                    prop_assert!(has_entry(m, id), "{title} (only on one side) lost");
-                }
-            }
-            // 2. The newer content wins, and the older one stays in history.
-            if let Some(o) = other.db.entry(id.into())
-                && content(&e) != content(&o)
-            {
-                let (newer, older) = if e.times.last_modification > o.times.last_modification {
-                    (&e, &o)
-                } else {
-                    (&o, &e)
-                };
-                for m in [&ab, &ba] {
-                    prop_assert!(has_entry(m, id), "{title} (changed on both sides) lost");
-                    let merged_entry = m.db.entry(id.into()).unwrap();
-                    prop_assert_eq!(content(&merged_entry), content(newer), "{} content", title);
-                    let filed = merged_entry
-                        .history
-                        .iter()
-                        .flat_map(|h| h.get_entries())
-                        .any(|old| content(old).fields == content(older).fields);
-                    prop_assert!(filed, "{title}: older version missing from history");
-                }
-            }
+            assert_entry_preserved_unless_deleted_later(&e, other, &merges)?;
+            assert_newer_content_wins_with_history(&e, other, &merges)?;
         }
     }
-    for m in [&ab, &ba] {
-        // 3. One Recycle Bin and one Archive at most, and the bin is a real group.
-        let had_bin = a.recycle_bin_id().is_some() || b.recycle_bin_id().is_some();
-        prop_assert_eq!(m.recycle_bin_id().is_some(), had_bin);
-        let archives =
-            m.db.root()
-                .groups()
-                .filter(|g| {
-                    custom_data_str(&g.custom_data, ARCHIVE_ROLE_KEY).as_deref()
-                        == Some(ARCHIVE_ROLE_VALUE)
-                })
-                .count();
-        prop_assert!(archives <= 1, "{archives} archives");
-        // 4. Merging again changes nothing (also what the next sync does).
-        let mut again = m.clone();
-        again.merge_from(a).unwrap();
-        again.merge_from(b).unwrap();
-        stamp(&mut again, k + 1);
-        prop_assert_eq!(
-            snapshot(&again),
-            snapshot(m),
-            "merging again changed the vault"
-        );
-        // 5. The merged vault round-trips through KDBX.
-        let bytes = m.save_bytes(&pw(), None).unwrap();
-        let reopened = Vault::open_bytes(&bytes, &pw(), None).unwrap();
-        prop_assert_eq!(snapshot(&reopened), snapshot(m), "KDBX round trip");
+    for m in merges {
+        assert_unique_special_groups(a, b, m)?;
+        assert_merge_idempotent(a, b, m, k)?;
+        assert_kdbx_roundtrip(m)?;
     }
     Ok((ab, ba))
 }
@@ -979,7 +994,6 @@ fn check_merges(
 proptest! {
     #![proptest_config(ProptestConfig { cases: 1024, ..ProptestConfig::default() })]
 
-    /// Both merge directions end up identical, group deletions included.
     #[test]
     fn concurrent_changes_merge_to_the_same_vault(steps in steps(OP_KINDS)) {
         let (a, b, k) = diverge(&steps);

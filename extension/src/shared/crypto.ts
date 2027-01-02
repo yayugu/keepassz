@@ -35,9 +35,7 @@ export function fromBase64(b64: string): Uint8Array {
   return out;
 }
 
-/**
- * Matches keepassz-core/src/browser/crypto.rs `increment_nonce` (little-endian +1).
- */
+// Matches keepassz-core/src/browser/crypto.rs::increment_nonce (little-endian +1).
 export function incrementNonce(nonceB64: string): string {
   const bytes = fromBase64(nonceB64);
   for (let i = 0; i < bytes.length; i++) {

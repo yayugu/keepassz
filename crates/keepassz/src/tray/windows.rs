@@ -1,11 +1,3 @@
-//! Windows system tray backend using native Win32 `Shell_NotifyIconW`.
-//!
-//! Runs a dedicated hidden top-level Win32 message window on a background thread so:
-//! - Left-clicking the tray icon immediately emits [`TrayEvent::Activate`].
-//! - Right-clicking shows a native context menu (`Open KeePassZ` / `Quit KeePassZ`).
-//! - `TaskbarCreated` restores the tray icon automatically if `explorer.exe` restarts.
-//! - `WM_SETTINGCHANGE` refreshes the Color or Monochrome light/dark icon live.
-
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -43,6 +35,7 @@ const WM_TRAY_UPDATE_ICON: u32 = WM_APP + 3;
 
 const CMD_OPEN: usize = 1001;
 const CMD_QUIT: usize = 1002;
+const ICON_RESOURCE_VERSION: u32 = 0x0003_0000;
 
 const WINDOW_CLASS_NAME: PCWSTR = w!("KeePassZTrayMessageWindow");
 
@@ -51,8 +44,6 @@ struct TrayWindowState {
     appearance: Arc<Mutex<(TrayIconStyle, TrayIconTheme)>>,
     taskbar_created_msg: u32,
     icon_added: bool,
-    /// Dynamic `HICON` created via `CreateIconFromResourceEx` (for Monochrome mode); must be
-    /// freed with `DestroyIcon` after replacing or removing from the tray.
     owned_hicon: Option<HICON>,
 }
 
@@ -146,8 +137,7 @@ fn run_tray_loop(
         });
         let state_ptr = Box::into_raw(state);
 
-        // Hidden top-level window (not HWND_MESSAGE) so we receive the `TaskbarCreated`
-        // broadcast after `explorer.exe` restarts and `WM_SETTINGCHANGE` on theme switches.
+        // Top-level (not HWND_MESSAGE) so we receive TaskbarCreated and WM_SETTINGCHANGE broadcasts.
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             WINDOW_CLASS_NAME,
@@ -235,30 +225,30 @@ unsafe extern "system" fn tray_wnd_proc(
                 LRESULT(0)
             }
             WM_TRAY_SHUTDOWN => {
-                if state.icon_added {
-                    remove_tray_icon(hwnd);
-                    state.icon_added = false;
-                }
-                if let Some(old) = state.owned_hicon.take() {
-                    let _ = DestroyIcon(old);
-                }
+                detach_tray_icon(hwnd, state);
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
             WM_DESTROY => {
-                if state.icon_added {
-                    remove_tray_icon(hwnd);
-                    state.icon_added = false;
-                }
-                if let Some(old) = state.owned_hicon.take() {
-                    let _ = DestroyIcon(old);
-                }
+                detach_tray_icon(hwnd, state);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 drop(Box::from_raw(ptr));
                 PostQuitMessage(0);
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+unsafe fn detach_tray_icon(hwnd: HWND, state: &mut TrayWindowState) {
+    unsafe {
+        if state.icon_added {
+            remove_tray_icon(hwnd);
+            state.icon_added = false;
+        }
+        if let Some(old) = state.owned_hicon.take() {
+            let _ = DestroyIcon(old);
         }
     }
 }
@@ -286,8 +276,7 @@ unsafe fn add_or_update_tray_icon(hwnd: HWND, state: &mut TrayWindowState, modif
         let message = if modify { NIM_MODIFY } else { NIM_ADD };
         let ok = Shell_NotifyIconW(message, &nid).as_bool();
 
-        // Free any previous dynamically created monochrome HICON after Shell_NotifyIconW has
-        // switched to the new handle.
+        // Destroy previous dynamic HICON only after Shell_NotifyIconW switches to the new handle.
         if let Some(old) = state.owned_hicon.take() {
             let _ = DestroyIcon(old);
         }
@@ -329,7 +318,7 @@ unsafe fn show_context_menu(hwnd: HWND, tx: &async_channel::Sender<TrayEvent>) {
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
 
-        // Required by Win32 so clicking outside the menu dismisses it immediately.
+        // SetForegroundWindow + WM_NULL are required by Win32 so clicking outside dismisses the menu.
         let _ = SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenu(
             menu,
@@ -355,10 +344,6 @@ unsafe fn show_context_menu(hwnd: HWND, tx: &async_channel::Sender<TrayEvent>) {
     }
 }
 
-/// Load the tray `HICON` matching `(style, theme)` and the live Windows taskbar theme.
-///
-/// Returns `(hicon, owned_hicon)` where `owned_hicon` is `Some(hicon)` if the caller must later
-/// call `DestroyIcon`.
 unsafe fn load_tray_icon(style: TrayIconStyle, theme: TrayIconTheme) -> (HICON, Option<HICON>) {
     unsafe {
         let os_dark = app_icon::is_taskbar_dark();
@@ -369,8 +354,14 @@ unsafe fn load_tray_icon(style: TrayIconStyle, theme: TrayIconTheme) -> (HICON, 
         if style == TrayIconStyle::Monochrome {
             let side = cx.max(cy) as u32;
             if let Some(png) = icon::render_png(style, theme, os_dark, side)
-                && let Ok(hicon) =
-                    CreateIconFromResourceEx(&png, true, 0x00030000, cx, cy, LR_DEFAULTCOLOR)
+                && let Ok(hicon) = CreateIconFromResourceEx(
+                    &png,
+                    true,
+                    ICON_RESOURCE_VERSION,
+                    cx,
+                    cy,
+                    LR_DEFAULTCOLOR,
+                )
             {
                 return (hicon, Some(hicon));
             }

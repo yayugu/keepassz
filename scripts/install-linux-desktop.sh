@@ -1,6 +1,4 @@
 #!/usr/bin/env sh
-# Install KeePassZ desktop entry, AppStream metadata, and hicolor icons on Linux.
-# Defaults to the per-user XDG data directory (~/.local/share). Override with PREFIX=/usr/local.
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

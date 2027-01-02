@@ -1,11 +1,3 @@
-//! Password entry icon (`EntryIcon`) resolution, conservative domain matching,
-//! and automatic non-login category detection.
-//!
-//! `EntryIcon` is strictly scoped to password vault entries (Service Icons,
-//! Category Icons, KDBX4 Custom Icons, and Placeholder monograms) — distinct
-//! from KeePassZ's desktop `AppIcon`, padlock `BrandIcon`, and Lucide UI chrome
-//! icons. See `docs/entry-icon-design.md`.
-
 use std::net::IpAddr;
 
 use psl::Psl as _;
@@ -15,43 +7,32 @@ use uuid::Uuid;
 use crate::template::EntryTemplate;
 use crate::vault::{CustomField, normalize_field_name};
 
-/// KDBX4 `Entry/CustomData` key storing an explicit built-in `EntryIcon` ID.
 pub const ENTRY_ICON_CUSTOM_DATA_KEY: &str = "keepassz.icon";
 
-/// Resolved visual badge for a password entry.
+const MIN_CARD_DIGITS: usize = 13;
+const MAX_CARD_DIGITS: usize = 19;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryIcon {
-    /// Curated built-in Service or Category icon by canonical slug (e.g. `"github"`, `"card-visa"`).
     BuiltIn(String),
-    /// KDBX4 `CustomIcon` stored in `Meta/CustomIcons` (bytes via `Vault::custom_icon_bytes`).
     Custom(Uuid),
-    /// Unmatched entry — renders KeePassZ's pastel monogram/initials placeholder.
     Placeholder,
 }
 
-/// Explicit icon selection submitted in `EntryDraft` when creating or editing an entry.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum EntryIconChoice {
-    /// Preserve the entry's current icon untouched (default for edits that don't touch the icon).
     #[default]
     Unchanged,
-    /// Clear manual overrides (`keepassz.icon` and KDBX4 `CustomIcon`) and use automatic resolution.
     Automatic,
-    /// Explicitly choose a built-in Service or Category icon ID.
-    /// When `kdbx_png` is supplied, also embeds a normalized PNG into KDBX4 `CustomIcons` so
-    /// mobile/desktop KDBX clients (KeePassium, KeePassDX, KeePassXC) display the chosen icon.
     BuiltIn {
         id: String,
+        // Optional PNG embedded into KDBX4 CustomIcons for other KDBX clients.
         kdbx_png: Option<Vec<u8>>,
     },
-    /// Upload a normalized user PNG (128x128) into KDBX4 `CustomIcons` and clear `keepassz.icon`.
     CustomPng(Vec<u8>),
 }
 
-/// All built-in Service icon IDs currently mapped by `resolve_service_icon_id`.
-/// Used by UI crate tests to guarantee every mapped ID has a rendered SVG asset.
 pub const MAPPED_SERVICE_ICON_IDS: &[&str] = &[
-    // Phase 1 Flagship (26)
     "github",
     "google",
     "apple",
@@ -78,7 +59,6 @@ pub const MAPPED_SERVICE_ICON_IDS: &[&str] = &[
     "paypay",
     "smbc-bank",
     "smbc-card",
-    // Batch 1: Tech, Dev, Cloud & SaaS (34)
     "box",
     "proton",
     "nextcloud",
@@ -113,7 +93,6 @@ pub const MAPPED_SERVICE_ICON_IDS: &[&str] = &[
     "zendesk",
     "wordpress",
     "indeed",
-    // Batch 2: JP Dev/Work, Social/Media, Entertainment (33)
     "qiita",
     "zenn",
     "connpass",
@@ -147,7 +126,6 @@ pub const MAPPED_SERVICE_ICON_IDS: &[&str] = &[
     "dmm",
     "steam",
     "nintendo",
-    // Batch 3: Gaming, Tickets, Books, EC & Delivery (22)
     "playstation",
     "xbox",
     "epicgames",
@@ -170,7 +148,6 @@ pub const MAPPED_SERVICE_ICON_IDS: &[&str] = &[
     "yamato",
     "japanpost",
     "kakaku",
-    // Batch 4: Finance, JP Banks, Crypto, Travel, Telecom & Utilities (30)
     "wise",
     "revolut",
     "moneyforward",
@@ -201,7 +178,6 @@ pub const MAPPED_SERVICE_ICON_IDS: &[&str] = &[
     "iijmio",
     "tepco",
     "tokyo-gas",
-    // Batch 5-9: Expanded Services & JP Ecosystem (117)
     "airtable",
     "asana",
     "clickup",
@@ -319,7 +295,6 @@ pub const MAPPED_SERVICE_ICON_IDS: &[&str] = &[
     "yonden",
     "kyuden",
     "okiden",
-    // Batch 10: Globally Popular Services (31)
     "yahoo",
     "walmart",
     "target",
@@ -351,7 +326,6 @@ pub const MAPPED_SERVICE_ICON_IDS: &[&str] = &[
     "lastpass",
     "venmo",
     "cashapp",
-    // Batch 11: Globally Popular Services, expanded (230)
     "23andme",
     "500px",
     "academia",
@@ -584,7 +558,6 @@ pub const MAPPED_SERVICE_ICON_IDS: &[&str] = &[
     "zillow",
 ];
 
-/// All auto-detected Category icon IDs returned by `detect_category_icon_id`.
 pub const AUTO_CATEGORY_ICON_IDS: &[&str] = &[
     "card-visa",
     "card-mastercard",
@@ -600,8 +573,6 @@ pub const AUTO_CATEGORY_ICON_IDS: &[&str] = &[
     "id-card",
 ];
 
-/// Determine whether a custom field represents a payment card number.
-/// Shared between `EntryIcon` auto-detection and detail-pane card masking.
 pub fn is_card_number_field(name: &str, value: &str) -> bool {
     let trimmed = value.trim();
     if trimmed.is_empty()
@@ -612,7 +583,7 @@ pub fn is_card_number_field(name: &str, value: &str) -> bool {
         return false;
     }
     let digit_count = trimmed.chars().filter(char::is_ascii_digit).count();
-    if !(13..=19).contains(&digit_count) {
+    if !(MIN_CARD_DIGITS..=MAX_CARD_DIGITS).contains(&digit_count) {
         return false;
     }
     let lower = name.to_ascii_lowercase();
@@ -625,11 +596,10 @@ pub fn is_card_number_field(name: &str, value: &str) -> bool {
         || name.contains("番号")
 }
 
-/// Detect the credit card brand icon ID from a card number string using standard BIN/IIN prefixes.
 pub fn detect_card_brand_icon(value: &str) -> &'static str {
     let digits: String = value.chars().filter(char::is_ascii_digit).collect();
     let len = digits.len();
-    if digits.starts_with('4') && (13..=19).contains(&len) {
+    if digits.starts_with('4') && (MIN_CARD_DIGITS..=MAX_CARD_DIGITS).contains(&len) {
         return "card-visa";
     }
     if len == 15 && (digits.starts_with("34") || digits.starts_with("37")) {
@@ -637,7 +607,7 @@ pub fn detect_card_brand_icon(value: &str) -> &'static str {
     }
     if len >= 4 {
         if let Ok(p4) = digits[..4].parse::<u32>() {
-            if (3528..=3589).contains(&p4) && (16..=19).contains(&len) {
+            if (3528..=3589).contains(&p4) && (16..=MAX_CARD_DIGITS).contains(&len) {
                 return "card-jcb";
             }
             if (2221..=2720).contains(&p4) && len == 16 {
@@ -655,12 +625,6 @@ pub fn detect_card_brand_icon(value: &str) -> &'static str {
     "card"
 }
 
-/// Resolve an entry's icon following the strict priority order in `docs/entry-icon-design.md`:
-/// 1. Explicit `keepassz.icon` built-in override
-/// 2. KDBX4 `CustomIcon` UUID
-/// 3. Conservative URL → Service Icon match
-/// 4. Auto-detected Category Icon (non-standard-login items only)
-/// 5. Pastel Monogram Placeholder
 pub fn resolve_entry_icon(
     explicit_builtin: Option<&str>,
     custom_icon_id: Option<Uuid>,
@@ -682,7 +646,6 @@ pub fn resolve_entry_icon(
     )
 }
 
-/// Like [`resolve_entry_icon`], additionally honoring an explicit `keepassz.template` hint.
 pub fn resolve_entry_icon_with_template(
     explicit_builtin: Option<&str>,
     custom_icon_id: Option<Uuid>,
@@ -715,7 +678,6 @@ pub fn resolve_entry_icon_with_template(
     EntryIcon::Placeholder
 }
 
-/// Extract normalized lowercase host (without trailing dot) and scheme from a raw URL field.
 fn parse_url_parts(raw: &str) -> Option<(String, String)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -737,7 +699,6 @@ fn parse_url_parts(raw: &str) -> Option<(String, String)> {
     Some((scheme, host))
 }
 
-/// Extract the registrable domain (`eTLD+1`) via the Public Suffix List.
 fn registrable_domain(host: &str) -> String {
     psl::List
         .domain(host.as_bytes())
@@ -750,11 +711,35 @@ fn host_matches_suffix(host: &str, suffix: &str) -> bool {
     host == suffix || host.ends_with(&format!(".{suffix}"))
 }
 
-/// Conservatively map a URL to a curated built-in Service Icon ID.
-///
-/// Bundling is intentionally conservative: only domains sharing the same SSO/account
-/// identity or regional storefronts of the exact same brand share an icon. Distinct
-/// services (e.g. `amazon` vs `aws`, `smbc-bank` vs `smbc-card`) are never conflated.
+fn resolve_subdomain_service_icon(host: &str) -> Option<&'static str> {
+    if host_matches_suffix(host, "aws.amazon.com")
+        || host_matches_suffix(host, "amazonaws.com")
+        || host_matches_suffix(host, "awsapps.com")
+    {
+        return Some("aws");
+    }
+    if host_matches_suffix(host, "jp-bank.japanpost.jp") {
+        return Some("jp-bank");
+    }
+    if host_matches_suffix(host, "povo-order.au.com") {
+        return Some("povo");
+    }
+    if host_matches_suffix(host, "cloud.oracle.com") || host_matches_suffix(host, "oraclecloud.com")
+    {
+        return Some("oracle-cloud");
+    }
+    if host_matches_suffix(host, "e-tax.nta.go.jp") {
+        return Some("etax");
+    }
+    if host_matches_suffix(host, "go.mo-t.com") || host_matches_suffix(host, "go.goinc.jp") {
+        return Some("go-taxi");
+    }
+    if host_matches_suffix(host, "weixin.qq.com") {
+        return Some("wechat");
+    }
+    None
+}
+
 pub fn resolve_service_icon_id(raw_url: &str) -> Option<&'static str> {
     let (scheme, host) = parse_url_parts(raw_url)?;
     if !matches!(scheme.as_str(), "http" | "https") {
@@ -763,60 +748,23 @@ pub fn resolve_service_icon_id(raw_url: &str) -> Option<&'static str> {
     if host == "localhost" || host.parse::<IpAddr>().is_ok() {
         return None;
     }
-
-    // 1. Explicit host / subdomain overrides (evaluated before eTLD+1).
-    if host_matches_suffix(&host, "aws.amazon.com")
-        || host_matches_suffix(&host, "amazonaws.com")
-        || host_matches_suffix(&host, "awsapps.com")
-    {
-        return Some("aws");
+    if let Some(id) = resolve_subdomain_service_icon(&host) {
+        return Some(id);
     }
-    // Conservative split: Japan Post Bank vs Japan Post postal service
-    if host_matches_suffix(&host, "jp-bank.japanpost.jp") {
-        return Some("jp-bank");
-    }
-    // Conservative split: povo order portal on au.com vs au account
-    if host_matches_suffix(&host, "povo-order.au.com") {
-        return Some("povo");
-    }
-    // Oracle Cloud (distinct from general oracle.com marketing)
-    if host_matches_suffix(&host, "cloud.oracle.com")
-        || host_matches_suffix(&host, "oraclecloud.com")
-    {
-        return Some("oracle-cloud");
-    }
-
-    // National Tax Agency e-Tax portal (distinct from general nta.go.jp info)
-    if host_matches_suffix(&host, "e-tax.nta.go.jp") {
-        return Some("etax");
-    }
-    // GO Taxi app portal (subdomain on mo-t.com / goinc.jp)
-    if host_matches_suffix(&host, "go.mo-t.com") || host_matches_suffix(&host, "go.goinc.jp") {
-        return Some("go-taxi");
-    }
-
-    // WeChat web portal (distinct from QQ accounts on qq.com)
-    if host_matches_suffix(&host, "weixin.qq.com") {
-        return Some("wechat");
-    }
-
-    // 2. Exact registrable domain (eTLD+1) rules.
     let base = registrable_domain(&host);
-    match base.as_str() {
-        // --- Phase 1 Flagship ---
+    resolve_domain_service_icon(&base)
+}
+
+fn resolve_domain_service_icon(base: &str) -> Option<&'static str> {
+    match base {
         "github.com" => Some("github"),
-        // Unified Google Account SSO
         "google.com" | "google.co.jp" | "youtube.com" | "gmail.com" => Some("google"),
-        // Unified Apple Account SSO
         "apple.com" | "icloud.com" => Some("apple"),
-        // Unified Microsoft Account SSO
         "microsoft.com" | "microsoftonline.com" | "live.com" | "outlook.com" | "office.com" => {
             Some("microsoft")
         }
-        // Regional Amazon storefronts (AWS already matched above)
         "amazon.co.jp" | "amazon.com" | "amazon.co.uk" | "amazon.de" | "amazon.fr"
         | "amazon.ca" | "amazon.com.au" => Some("amazon"),
-        // Conservative: only rakuten.co.jp (bank/sec have separate logins)
         "rakuten.co.jp" => Some("rakuten"),
         "yahoo.co.jp" => Some("yahoo-jp"),
         "openai.com" | "chatgpt.com" => Some("openai"),
@@ -835,11 +783,8 @@ pub fn resolve_service_icon_id(raw_url: &str) -> Option<&'static str> {
         "stripe.com" => Some("stripe"),
         "mercari.com" | "mercari.jp" => Some("mercari"),
         "paypay.ne.jp" => Some("paypay"),
-        // Conservative split: SMBC Bank vs SMBC Card (Vpass)
         "smbc.co.jp" => Some("smbc-bank"),
         "smbc-card.com" => Some("smbc-card"),
-
-        // --- Batch 1: Tech, Dev, Cloud & SaaS ---
         "box.com" => Some("box"),
         "proton.me" | "protonmail.com" => Some("proton"),
         "nextcloud.com" => Some("nextcloud"),
@@ -873,12 +818,9 @@ pub fn resolve_service_icon_id(raw_url: &str) -> Option<&'static str> {
         "zendesk.com" => Some("zendesk"),
         "wordpress.com" => Some("wordpress"),
         "indeed.com" => Some("indeed"),
-
-        // --- Batch 2: JP Dev/Work, Social/Media & Entertainment ---
         "qiita.com" => Some("qiita"),
         "zenn.dev" => Some("zenn"),
         "connpass.com" => Some("connpass"),
-        // Unified Nulab Account SSO (Backlog / Cacoo / Nulab)
         "nulab.com" | "backlog.com" | "backlog.jp" | "cacoo.com" => Some("nulab"),
         "smarthr.jp" => Some("smarthr"),
         "jobcan.jp" | "jobcan.ne.jp" => Some("jobcan"),
@@ -909,8 +851,6 @@ pub fn resolve_service_icon_id(raw_url: &str) -> Option<&'static str> {
         "dmm.com" | "dmm.co.jp" => Some("dmm"),
         "steampowered.com" | "steamcommunity.com" => Some("steam"),
         "nintendo.com" | "nintendo.co.jp" => Some("nintendo"),
-
-        // --- Batch 3: Gaming, Tickets, Books, EC & Delivery ---
         "playstation.com" | "sonyentertainmentnetwork.com" => Some("playstation"),
         "xbox.com" => Some("xbox"),
         "epicgames.com" => Some("epicgames"),
@@ -931,15 +871,11 @@ pub fn resolve_service_icon_id(raw_url: &str) -> Option<&'static str> {
         "ebay.com" => Some("ebay"),
         "shein.com" => Some("shein"),
         "kuronekoyamato.co.jp" => Some("yamato"),
-        // Japan Post postal service (jp-bank.japanpost.jp matched above)
         "japanpost.jp" => Some("japanpost"),
         "kakaku.com" => Some("kakaku"),
-
-        // --- Batch 4: Finance, JP Banks, Crypto, Travel, Telecom & Utilities ---
         "wise.com" => Some("wise"),
         "revolut.com" => Some("revolut"),
         "moneyforward.com" => Some("moneyforward"),
-        // Conservative split: Sumishin SBI Net Bank vs SBI Securities
         "netbk.co.jp" => Some("sbi-netbank"),
         "sbisec.co.jp" => Some("sbi-sec"),
         "mufg.jp" => Some("mufg"),
@@ -951,7 +887,6 @@ pub fn resolve_service_icon_id(raw_url: &str) -> Option<&'static str> {
         "bitbank.cc" => Some("bitbank"),
         "ana.co.jp" => Some("ana"),
         "jal.co.jp" => Some("jal"),
-        // Unified JR East online ecosystem (Ekinet / JRE POINT / Suica)
         "eki-net.com" | "jrepoint.jp" | "suicapoint.com" | "jreast.co.jp" => Some("jr-east"),
         "jr-central.co.jp" | "smart-ex.jp" => Some("smart-ex"),
         "airbnb.com" | "airbnb.jp" => Some("airbnb"),
@@ -959,19 +894,14 @@ pub fn resolve_service_icon_id(raw_url: &str) -> Option<&'static str> {
         "trip.com" => Some("trip"),
         "jalan.net" => Some("jalan"),
         "uber.com" | "ubereats.com" => Some("uber"),
-        // Unified d-account SSO (docomo + ahamo)
         "docomo.ne.jp" | "ahamo.com" => Some("docomo"),
-        // Conservative split: au vs povo (povo-order.au.com matched above)
         "auone.jp" | "au.com" => Some("au"),
         "povo.jp" => Some("povo"),
-        // Conservative split: SoftBank vs LINEMO
         "softbank.jp" => Some("softbank"),
         "linemo.jp" => Some("linemo"),
         "iijmio.jp" => Some("iijmio"),
         "tepco.co.jp" => Some("tepco"),
         "tokyo-gas.co.jp" => Some("tokyo-gas"),
-
-        // --- Batch 5-9: Expanded Services & JP Ecosystem ---
         "airtable.com" => Some("airtable"),
         "asana.com" => Some("asana"),
         "clickup.com" => Some("clickup"),
@@ -1088,13 +1018,10 @@ pub fn resolve_service_icon_id(raw_url: &str) -> Option<&'static str> {
         "yonden.co.jp" => Some("yonden"),
         "kyuden.co.jp" => Some("kyuden"),
         "okiden.co.jp" => Some("okiden"),
-
-        // --- Batch 10: Globally Popular Services ---
         "yahoo.com" | "yahoo.co.uk" | "ymail.com" => Some("yahoo"),
         "walmart.com" => Some("walmart"),
         "target.com" => Some("target"),
         "snapchat.com" => Some("snapchat"),
-        // Unified Stack Exchange network account
         "stackoverflow.com" | "stackexchange.com" | "superuser.com" | "serverfault.com"
         | "askubuntu.com" => Some("stackoverflow"),
         "tumblr.com" => Some("tumblr"),
@@ -1123,10 +1050,7 @@ pub fn resolve_service_icon_id(raw_url: &str) -> Option<&'static str> {
         "lastpass.com" => Some("lastpass"),
         "venmo.com" => Some("venmo"),
         "cash.app" => Some("cashapp"),
-        // Same brand tile as the auto-detected Amex card category
         "americanexpress.com" => Some("card-amex"),
-
-        // --- Batch 11: Globally Popular Services (Expanded) ---
         "23andme.com" | "23andme.org" => Some("23andme"),
         "500px.com" => Some("500px"),
         "academia.edu" => Some("academia"),
@@ -1212,7 +1136,7 @@ pub fn resolve_service_icon_id(raw_url: &str) -> Option<&'static str> {
         "gojek.com" => Some("gojek"),
         "goodreads.com" => Some("goodreads"),
         "grab.com" => Some("grab"),
-        // Cursor was renamed to Grok Build (2026-11); its accounts link to Grok accounts
+        // Cursor accounts link to Grok (renamed to Grok Build).
         "grok.com" | "x.ai" | "spacexsi.com" | "cursor.com" | "cursor.sh" => Some("grok"),
         "groupon.com" => Some("groupon"),
         "grubhub.com" => Some("grubhub"),
@@ -1491,16 +1415,9 @@ fn is_identity_hint(name: &str) -> bool {
         || norm.contains("免許証番号")
 }
 
-fn is_server_url(raw_url: &str, title: &str) -> bool {
-    let trimmed = raw_url.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let Some((scheme, host)) = parse_url_parts(trimmed) else {
-        return false;
-    };
-    if matches!(
-        scheme.as_str(),
+fn is_server_scheme(scheme: &str) -> bool {
+    matches!(
+        scheme,
         "ssh"
             | "sftp"
             | "rdp"
@@ -1512,7 +1429,18 @@ fn is_server_url(raw_url: &str, title: &str) -> bool {
             | "mysql"
             | "mongodb"
             | "redis"
-    ) {
+    )
+}
+
+fn is_server_url(raw_url: &str, title: &str) -> bool {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some((scheme, host)) = parse_url_parts(trimmed) else {
+        return false;
+    };
+    if is_server_scheme(&scheme) {
         return true;
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
@@ -1521,11 +1449,6 @@ fn is_server_url(raw_url: &str, title: &str) -> bool {
     false
 }
 
-/// Deterministic entry category (explicit `keepassz.template` when present, otherwise derived
-/// purely from populated fields).
-///
-/// Every entry belongs to exactly one category, staying aligned with automatic category icon
-/// detection ([`detect_category_icon_id_with_template`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EntryCategory {
     Login,
@@ -1540,7 +1463,6 @@ pub enum EntryCategory {
 }
 
 impl EntryCategory {
-    /// Display order for sidebar category navigation.
     pub const ALL: [EntryCategory; 9] = [
         EntryCategory::Login,
         EntryCategory::CreditCard,
@@ -1567,7 +1489,6 @@ impl EntryCategory {
         }
     }
 
-    /// Map a category to its corresponding [`EntryTemplate`] (used for fallback on imported entries).
     pub fn to_template(self) -> EntryTemplate {
         match self {
             EntryCategory::Login | EntryCategory::Server => EntryTemplate::Login,
@@ -1582,7 +1503,6 @@ impl EntryCategory {
     }
 }
 
-/// Deterministically classify an entry purely from its populated fields.
 pub fn classify_entry_category(
     title: &str,
     raw_url: &str,
@@ -1604,8 +1524,65 @@ pub fn classify_entry_category(
     )
 }
 
-/// Classify an entry honoring an explicit `keepassz.template` hint when present, and falling back
-/// to deterministic field-based heuristics for external/imported entries.
+fn classify_explicit_template(
+    template: EntryTemplate,
+    raw_url: &str,
+    title: &str,
+) -> EntryCategory {
+    match template {
+        EntryTemplate::Login => {
+            if is_server_url(raw_url, title) {
+                EntryCategory::Server
+            } else {
+                EntryCategory::Login
+            }
+        }
+        EntryTemplate::CreditCard => EntryCategory::CreditCard,
+        EntryTemplate::Note => EntryCategory::Note,
+        EntryTemplate::Password => EntryCategory::Password,
+        EntryTemplate::Wifi => EntryCategory::Wifi,
+        EntryTemplate::BankAccount => EntryCategory::BankAccount,
+        EntryTemplate::License => EntryCategory::License,
+        EntryTemplate::Identity => EntryCategory::Identity,
+    }
+}
+
+fn classify_non_login_custom_fields(custom_fields: &[CustomField]) -> Option<EntryCategory> {
+    if custom_fields.iter().any(|cf| is_license_hint(&cf.name)) {
+        return Some(EntryCategory::License);
+    }
+    if custom_fields
+        .iter()
+        .any(|cf| is_bank_account_hint(&cf.name))
+    {
+        return Some(EntryCategory::BankAccount);
+    }
+    if custom_fields.iter().any(|cf| is_identity_hint(&cf.name)) {
+        return Some(EntryCategory::Identity);
+    }
+    None
+}
+
+fn classify_from_url(trimmed_url: &str, title: &str) -> EntryCategory {
+    let Some((scheme, host)) = parse_url_parts(trimmed_url) else {
+        return EntryCategory::Login;
+    };
+    if is_server_scheme(&scheme) {
+        return EntryCategory::Server;
+    }
+    if is_local_router_host(&host) {
+        return EntryCategory::Wifi;
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return if is_private_or_loopback_ip(ip) && mentions_wifi(title) {
+            EntryCategory::Wifi
+        } else {
+            EntryCategory::Server
+        };
+    }
+    EntryCategory::Login
+}
+
 pub fn classify_entry_category_with_template(
     explicit_template: Option<EntryTemplate>,
     title: &str,
@@ -1617,25 +1594,8 @@ pub fn classify_entry_category_with_template(
     custom_fields: &[CustomField],
 ) -> EntryCategory {
     if let Some(tpl) = explicit_template {
-        return match tpl {
-            EntryTemplate::Login => {
-                if is_server_url(raw_url, title) {
-                    EntryCategory::Server
-                } else {
-                    EntryCategory::Login
-                }
-            }
-            EntryTemplate::CreditCard => EntryCategory::CreditCard,
-            EntryTemplate::Note => EntryCategory::Note,
-            EntryTemplate::Password => EntryCategory::Password,
-            EntryTemplate::Wifi => EntryCategory::Wifi,
-            EntryTemplate::BankAccount => EntryCategory::BankAccount,
-            EntryTemplate::License => EntryCategory::License,
-            EntryTemplate::Identity => EntryCategory::Identity,
-        };
+        return classify_explicit_template(tpl, raw_url, title);
     }
-
-    // 1. Payment card (detected from a card-number custom field)
     if custom_fields
         .iter()
         .any(|cf| is_card_number_field(&cf.name, &cf.value))
@@ -1647,79 +1607,24 @@ pub fn classify_entry_category_with_template(
     let has_username = !username.trim().is_empty();
     let has_login_creds = has_username || has_password || has_totp || has_passkey;
 
-    // 2. Non-login structured custom-field items (conservative: never hijack entries with login creds)
-    if !has_login_creds {
-        if custom_fields.iter().any(|cf| is_license_hint(&cf.name)) {
-            return EntryCategory::License;
-        }
-        if custom_fields
-            .iter()
-            .any(|cf| is_bank_account_hint(&cf.name))
-        {
-            return EntryCategory::BankAccount;
-        }
-        if custom_fields.iter().any(|cf| is_identity_hint(&cf.name)) {
-            return EntryCategory::Identity;
-        }
+    if !has_login_creds && let Some(cat) = classify_non_login_custom_fields(custom_fields) {
+        return cat;
     }
-
     if !trimmed_url.is_empty() {
-        if let Some((scheme, host)) = parse_url_parts(trimmed_url) {
-            // 3. Non-HTTP remote server / database protocols
-            if matches!(
-                scheme.as_str(),
-                "ssh"
-                    | "sftp"
-                    | "rdp"
-                    | "vnc"
-                    | "ftp"
-                    | "ftps"
-                    | "postgres"
-                    | "postgresql"
-                    | "mysql"
-                    | "mongodb"
-                    | "redis"
-            ) {
-                return EntryCategory::Server;
-            }
-
-            // 4. Local router web panels
-            if is_local_router_host(&host) {
-                return EntryCategory::Wifi;
-            }
-
-            // 5. Bare IP hosts (LAN router vs server)
-            if let Ok(ip) = host.parse::<IpAddr>() {
-                if is_private_or_loopback_ip(ip) && mentions_wifi(title) {
-                    return EntryCategory::Wifi;
-                }
-                return EntryCategory::Server;
-            }
-        }
-        return EntryCategory::Login;
+        return classify_from_url(trimmed_url, title);
     }
-
-    // 6. No URL: Wi-Fi credentials (e.g. SSID + Password)
     if mentions_wifi(title) || custom_fields.iter().any(|cf| mentions_wifi(&cf.name)) {
         return EntryCategory::Wifi;
     }
-
-    // 7. Credentials with username, TOTP, or passkey -> Login
     if has_username || has_totp || has_passkey {
         return EntryCategory::Login;
     }
-
-    // 8. Password-only item (PIN, disk encryption key, recovery password)
     if has_password {
         return EntryCategory::Password;
     }
-
-    // 9. Secure Note (no URL, no username, no password, no TOTP/passkey)
     EntryCategory::Note
 }
 
-/// Automatically detect a Category Icon for non-standard-login items.
-/// Normal unmatched website logins return `None` so they display the pastel placeholder.
 pub fn detect_category_icon_id(
     title: &str,
     raw_url: &str,
@@ -1737,7 +1642,6 @@ pub fn detect_category_icon_id(
     )
 }
 
-/// Like [`detect_category_icon_id`], additionally honoring an explicit `keepassz.template` hint.
 pub fn detect_category_icon_id_with_template(
     explicit_template: Option<EntryTemplate>,
     title: &str,
@@ -1809,12 +1713,10 @@ mod tests {
             resolve_service_icon_id("https://grp01.id.rakuten.co.jp/"),
             Some("rakuten")
         );
-        // Conservative: Rakuten Bank must NOT silently map to Rakuten Ichiba
         assert_eq!(
             resolve_service_icon_id("https://fes.rakuten-bank.co.jp/"),
             None
         );
-        // Unified SSOs
         assert_eq!(
             resolve_service_icon_id("https://accounts.google.com/signin"),
             Some("google")
@@ -1831,10 +1733,8 @@ mod tests {
             resolve_service_icon_id("https://appleid.apple.com/"),
             Some("apple")
         );
-        // Federated instances stay unmatched (placeholder)
         assert_eq!(resolve_service_icon_id("https://mstdn.jp/"), None);
         assert_eq!(resolve_service_icon_id("https://pawoo.net/"), None);
-        // Subdomain & conservative splits from Phase 2
         assert_eq!(
             resolve_service_icon_id("https://direct.jp-bank.japanpost.jp/"),
             Some("jp-bank")
@@ -1885,7 +1785,6 @@ mod tests {
             resolve_service_icon_id("https://shinkansen2.jr-central.co.jp/"),
             Some("smart-ex")
         );
-        // Batch 5-9: subdomain overrides & regional utilities / JP finance
         assert_eq!(
             resolve_service_icon_id("https://uketsuke.e-tax.nta.go.jp/"),
             Some("etax")
@@ -1948,7 +1847,6 @@ mod tests {
         ] {
             assert_eq!(resolve_service_icon_id(url), Some(id), "{url}");
         }
-        // Customer storefronts are separate accounts from the Shopify admin.
         assert_eq!(resolve_service_icon_id("https://shop.myshopify.com/"), None);
     }
 

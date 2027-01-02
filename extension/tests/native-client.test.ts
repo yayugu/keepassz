@@ -28,7 +28,6 @@ describe("NativeClient replies", () => {
     await Promise.resolve();
     expect(sent).toHaveLength(2);
 
-    // The host answers the second request first.
     for (const frame of [...sent].reverse()) {
       const request = decryptBox(frame.message, frame.nonce, internals.keyPair.publicKey, server.secretKey)!;
       const nonce = incrementNonce(frame.nonce);
@@ -49,7 +48,6 @@ describe("NativeClient replies", () => {
     await Promise.resolve();
     const [a, b] = sent;
 
-    // The second request fails first; the first one then succeeds.
     internals.handleMessage({
       action: "get-logins",
       errorCode: "15",

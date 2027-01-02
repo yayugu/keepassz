@@ -1,6 +1,7 @@
-import { browserColorScheme, sendBg, watchBrowserColorScheme } from "../shared/browser-api";
-import { isSiteDisabled, normalizeHost } from "../shared/storage";
+import { browserColorScheme, sendBackgroundMessage, watchBrowserColorScheme } from "../shared/browser-api";
 import { fieldRulesFor, generatePassword, loadGeneratorOptions } from "../shared/generator";
+import { PAGE_COLORS } from "../shared/palette";
+import { isSiteDisabled, normalizeHost } from "../shared/storage";
 import {
   DEFAULT_SETTINGS,
   type Capabilities,
@@ -23,14 +24,38 @@ import {
 } from "./detector/classifier";
 import { computeFieldSelector } from "./detector/dom";
 import { autocompleteTokens } from "./detector/signals";
-import { PAGE_COLORS } from "../shared/palette";
-import { iconSurface, isProbe, schemeAt } from "./surface";
 import { fillCard, fillFormCredentials, fillNewPassword, setInputValueSafely } from "./filler";
 import { deepActiveElement, frameHasFocus, frameHost, frameUrl, isTopFrame } from "./frames";
 import { IframeOverlay } from "./overlay-host";
 import { SubmitWatcher } from "./submit-watcher";
+import { iconSurface, isCanvasColorProbe, schemeAt } from "./surface";
 
 type MenuMode = "login" | "generate" | "totp" | "card";
+type PasskeyToastChoice = { action: "save" | "fallback" | "cancel"; targetEntryUuid?: string };
+
+interface GeneratedTarget {
+  form: DetectedForm | null;
+  input: HTMLInputElement;
+}
+
+interface TotpPreview {
+  entryUuid: string;
+  title: string;
+  username: string;
+  code: string;
+  remainingSecs: number;
+  periodSecs: number;
+}
+
+const RESCAN_DEBOUNCE_MS = 80;
+const RETHEME_DEBOUNCE_MS = 400;
+const MAX_IDENTITY_SUGGESTIONS = 4;
+const MAX_SEARCH_RESULTS = 12;
+
+const TOAST_SITE_DISABLED_SIZE = { width: 340, height: 88 };
+const TOAST_SAVE_CREDENTIAL_SIZE = { width: 364, height: 300 };
+const TOAST_ADD_URL_SIZE = { width: 360, height: 88 };
+const TOAST_PASSKEY_REGISTER_SIZE = { width: 356, height: 260 };
 
 (() => {
   if ((window as unknown as Record<string, unknown>).__kpzContentInstalled) return;
@@ -49,27 +74,30 @@ type MenuMode = "login" | "generate" | "totp" | "card";
   let customPicker: CustomFieldPicker | null = null;
   let menuOpen = false;
   let menuMode: MenuMode = "login";
-  /** A menu row is highlighted from the keyboard (Enter picks it instead of submitting). */
-  let menuRowActive = false;
+  let keyboardMenuRowHighlighted = false;
   let rescanTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Filling moves focus through the fields; that must not open the menu on each of them. */
-  let filling = false;
-  function quietly<T>(fill: () => T): T {
-    filling = true;
-    try {
-      return fill();
-    } finally {
-      filling = false;
-    }
-  }
-  /** A page's `navigator.credentials.get({ mediation: "conditional" })` waiting for a pick. */
-  let conditional: {
+  let rethemeTimer: ReturnType<typeof setTimeout> | undefined;
+  let suppressFocusDuringFill = false;
+  let passkeyToastResolver: ((choice: PasskeyToastChoice) => void) | null = null;
+
+  let pendingConditionalPasskey: {
     reqId: string;
     publicKey: Record<string, unknown>;
     origin: string;
     offers: PasskeyOffer[];
   } | null = null;
 
+  const fieldIds = new WeakMap<HTMLInputElement, number>();
+  let nextFieldId = 1;
+
+  function whileSuppressingFocus<T>(fn: () => T): T {
+    suppressFocusDuringFill = true;
+    try {
+      return fn();
+    } finally {
+      suppressFocusDuringFill = false;
+    }
+  }
 
   function isInlineDisabledHere(): boolean {
     if (!settings.showInlineIcon) return true;
@@ -91,12 +119,12 @@ type MenuMode = "login" | "generate" | "totp" | "card";
 
   function scheduleRescan(): void {
     if (rescanTimer) clearTimeout(rescanTimer);
-    rescanTimer = setTimeout(rescan, 80);
+    rescanTimer = setTimeout(rescan, RESCAN_DEBOUNCE_MS);
   }
 
   function hideMenu(): void {
     menuOpen = false;
-    menuRowActive = false;
+    keyboardMenuRowHighlighted = false;
     menuOverlay?.hide();
   }
 
@@ -115,31 +143,19 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     return "login";
   }
 
-  // ---- Generated passwords -------------------------------------------------
-
-  // The suggestion card keeps its password and options while it serves the same field, even
-  // when refocusing the window reopens the menu.
-  const fieldIds = new WeakMap<HTMLInputElement, number>();
-  let nextFieldId = 1;
   function fieldId(input: HTMLInputElement): number {
     let id = fieldIds.get(input);
     if (!id) fieldIds.set(input, (id = nextFieldId++));
     return id;
   }
 
-  interface GeneratedTarget {
-    form: DetectedForm | null;
-    input: HTMLInputElement;
-  }
-
   function newPasswordInputs(form: DetectedForm | null, input: HTMLInputElement): HTMLInputElement[] {
-    const inputs = [form?.newPasswordField, form?.confirmPasswordField]
-      .filter((el): el is HTMLInputElement => Boolean(el?.isConnected));
+    const inputs = [form?.newPasswordField, form?.confirmPasswordField].filter(
+      (el): el is HTMLInputElement => Boolean(el?.isConnected),
+    );
     return inputs.length ? inputs : [input];
   }
 
-  /** Where a generated password from the popup goes: the field the user last worked in when
-   * it takes a new password (or is any password field they chose), else a sign-up form. */
   function generatedTarget(): GeneratedTarget | null {
     if (activeForm && activeInput?.isConnected) {
       const input = activeForm.newPasswordField ?? activeForm.confirmPasswordField;
@@ -156,29 +172,29 @@ type MenuMode = "login" | "generate" | "totp" | "card";
   }
 
   function fillGenerated(target: GeneratedTarget, password: string, record = true): void {
-    quietly(() => {
+    whileSuppressingFocus(() => {
       if (target.form && (target.form.newPasswordField || target.form.confirmPasswordField)) {
         fillNewPassword(target.form, password);
       } else {
         setInputValueSafely(target.input, password);
       }
     });
-    // Kept until it is saved, in case the site's submit is never detected.
+    // Persist generated password until saved, in case submission is not detected.
     if (record) {
-      void sendBg({ type: "record-generated", password, url: frameUrl(), action: "filled" }).catch(() => {});
+      void sendBackgroundMessage({ type: "record-generated", password, url: frameUrl(), action: "filled" }).catch(() => {});
     }
   }
 
-  /** In-page UI suits what it covers; the theme setting is for KeePassZ's own pages. */
   function overlayTheme(overlay: IframeOverlay, anchor?: Element | null): "light" | "dark" {
     const theme = schemeAt(overlay.bounds(), anchor);
     overlay.setScheme(theme);
     return theme;
   }
 
-  /** Reads the page again for whatever is open. */
   function retheme(): void {
-    if (activeInput && activeField && buttonOverlay?.isVisible()) paintButton(buttonOverlay, activeInput, activeField);
+    if (activeInput && activeField && buttonOverlay?.isVisible()) {
+      paintButton(buttonOverlay, activeInput, activeField);
+    }
     for (const overlay of [menuOverlay, toastOverlay]) {
       if (!overlay?.isVisible()) continue;
       const anchor = overlay === menuOverlay ? activeInput : null;
@@ -187,15 +203,10 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     customPicker?.applyTheme();
   }
 
-  let rethemeTimer: ReturnType<typeof setTimeout> | undefined;
-
-  /** After the page's own colour transitions. */
   function scheduleRetheme(): void {
     clearTimeout(rethemeTimer);
-    rethemeTimer = setTimeout(retheme, 400);
+    rethemeTimer = setTimeout(retheme, RETHEME_DEBOUNCE_MS);
   }
-
-  // ---- Overlays ------------------------------------------------------------
 
   function ensureButtonOverlay(): IframeOverlay {
     if (buttonOverlay) return buttonOverlay;
@@ -215,7 +226,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     if (menuOverlay) return menuOverlay;
     menuOverlay = new IframeOverlay("inline-menu.html", (data) => {
       if (data.type === "kpz-menu-active") {
-        menuRowActive = Boolean(data.active);
+        keyboardMenuRowHighlighted = Boolean(data.active);
         return;
       }
       void handleMenuAction(data);
@@ -243,25 +254,17 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       return;
     }
 
-    // Keep the trigger in the field's coordinate system, even on dense forms.
     const btnH = Math.max(1, Math.min(24, r.height - 4));
     const btnW = Math.max(1, Math.min(btnH + 2, r.width - 10));
     const btnLeft = Math.max(r.left + 4, r.right - btnW - 6);
     const btnTop = r.top + (r.height - btnH) / 2;
-    ensureButtonOverlay().showAt({
-      left: btnLeft,
-      top: btnTop,
-      width: btnW,
-      height: btnH,
-    });
+    ensureButtonOverlay().showAt({ left: btnLeft, top: btnTop, width: btnW, height: btnH });
 
     if (menuOpen) menuOverlay?.showMenu(r);
   }
 
-  /** The icon sits on the field's own colour. */
   function paintButton(btn: IframeOverlay, input: HTMLInputElement, field: ClassifiedField): void {
-    // Painting the host (page pixels) and the frame both avoids edge gaps at fractional zoom;
-    // matching color-schemes keeps Chrome from backing the frame with an opaque canvas.
+    // Paint host and iframe together to avoid fractional-zoom edge gaps; matching color-scheme prevents Chrome's opaque backing.
     const bb = btn.bounds();
     const surface = iconSurface(input, { x: bb.left + bb.width / 2, y: bb.top + bb.height / 2 });
     const scheme = surface.dark ? "dark" : "light";
@@ -295,7 +298,6 @@ type MenuMode = "login" | "generate" | "totp" | "card";
 
     const btn = ensureButtonOverlay();
     repositionOverlays();
-
     paintButton(btn, input, field);
 
     if (settings.autoOpenInlineOnFocus) {
@@ -325,7 +327,6 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     return { form, field };
   }
 
-  /** Sign-up forms suggest the usernames and emails already in the vault. */
   function wantsIdentities(form: DetectedForm, field: ClassifiedField): boolean {
     return form.intent === "signup" && (field.kind === "username" || field.kind === "email");
   }
@@ -333,6 +334,29 @@ type MenuMode = "login" | "generate" | "totp" | "card";
   function isEmailField(field: ClassifiedField): boolean {
     const el = field.element;
     return field.kind === "email" || el.type.toLowerCase() === "email" || autocompleteTokens(el).includes("email");
+  }
+
+  async function fetchTopTotpInfo(entries: EntrySummary[]): Promise<TotpPreview | null> {
+    const totpCandidate = entries.find((e) => e.hasTotp);
+    if (!totpCandidate) return null;
+    try {
+      const detailRes = await sendBackgroundMessage<{ entry: EntryDetail }>({
+        type: "get-entry",
+        uuid: totpCandidate.uuid,
+        includeSecret: false,
+      });
+      if (!detailRes.entry?.totp) return null;
+      return {
+        entryUuid: detailRes.entry.uuid,
+        title: detailRes.entry.title,
+        username: detailRes.entry.username,
+        code: detailRes.entry.totp.code,
+        remainingSecs: detailRes.entry.totp.remainingSecs,
+        periodSecs: detailRes.entry.totp.periodSecs,
+      };
+    } catch {
+      return null;
+    }
   }
 
   async function openInlineMenu(
@@ -346,7 +370,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     activeForm = form;
     activeField = field;
     menuOpen = true;
-    menuRowActive = false;
+    keyboardMenuRowHighlighted = false;
 
     const menu = ensureMenuOverlay();
     repositionOverlays();
@@ -355,8 +379,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     menuMode = mode;
     const signup = mode === "login" && wantsIdentities(form, field);
 
-    // Fetch live candidates; the suggestion card generates passwords itself.
-    const candRes = await sendBg<{
+    const candRes = await sendBackgroundMessage<{
       disabledOnSite?: boolean;
       capabilities?: Capabilities;
       entries: EntrySummary[];
@@ -380,51 +403,15 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       hideInlineUi();
       return;
     }
-    // The user moved on while KeePassZ answered.
     if (!menuOpen || activeInput !== input) return;
 
-    // If TOTP mode, resolve live TOTP code for top matching entry with TOTP
-    let totpInfo: {
-      entryUuid: string;
-      title: string;
-      username: string;
-      code: string;
-      remainingSecs: number;
-      periodSecs: number;
-    } | null = null;
-    if (mode === "totp") {
-      const totpCandidate = candRes.entries.find((e) => e.hasTotp);
-      if (totpCandidate) {
-        try {
-          const detailRes = await sendBg<{ entry: EntryDetail }>({
-            type: "get-entry",
-            uuid: totpCandidate.uuid,
-            includeSecret: false,
-          });
-          if (detailRes.entry?.totp) {
-            totpInfo = {
-              entryUuid: detailRes.entry.uuid,
-              title: detailRes.entry.title,
-              username: detailRes.entry.username,
-              code: detailRes.entry.totp.code,
-              remainingSecs: detailRes.entry.totp.remainingSecs,
-              periodSecs: detailRes.entry.totp.periodSecs,
-            };
-          }
-        } catch {
-          // ignore
-        }
-      }
-    }
-
+    const totpInfo = mode === "totp" ? await fetchTopTotpInfo(candRes.entries) : null;
     const emailOnly = isEmailField(field);
     const identities = (candRes.identities ?? [])
       .filter((id) => !emailOnly || id.isEmail)
-      .slice(0, 4);
+      .slice(0, MAX_IDENTITY_SUGGESTIONS);
 
-    // On a single-password signup or combined login/signup form, still pass matching saved logins
-    // alongside the password generator so users who want to sign in are never trapped by the
-    // generator. Never offer existing logins on change-password or confirm-password forms.
+    // Keep matching logins available alongside the generator on single-password forms, but not on change/confirm-password forms.
     const entriesForMenu =
       mode === "generate" && (form.intent === "change-password" || Boolean(form.confirmPasswordField))
         ? []
@@ -443,7 +430,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       generatorRules: mode === "generate" ? fieldRulesFor(newPasswordInputs(form, input)) : null,
       fieldId: fieldId(form.newPasswordField ?? input),
       totpInfo,
-      passkeys: mode === "login" ? conditional?.offers ?? [] : [],
+      passkeys: mode === "login" ? pendingConditionalPasskey?.offers ?? [] : [],
       identities: signup ? identities : [],
     });
   }
@@ -453,8 +440,6 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       void openInlineMenu(activeInput, activeForm, activeField);
     }
   }
-
-  // ---- Filling -------------------------------------------------------------
 
   function credentialsOf(entry: EntryDetail | Record<string, unknown>) {
     const e = entry as Partial<EntryDetail> & { totp?: unknown; customFields?: unknown };
@@ -469,9 +454,8 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     };
   }
 
-  /** A login picked in this frame's menu. */
   async function fillEntryHere(uuid: string, form: DetectedForm, target?: HTMLInputElement): Promise<void> {
-    const res = await sendBg<{ entry?: EntryDetail }>({
+    const res = await sendBackgroundMessage<{ entry?: EntryDetail }>({
       type: "get-entry",
       uuid,
       includeSecret: true,
@@ -479,20 +463,20 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     });
     const entry = res.entry;
     if (!entry) return;
-    const filled = quietly(() => fillFormCredentials(form, credentialsOf(entry), { targetInput: target }));
-    void sendBg({
+    const filled = whileSuppressingFocus(() =>
+      fillFormCredentials(form, credentialsOf(entry), { targetInput: target }),
+    );
+    void sendBackgroundMessage({
       type: "record-multistep",
       entryUuid: entry.uuid,
       username: entry.username,
       url: frameUrl(),
     }).catch(() => {});
-    // Found by search for a site it is not saved for: offer to remember this one.
     if (filled && entry.matchesUrl === false && entry.category !== "credit_card") {
-      void sendBg({ type: "offer-add-url", uuid: entry.uuid, title: entry.title, url: frameUrl() }).catch(() => {});
+      void sendBackgroundMessage({ type: "offer-add-url", uuid: entry.uuid, title: entry.title, url: frameUrl() }).catch(() => {});
     }
   }
 
-  /** The form a fill from outside the page goes to. */
   function loginFormForFill(): DetectedForm | undefined {
     const isLogin = (f: DetectedForm) => f.intent !== "credit-card";
     if (activeForm && isLogin(activeForm) && activeForm.container.isConnected) return activeForm;
@@ -501,20 +485,20 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       const hit = findFormForInput(forms, focused);
       if (hit && isLogin(hit.form)) return hit.form;
     }
-    return forms.find((f) => isLogin(f) && f.passwordField)
-      ?? forms.find((f) => isLogin(f) && (f.usernameField || f.totpField || f.totpSplitFields))
-      ?? forms.find(isLogin);
+    return (
+      forms.find((f) => isLogin(f) && f.passwordField) ??
+      forms.find((f) => isLogin(f) && (f.usernameField || f.totpField || f.totpSplitFields)) ??
+      forms.find(isLogin)
+    );
   }
 
   function fillCardHere(card: CardData): boolean {
     let filled = false;
     for (const form of forms) {
-      if (form.cardFields) filled = quietly(() => fillCard(form.cardFields!, card)) || filled;
+      if (form.cardFields) filled = whileSuppressingFocus(() => fillCard(form.cardFields!, card)) || filled;
     }
     return filled;
   }
-
-  // ---- Inline menu actions -------------------------------------------------
 
   async function handleMenuAction(data: Record<string, unknown>): Promise<void> {
     const action = String(data.action ?? "");
@@ -531,13 +515,13 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     }
     if (action === "fill-card" && typeof data.uuid === "string") {
       hideMenu();
-      // Card fields are often split over the page and its payment provider's frames.
-      await sendBg({ type: "fill-card", uuid: data.uuid, url: frameUrl() }).catch(() => {});
+      // Route through background so split payment iframes can all receive the card fill.
+      await sendBackgroundMessage({ type: "fill-card", uuid: data.uuid, url: frameUrl() }).catch(() => {});
       return;
     }
     if (action === "fill-identity" && typeof data.value === "string") {
       const input = activeInput;
-      if (input) quietly(() => setInputValueSafely(input, data.value as string));
+      if (input) whileSuppressingFocus(() => setInputValueSafely(input, data.value as string));
       hideMenu();
       return;
     }
@@ -553,17 +537,17 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     }
     if (action === "fill-totp" && typeof data.code === "string") {
       const form = activeForm;
-      if (form) quietly(() => fillFormCredentials(form, { totp: data.code as string }));
+      if (form) whileSuppressingFocus(() => fillFormCredentials(form, { totp: data.code as string }));
       hideMenu();
       return;
     }
     if (action === "search-vault" && typeof data.query === "string") {
-      const res = await sendBg<{ entries: EntrySummary[]; icons: IconBundle }>({
+      const res = await sendBackgroundMessage<{ entries: EntrySummary[]; icons: IconBundle }>({
         type: "search-entries",
         query: data.query,
         filter: menuMode === "card" ? "cards" : "all",
         url: frameUrl(),
-        limit: 12,
+        limit: MAX_SEARCH_RESULTS,
       });
       menuOverlay?.post({
         type: "kpz-search-results",
@@ -573,12 +557,12 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       return;
     }
     if (action === "request-unlock") {
-      const res = await sendBg<{ unlocked: boolean }>({ type: "request-unlock" });
+      const res = await sendBackgroundMessage<{ unlocked: boolean }>({ type: "request-unlock" });
       if (res.unlocked) refreshOpenMenu();
       return;
     }
     if (action === "launch-app") {
-      const res = await sendBg<{ ok?: boolean; error?: string }>({ type: "launch-and-connect" }).catch(
+      const res = await sendBackgroundMessage<{ ok?: boolean; error?: string }>({ type: "launch-and-connect" }).catch(
         (err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }),
       );
       if (res.ok) {
@@ -589,22 +573,19 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       return;
     }
     if (action === "disable-site") {
-      const res = await sendBg<{ host: string; settings: ExtensionSettings }>({
+      const res = await sendBackgroundMessage<{ host: string; settings: ExtensionSettings }>({
         type: "disable-site",
         url: frameUrl(),
       });
       if (res.settings) settings = res.settings;
       hideInlineUi();
       showSiteDisabledToast(res.host || frameHost());
-      return;
     }
   }
 
-  // ---- Toasts --------------------------------------------------------------
-
   function showSiteDisabledToast(host: string): void {
     const t = ensureToastOverlay();
-    t.showTopRight(340, 88);
+    t.showTopRight(TOAST_SITE_DISABLED_SIZE.width, TOAST_SITE_DISABLED_SIZE.height);
     t.post({
       type: "kpz-toast-show",
       kind: "site-disabled",
@@ -617,7 +598,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
   function showSaveToast(pending: PendingCredentialSave): void {
     hideInlineUi();
     const t = ensureToastOverlay();
-    t.showTopRight(364, 300);
+    t.showTopRight(TOAST_SAVE_CREDENTIAL_SIZE.width, TOAST_SAVE_CREDENTIAL_SIZE.height);
     t.post({
       type: "kpz-toast-show",
       kind: "save-credential",
@@ -629,7 +610,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
 
   function showAddUrlToast(offer: { uuid: string; title: string; host: string; url: string }): void {
     const t = ensureToastOverlay();
-    t.showTopRight(360, 88);
+    t.showTopRight(TOAST_ADD_URL_SIZE.width, TOAST_ADD_URL_SIZE.height);
     t.post({
       type: "kpz-toast-show",
       kind: "add-url",
@@ -639,24 +620,23 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     });
   }
 
-  // Active passkey registration resolver when waiting for user confirmation in toast
-  let passkeyToastResolver:
-    | ((choice: { action: "save" | "fallback" | "cancel"; targetEntryUuid?: string }) => void)
-    | null = null;
+  function resolvePasskeyToast(choice: PasskeyToastChoice): void {
+    const resolver = passkeyToastResolver;
+    if (!resolver) return;
+    passkeyToastResolver = null;
+    toastOverlay?.hide();
+    resolver(choice);
+  }
 
   async function handleToastAction(data: Record<string, unknown>): Promise<void> {
     const action = String(data.action ?? "");
     if (action === "close") {
       toastOverlay?.hide();
-      if (passkeyToastResolver) {
-        const r = passkeyToastResolver;
-        passkeyToastResolver = null;
-        r({ action: "cancel" });
-      }
+      resolvePasskeyToast({ action: "cancel" });
       return;
     }
     if (action === "undo-disable-site") {
-      const res = await sendBg<{ settings: ExtensionSettings }>({
+      const res = await sendBackgroundMessage<{ settings: ExtensionSettings }>({
         type: "enable-site",
         host: data.host,
         url: frameUrl(),
@@ -667,7 +647,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       return;
     }
     if (action === "add-url" && typeof data.uuid === "string" && typeof data.url === "string") {
-      const res = await sendBg<{ added?: boolean; error?: string }>({
+      const res = await sendBackgroundMessage<{ added?: boolean; error?: string }>({
         type: "add-entry-url",
         uuid: data.uuid,
         url: data.url,
@@ -676,7 +656,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       return;
     }
     if (action === "save-entry") {
-      const result = await sendBg<{ saved: boolean }>({
+      const result = await sendBackgroundMessage<{ saved: boolean }>({
         type: "save-entry",
         uuid: data.uuid,
         title: data.title,
@@ -690,15 +670,12 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       return;
     }
     if (action === "dismiss-save") {
-      await sendBg({ type: "dismiss-pending-save" });
+      await sendBackgroundMessage({ type: "dismiss-pending-save" });
       toastOverlay?.hide();
       return;
     }
-    if (action === "passkey-confirm" && passkeyToastResolver) {
-      const r = passkeyToastResolver;
-      passkeyToastResolver = null;
-      toastOverlay?.hide();
-      r({
+    if (action === "passkey-confirm") {
+      resolvePasskeyToast({
         action: "save",
         targetEntryUuid:
           typeof data.targetEntryUuid === "string" && data.targetEntryUuid
@@ -707,19 +684,12 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       });
       return;
     }
-    if (action === "passkey-cancel" && passkeyToastResolver) {
-      const r = passkeyToastResolver;
-      passkeyToastResolver = null;
-      toastOverlay?.hide();
-      r({ action: "cancel" });
+    if (action === "passkey-cancel") {
+      resolvePasskeyToast({ action: "cancel" });
       return;
     }
-    if (action === "passkey-fallback" && passkeyToastResolver) {
-      const r = passkeyToastResolver;
-      passkeyToastResolver = null;
-      toastOverlay?.hide();
-      r({ action: "fallback" });
-      return;
+    if (action === "passkey-fallback") {
+      resolvePasskeyToast({ action: "fallback" });
     }
   }
 
@@ -729,7 +699,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     customPicker = new CustomFieldPicker(async (mapping) => {
       customPicker = null;
       if (mapping) {
-        const res = await sendBg<{ settings: ExtensionSettings }>({
+        const res = await sendBackgroundMessage<{ settings: ExtensionSettings }>({
           type: "save-custom-fields",
           mapping,
         });
@@ -739,8 +709,6 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     }, frameHost());
     customPicker.start(settings.language);
   }
-
-  // ---- Page events ---------------------------------------------------------
 
   document.addEventListener(
     "contextmenu",
@@ -753,16 +721,14 @@ type MenuMode = "login" | "generate" | "totp" | "card";
   );
 
   function onFieldFocus(target: HTMLInputElement): void {
-    if (filling || customPicker || isInlineDisabledHere()) return;
+    if (suppressFocusDuringFill || customPicker || isInlineDisabledHere()) return;
 
     rescan();
     let hit = findFormForInput(forms, target);
-    // A lone `autocomplete="username webauthn"` box while the page waits for a passkey.
-    if (!hit && conditional && autocompleteTokens(target).includes("webauthn")) {
+    if (!hit && pendingConditionalPasskey && autocompleteTokens(target).includes("webauthn")) {
       hit = buildFallbackFormForInput(target);
     }
     if (!hit) {
-      // Also check if user focused a field not in our current form list -> hide previous menu
       if (activeInput && activeInput !== target) {
         hideInlineUi();
       }
@@ -793,7 +759,6 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     true,
   );
 
-  // Keyboard: ↓/↑ move through the menu while typing in the field, Enter picks, Esc closes.
   document.addEventListener(
     "keydown",
     (ev) => {
@@ -813,7 +778,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
         }
         ev.preventDefault();
         ev.stopPropagation();
-      } else if (ev.key === "Enter" && menuOpen && menuRowActive) {
+      } else if (ev.key === "Enter" && menuOpen && keyboardMenuRowHighlighted) {
         menuOverlay?.post({ type: "kpz-menu-key", key: "Enter" });
         ev.preventDefault();
         ev.stopImmediatePropagation();
@@ -827,14 +792,11 @@ type MenuMode = "login" | "generate" | "totp" | "card";
   window.addEventListener("scroll", () => repositionOverlays(), true);
   window.addEventListener("resize", () => repositionOverlays());
 
-  // Re-promote overlays whenever host page opens a <dialog>.showModal()
   document.addEventListener("kpz:top-layer-changed", () => {
     buttonOverlay?.promote();
     menuOverlay?.promote();
     toastOverlay?.promote();
   });
-
-  // ---- Passkeys (bridge to the MAIN-world WebAuthn hooks) ------------------
 
   function replyPasskey(reqId: string, payload: Record<string, unknown>): void {
     // Serialize as JSON string so Firefox Xray wrappers do not hide detail properties from MAIN world.
@@ -846,17 +808,105 @@ type MenuMode = "login" | "generate" | "totp" | "card";
   }
 
   async function usePasskey(uuid: string): Promise<void> {
-    const c = conditional;
-    if (!c) return;
-    conditional = null;
-    const res = await sendBg<{ fallback?: boolean; response?: Record<string, unknown>; error?: string }>({
+    const pending = pendingConditionalPasskey;
+    if (!pending) return;
+    pendingConditionalPasskey = null;
+    const res = await sendBackgroundMessage<{ fallback?: boolean; response?: Record<string, unknown>; error?: string }>({
       type: "passkey-get",
-      publicKey: c.publicKey,
-      origin: c.origin,
+      publicKey: pending.publicKey,
+      origin: pending.origin,
       entryUuid: uuid,
     }).catch(() => ({ fallback: true }) as { fallback?: boolean; response?: Record<string, unknown> });
     const ok = res.response && res.response.errorCode === undefined;
-    replyPasskey(c.reqId, ok ? { response: res.response } : { fallback: true });
+    replyPasskey(pending.reqId, ok ? { response: res.response } : { fallback: true });
+  }
+
+  async function handleConditionalPasskeyGet(
+    reqId: string,
+    publicKey: Record<string, unknown>,
+    origin: string,
+  ): Promise<void> {
+    const res = await sendBackgroundMessage<{
+      rpId?: string;
+      accounts?: Array<{ uuid: string; title: string; username: string }>;
+    }>({
+      type: "passkey-conditional",
+      publicKey,
+      origin,
+    });
+    const accounts = res.accounts ?? [];
+    if (!accounts.length) {
+      replyPasskey(reqId, { fallback: true });
+      return;
+    }
+    pendingConditionalPasskey = {
+      reqId,
+      publicKey,
+      origin,
+      offers: accounts.map((a) => ({ ...a, rpId: res.rpId ?? "" })),
+    };
+    if (menuMode === "login") refreshOpenMenu();
+  }
+
+  async function handlePasskeyCreate(
+    reqId: string,
+    publicKey: Record<string, unknown>,
+    origin: string,
+  ): Promise<void> {
+    const cand = await sendBackgroundMessage<{ capabilities?: Capabilities; entries: EntrySummary[] }>({
+      type: "passkey-candidates",
+      origin,
+    });
+    if (!cand.capabilities?.connected || !cand.capabilities?.associated) {
+      replyPasskey(reqId, { fallback: true });
+      return;
+    }
+    const rp = (publicKey.rp as { id?: string; name?: string } | undefined) ?? {};
+    const user = (publicKey.user as { name?: string; displayName?: string } | undefined) ?? {};
+    const choice = await new Promise<PasskeyToastChoice>((resolve) => {
+      passkeyToastResolver = resolve;
+      hideInlineUi();
+      const t = ensureToastOverlay();
+      t.showTopRight(TOAST_PASSKEY_REGISTER_SIZE.width, TOAST_PASSKEY_REGISTER_SIZE.height);
+      t.post({
+        type: "kpz-toast-show",
+        kind: "passkey-register",
+        rpId: rp.id || window.location.hostname,
+        rpName: rp.name || window.location.hostname,
+        username: user.name || user.displayName || "",
+        existingEntries: cand.entries,
+        theme: overlayTheme(t),
+        language: settings.language,
+      });
+    });
+    if (choice.action === "cancel") {
+      replyPasskey(reqId, { cancel: true });
+      return;
+    }
+    if (choice.action === "fallback") {
+      replyPasskey(reqId, { fallback: true });
+      return;
+    }
+    const res = await sendBackgroundMessage<{ fallback?: boolean; response?: Record<string, unknown> }>({
+      type: "passkey-register",
+      publicKey,
+      origin,
+      targetEntryUuid: choice.targetEntryUuid,
+    });
+    replyPasskey(reqId, res.fallback ? { fallback: true } : { response: res.response });
+  }
+
+  async function handlePasskeyGet(
+    reqId: string,
+    publicKey: Record<string, unknown>,
+    origin: string,
+  ): Promise<void> {
+    const res = await sendBackgroundMessage<{ fallback?: boolean; response?: Record<string, unknown> }>({
+      type: "passkey-get",
+      publicKey,
+      origin,
+    });
+    replyPasskey(reqId, res.fallback ? { fallback: true } : { response: res.response });
   }
 
   document.addEventListener("kpz:passkey-abort", (ev) => {
@@ -866,8 +916,8 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     } catch {
       return;
     }
-    if (conditional?.reqId !== reqId) return;
-    conditional = null;
+    if (pendingConditionalPasskey?.reqId !== reqId) return;
+    pendingConditionalPasskey = null;
     if (menuMode === "login") refreshOpenMenu();
   });
 
@@ -880,145 +930,132 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     };
     if (!detail?.reqId) return;
     const reqId = String(detail.reqId);
-    // This frame's origin, never one the page claims: the vault signs for it.
+    // Always use this frame's own origin, never one claimed by the page.
     const origin = window.location.origin;
-    const publicKey = detail.publicKey;
-    const reply = (payload: Record<string, unknown>) => replyPasskey(reqId, payload);
 
     void (async () => {
       if (!settings.enablePasskeys || !/^https?:/.test(origin)) {
-        reply({ fallback: true });
+        replyPasskey(reqId, { fallback: true });
         return;
       }
       try {
         if (detail.kind === "get" && detail.conditional) {
-          const res = await sendBg<{ rpId?: string; accounts?: Array<{ uuid: string; title: string; username: string }> }>({
-            type: "passkey-conditional",
-            publicKey,
-            origin,
-          });
-          const accounts = res.accounts ?? [];
-          if (!accounts.length) {
-            // Nothing to offer: the browser's own passkey autofill takes over.
-            reply({ fallback: true });
-            return;
-          }
-          conditional = {
-            reqId,
-            publicKey,
-            origin,
-            offers: accounts.map((a) => ({ ...a, rpId: res.rpId ?? "" })),
-          };
-          if (menuMode === "login") refreshOpenMenu();
-          return;
-        }
-        if (detail.kind === "create") {
-          const cand = await sendBg<{
-            capabilities?: Capabilities;
-            entries: EntrySummary[];
-          }>({
-            type: "passkey-candidates",
-            origin,
-          });
-          if (!cand.capabilities?.connected || !cand.capabilities?.associated) {
-            reply({ fallback: true });
-            return;
-          }
-          // Show sleek right-top card allowing attach-to-existing or save-as-new (Bitwarden-style!)
-          const rp = (publicKey.rp as { id?: string; name?: string } | undefined) ?? {};
-          const user = (publicKey.user as { name?: string; displayName?: string } | undefined) ?? {};
-          const choice = await new Promise<{ action: "save" | "fallback" | "cancel"; targetEntryUuid?: string }>(
-            (resolve) => {
-              passkeyToastResolver = resolve;
-              hideInlineUi();
-              const t = ensureToastOverlay();
-              t.showTopRight(356, 260);
-              t.post({
-                type: "kpz-toast-show",
-                kind: "passkey-register",
-                rpId: rp.id || window.location.hostname,
-                rpName: rp.name || window.location.hostname,
-                username: user.name || user.displayName || "",
-                existingEntries: cand.entries,
-                theme: overlayTheme(t),
-                language: settings.language,
-              });
-            },
-          );
-          if (choice.action === "cancel") {
-            reply({ cancel: true });
-            return;
-          }
-          if (choice.action === "fallback") {
-            reply({ fallback: true });
-            return;
-          }
-          const res = await sendBg<{ fallback?: boolean; response?: Record<string, unknown> }>({
-            type: "passkey-register",
-            publicKey,
-            origin,
-            targetEntryUuid: choice.targetEntryUuid,
-          });
-          reply(res.fallback ? { fallback: true } : { response: res.response });
+          await handleConditionalPasskeyGet(reqId, detail.publicKey, origin);
+        } else if (detail.kind === "create") {
+          await handlePasskeyCreate(reqId, detail.publicKey, origin);
         } else {
-          const res = await sendBg<{ fallback?: boolean; response?: Record<string, unknown> }>({
-            type: "passkey-get",
-            publicKey,
-            origin,
-          });
-          reply(res.fallback ? { fallback: true } : { response: res.response });
+          await handlePasskeyGet(reqId, detail.publicKey, origin);
         }
       } catch {
-        reply({ fallback: true });
+        replyPasskey(reqId, { fallback: true });
       }
     })();
   });
 
-  // The MAIN-world hooks hold requests made before this script was injected.
   document.addEventListener("kpz:content-ping", () => {
     document.dispatchEvent(new CustomEvent("kpz:content-ready"));
   });
   document.dispatchEvent(new CustomEvent("kpz:content-ready"));
 
-  // ---- Messages from background / popup ------------------------------------
+  function handleFillRequestMessage(m: Record<string, unknown>): void {
+    rescan();
+    const wanted =
+      m.kind === "card"
+        ? forms.some((f) => f.cardFields)
+        : m.kind === "login"
+          ? forms.some((f) => f.intent !== "credit-card") || deepActiveElement() instanceof HTMLInputElement
+          : forms.length > 0 || Boolean(lastContextInput?.isConnected && frameHasFocus());
+    if (wanted) {
+      void sendBackgroundMessage({
+        type: "kpz-claim-fill",
+        fillId: m.fillId,
+        url: frameUrl(),
+        focused: frameHasFocus(),
+      }).catch(() => {});
+    }
+  }
+
+  function handlePerformFillMessage(entry: Record<string, unknown>): boolean {
+    rescan();
+    const creds = credentialsOf(entry);
+    const targetForm = loginFormForFill();
+    const focused = deepActiveElement();
+    if (targetForm) {
+      const targetInput = activeInput ?? (focused instanceof HTMLInputElement ? focused : undefined);
+      return whileSuppressingFocus(() => fillFormCredentials(targetForm, creds, { targetInput }));
+    }
+    if (focused instanceof HTMLInputElement) {
+      const isPw = focused.type.toLowerCase() === "password";
+      const val = isPw ? creds.password : creds.username || creds.password;
+      if (val) whileSuppressingFocus(() => setInputValueSafely(focused, val));
+      return Boolean(val);
+    }
+    return false;
+  }
+
+  function resolveGeneratedTargetForMessage(fromContext: boolean): GeneratedTarget | null {
+    if (!fromContext) return generatedTarget();
+    const input = lastContextInput?.isConnected ? lastContextInput : null;
+    if (!input) return null;
+    const hit = findFormForInput(forms, input);
+    const isNew = hit && (hit.field.kind === "new-password" || hit.field.kind === "confirm-password");
+    return { form: isNew ? hit.form : null, input };
+  }
+
+  function handleCommandAutofill(fromContext: boolean): void {
+    rescan();
+    const ctxInput =
+      fromContext && lastContextInput && lastContextInput.isConnected ? lastContextInput : null;
+    const focused = deepActiveElement();
+    const focusedHit = !ctxInput && focused instanceof HTMLInputElement ? findFormForInput(forms, focused) : null;
+    const ctxHit = ctxInput ? findFormForInput(forms, ctxInput) : focusedHit;
+    const fallback = !ctxHit && ctxInput ? buildFallbackFormForInput(ctxInput) : null;
+    const targetForm = ctxHit?.form ?? fallback?.form ?? activeForm ?? forms[0];
+    if (!targetForm) return;
+
+    const preferredField = ctxHit?.field ?? fallback?.field;
+    const preferredAnchor = preferredField?.element;
+    const anchor =
+      preferredAnchor ?? targetForm.usernameField ?? targetForm.passwordField ?? targetForm.fields[0]?.element;
+    const anchorField =
+      anchor &&
+      (preferredField ??
+        targetForm.fields.find((f) => f.element === anchor) ?? {
+          element: anchor,
+          kind: "username" as const,
+          confidence: 1,
+          selector: computeFieldSelector(anchor),
+        });
+
+    void (async () => {
+      if (targetForm.intent === "credit-card" || (anchorField && modeFor(anchorField) === "card")) {
+        if (anchor && anchorField) await openInlineMenu(anchor, targetForm, anchorField, { force: true });
+        return;
+      }
+      const cand = await sendBackgroundMessage<{ entries: EntrySummary[] }>({
+        type: "get-inline-candidates",
+        url: frameUrl(),
+        force: true,
+      });
+      if (cand.entries.length === 1) {
+        await fillEntryHere(cand.entries[0].uuid, targetForm, preferredAnchor ?? activeInput ?? undefined);
+      } else if (anchor && anchorField) {
+        await openInlineMenu(anchor, targetForm, anchorField, { force: true });
+      }
+    })();
+  }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg !== "object") return false;
     const m = msg as Record<string, unknown>;
 
-    // A fill from the popup or shortcut: frames with matching fields claim it, and the
-    // background sends secrets only to the frames that may have them.
     if (m.type === "kpz-fill-request" && typeof m.fillId === "string") {
-      rescan();
-      const wanted = m.kind === "card"
-        ? forms.some((f) => f.cardFields)
-        : m.kind === "login"
-          // An undetected field the user was in still takes the username or password.
-          ? forms.some((f) => f.intent !== "credit-card") || deepActiveElement() instanceof HTMLInputElement
-          : forms.length > 0 || Boolean(lastContextInput?.isConnected && frameHasFocus());
-      if (wanted) {
-        void sendBg({ type: "kpz-claim-fill", fillId: m.fillId, url: frameUrl(), focused: frameHasFocus() })
-          .catch(() => {});
-      }
+      handleFillRequestMessage(m);
       return false;
     }
 
     if (m.type === "kpz-perform-fill" && m.entry && typeof m.entry === "object") {
-      rescan();
-      const creds = credentialsOf(m.entry as Record<string, unknown>);
-      const targetForm = loginFormForFill();
-      const focused = deepActiveElement();
-      if (targetForm) {
-        const targetInput = activeInput ?? (focused instanceof HTMLInputElement ? focused : undefined);
-        sendResponse({ ok: quietly(() => fillFormCredentials(targetForm, creds, { targetInput })) });
-      } else if (focused instanceof HTMLInputElement) {
-        const isPw = focused.type.toLowerCase() === "password";
-        const val = isPw ? creds.password : creds.username || creds.password;
-        if (val) quietly(() => setInputValueSafely(focused, val));
-        sendResponse({ ok: Boolean(val) });
-      } else {
-        sendResponse({ ok: false });
-      }
+      sendResponse({ ok: handlePerformFillMessage(m.entry as Record<string, unknown>) });
       return false;
     }
 
@@ -1040,25 +1077,13 @@ type MenuMode = "login" | "generate" | "totp" | "card";
 
     if (m.type === "kpz-fill-generated") {
       rescan();
-      let target: GeneratedTarget | null = null;
-      if (m.fromContext) {
-        // Whatever editable field was right-clicked, in this frame only.
-        const input = lastContextInput?.isConnected ? lastContextInput : null;
-        if (!input) return false;
-        const hit = findFormForInput(forms, input);
-        const isNew = hit && (hit.field.kind === "new-password" || hit.field.kind === "confirm-password");
-        target = { form: isNew ? hit.form : null, input };
-      } else {
-        target = generatedTarget();
-      }
-      // Frames without a target stay silent so the one that fills answers the popup.
+      const target = resolveGeneratedTargetForMessage(Boolean(m.fromContext));
+      // Return false silently in non-matching frames so only the filling frame replies to the popup.
       if (!target) return false;
-      const resolved = target;
       void (async () => {
-        // The popup records what it fills itself.
         const fromPopup = typeof m.password === "string";
-        const password = fromPopup ? (m.password as string) : await generateFor(resolved);
-        fillGenerated(resolved, password, !fromPopup);
+        const password = fromPopup ? (m.password as string) : await generateFor(target);
+        fillGenerated(target, password, !fromPopup);
         sendResponse({ ok: true });
       })();
       return true;
@@ -1072,49 +1097,8 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       return false;
     }
 
-    // The shortcut or the context menu, sent to this frame only.
     if (m.type === "kpz-command-autofill") {
-      rescan();
-      const ctxInput =
-        m.fromContext && lastContextInput && lastContextInput.isConnected
-          ? lastContextInput
-          : null;
-      const focused = deepActiveElement();
-      const focusedHit = !ctxInput && focused instanceof HTMLInputElement ? findFormForInput(forms, focused) : null;
-      const ctxHit = ctxInput ? findFormForInput(forms, ctxInput) : focusedHit;
-      const fallback =
-        !ctxHit && ctxInput ? buildFallbackFormForInput(ctxInput) : null;
-      const targetForm = ctxHit?.form ?? fallback?.form ?? activeForm ?? forms[0];
-      if (!targetForm) return false;
-      const preferredField = ctxHit?.field ?? fallback?.field;
-      const preferredAnchor = preferredField?.element;
-      const anchor = preferredAnchor ?? targetForm.usernameField ?? targetForm.passwordField
-        ?? targetForm.fields[0]?.element;
-      const anchorField = anchor && (preferredField ??
-        targetForm.fields.find((f) => f.element === anchor) ?? {
-          element: anchor,
-          kind: "username" as const,
-          confidence: 1,
-          selector: computeFieldSelector(anchor),
-        });
-
-      void (async () => {
-        // Cards always ask which card.
-        if (targetForm.intent === "credit-card" || (anchorField && modeFor(anchorField) === "card")) {
-          if (anchor && anchorField) await openInlineMenu(anchor, targetForm, anchorField, { force: true });
-          return;
-        }
-        const cand = await sendBg<{ entries: EntrySummary[] }>({
-          type: "get-inline-candidates",
-          url: frameUrl(),
-          force: true,
-        });
-        if (cand.entries.length === 1) {
-          await fillEntryHere(cand.entries[0].uuid, targetForm, preferredAnchor ?? activeInput ?? undefined);
-        } else if (anchor && anchorField) {
-          await openInlineMenu(anchor, targetForm, anchorField, { force: true });
-        }
-      })();
+      handleCommandAutofill(Boolean(m.fromContext));
       return false;
     }
 
@@ -1124,19 +1108,14 @@ type MenuMode = "login" | "generate" | "totp" | "card";
       for (const overlay of [buttonOverlay, menuOverlay, toastOverlay]) {
         overlay?.post({ type: "kpz-locale-update", language: settings.language });
       }
-      if (isInlineDisabledHere()) {
-        hideInlineUi();
-      }
+      if (isInlineDisabledHere()) hideInlineUi();
       rescan();
       return false;
     }
 
     if (m.type === "kpz-vault-event") {
-      if (m.event === "locked") {
-        hideMenu();
-      } else if (m.event === "status") {
-        refreshOpenMenu();
-      }
+      if (m.event === "locked") hideMenu();
+      else if (m.event === "status") refreshOpenMenu();
       return false;
     }
 
@@ -1153,7 +1132,7 @@ type MenuMode = "login" | "generate" | "totp" | "card";
 
     if (m.type === "kpz-page-form-info") {
       rescan();
-      // Every frame hears this; only frames with something to fill answer.
+      // Return false silently in frames without forms so only matching frames respond.
       if (!forms.length) return false;
       sendResponse({
         hasForm: true,
@@ -1166,32 +1145,25 @@ type MenuMode = "login" | "generate" | "totp" | "card";
     return false;
   });
 
-  // ---- Save prompts & multi-step logins ------------------------------------
-
   const submitWatcher = new SubmitWatcher(
     () => forms,
     async (creds) => {
       if (isInlineDisabledHere()) return;
       try {
-        const res = await sendBg<{ show: boolean; pending?: PendingCredentialSave }>({
+        const res = await sendBackgroundMessage<{ show: boolean; pending?: PendingCredentialSave }>({
           type: "queue-credential-save",
           ...creds,
         });
-        if (res.show && res.pending) {
-          showSaveToast(res.pending);
-        }
-      } catch {
-        // ignore
-      }
+        if (res.show && res.pending) showSaveToast(res.pending);
+      } catch {}
     },
     (creds) => {
       if (isInlineDisabledHere()) return;
-      void sendBg({ type: "arm-credential-save", ...creds }).catch(() => {});
+      void sendBackgroundMessage({ type: "arm-credential-save", ...creds }).catch(() => {});
     },
-    // The username typed on the first page of a multi-step login, for the password page.
     (username) => {
       if (isInlineDisabledHere()) return;
-      void sendBg({
+      void sendBackgroundMessage({
         type: "record-multistep-username",
         username,
         url: frameUrl(),
@@ -1201,34 +1173,31 @@ type MenuMode = "login" | "generate" | "totp" | "card";
   );
   submitWatcher.start();
 
-  // Observe dynamic SPA DOM updates
-  const mo = new MutationObserver((records) => {
-    if (records.some((r) => [...r.addedNodes, ...r.removedNodes].some((n) => !isProbe(n)))) scheduleRescan();
+  const domObserver = new MutationObserver((records) => {
+    if (records.some((r) => [...r.addedNodes, ...r.removedNodes].some((n) => !isCanvasColorProbe(n)))) {
+      scheduleRescan();
+    }
   });
-  mo.observe(document.documentElement, { childList: true, subtree: true });
+  domObserver.observe(document.documentElement, { childList: true, subtree: true });
 
-  // Sites switch between light and dark with the browser, or by marking <html> or <body>.
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", scheduleRetheme);
-  const marks = new MutationObserver(scheduleRetheme);
-  for (const el of [document.documentElement, document.body]) if (el) marks.observe(el, { attributes: true });
+  const themeAttrObserver = new MutationObserver(scheduleRetheme);
+  for (const el of [document.documentElement, document.body]) {
+    if (el) themeAttrObserver.observe(el, { attributes: true });
+  }
 
-  // Bootstrap initial settings
   void (async () => {
     try {
-      const res = await sendBg<{ settings: ExtensionSettings }>({
+      const res = await sendBackgroundMessage<{ settings: ExtensionSettings }>({
         type: "get-status",
         url: frameUrl(),
         ...(isTopFrame ? { colorScheme: browserColorScheme() } : {}),
       });
       if (res.settings) settings = res.settings;
-    } catch {
-      // ignore on restricted pages
-    }
-    // The toolbar icon follows the browser's light/dark mode (Chrome; see `browserColorScheme`).
+    } catch {}
     if (isTopFrame) watchBrowserColorScheme(false);
     rescan();
-    // A field focused before this script was injected (`autofocus`) sent its focusin already.
-    // Without page focus, the browser sends a fresh one when the tab or window gets it.
+    // Autofocused inputs fire focusin before injection; trigger manually when the document has focus.
     const focused = deepActiveElement();
     if (focused instanceof HTMLInputElement && document.hasFocus()) onFieldFocus(focused);
   })();

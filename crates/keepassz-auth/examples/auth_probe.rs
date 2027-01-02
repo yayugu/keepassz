@@ -1,9 +1,3 @@
-//! Manual check of OS authentication on this machine:
-//! `cargo run -p keepassz-auth --example auth_probe [unlock|verify|persist|forget]`
-//!
-//! `persist` creates the Windows Hello credential of Keep after restart (replacing it), saves a
-//! test secret to it and reads it back: two rounds of the Windows Hello dialog. `forget`
-//! deletes the credential.
 use secrecy::{ExposeSecret as _, SecretString};
 
 fn main() {
@@ -12,7 +6,7 @@ fn main() {
     let purpose = match std::env::args().nth(1).as_deref() {
         Some("unlock") => keepassz_auth::Purpose::Unlock,
         Some("verify") => keepassz_auth::Purpose::VerifyUser,
-        Some("persist") => return persist(),
+        Some("persist") => return probe_persist(),
         Some("forget") => return keepassz_auth::persist::delete_hello_key(),
         _ => return,
     };
@@ -24,7 +18,7 @@ fn main() {
     );
 }
 
-fn persist() {
+fn probe_persist() {
     use keepassz_auth::persist::HelloKey;
     let started = std::time::Instant::now();
     let key = match HelloKey::create() {

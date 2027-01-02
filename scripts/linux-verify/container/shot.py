@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Capture screenshots from the headless host compositor (grim) with optional coordinate grid."""
 
 from __future__ import annotations
 

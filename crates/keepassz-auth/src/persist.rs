@@ -1,19 +1,3 @@
-//! Quick Unlock that survives a restart (Settings → Security → Keep after restart).
-//!
-//! The master password is saved on disk sealed (a `crypto_box` sealed box) to an X25519 key
-//! pair. The pair's secret half is wrapped by hardware-backed OS authentication:
-//! - **Windows**: A TPM-backed Windows Hello credential (`KeyCredentialManager`) signs a random
-//!   challenge (deterministic RSA PKCS#1 v1.5); SHA-256 of that signature wraps the X25519 secret.
-//! - **macOS** (when signed with Data Protection Keychain entitlement): A Secure Enclave EC P-256
-//!   key (`kSecAttrTokenIDSecureEnclave`, gated by Touch ID / user presence) encrypts the X25519
-//!   secret directly with ECIES (`SecKeyCreateEncryptedData` / `SecKeyCreateDecryptedData`).
-//!
-//! Sealing a new password needs only the public half, so saving one (after an unlock with the
-//! master password, or a password change) never prompts. Creating the credential and opening a
-//! saved password invoke Windows Hello / Touch ID.
-//!
-//! Every call is blocking: run it on a background thread.
-
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
@@ -27,7 +11,6 @@ const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
 const KEK_CONTEXT: &[u8] = b"KeePassZ Quick Unlock v1\0";
 
-/// Whether a saved master password can be kept on this platform/build.
 pub fn supported() -> bool {
     #[cfg(debug_assertions)]
     if crate::mock_mode().is_some() {
@@ -47,9 +30,6 @@ pub fn supported() -> bool {
     }
 }
 
-/// Whether [`HelloKey::create_silent`] can create a hardware-backed key right after a
-/// master-password unlock without showing an extra OS authentication prompt (true on signed macOS
-/// Secure Enclave builds; false on Windows Hello, which always prompts when creating a key).
 pub fn supports_silent_create() -> bool {
     cfg!(target_os = "macos") && supported()
 }
@@ -66,9 +46,6 @@ enum HelloKeyKind {
     },
 }
 
-/// The key pair a saved master password is sealed to, with its secret half wrapped by Windows
-/// Hello (TPM) or macOS Touch ID (Secure Enclave). Safe to store: it opens nothing without the
-/// hardware-backed OS credential.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HelloKey {
     public_key: [u8; KEY_LEN],
@@ -82,14 +59,8 @@ impl std::fmt::Debug for HelloKey {
 }
 
 impl HelloKey {
-    /// Create (or replace) the OS hardware credential and a key pair wrapped by it. Shows
-    /// the Windows Hello / Touch ID dialog.
     pub fn create() -> Result<Self, AuthError> {
-        let mut secret = Zeroizing::new([0u8; KEY_LEN]);
-        getrandom::fill(secret.as_mut()).map_err(|e| AuthError::Failed(e.to_string()))?;
-        let public_key = crypto_box::SecretKey::from_bytes(*secret)
-            .public_key()
-            .to_bytes();
+        let (secret, public_key) = generate_keypair()?;
 
         #[cfg(target_os = "macos")]
         {
@@ -124,17 +95,10 @@ impl HelloKey {
         }
     }
 
-    /// Create (or replace) the hardware key silently without prompting the user (macOS Secure
-    /// Enclave only: keygen + public-key ECIES wrap require no Touch ID prompt, while decryption
-    /// still enforces Touch ID / user presence).
     pub fn create_silent() -> Result<Self, AuthError> {
         #[cfg(target_os = "macos")]
         {
-            let mut secret = Zeroizing::new([0u8; KEY_LEN]);
-            getrandom::fill(secret.as_mut()).map_err(|e| AuthError::Failed(e.to_string()))?;
-            let public_key = crypto_box::SecretKey::from_bytes(*secret)
-                .public_key()
-                .to_bytes();
+            let (secret, public_key) = generate_keypair()?;
             #[cfg(debug_assertions)]
             if let Some(mock) = crate::mock_mode() {
                 return create_mock_windows(&mock, *secret, public_key);
@@ -153,7 +117,6 @@ impl HelloKey {
         }
     }
 
-    /// Seal `secret` so that only [`Self::open`] can read it. No prompt.
     pub fn seal(&self, secret: &SecretString) -> Option<Vec<u8>> {
         crypto_box::PublicKey::from_bytes(self.public_key)
             .seal(
@@ -163,8 +126,6 @@ impl HelloKey {
             .ok()
     }
 
-    /// Read a secret sealed with [`Self::seal`]. Shows the Windows Hello / Touch ID dialog.
-    /// [`AuthError::KeyLost`] when the credential is gone or no longer matches this key.
     pub fn open(&self, sealed: &[u8]) -> Result<SecretString, AuthError> {
         let secret = match &self.kind {
             HelloKeyKind::WindowsTpm {
@@ -178,29 +139,12 @@ impl HelloKey {
             }
             HelloKeyKind::MacosSecureEnclave { wrapped_secret } => {
                 let raw = unwrap_macos_se(wrapped_secret)?;
-                if raw.len() != KEY_LEN {
-                    return Err(AuthError::KeyLost);
-                }
-                let mut key = Zeroizing::new([0u8; KEY_LEN]);
-                key.copy_from_slice(&raw);
-                key
+                copy_secret_key(&raw).ok_or(AuthError::KeyLost)?
             }
         };
-        let plain = Zeroizing::new(
-            crypto_box::SecretKey::from_bytes(*secret)
-                .unseal(sealed)
-                .map_err(|_| {
-                    AuthError::Failed("The saved master password can't be read.".into())
-                })?,
-        );
-        let text = std::str::from_utf8(&plain)
-            .map_err(|_| AuthError::Failed("The saved master password can't be read.".into()))?;
-        Ok(SecretString::from(text.to_string()))
+        unseal_password(&secret, sealed)
     }
 
-    /// macOS: read a secret sealed with [`Self::seal`] using an already-authenticated
-    /// [`crate::MacAuthContext`] (from an inline `LAAuthenticationView`) so decryption completes
-    /// without showing a second Touch ID popup.
     #[cfg(target_os = "macos")]
     pub fn open_with_macos_context(
         &self,
@@ -211,21 +155,8 @@ impl HelloKey {
             return self.open(sealed);
         };
         let raw = crate::macos::se_unwrap_secret_with_context(wrapped_secret, Some(ctx))?;
-        if raw.len() != KEY_LEN {
-            return Err(AuthError::KeyLost);
-        }
-        let mut secret = Zeroizing::new([0u8; KEY_LEN]);
-        secret.copy_from_slice(&raw);
-        let plain = Zeroizing::new(
-            crypto_box::SecretKey::from_bytes(*secret)
-                .unseal(sealed)
-                .map_err(|_| {
-                    AuthError::Failed("The saved master password can't be read.".into())
-                })?,
-        );
-        let text = std::str::from_utf8(&plain)
-            .map_err(|_| AuthError::Failed("The saved master password can't be read.".into()))?;
-        Ok(SecretString::from(text.to_string()))
+        let secret = copy_secret_key(&raw).ok_or(AuthError::KeyLost)?;
+        unseal_password(&secret, sealed)
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -291,7 +222,6 @@ impl HelloKey {
     }
 }
 
-/// Delete the hardware Quick Unlock credential (best effort; Keep after restart turned off).
 pub fn delete_hello_key() {
     #[cfg(debug_assertions)]
     if crate::mock_mode().is_some() {
@@ -301,6 +231,35 @@ pub fn delete_hello_key() {
     crate::windows::delete_hello_key();
     #[cfg(target_os = "macos")]
     crate::macos::delete_se_key();
+}
+
+fn generate_keypair() -> Result<(Zeroizing<[u8; KEY_LEN]>, [u8; KEY_LEN]), AuthError> {
+    let mut secret = Zeroizing::new([0u8; KEY_LEN]);
+    getrandom::fill(secret.as_mut()).map_err(|e| AuthError::Failed(e.to_string()))?;
+    let public_key = crypto_box::SecretKey::from_bytes(*secret)
+        .public_key()
+        .to_bytes();
+    Ok((secret, public_key))
+}
+
+fn copy_secret_key(raw: &[u8]) -> Option<Zeroizing<[u8; KEY_LEN]>> {
+    if raw.len() != KEY_LEN {
+        return None;
+    }
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    key.copy_from_slice(raw);
+    Some(key)
+}
+
+fn unseal_password(secret: &[u8; KEY_LEN], sealed: &[u8]) -> Result<SecretString, AuthError> {
+    let plain = Zeroizing::new(
+        crypto_box::SecretKey::from_bytes(*secret)
+            .unseal(sealed)
+            .map_err(|_| AuthError::Failed("The saved master password can't be read.".into()))?,
+    );
+    let text = std::str::from_utf8(&plain)
+        .map_err(|_| AuthError::Failed("The saved master password can't be read.".into()))?;
+    Ok(SecretString::from(text.to_string()))
 }
 
 #[cfg(all(target_os = "macos", debug_assertions))]
@@ -364,16 +323,9 @@ fn unwrap_secret(
             .decrypt(nonce.into(), wrapped)
             .ok()?,
     );
-    let mut key = Zeroizing::new([0u8; KEY_LEN]);
-    if plain.len() != KEY_LEN {
-        return None;
-    }
-    key.copy_from_slice(&plain);
-    Some(key)
+    copy_secret_key(&plain)
 }
 
-/// Sign `challenge` with the Windows Hello credential, creating (replacing) it first when
-/// `create` is set. Shows the Windows Hello dialog.
 fn sign(challenge: &[u8], create: bool) -> Result<Vec<u8>, AuthError> {
     #[cfg(debug_assertions)]
     if let Some(mock) = crate::mock_mode() {
@@ -392,10 +344,9 @@ fn sign(challenge: &[u8], create: bool) -> Result<Vec<u8>, AuthError> {
     }
 }
 
-/// Debug builds: a stand-in for the Windows Hello signature (`KEEPASSZ_AUTH_MOCK`).
 #[cfg(debug_assertions)]
 fn mock_sign(mock: &str, challenge: &[u8], create: bool) -> Result<Vec<u8>, AuthError> {
-    std::thread::sleep(std::time::Duration::from_millis(400));
+    std::thread::sleep(crate::MOCK_PROMPT_DELAY);
     match mock {
         "allow" => {}
         "cancel" => return Err(AuthError::Cancelled),

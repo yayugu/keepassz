@@ -201,7 +201,6 @@ describe("payment cards", () => {
     const months = Array.from({ length: 12 }, (_, i) => `<option value="${String(i + 1).padStart(2, "0")}">${i + 1}</option>`).join("");
     const years = Array.from({ length: 10 }, (_, i) => `<option value="${year + i}">${year + i}</option>`).join("");
 
-    // Split parent frame: cardholder + expiry selects + birthday select + receipt email (number & CVV live in iframes)
     const doc = mount(`<form>
       <input id="donor-email" type="email" autocomplete="email" />
       <select id="bday-m" autocomplete="bday-month">${months}</select>
@@ -218,7 +217,6 @@ describe("payment cards", () => {
     expect(parentForm.emailField).toBeUndefined();
     expect(parentForm.fields.some((f) => f.element.id === "donor-email")).toBe(false);
 
-    // Standalone CVV hosted iframe
     const cvcDoc = mount(`<input id="cvc" name="cvc" type="tel" maxlength="4" />`);
     const [cvcForm] = detectForms(cvcDoc, { host: "pay.example.de" });
     expect(cvcForm.intent).toBe("credit-card");

@@ -5,7 +5,6 @@ import {
   type LucideIcon,
 } from "lucide-preact";
 
-// Match gpui-kit's Lucide glyphs, including the 2-unit stroke at a 24-unit viewBox.
 function icon(Glyph: LucideIcon, filled = false) {
   return function ChromeIcon({ size = 15 }: { size?: number }) {
     return <Glyph size={size} aria-hidden="true" fill={filled ? "currentColor" : "none"} />;
@@ -38,8 +37,9 @@ export const IconMail = icon(Mail);
 export const IconUser = icon(User);
 export const IconGlobe = icon(Globe);
 
+const SMALL_LOGO_MAX_CSS_PX = 32;
+
 export function KpzLogoMark({ size = 18 }: { size?: number }) {
-  // Choose by CSS pixels, not the backing bitmap size on HiDPI displays.
-  const cls = size <= 32 ? "kpz-logo kpz-logo-small" : "kpz-logo";
+  const cls = size <= SMALL_LOGO_MAX_CSS_PX ? "kpz-logo kpz-logo-small" : "kpz-logo";
   return <span aria-hidden="true" class={cls} style={{ width: `${size}px`, height: `${size}px` }} />;
 }

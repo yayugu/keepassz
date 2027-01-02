@@ -1,25 +1,7 @@
-//! Clipboard writes for secrets (passwords, TOTP codes, protected fields).
-//!
-//! - **Windows**: writes the text natively with three marker formats in the same clipboard
-//!   session, so it stays out of Clipboard History (Win+V), is not synced to the user's other
-//!   devices, and is skipped by clipboard managers that honor the markers:
-//!   `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0` and
-//!   `CanUploadToCloudClipboard = 0`. The markers have to go in with the text: once the clipboard
-//!   is closed, history has already taken a copy. Clearing empties the clipboard.
-//! - **macOS**: writes the text to `NSPasteboard.generalPasteboard()` alongside the standard
-//!   `org.nspasteboard.ConcealedType` and `org.nspasteboard.TransientType` markers in a single
-//!   `NSPasteboardItem`, so clipboard managers (Raycast, Alfred, Maccy, Paste, etc.) skip it and
-//!   Universal Clipboard / Handoff does not sync it to other Apple devices. Clearing calls
-//!   `clearContents()` only if the pasteboard still holds the secret.
-//! - **Elsewhere**: a plain GPUI text write. Clearing replaces the contents with an empty string
-//!   rather than releasing the selection: on release, GNOME (Mutter) and KDE (Klipper) put back
-//!   the copy they kept, which would be the secret.
-
 use gpui_kit::App;
 #[cfg(not(any(windows, target_os = "macos")))]
 use gpui_kit::ClipboardItem;
 
-/// Puts `secret` on the clipboard. Returns `false` if the clipboard could not be written.
 pub fn write(secret: &str, cx: &mut App) -> bool {
     #[cfg(windows)]
     {
@@ -44,7 +26,6 @@ pub fn write(secret: &str, cx: &mut App) -> bool {
     }
 }
 
-/// Clears the clipboard if it still holds `secret`, leaving anything copied since untouched.
 pub fn clear_if_holds(secret: &str, cx: &mut App) {
     #[cfg(windows)]
     {
@@ -62,6 +43,7 @@ pub fn clear_if_holds(secret: &str, cx: &mut App) {
     {
         let current = cx.read_from_clipboard().and_then(|item| item.text());
         if current.as_deref() == Some(secret) {
+            // Write empty text instead of releasing selection: Mutter/Klipper restore cached secrets on release.
             cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
         }
     }
@@ -86,6 +68,8 @@ mod win {
     };
 
     const CF_UNICODETEXT: u32 = 13;
+    const OPEN_RETRY_ATTEMPTS: usize = 5;
+    const OPEN_RETRY_DELAY: Duration = Duration::from_millis(10);
 
     static EXCLUDE_FROM_MONITOR: LazyLock<u32> =
         LazyLock::new(|| register(w!("ExcludeClipboardContentFromMonitorProcessing")));
@@ -98,7 +82,6 @@ mod win {
         unsafe { RegisterClipboardFormatW(name) }
     }
 
-    /// The three marker formats, each holding a DWORD `0` ("no").
     pub(super) fn marker_formats() -> [u32; 3] {
         [
             *EXCLUDE_FROM_MONITOR,
@@ -107,8 +90,6 @@ mod win {
         ]
     }
 
-    /// `CF_UNICODETEXT` for `text`: NUL-terminated, so embedded NULs become spaces, with the CRLF
-    /// line endings Windows applications expect (as GPUI writes it).
     pub(super) fn to_wide(text: &str) -> Vec<u16> {
         text.replace('\0', " ")
             .replace("\r\n", "\n")
@@ -123,8 +104,8 @@ mod win {
         let _clipboard = Clipboard::open()?;
         unsafe { EmptyClipboard()? };
         set_data(CF_UNICODETEXT, wide_bytes(&wide))?;
+        // Markers must be set before CloseClipboard, or Windows Clipboard History captures the text.
         for format in marker_formats() {
-            // A format that failed to register is 0, which is not a valid format to set.
             if format != 0 {
                 set_data(format, &0u32.to_ne_bytes())?;
             }
@@ -141,8 +122,6 @@ mod win {
         Ok(())
     }
 
-    /// Whether the clipboard's `CF_UNICODETEXT` equals `expected` (NUL-terminated); `None` when
-    /// there is no text. The clipboard must be open.
     fn read_text(expected: &[u16]) -> Option<bool> {
         let handle = unsafe { GetClipboardData(CF_UNICODETEXT) }.ok()?;
         let global = HGLOBAL(handle.0);
@@ -189,26 +168,24 @@ mod win {
                 let _ = GlobalFree(Some(global));
                 return Err(e);
             }
-            // The system owns the memory now.
+            // Ownership transfers to the system on success.
         }
         Ok(())
     }
 
-    /// An open clipboard, closed on drop.
     struct Clipboard;
 
     impl Clipboard {
-        /// Opens the clipboard, retrying briefly while another process (often a clipboard
-        /// monitor reacting to a change) holds it open.
+        // Retry briefly while clipboard monitors finish reacting to a change.
         fn open() -> Result<Self> {
             let mut attempts = 0;
             loop {
                 match unsafe { OpenClipboard(None) } {
                     Ok(()) => return Ok(Self),
-                    Err(e) if attempts >= 5 => return Err(e),
+                    Err(e) if attempts >= OPEN_RETRY_ATTEMPTS => return Err(e),
                     Err(_) => {
                         attempts += 1;
-                        thread::sleep(Duration::from_millis(10));
+                        thread::sleep(OPEN_RETRY_DELAY);
                     }
                 }
             }
@@ -226,8 +203,6 @@ mod win {
 mod tests {
     use super::win;
 
-    // Uses the real system clipboard and overwrites what is on it, so it does not run by default:
-    // `cargo test -p keepassz secret_clipboard -- --ignored`
     #[test]
     #[ignore = "writes the system clipboard"]
     fn secret_carries_markers_and_clears_only_itself() {
@@ -239,7 +214,6 @@ mod tests {
         }
         assert!(win::holds_text(secret));
 
-        // Something else on the clipboard is left alone.
         win::clear_if_holds("another value").expect("clear other");
         assert!(win::holds_text(secret));
 
@@ -284,6 +258,7 @@ mod mac {
         if !item.setString_forType(&text, unsafe { NSPasteboardTypeString }) {
             return false;
         }
+        // Concealed/Transient markers exclude the secret from clipboard managers and Universal Clipboard.
         let _ = item.setData_forType(&empty, &concealed);
         let _ = item.setData_forType(&empty, &transient);
 
@@ -311,7 +286,6 @@ mod mac_tests {
 
     #[test]
     fn secret_carries_nspasteboard_markers_and_clears_only_itself() {
-        // Uses a private unique pasteboard so the user's real clipboard is untouched.
         let pb = NSPasteboard::pasteboardWithUniqueName();
         let secret = "keepassz-macos-secret-✓";
         assert!(mac::write_to(&pb, secret));
@@ -329,11 +303,9 @@ mod mac_tests {
         assert!(has_type(mac::CONCEALED_TYPE));
         assert!(has_type(mac::TRANSIENT_TYPE));
 
-        // Different secret must leave the pasteboard intact.
         mac::clear_if_holds_on(&pb, "something-else");
         assert_eq!(read_text().as_deref(), Some(secret));
 
-        // Matching secret clears the pasteboard completely.
         mac::clear_if_holds_on(&pb, secret);
         assert_eq!(read_text(), None);
         assert!(!has_type(mac::CONCEALED_TYPE));

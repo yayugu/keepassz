@@ -1,6 +1,3 @@
-//! polkit-based authentication. polkit asks the session's authentication agent, which runs
-//! the `polkit-1` PAM stack (fingerprint through `pam_fprintd` when configured).
-
 use std::collections::HashMap;
 
 use zbus::{Connection, Variant};
@@ -10,12 +7,13 @@ use crate::{AuthError, Availability, DialogMethods, Method, Purpose};
 const POLKIT_DEST: &str = "org.freedesktop.PolicyKit1";
 const POLKIT_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
 const POLKIT_IFACE: &str = "org.freedesktop.PolicyKit1.Authority";
+const POLKIT_FLAG_ALLOW_USER_INTERACTION: u32 = 1;
+const CURRENT_USER: &str = "";
+const PAM_SEARCH_DIRS: &[&str] = &["/etc/pam.d", "/usr/lib/pam.d", "/usr/share/pam.d"];
+const MAX_PAM_INCLUDE_DEPTH: u8 = 3;
 
 pub const ACTION_UNLOCK: &str = "org.keepassz.KeePassZ.unlockDatabase";
 pub const ACTION_VERIFY: &str = "org.keepassz.KeePassZ.verifyUser";
-
-/// `CheckAuthorizationFlags.AllowUserInteraction`
-const ALLOW_USER_INTERACTION: u32 = 1;
 
 fn action_for(purpose: Purpose) -> &'static str {
     match purpose {
@@ -43,11 +41,8 @@ pub fn availability() -> Availability {
     zbus::block_on(availability_async())
 }
 
-async fn availability_async() -> Availability {
-    let Ok(conn) = Connection::system().await else {
-        return Availability::Unavailable("The system D-Bus is not reachable.".into());
-    };
-    let actions = conn
+async fn polkit_actions_installed(conn: &Connection) -> Result<bool, zbus::Error> {
+    let reply = conn
         .call_method(
             Some(POLKIT_DEST),
             POLKIT_PATH,
@@ -55,16 +50,23 @@ async fn availability_async() -> Availability {
             "EnumerateActions",
             &(""),
         )
-        .await;
-    let installed = match actions {
-        Ok(reply) => reply
-            .body()
-            .deserialize::<Vec<ActionDescription>>()
-            .map(|list| {
-                let has = |id: &str| list.iter().any(|a| a.0 == id);
-                has(ACTION_UNLOCK) && has(ACTION_VERIFY)
-            })
-            .unwrap_or(false),
+        .await?;
+    Ok(reply
+        .body()
+        .deserialize::<Vec<ActionDescription>>()
+        .map(|list| {
+            let has = |id: &str| list.iter().any(|a| a.0 == id);
+            has(ACTION_UNLOCK) && has(ACTION_VERIFY)
+        })
+        .unwrap_or(false))
+}
+
+async fn availability_async() -> Availability {
+    let Ok(conn) = Connection::system().await else {
+        return Availability::Unavailable("The system D-Bus is not reachable.".into());
+    };
+    let installed = match polkit_actions_installed(&conn).await {
+        Ok(installed) => installed,
         Err(_) => {
             return Availability::Unavailable(
                 "polkit is not running, so system authentication is unavailable.".into(),
@@ -81,7 +83,6 @@ async fn availability_async() -> Availability {
     }
 }
 
-/// fprintd: does the default reader have prints for the current user?
 async fn fingerprint_enrolled(conn: &Connection) -> bool {
     let Ok(reply) = conn
         .call_method(
@@ -98,13 +99,12 @@ async fn fingerprint_enrolled(conn: &Connection) -> bool {
     let Ok(device) = reply.body().deserialize::<zbus::OwnedObjectPath>() else {
         return false;
     };
-    // An empty user name means the caller.
     conn.call_method(
         Some("net.reactivated.Fprint"),
         device.as_str(),
         Some("net.reactivated.Fprint.Device"),
         "ListEnrolledFingers",
-        &(""),
+        &(CURRENT_USER),
     )
     .await
     .ok()
@@ -112,13 +112,11 @@ async fn fingerprint_enrolled(conn: &Connection) -> bool {
     .is_some_and(|fingers| !fingers.is_empty())
 }
 
-/// Heuristic: the `polkit-1` PAM service (or a file it includes) loads `pam_fprintd`. When
-/// the service can't be read, assume the distribution default, which does.
+// Assume pam_fprintd is enabled when the PAM config is unreadable (common distro default).
 fn pam_uses_fprintd() -> bool {
     pam_auth_lines("polkit-1", &read_pam_service).is_none_or(|lines| uses_fprintd(&lines))
 }
 
-/// What polkit's dialog offers besides the password, from the `polkit-1` PAM stack.
 pub fn dialog_methods() -> DialogMethods {
     pam_auth_lines("polkit-1", &read_pam_service)
         .map(|lines| methods_in(&lines))
@@ -131,7 +129,7 @@ fn uses_fprintd(lines: &[String]) -> bool {
 
 fn methods_in(lines: &[String]) -> DialogMethods {
     DialogMethods {
-        // Howdy 3 is `pam_howdy.so`, Howdy 2 `pam_python.so .../howdy/pam.py`.
+        // Howdy 3 uses pam_howdy.so; Howdy 2 runs via pam_python.so .../howdy/pam.py.
         face: lines
             .iter()
             .any(|l| l.contains("howdy") || module_name(l).contains("face")),
@@ -139,21 +137,29 @@ fn methods_in(lines: &[String]) -> DialogMethods {
     }
 }
 
-/// File name of the module in an `auth` line (`module-path [args...]`).
 fn module_name(line: &str) -> &str {
     let path = line.split_whitespace().next().unwrap_or("");
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// A PAM service file: `/etc/pam.d` overrides the vendor directories.
 fn read_pam_service(name: &str) -> Option<String> {
-    ["/etc/pam.d", "/usr/lib/pam.d", "/usr/share/pam.d"]
+    PAM_SEARCH_DIRS
         .iter()
         .find_map(|dir| std::fs::read_to_string(format!("{dir}/{name}")).ok())
 }
 
-/// The `auth` lines (`module-path [args...]`) of a PAM service, following `include`,
-/// `substack` and Debian's `@include`. `None` when the service itself can't be read.
+fn strip_pam_control<'a>(tokens: &'a [&'a str]) -> &'a [&'a str] {
+    let module_start = match tokens.first() {
+        Some(w) if w.starts_with('[') => tokens
+            .iter()
+            .position(|w| w.ends_with(']'))
+            .map_or(tokens.len(), |i| i + 1),
+        Some(_) => 1,
+        None => 0,
+    };
+    &tokens[module_start.min(tokens.len())..]
+}
+
 fn pam_auth_lines(service: &str, read: &dyn Fn(&str) -> Option<String>) -> Option<Vec<String>> {
     fn walk(
         name: &str,
@@ -175,17 +181,11 @@ fn pam_auth_lines(service: &str, read: &dyn Fn(&str) -> Option<String>) -> Optio
             match words.as_slice() {
                 ["@include", file, ..] => include(file, out),
                 [kind, rest @ ..] if kind.trim_start_matches('-') == "auth" => {
-                    // The control is a keyword or a bracketed list that may contain spaces.
-                    let module_at = match rest.first() {
-                        Some(w) if w.starts_with('[') => rest
-                            .iter()
-                            .position(|w| w.ends_with(']'))
-                            .map_or(rest.len(), |i| i + 1),
-                        Some(_) => 1,
-                        None => continue,
+                    let Some(&control) = rest.first() else {
+                        continue;
                     };
-                    let module = &rest[module_at.min(rest.len())..];
-                    match (rest[0], module.first()) {
+                    let module = strip_pam_control(rest);
+                    match (control, module.first()) {
                         ("include" | "substack", Some(file)) => include(file, out),
                         (_, Some(_)) => out.push(module.join(" ")),
                         _ => {}
@@ -197,11 +197,28 @@ fn pam_auth_lines(service: &str, read: &dyn Fn(&str) -> Option<String>) -> Optio
         true
     }
     let mut out = Vec::new();
-    walk(service, read, 3, &mut out).then_some(out)
+    walk(service, read, MAX_PAM_INCLUDE_DEPTH, &mut out).then_some(out)
 }
 
 pub fn authenticate(purpose: Purpose, _reason: &str) -> Result<(), AuthError> {
     zbus::block_on(authenticate_async(purpose))
+}
+
+fn map_polkit_error(err: zbus::Error) -> AuthError {
+    match &err {
+        zbus::Error::MethodError(name, msg, _)
+            if name.as_str() == "org.freedesktop.PolicyKit1.Error.Failed"
+                && msg.as_deref().is_some_and(|m| m.contains("not registered")) =>
+        {
+            AuthError::Unavailable(NOT_INSTALLED.into())
+        }
+        zbus::Error::MethodError(name, _, _)
+            if name.as_str() == "org.freedesktop.PolicyKit1.Error.Cancelled" =>
+        {
+            AuthError::Cancelled
+        }
+        _ => AuthError::Failed(err.to_string()),
+    }
 }
 
 async fn authenticate_async(purpose: Purpose) -> Result<(), AuthError> {
@@ -213,7 +230,7 @@ async fn authenticate_async(purpose: Purpose) -> Result<(), AuthError> {
         .map(|n| n.to_string())
         .ok_or_else(|| AuthError::Failed("no D-Bus unique name".into()))?;
 
-    // Identify ourselves by bus name: polkit resolves it to our pid/uid race-free.
+    // Identify by unique bus name so polkit resolves pid/uid without a PID race.
     let mut subject_details: HashMap<&str, Variant> = HashMap::new();
     subject_details.insert("name", Variant::from(unique.as_str()));
     let subject = ("system-bus-name", subject_details);
@@ -230,25 +247,12 @@ async fn authenticate_async(purpose: Purpose) -> Result<(), AuthError> {
                 subject,
                 action_for(purpose),
                 details,
-                ALLOW_USER_INTERACTION,
+                POLKIT_FLAG_ALLOW_USER_INTERACTION,
                 cancellation_id.as_str(),
             ),
         )
         .await
-        .map_err(|e| match &e {
-            zbus::Error::MethodError(name, msg, _)
-                if name.as_str() == "org.freedesktop.PolicyKit1.Error.Failed"
-                    && msg.as_deref().is_some_and(|m| m.contains("not registered")) =>
-            {
-                AuthError::Unavailable(NOT_INSTALLED.into())
-            }
-            zbus::Error::MethodError(name, _, _)
-                if name.as_str() == "org.freedesktop.PolicyKit1.Error.Cancelled" =>
-            {
-                AuthError::Cancelled
-            }
-            _ => AuthError::Failed(e.to_string()),
-        })?;
+        .map_err(map_polkit_error)?;
 
     let (authorized, challenge, result_details): (bool, bool, HashMap<String, String>) = reply
         .body()
@@ -264,7 +268,7 @@ async fn authenticate_async(purpose: Purpose) -> Result<(), AuthError> {
         return Err(AuthError::Cancelled);
     }
     if challenge {
-        // Interaction was allowed, so a challenge means nobody could ask the user.
+        // A challenge despite AllowUserInteraction means no polkit auth agent is running.
         return Err(AuthError::Unavailable(
             "No polkit authentication agent is running in this session.".into(),
         ));
@@ -286,7 +290,6 @@ mod tests {
 
     #[test]
     fn follows_includes_and_bracketed_controls() {
-        // Omarchy's polkit-1 (lid check with a bracketed control) including Arch's system-auth.
         let read = files(&[
             (
                 "polkit-1",

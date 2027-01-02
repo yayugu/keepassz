@@ -1,8 +1,3 @@
-//! Native messaging host manifest installation for the KeePassZ browser extension.
-//!
-//! Uses KeePassZ's own host name (`org.keepassz.keepassz_browser`) so manifests never collide
-//! with other password managers.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -30,15 +25,12 @@ pub enum SupportedBrowser {
     LibreWolf,
 }
 
-/// One independent native-messaging manifest location (file or registry key) on the current OS.
-///
-/// On Windows, Chrome/Brave/Vivaldi share Chrome's HKCU key and Firefox/LibreWolf share Mozilla's.
-/// On Linux and macOS each browser has its own manifest directory.
 struct ManifestSlot {
     primary: SupportedBrowser,
     browsers: &'static [SupportedBrowser],
 }
 
+// On Windows, Chrome/Brave/Vivaldi share Chrome's HKCU key and Firefox/LibreWolf share Mozilla's.
 #[cfg(windows)]
 const MANIFEST_SLOTS: &[ManifestSlot] = &[
     ManifestSlot {
@@ -95,8 +87,6 @@ const MANIFEST_SLOTS: &[ManifestSlot] = &[
     },
 ];
 
-/// `$KEEPASSZ_BROWSER_HOME` overrides `$HOME` for manifest locations (used by tests and the
-/// dev sandbox so `~/.mozilla` is never touched).
 #[cfg(not(windows))]
 fn home() -> Option<PathBuf> {
     std::env::var_os("KEEPASSZ_BROWSER_HOME")
@@ -167,7 +157,6 @@ impl SupportedBrowser {
         )
     }
 
-    /// Browser profile root; its existence is how we detect an installed browser.
     pub fn profile_root(self) -> Option<PathBuf> {
         #[cfg(target_os = "macos")]
         {
@@ -321,7 +310,6 @@ fn dir_has_non_manifest_entry(dir: &Path, manifest_subdir: &str) -> bool {
         .any(|e| e.file_name() != std::ffi::OsStr::new(manifest_subdir))
 }
 
-/// Default proxy location: next to the running `keepassz` executable.
 pub fn default_proxy_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let candidate = exe.parent()?.join(PROXY_BINARY_NAME);
@@ -507,7 +495,6 @@ mod win_reg {
     }
 }
 
-/// Returns the proxy path recorded in `browser`'s KeePassZ manifest, if installed and valid.
 fn installed_proxy_path(browser: SupportedBrowser) -> Option<String> {
     #[cfg(windows)]
     let manifest_path = {
@@ -524,7 +511,6 @@ fn installed_proxy_path(browser: SupportedBrowser) -> Option<String> {
     is_keepassz_proxy(&target).then_some(target)
 }
 
-/// Install the `org.keepassz.keepassz_browser` manifest pointing at `proxy_path`.
 pub fn install(browser: SupportedBrowser, proxy_path: &Path) -> io::Result<PathBuf> {
     let path = browser
         .manifest_path()
@@ -543,7 +529,6 @@ pub fn install(browser: SupportedBrowser, proxy_path: &Path) -> io::Result<PathB
     Ok(path)
 }
 
-/// Remove the `org.keepassz.keepassz_browser` manifest for `browser`.
 pub fn uninstall(browser: SupportedBrowser) -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -566,15 +551,12 @@ pub fn uninstall(browser: SupportedBrowser) -> io::Result<()> {
     }
 }
 
-/// Returns `true` if at least one supported browser has a valid KeePassZ manifest installed.
 pub fn has_installed_browser() -> bool {
     MANIFEST_SLOTS
         .iter()
         .any(|slot| installed_proxy_path(slot.primary).is_some())
 }
 
-/// Install `org.keepassz.keepassz_browser` for every detected browser, repointing any existing
-/// manifest whose proxy path moved. Returns `(any_installed, errors)`.
 pub fn ensure_manifests(proxy_path: &Path) -> (bool, Vec<(String, io::Error)>) {
     let wanted = proxy_path.display().to_string();
     let mut any_installed = false;
@@ -617,7 +599,6 @@ pub fn ensure_manifests(proxy_path: &Path) -> (bool, Vec<(String, io::Error)>) {
     (any_installed, errors)
 }
 
-/// Remove every installed `org.keepassz.keepassz_browser` manifest.
 pub fn uninstall_all() -> Vec<(String, io::Error)> {
     let mut errors = Vec::new();
     for slot in MANIFEST_SLOTS {
@@ -661,14 +642,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let cfg = dir.path().join("cfg");
-        // Firefox 147+ XDG profile dir (manifest still lives in ~/.mozilla/native-messaging-hosts).
         fs::create_dir_all(cfg.join("mozilla/firefox")).unwrap();
-        // Chromium with a real profile entry plus an unrelated KeePassXC manifest.
         fs::create_dir_all(cfg.join("chromium/Default")).unwrap();
         fs::create_dir_all(cfg.join("chromium/NativeMessagingHosts")).unwrap();
         let kpxc = cfg.join("chromium/NativeMessagingHosts/org.keepassxc.keepassxc_browser.json");
         fs::write(&kpxc, r#"{"path":"/usr/bin/keepassxc-proxy"}"#).unwrap();
-        // Stub Google Chrome dir with only NativeMessagingHosts must NOT be detected.
         fs::create_dir_all(cfg.join("google-chrome/NativeMessagingHosts")).unwrap();
         // SAFETY: serialized by ENV_LOCK; test-only environment override.
         unsafe {
@@ -699,7 +677,6 @@ mod tests {
                 .contains("keepassxc-proxy")
         );
 
-        // Moving the app repoints our manifests.
         let (any, errors) = ensure_manifests(Path::new("/opt/b/keepassz-proxy"));
         assert!(errors.is_empty());
         assert!(any);
@@ -712,7 +689,6 @@ mod tests {
             Some("/opt/b/keepassz-proxy")
         );
 
-        // Uninstalling removes only KeePassZ manifests and leaves KeePassXC untouched.
         assert!(uninstall_all().is_empty());
         assert!(!has_installed_browser());
         assert!(
@@ -792,10 +768,8 @@ mod macos_tests {
         let home = dir.path().join("home");
         let support = home.join("Library/Application Support");
 
-        // Firefox profile dir lives under `Firefox`, manifests under `Mozilla/NativeMessagingHosts`.
         fs::create_dir_all(support.join("Firefox/Profiles")).unwrap();
         fs::create_dir_all(support.join("Google/Chrome/Default")).unwrap();
-        // Stub Brave dir with only NativeMessagingHosts must NOT be detected.
         fs::create_dir_all(support.join("BraveSoftware/Brave-Browser/NativeMessagingHosts"))
             .unwrap();
 

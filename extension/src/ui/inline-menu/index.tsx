@@ -18,21 +18,14 @@ interface Suggestions {
   capabilities?: Capabilities;
   entries: EntrySummary[];
   icons: IconBundle;
-  /** Requirements of the new-password field, in "generate" mode. */
   generatorRules: FieldRules | null;
-  /** Same id for the same page field (its new-password field), so reopening keeps the card. */
   fieldId: number;
   totpInfo: { title: string; code: string; remainingSecs: number; periodSecs: number } | null;
-  /** Passkeys the page is waiting for (conditional mediation). */
   passkeys?: PasskeyOffer[];
-  /** Usernames and emails from the vault, for a sign-up form. */
   identities?: IdentitySuggestion[];
 }
 
-/**
- * Arrow keys typed in the page field move a highlight over the menu's rows; Enter picks it.
- * The field keeps focus (the menu is a cross-origin frame that cannot take it uninvited).
- */
+// The host input keeps focus (cross-origin menu frames cannot steal it), forwarding arrow/Enter keys here.
 function useKeyboardRows(resetKey: unknown) {
   const active = useRef(-1);
   const rows = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[data-kpz-item]"))
@@ -96,7 +89,6 @@ function IdentityRows({ identities }: { identities: IdentitySuggestion[] }) {
   );
 }
 
-/** Suggested password for a new-password field: a row to click, like the one-time code. */
 function SuggestedPassword({ rules, showOptions, onUse }: {
   rules: FieldRules;
   showOptions: boolean;
@@ -105,10 +97,9 @@ function SuggestedPassword({ rules, showOptions, onUse }: {
   const [options, setOptions] = useState<GeneratorOptions | null>(null);
   const [nonce, setNonce] = useState(0);
   useEffect(() => { void loadGeneratorOptions().then(setOptions); }, []);
-  // Reopening posts equal rules in a new object; that alone must not change the password.
+  // Key by serialized rules so reopening with structurally equal rules keeps the password.
   const rulesKey = JSON.stringify(rules);
   const result = useMemo(() => options && generatePassword(options, rules), [options, rulesKey, nonce]);
-  // Loading and changing options resize the card without re-rendering the menu.
   useLayoutEffect(reportHeight);
   if (!options || !result) return null;
   return (
@@ -142,12 +133,11 @@ function SuggestedPassword({ rules, showOptions, onUse }: {
 function InlineMenuApp() {
   const [data, setData] = useState<Suggestions | null>(null);
   const [launching, setLaunching] = useState(false);
-  /** The field whose generator options are open; another field starts with them closed. */
-  const [optionsField, setOptionsField] = useState<number | null>(null);
+  const [expandedOptionsFieldId, setExpandedOptionsFieldId] = useState<number | null>(null);
   const [query, setQuery] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const searching = query !== null;
-  // Browser autofocus is blocked in cross-origin frames. Focus only after Search All.
+  // Browser autofocus is blocked in cross-origin frames; focus only after Search All.
   useLayoutEffect(() => {
     if (searching) searchRef.current?.focus();
   }, [searching]);
@@ -201,7 +191,7 @@ function InlineMenuApp() {
   };
   const ready = !offline && !locked && !unpaired;
   const generating = ready && mode === "generate";
-  const showOptions = optionsField === data.fieldId;
+  const showOptions = expandedOptionsFieldId === data.fieldId;
   const showEntries = ready && mode !== "generate" && !totp;
   const passkeys = !searching ? data.passkeys ?? [] : [];
   const identities = !searching ? data.identities ?? [] : [];
@@ -211,7 +201,6 @@ function InlineMenuApp() {
 
   return (
     <div class="kpz-inline-card" onKeyDown={(event) => {
-      // In Search All the menu has focus itself.
       const inSearch = event.target === searchRef.current;
       if (event.key === "ArrowDown" || event.key === "ArrowUp" || (event.key === "Enter" && inSearch)) {
         event.preventDefault();
@@ -298,7 +287,7 @@ function InlineMenuApp() {
         )}
         {generating && (
           <button class="kpz-btn kpz-btn-ghost kpz-compact kpz-disclosure" aria-expanded={showOptions}
-            onClick={() => setOptionsField(showOptions ? null : data.fieldId)}>
+            onClick={() => setExpandedOptionsFieldId(showOptions ? null : data.fieldId)}>
             {t("ext.inline.options")} <IconChevronDown size={14} />
           </button>
         )}

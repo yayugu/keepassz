@@ -1,21 +1,4 @@
 #!/usr/bin/env node
-/**
- * Zero-dependency Chrome Web Store API v2 uploader & publisher.
- *
- * Environment variables:
- *   CWS_CLIENT_ID      - Google Cloud OAuth 2.0 client ID
- *   CWS_CLIENT_SECRET  - Google Cloud OAuth 2.0 client secret
- *   CWS_REFRESH_TOKEN  - OAuth 2.0 refresh token with `chromewebstore` scope
- *   CWS_PUBLISHER_ID   - Chrome Web Store developer Publisher ID
- *   CWS_ITEM_ID        - Optional; defaults to KeePassZ's production extension ID
- *   CWS_PUBLISH_TYPE   - Optional; DEFAULT_PUBLISH (default) or STAGED_PUBLISH
- *   CWS_ZIP_PATH       - Optional; can also be passed via `--zip <path>`
- *
- * Flags:
- *   --zip <path>       - Path to the Chrome extension store ZIP
- *   --upload-only      - Upload and wait for processing, but do not submit for review
- *   --dry-run          - Validate inputs and exit without calling Google APIs
- */
 
 import fs from "node:fs";
 import path from "node:path";
@@ -70,9 +53,7 @@ async function readJsonResponse(res, context) {
   let data = null;
   try {
     data = text ? JSON.parse(text) : {};
-  } catch {
-    // Non-JSON error body; keep raw text for diagnostics.
-  }
+  } catch {}
   if (!res.ok) {
     const detail = data ? JSON.stringify(data, null, 2) : text;
     let hint = "";

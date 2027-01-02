@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Package already-built `keepassz` + `keepassz-proxy` into `KeePassZ.app` and a `.dmg` on macOS.
-#
-#   cargo build --release --locked -p keepassz -p keepassz-proxy
-#   scripts/build-macos-app.sh [--app-only] [--unsigned] [BIN_DIR] [OUT_DIR]
-#       defaults: BIN_DIR=target/release, OUT_DIR=target/dist
-#
-# Uses tools shipped with macOS / Xcode (`sips`, `iconutil`, `actool`, `codesign`, `hdiutil`).
-# Reads local signing defaults from `data/macos/Signing.local.env` if present (gitignored);
-# environment variables (`CODESIGN_IDENTITY`, `MACOS_TEAM_ID`, `MACOS_BUNDLE_ID`,
-# `MACOS_PROVISIONING_PROFILE`) always take precedence. Falls back to ad-hoc signing (`-`).
 set -euo pipefail
 
 app_only=0
@@ -123,9 +113,7 @@ if [ ! -f "$icns_path" ] || [ "$icon_light" -nt "$icns_path" ] || [ "$small_ligh
   iconutil -c icns "$iconset_dir" -o "$icns_path"
 fi
 
-# Compile an Asset Catalog (`Assets.car`) with Light + Dark AppIcon appearances when Xcode's
-# `actool` is available so Finder, Spotlight, and Dock support macOS Dark Icons natively even
-# when KeePassZ is not running (also cached in $work_dir across incremental dev builds).
+# Compile Assets.car when actool is available so Finder/Spotlight/Dock render Dark icons natively.
 assets_car=""
 actool_out="$work_dir/actool-out"
 if [ -f "$actool_out/Assets.car" ] \
@@ -197,7 +185,6 @@ JSON
   fi
 fi
 
-# Assemble KeePassZ.app (keeping keepassz and keepassz-proxy together in Contents/MacOS).
 copy_file() {
   cp -c "$1" "$2" 2>/dev/null || cp "$1" "$2"
 }
@@ -221,11 +208,7 @@ if [ -n "$assets_car" ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleIconName AppIcon" "$app_dir/Contents/Info.plist"
 fi
 
-# Code signing:
-# - When a real signing identity + macOS provisioning profile are configured, embed the profile,
-#   generate Data Protection Keychain entitlements, sign the helper binary first, then sign the
-#   main app bundle with those entitlements (enabling Secure Enclave persistent Touch ID).
-# - Otherwise fall back to clean ad-hoc signing (`-`), which is required on Apple Silicon.
+# Embed provisioning profile and entitlements for Data Protection Keychain; else ad-hoc sign (required on Apple Silicon).
 entitlements_path=""
 if [ "$sign_identity" != "-" ] && [ -n "$profile_path" ] && [ -f "$profile_path" ]; then
   cp "$profile_path" "$app_dir/Contents/embedded.provisionprofile"
@@ -274,7 +257,6 @@ if [ "$app_only" -eq 1 ]; then
   exit 0
 fi
 
-# Package a compressed DMG with drag-to-Applications symlink.
 dmg_staging="$work_dir/dmg-root"
 rm -rf "$dmg_staging"
 mkdir -p "$dmg_staging"

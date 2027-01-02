@@ -26,7 +26,6 @@ type KeysWithoutParams = Exclude<MessageKey, KeysWithParams>;
 let currentLocale: Locale = detectBrowserLocale();
 const listeners = new Set<(locale: Locale) => void>();
 
-/** Normalizes a BCP 47 / POSIX locale tag (e.g. `ja-JP`, `ja_JP`) to a bundled locale. */
 export function normalizeSupportedLocale(raw: string | null | undefined): Locale | null {
   if (!raw) return null;
   const base = raw.split(/[.@]/)[0].trim().toLowerCase().replace(/_/g, "-");
@@ -41,14 +40,12 @@ export function isLanguageSetting(value: unknown): value is LanguageSetting {
   return value === "system" || (typeof value === "string" && SUPPORTED_LOCALES.includes(value as Locale));
 }
 
-/** Detects the browser's UI language, falling back to `"en"`. */
 export function detectBrowserLocale(): Locale {
   try {
     const uiLang = typeof chrome !== "undefined" ? chrome.i18n?.getUILanguage?.() : undefined;
     const matched = normalizeSupportedLocale(uiLang);
     if (matched) return matched;
   } catch {
-    // ignore outside extension runtime
   }
   if (typeof navigator !== "undefined") {
     const candidates = [navigator.language, ...(navigator.languages ?? [])];
@@ -71,7 +68,6 @@ export function activeLocale(): Locale {
   return currentLocale;
 }
 
-/** Applies the resolved locale, updates `<html lang>`, and notifies reactive listeners. */
 export function applyLocale(setting: LanguageSetting = "system"): Locale {
   const resolved = resolveLocale(setting);
   const changed = resolved !== currentLocale;
@@ -92,7 +88,6 @@ export function subscribeLocale(listener: (locale: Locale) => void): () => void 
   };
 }
 
-/** React/Preact hook that applies an optional setting and re-renders on locale changes. */
 export function useLocale(setting?: LanguageSetting): Locale {
   const [locale, setLocale] = useState<Locale>(() =>
     setting !== undefined ? resolveLocale(setting) : currentLocale,
@@ -135,10 +130,6 @@ export function t(key: MessageKey, params?: Record<string, string | number>): st
   return tFor(currentLocale, key as never, params as never);
 }
 
-/**
- * Formats a message into an array of strings and JSX nodes so inline markup
- * (e.g. `<strong>{host}</strong>`) respects target-language word order.
- */
 export function tParts<K extends KeysWithParams>(
   key: K,
   values: { [P in keyof MessageParams[K]]: ComponentChild },

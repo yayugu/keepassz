@@ -1,6 +1,3 @@
-//! KeePassZ and KeePassXC working on the same vault, driven through `keepassxc-cli`.
-//! Skipped (with a note on stderr) where `keepassxc-cli` isn't installed.
-
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -28,7 +25,6 @@ fn have_cli() -> bool {
     found
 }
 
-/// Run `keepassxc-cli <args>` with the master password on stdin; panics on failure.
 fn cli(args: &[&str]) -> String {
     let mut child = Command::new("keepassxc-cli")
         .args(args)
@@ -51,8 +47,6 @@ fn path_str(p: &Path) -> &str {
     p.to_str().unwrap()
 }
 
-/// A vault KeePassZ created, with KDBX timestamps safely in the past (they have one-second
-/// resolution, and both apps must be able to tell later changes apart).
 fn keepassz_vault(path: &Path) {
     let mut v = Vault::new("Shared");
     for title in ["Mail", "Shop", "Bank"] {
@@ -65,6 +59,7 @@ fn keepassz_vault(path: &Path) {
         .unwrap();
     }
     v.save_file(path, &pw(), None).unwrap();
+    // KDBX timestamps have 1s resolution; wait so subsequent edits sort strictly newer.
     std::thread::sleep(Duration::from_millis(1100));
 }
 
@@ -93,13 +88,10 @@ fn keepassz_save_keeps_what_keepassxc_changed_meanwhile() {
     keepassz_vault(&path);
     let (mut ours, sha) = Vault::open_file_with_sha256(&path, &pw(), None).unwrap();
 
-    // KeePassXC adds an entry and deletes one (into its Recycle Bin) while KeePassZ has the
-    // vault open.
     let p = path_str(&path);
     cli(&["add", "-q", "-u", "xc", p, "From KeePassXC"]);
     cli(&["rm", "-q", p, "Shop"]);
 
-    // KeePassZ edits another entry and saves.
     let mail = id_of(&ours, "Mail");
     let detail = ours.get_entry(mail).unwrap();
     ours.update_entry(
@@ -146,7 +138,6 @@ fn keepassxc_merge_applies_keepassz_trash_and_archive_moves() {
     ours.save_file(&ours_path, &pw(), None).unwrap();
     cli(&["add", "-q", path_str(&theirs_path), "From KeePassXC"]);
 
-    // KeePassXC merges the KeePassZ copy into its own.
     cli(&[
         "merge",
         "-q",
@@ -164,8 +155,7 @@ fn keepassxc_merge_applies_keepassz_trash_and_archive_moves() {
     }
     let merged = Vault::open_file(&theirs_path, &pw(), None).unwrap();
     assert_eq!(titles(&merged, SidebarFilter::Archive), ["Bank"]);
-    // KeePassXC's merge doesn't carry over which group is the Recycle Bin (a TODO in its
-    // Merger), so in its copy the merged-in bin is an ordinary group named "Recycle Bin".
+    // KeePassXC's Merger does not propagate Meta/RecycleBinUUID, so the merged bin becomes a regular group.
     assert_eq!(merged.trash_count(), 0);
     let bin = merged
         .groups()

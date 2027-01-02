@@ -1,10 +1,3 @@
-//! Internationalization (i18n) helpers, locale resolution, and domain localization.
-//!
-//! Translation files live under `crates/keepassz/locales/<lang>.yml` and are compiled into the
-//! binary by `rust-i18n` with `"en"` as the fallback locale. Calling [`apply_locale`] keeps
-//! KeePassZ's own strings, `gpui-component`'s built-in widget translations, and CJK font
-//! fallbacks in sync without restarting the app.
-
 use std::sync::RwLock;
 
 use gpui_kit::SharedString;
@@ -14,16 +7,12 @@ use keepassz_core::{
     VaultError,
 };
 
-/// Metadata for a UI language supported by KeePassZ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocaleInfo {
-    /// Canonical BCP 47 locale tag matching `locales/<code>.yml`.
     pub code: &'static str,
-    /// Native endonym displayed in the language picker regardless of the active UI language.
     pub native_name: &'static str,
 }
 
-/// All bundled UI languages in display order.
 pub const SUPPORTED_LOCALES: &[LocaleInfo] = &[
     LocaleInfo {
         code: "en",
@@ -37,8 +26,6 @@ pub const SUPPORTED_LOCALES: &[LocaleInfo] = &[
 
 static ACTIVE_LOCALE: RwLock<&'static str> = RwLock::new("en");
 
-/// Normalize a BCP 47 or POSIX locale string (e.g. `"ja_JP.UTF-8"`, `"ja-JP"`, `"en-US"`)
-/// into a supported KeePassZ locale code, if available.
 pub fn normalize_supported_locale(raw: &str) -> Option<&'static str> {
     let base = raw
         .split(['.', '@'])
@@ -63,12 +50,13 @@ pub fn normalize_supported_locale(raw: &str) -> Option<&'static str> {
         .map(|info| info.code)
 }
 
-/// Detect the OS UI locale tag (BCP 47 / POSIX), checking `sys-locale` first and falling back
-/// to Unix environment variables (`LC_ALL`, `LC_MESSAGES`, `LANG`).
+fn is_usable_locale_tag(tag: &str) -> bool {
+    !tag.is_empty() && !matches!(tag, "C" | "POSIX")
+}
+
 pub fn detect_system_locale_tag() -> Option<String> {
     if let Some(tag) = sys_locale::get_locale()
-        && !tag.trim().is_empty()
-        && !matches!(tag.trim(), "C" | "POSIX")
+        && is_usable_locale_tag(tag.trim())
     {
         return Some(tag);
     }
@@ -77,7 +65,7 @@ pub fn detect_system_locale_tag() -> Option<String> {
         for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
             if let Ok(val) = std::env::var(key) {
                 let trimmed = val.trim();
-                if !trimmed.is_empty() && !matches!(trimmed, "C" | "POSIX") {
+                if is_usable_locale_tag(trimmed) {
                     return Some(trimmed.to_string());
                 }
             }
@@ -86,8 +74,6 @@ pub fn detect_system_locale_tag() -> Option<String> {
     None
 }
 
-/// Resolve an optional persisted language preference (`None` = follow system) into a supported
-/// locale code, defaulting to `"en"`.
 pub fn resolve_locale(preference: Option<&str>) -> &'static str {
     if let Some(pref) = preference
         && let Some(code) = normalize_supported_locale(pref)
@@ -102,8 +88,6 @@ pub fn resolve_locale(preference: Option<&str>) -> &'static str {
     "en"
 }
 
-/// Apply the UI language across `rust-i18n`, `gpui-component`, and CJK font fallbacks.
-/// Returns the resolved canonical locale code (e.g. `"en"` or `"ja"`).
 pub fn apply_locale(preference: Option<&str>) -> &'static str {
     let resolved = resolve_locale(preference);
     rust_i18n::set_locale(resolved);
@@ -115,25 +99,21 @@ pub fn apply_locale(preference: Option<&str>) -> &'static str {
     resolved
 }
 
-/// Currently active canonical locale code (e.g. `"en"`, `"ja"`).
 #[cfg(test)]
 pub fn active_locale() -> &'static str {
     ACTIVE_LOCALE.read().map(|g| *g).unwrap_or("en")
 }
 
-/// Look up a translation key as a GPUI [`SharedString`].
 #[inline]
 pub fn tr(key: &str) -> SharedString {
     SharedString::from(rust_i18n::t!(key).into_owned())
 }
 
-/// Look up a translation key as a [`String`].
 #[inline]
 pub fn ts(key: &str) -> String {
     rust_i18n::t!(key).into_owned()
 }
 
-/// Localized label for a built-in item template (used in New Item picker & Editor type switcher).
 pub fn template_label(tpl: EntryTemplate) -> SharedString {
     tr(match tpl {
         EntryTemplate::Login => "template.login.label",
@@ -147,7 +127,6 @@ pub fn template_label(tpl: EntryTemplate) -> SharedString {
     })
 }
 
-/// Compact localized label for an [`EntryCategory`] shown in the narrow Sidebar Categories list.
 pub fn category_sidebar_label(cat: EntryCategory) -> SharedString {
     tr(match cat {
         EntryCategory::Login => "sidebar.category.login",
@@ -162,7 +141,6 @@ pub fn category_sidebar_label(cat: EntryCategory) -> SharedString {
     })
 }
 
-/// Compact localized label for a category icon in the Entry Icon Picker.
 pub fn icon_category_label(icon_id: &str, fallback: &'static str) -> SharedString {
     match icon_id {
         "card" => tr("sidebar.category.credit_card"),
@@ -177,7 +155,6 @@ pub fn icon_category_label(icon_id: &str, fallback: &'static str) -> SharedStrin
     }
 }
 
-/// Localized 1-line description for a template in the New Item picker.
 pub fn template_description(tpl: EntryTemplate) -> SharedString {
     tr(match tpl {
         EntryTemplate::Login => "template.login.description",
@@ -191,7 +168,6 @@ pub fn template_description(tpl: EntryTemplate) -> SharedString {
     })
 }
 
-/// Context-aware localized placeholder for the Editor's Title input.
 pub fn template_title_placeholder(tpl: EntryTemplate) -> SharedString {
     tr(match tpl {
         EntryTemplate::Login => "template.login.title_placeholder",
@@ -205,7 +181,6 @@ pub fn template_title_placeholder(tpl: EntryTemplate) -> SharedString {
     })
 }
 
-/// Context-aware localized placeholder for the standard Password input.
 pub fn template_password_placeholder(tpl: EntryTemplate) -> SharedString {
     tr(match tpl {
         EntryTemplate::Wifi => "template.wifi.password_placeholder",
@@ -214,11 +189,7 @@ pub fn template_password_placeholder(tpl: EntryTemplate) -> SharedString {
     })
 }
 
-/// Display label for a KDBX custom field.
-///
-/// Built-in template field keys are kept canonical in English inside KDBX4 for interoperability
-/// with KeePassXC and other clients, and mapped to localized labels only for display.
-/// User-defined custom field names pass through unchanged.
+// Built-in template keys stay canonical English in KDBX4 for interop; localize only for display.
 pub fn custom_field_display_label(canonical_name: &str) -> SharedString {
     let key = match canonical_name {
         "Cardholder Name" | "Cardholder" => Some("field.cardholder_name"),
@@ -254,7 +225,6 @@ pub fn custom_field_display_label(canonical_name: &str) -> SharedString {
     }
 }
 
-/// Localized editor placeholder for a built-in template custom field.
 pub fn custom_field_placeholder(
     tpl: EntryTemplate,
     canonical_name: &str,
@@ -290,7 +260,6 @@ pub fn custom_field_placeholder(
     }
 }
 
-/// Localized label for a [`PasswordStrength`] level.
 pub fn strength_label(strength: PasswordStrength) -> SharedString {
     tr(match strength {
         PasswordStrength::Empty => "strength.empty",
@@ -302,7 +271,6 @@ pub fn strength_label(strength: PasswordStrength) -> SharedString {
     })
 }
 
-/// Localized label for a [`SortField`].
 pub fn sort_field_label(sort: SortField) -> SharedString {
     tr(match sort {
         SortField::Title => "sort.title",
@@ -313,7 +281,6 @@ pub fn sort_field_label(sort: SortField) -> SharedString {
     })
 }
 
-/// Localized label for an OS authentication [`Method`].
 pub fn auth_method_label(method: Method) -> SharedString {
     tr(match method {
         Method::Fingerprint => "auth.method.fingerprint",
@@ -326,7 +293,6 @@ pub fn auth_method_label(method: Method) -> SharedString {
     })
 }
 
-/// Localized display label for a [`SyncBackendKind`].
 pub fn sync_backend_label(kind: SyncBackendKind) -> SharedString {
     tr(match kind {
         SyncBackendKind::Dropbox => "sync.backend.dropbox",
@@ -336,7 +302,6 @@ pub fn sync_backend_label(kind: SyncBackendKind) -> SharedString {
     })
 }
 
-/// Localized summary text for a live [`SyncOutcome`].
 pub fn sync_outcome_summary(outcome: &SyncOutcome) -> String {
     match outcome {
         SyncOutcome::UpToDate => ts("sync.outcome.up_to_date"),
@@ -351,8 +316,7 @@ pub fn sync_outcome_summary(outcome: &SyncOutcome) -> String {
     }
 }
 
-/// Localize a persisted `SyncState.last_summary` string (stored in English in config for
-/// compatibility across language changes).
+// SyncState.last_summary is persisted in English so switching locales still translates it.
 pub fn localize_sync_summary(raw: &str) -> String {
     match raw {
         "Up to date" => ts("sync.outcome.up_to_date"),
@@ -376,7 +340,6 @@ pub fn localize_sync_summary(raw: &str) -> String {
     }
 }
 
-/// Localized pluralized count for generic "1 X" / "N Xs" messages.
 pub fn t_count(key_one: &str, key_other: &str, count: usize) -> String {
     if count == 1 {
         rust_i18n::t!(key_one, count = count).into_owned()
@@ -385,7 +348,6 @@ pub fn t_count(key_one: &str, key_other: &str, count: usize) -> String {
     }
 }
 
-/// Localized user-facing message for a [`VaultError`].
 pub fn vault_error_message(err: &VaultError) -> String {
     match err {
         VaultError::ExternalChangeUnreadable(_) => ts("error.vault_external_change_unreadable"),
@@ -400,7 +362,6 @@ mod tests {
 
     use super::*;
 
-    /// Parse our flat/nested `locales/<lang>.yml` catalog into dot-separated `key -> value` pairs.
     fn parse_locale_yaml(src: &str) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         let mut stack: Vec<(usize, String)> = Vec::new();

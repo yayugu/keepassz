@@ -43,15 +43,17 @@ function Close({ action }: { action: string }) {
 
 type SaveState = "idle" | "busy" | "failed";
 
+function prioritizeSuggestedEntry<T extends { uuid: string }>(entries: T[], suggestedUuid?: string): T[] {
+  return [...entries].sort((a, b) => Number(b.uuid === suggestedUuid) - Number(a.uuid === suggestedUuid));
+}
+
 function Credential({ pending, dark, state, setState }: {
   pending: PendingCredentialSave;
   dark: boolean;
   state: SaveState;
   setState: (state: SaveState) => void;
 }) {
-  // Keep the suggested update visible beside “Save as new”, even in a long list.
-  const [entries] = useState(() => [...(pending.existingEntries ?? [])].sort((a, b) =>
-    Number(b.uuid === pending.existingUuid) - Number(a.uuid === pending.existingUuid)));
+  const [entries] = useState(() => prioritizeSuggestedEntry(pending.existingEntries ?? [], pending.existingUuid));
   const [target, setTarget] = useState(() => entries.find(e => e.uuid === pending.existingUuid)?.uuid ?? "");
   const [drafts, setDrafts] = useState(() => {
     const initial = new Map([["", { title: pending.title, username: pending.username }]]);
@@ -118,8 +120,7 @@ function Credential({ pending, dark, state, setState }: {
         <div class="kpz-edit-field">
           <label class="kpz-grow">
             <span class="kpz-field-label">{target ? t("ext.toast.new_password") : t("field.password")}</span>
-            {/* Literal `type`s: Preact's input typings are a union keyed on it. Same tag and
-                position, so Preact keeps the one DOM node (and its focus) across toggles. */}
+            {/* Literal types satisfy Preact's input union while preserving the DOM node across toggles. */}
             {showPw
               ? <input class="kpz-mono" type="text" autoComplete="off" spellcheck={false} value={password}
                   onInput={(event) => setPassword(event.currentTarget.value)} />
@@ -189,7 +190,6 @@ function Passkey({ rpName, rpId, username, existingEntries = [] }: Extract<Toast
   );
 }
 
-/** After filling a login on a site it is not saved for: remember the site in the entry. */
 function AddUrl({ uuid, title, host, url, result }: Extract<Toast, { kind: "add-url" }> & { result: boolean | null }) {
   const [busy, setBusy] = useState(false);
   const done = result !== null;

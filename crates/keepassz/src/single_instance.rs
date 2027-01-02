@@ -1,44 +1,27 @@
-//! Single-instance guard and activation IPC.
-//!
-//! Ensures only one KeePassZ process runs per configuration directory. Launching a second
-//! instance forwards an [`InstanceCommand`] to the running primary process and exits
-//! immediately — activating the window on normal launch, or exiting silently on `--minimized`.
-//!
-//! The IPC endpoint is derived from [`AppConfig::default_path`] (or `KEEPASSZ_INSTANCE_SOCKET`
-//! when explicitly set), so isolated test runs with a custom `XDG_CONFIG_HOME` never collide
-//! with a user's live KeePassZ instance.
-
 use std::io;
 use std::path::{Path, PathBuf};
 
 use keepassz_core::{AppConfig, sync::sha256_hex};
 use serde::{Deserialize, Serialize};
 
-/// Command sent from a secondary launch to the running primary instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum InstanceCommand {
-    /// Bring the existing window to the foreground (or reopen it from the tray).
     Activate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vault_path: Option<PathBuf>,
     },
-    /// Secondary was started with `--minimized`; primary is already running, do nothing.
     Noop,
 }
 
-/// Outcome of [`SingleInstance::acquire`].
 pub enum AcquireOutcome {
-    /// This process is the primary instance; listen on `rx` for commands from later launches.
     Primary {
         guard: SingleInstance,
         rx: async_channel::Receiver<InstanceCommand>,
     },
-    /// Another instance was already running and received our command; this process should exit.
     Forwarded,
 }
 
-/// Resolve the per-config-dir IPC endpoint path.
 pub fn endpoint_path() -> PathBuf {
     if let Some(override_path) =
         std::env::var_os("KEEPASSZ_INSTANCE_SOCKET").filter(|v| !v.is_empty())
@@ -56,8 +39,7 @@ pub fn endpoint_path() -> PathBuf {
     }
     #[cfg(target_os = "macos")]
     {
-        // On macOS `$TMPDIR` is already a per-user `0700` directory (~49 chars); keep the
-        // socket name compact so the full path stays well under macOS's 104-byte `sun_path` limit.
+        // Keep socket name compact under macOS $TMPDIR (~49 chars) to stay under the 104-byte sun_path limit.
         if let Some(tmpdir) = std::env::var_os("TMPDIR").filter(|v| !v.is_empty()) {
             return PathBuf::from(tmpdir).join(format!("keepassz-{hash}.sock"));
         }
@@ -106,6 +88,8 @@ mod imp {
     use std::thread;
     use std::time::Duration;
 
+    const IO_TIMEOUT: Duration = Duration::from_secs(2);
+
     pub struct SingleInstance {
         path: PathBuf,
         stopped: Arc<AtomicBool>,
@@ -126,7 +110,6 @@ mod imp {
                 return Ok(AcquireOutcome::Forwarded);
             }
 
-            // Stale socket left behind by a crash: remove and bind cleanly.
             if path.exists() {
                 let _ = std::fs::remove_file(path);
             }
@@ -134,7 +117,6 @@ mod imp {
             let listener = match UnixListener::bind(path) {
                 Ok(l) => l,
                 Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
-                    // Lost a startup race to another process: forward to the winner.
                     if try_forward(path, command) {
                         return Ok(AcquireOutcome::Forwarded);
                     }
@@ -157,7 +139,7 @@ mod imp {
                         let Ok(stream) = stream else {
                             continue;
                         };
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
                         let mut reader = BufReader::new(stream);
                         let mut line = String::new();
                         if reader.read_line(&mut line).is_ok()
@@ -182,7 +164,7 @@ mod imp {
             if self.stopped.swap(true, Ordering::Relaxed) {
                 return;
             }
-            // Poke our own listener so `incoming()` exits promptly, then remove the socket.
+            // Wake blocking incoming() before removing the socket.
             let _ = UnixStream::connect(&self.path);
             let _ = std::fs::remove_file(&self.path);
         }
@@ -198,7 +180,7 @@ mod imp {
         let Ok(mut stream) = UnixStream::connect(path) else {
             return false;
         };
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
         let Ok(mut body) = serde_json::to_vec(command) else {
             return false;
         };
@@ -228,6 +210,9 @@ mod imp {
     use windows::core::PCWSTR;
 
     const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
+    const PIPE_BUFFER_BYTES: u32 = 4096;
+    const FORWARD_RETRY_ATTEMPTS: usize = 5;
+    const WAIT_PIPE_TIMEOUT_MS: u32 = 500;
 
     fn wide_null(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
@@ -245,7 +230,6 @@ mod imp {
         }
     }
 
-    /// Create the pipe, failing with [`io::ErrorKind::AddrInUse`] while another instance has it.
     fn create_pipe(wide_name: &[u16]) -> io::Result<OwnedHandle> {
         let open_mode =
             PIPE_ACCESS_DUPLEX | FILE_FLAGS_AND_ATTRIBUTES(FILE_FLAG_FIRST_PIPE_INSTANCE);
@@ -255,8 +239,8 @@ mod imp {
                 open_mode,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
                 PIPE_UNLIMITED_INSTANCES,
-                4096,
-                4096,
+                PIPE_BUFFER_BYTES,
+                PIPE_BUFFER_BYTES,
                 0,
                 None,
             )
@@ -280,7 +264,7 @@ mod imp {
         };
         body.push(b'\n');
 
-        for _ in 0..5 {
+        for _ in 0..FORWARD_RETRY_ATTEMPTS {
             let handle = unsafe {
                 CreateFileW(
                     PCWSTR(wide_name.as_ptr()),
@@ -301,7 +285,9 @@ mod imp {
                 Err(_) => {
                     let err = unsafe { GetLastError() };
                     if err == ERROR_PIPE_BUSY {
-                        let _ = unsafe { WaitNamedPipeW(PCWSTR(wide_name.as_ptr()), 500) };
+                        let _ = unsafe {
+                            WaitNamedPipeW(PCWSTR(wide_name.as_ptr()), WAIT_PIPE_TIMEOUT_MS)
+                        };
                         continue;
                     }
                     return false;
@@ -336,15 +322,13 @@ mod imp {
             let _ = thread::Builder::new()
                 .name("kpz-single-instance".into())
                 .spawn(move || {
-                    // Capture the `Send` wrapper, not just the raw handle in it.
+                    // Capture the Send wrapper, not just its inner raw handle.
                     let pipe = pipe;
-                    // One pipe serves every client: closing it between clients would free the
-                    // name, letting a launch at that moment become a second primary.
+                    // Reuse one pipe across clients; closing it would let another launch become primary.
                     while !stopped_bg.load(Ordering::Relaxed) {
                         match unsafe { ConnectNamedPipe(pipe.0, None) } {
                             Ok(()) => {}
-                            // The client got here first. With `ERROR_NO_DATA` it has already
-                            // written its command and closed; the command is still readable.
+                            // Client connected (and with ERROR_NO_DATA already wrote+closed) before ConnectNamedPipe.
                             Err(e)
                                 if e.code() == ERROR_PIPE_CONNECTED.to_hresult()
                                     || e.code() == ERROR_NO_DATA.to_hresult() => {}
@@ -357,7 +341,7 @@ mod imp {
                             let _ = unsafe { DisconnectNamedPipe(pipe.0) };
                             break;
                         }
-                        let mut buf = [0u8; 4096];
+                        let mut buf = [0u8; PIPE_BUFFER_BYTES as usize];
                         let mut read = 0u32;
                         if unsafe { ReadFile(pipe.0, Some(&mut buf), Some(&mut read), None) }
                             .is_ok()
@@ -381,7 +365,7 @@ mod imp {
             if self.stopped.swap(true, Ordering::Relaxed) {
                 return;
             }
-            // Connect once to unblock `ConnectNamedPipe` so the listener thread exits cleanly.
+            // Connect once to unblock ConnectNamedPipe so the listener thread exits.
             let _ = try_forward(&self.wide_name, &InstanceCommand::Noop);
         }
     }
@@ -396,8 +380,6 @@ mod imp {
 pub use imp::SingleInstance;
 
 impl SingleInstance {
-    /// Acquire the primary lock for the current config directory, or forward `command` to the
-    /// already-running instance.
     pub fn acquire(command: &InstanceCommand) -> io::Result<AcquireOutcome> {
         let path = endpoint_path();
         Self::acquire_at(&path, command)
@@ -430,8 +412,7 @@ mod tests {
         }
     }
 
-    /// The next command, failing instead of hanging when it was lost.
-    fn recv(rx: &async_channel::Receiver<InstanceCommand>) -> InstanceCommand {
+    fn recv_with_timeout(rx: &async_channel::Receiver<InstanceCommand>) -> InstanceCommand {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             match rx.try_recv() {
@@ -459,7 +440,7 @@ mod tests {
         .unwrap();
         assert!(matches!(second, AcquireOutcome::Forwarded));
 
-        let cmd = recv(&rx);
+        let cmd = recv_with_timeout(&rx);
         assert_eq!(
             cmd,
             InstanceCommand::Activate {
@@ -469,15 +450,13 @@ mod tests {
 
         let third = SingleInstance::acquire_at(&path, &InstanceCommand::Noop).unwrap();
         assert!(matches!(third, AcquireOutcome::Forwarded));
-        assert_eq!(recv(&rx), InstanceCommand::Noop);
+        assert_eq!(recv_with_timeout(&rx), InstanceCommand::Noop);
 
         guard.shutdown();
         #[cfg(unix)]
         assert!(!path.exists());
     }
 
-    /// Launches racing the listener (not started yet, or between two clients) neither lose their
-    /// command nor become a second primary.
     #[test]
     fn rapid_launches_all_reach_the_one_primary() {
         for round in 0..50 {
@@ -492,7 +471,7 @@ mod tests {
                 };
                 let outcome = SingleInstance::acquire_at(&path, &command).unwrap();
                 assert!(matches!(outcome, AcquireOutcome::Forwarded));
-                assert_eq!(recv(&rx), command);
+                assert_eq!(recv_with_timeout(&rx), command);
             }
             guard.shutdown();
         }

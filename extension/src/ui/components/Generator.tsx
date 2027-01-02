@@ -16,7 +16,6 @@ export function StrengthBar({ result }: { result: GeneratedPassword }) {
   );
 }
 
-/** Says when the site's requirements changed what the options asked for. */
 export function AdjustedNote({ result }: { result: GeneratedPassword }) {
   if (!result.adjusted) return null;
   return (
@@ -26,7 +25,6 @@ export function AdjustedNote({ result }: { result: GeneratedPassword }) {
   );
 }
 
-/** Generated password with its strength bar and any note about the site's requirements. */
 export function GeneratedPreview({ result, onRefresh }: { result: GeneratedPassword; onRefresh: () => void }) {
   return (
     <>
@@ -44,7 +42,6 @@ const charsets = [
   ["symbols", "!@#", "generator.charset_symbols"],
 ] as const;
 
-/** The desktop generator's options, shared by the popup and the field suggestion. */
 export function GeneratorOptionsForm({ options, onChange }: {
   options: GeneratorOptions;
   onChange: (next: GeneratorOptions) => void;

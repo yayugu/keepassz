@@ -1,15 +1,3 @@
-//! Passkeys (WebAuthn credentials) stored in KDBX entries.
-//!
-//! KeePassZ acts as a software platform authenticator. Credentials are stored exactly like
-//! KeePassXC stores them (`KPEX_PASSKEY_*` string fields, PKCS#8 PEM private key), so a vault
-//! works with KeePassXC, KeePassDX, Strongbox, and KeePassZ alike.
-//!
-//! - [`parse_creation_options`] / [`parse_request_options`]: WebAuthn client-side validation of
-//!   `navigator.credentials.create/get` options (origin, RP ID, algorithms, challenge).
-//! - [`create_credential`] / [`get_assertion`]: authenticator operations producing
-//!   `PublicKeyCredential` JSON (base64url fields), "none" attestation, signature counter 0.
-//! - `Vault::{find_passkeys, store_passkey, entry_passkey}`: KDBX persistence.
-
 use std::net::IpAddr;
 
 use base64::Engine as _;
@@ -22,16 +10,14 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::browser::matching::handle_url;
+use crate::browser::matching::matches_entry_url;
 use crate::error::{Result, VaultError};
 use crate::vault::{EntryDraft, Vault};
 
-/// KeePassZ authenticator model id (AAGUID) reported in attestation data.
 pub const AAGUID: [u8; 16] = [
     0x40, 0xff, 0xbd, 0x27, 0xba, 0xe5, 0x43, 0xea, 0x95, 0xd4, 0x1c, 0x80, 0x98, 0x5e, 0xff, 0xaa,
 ];
 
-/// COSE algorithm identifiers we can create and sign with.
 pub const ALG_ES256: i64 = -7;
 pub const ALG_EDDSA: i64 = -8;
 pub const ALG_RS256: i64 = -257;
@@ -43,13 +29,15 @@ pub const ATTR_RELYING_PARTY: &str = "KPEX_PASSKEY_RELYING_PARTY";
 pub const ATTR_USER_HANDLE: &str = "KPEX_PASSKEY_USER_HANDLE";
 pub const ATTR_FLAG_BE: &str = "KPEX_PASSKEY_FLAG_BE";
 pub const ATTR_FLAG_BS: &str = "KPEX_PASSKEY_FLAG_BS";
-/// Strongbox stores the credential id here instead of `KPEX_PASSKEY_CREDENTIAL_ID`.
+// Strongbox stores the credential ID here instead of KPEX_PASSKEY_CREDENTIAL_ID.
 pub const ATTR_GENERATED_USER_ID: &str = "KPEX_PASSKEY_GENERATED_USER_ID";
 pub const ATTR_KPXC_USERNAME: &str = "KPXC_PASSKEY_USERNAME";
 pub const PASSKEY_TAG: &str = "Passkey";
 
 const CREDENTIAL_ID_BYTES: usize = 32;
 const RSA_BITS: usize = 2048;
+const MIN_CHALLENGE_LEN: usize = 16;
+const MAX_USER_ID_BYTES: usize = 64;
 
 const FLAG_UP: u8 = 1 << 0;
 const FLAG_UV: u8 = 1 << 2;
@@ -57,12 +45,32 @@ const FLAG_BE: u8 = 1 << 3;
 const FLAG_BS: u8 = 1 << 4;
 const FLAG_AT: u8 = 1 << 6;
 
-/// Passkey string fields are managed by this module and hidden from generic custom fields.
+const CBOR_MAJOR_UINT: u8 = 0;
+const CBOR_MAJOR_NEGINT: u8 = 1;
+const CBOR_MAJOR_BYTES: u8 = 2;
+const CBOR_MAJOR_TEXT: u8 = 3;
+const CBOR_MAJOR_MAP: u8 = 5;
+
+const COSE_LABEL_KTY: i64 = 1;
+const COSE_LABEL_ALG: i64 = 3;
+const COSE_LABEL_CRV: i64 = -1;
+const COSE_LABEL_X: i64 = -2;
+const COSE_LABEL_Y: i64 = -3;
+const COSE_LABEL_RSA_N: i64 = -1;
+const COSE_LABEL_RSA_E: i64 = -2;
+
+const COSE_KTY_OKP: i64 = 1;
+const COSE_KTY_EC2: i64 = 2;
+const COSE_KTY_RSA: i64 = 3;
+
+const COSE_CRV_P256: i64 = 1;
+const COSE_CRV_ED25519: i64 = 6;
+
 pub fn is_passkey_field(key: &str) -> bool {
     key.starts_with("KPEX_PASSKEY") || key.starts_with("KPXC_PASSKEY")
 }
 
-/// Mapped to WebAuthn DOMExceptions by the browser extension.
+// Numeric codes are mapped to WebAuthn DOMExceptions by the browser extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PasskeyError {
@@ -88,12 +96,11 @@ impl PasskeyError {
 
 pub type PasskeyResult<T> = std::result::Result<T, PasskeyError>;
 
-pub fn b64url(bytes: &[u8]) -> String {
+pub fn base64url_encode(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Decode base64url (also tolerates standard alphabet and padding).
-pub fn b64url_decode(s: &str) -> Option<Vec<u8>> {
+pub fn base64url_decode(s: &str) -> Option<Vec<u8>> {
     let normalized: String = s
         .trim()
         .trim_end_matches('=')
@@ -107,15 +114,12 @@ pub fn b64url_decode(s: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(normalized).ok()
 }
 
-// ------------------------------------------------------------------------------------ keys
-
 enum KeyInner {
     Es256(p256::ecdsa::SigningKey),
     EdDsa(ed25519_dalek::SigningKey),
     Rs256(Box<rsa::PrivateKey>),
 }
 
-/// A credential private key (P-256 ECDSA, Ed25519, or RSA-2048 PKCS#1 v1.5).
 pub struct PasskeyKey(KeyInner);
 
 impl PasskeyKey {
@@ -137,7 +141,6 @@ impl PasskeyKey {
         }))
     }
 
-    /// Parse a PKCS#8 PEM private key (as written by KeePassXC/Botan or KeePassZ).
     pub fn from_pem(pem: &str) -> Option<Self> {
         use p256::pkcs8::DecodePrivateKey as _;
         if let Ok(k) = p256::ecdsa::SigningKey::from_pkcs8_pem(pem) {
@@ -170,59 +173,57 @@ impl PasskeyKey {
         }
     }
 
-    /// COSE_Key encoding of the public key (RFC 8152 / WebAuthn §6.5.1.1).
     pub fn cose_public_key(&self) -> Vec<u8> {
         let mut out = Vec::new();
         match &self.0 {
             KeyInner::Es256(k) => {
                 let point = k.verifying_key().to_sec1_point(false);
-                cbor_head(&mut out, 5, 5);
-                cbor_int(&mut out, 1); // kty
-                cbor_int(&mut out, 2); // EC2
-                cbor_int(&mut out, 3); // alg
+                cbor_head(&mut out, CBOR_MAJOR_MAP, 5);
+                cbor_int(&mut out, COSE_LABEL_KTY);
+                cbor_int(&mut out, COSE_KTY_EC2);
+                cbor_int(&mut out, COSE_LABEL_ALG);
                 cbor_int(&mut out, ALG_ES256);
-                cbor_int(&mut out, -1); // crv
-                cbor_int(&mut out, 1); // P-256
-                cbor_int(&mut out, -2);
+                cbor_int(&mut out, COSE_LABEL_CRV);
+                cbor_int(&mut out, COSE_CRV_P256);
+                cbor_int(&mut out, COSE_LABEL_X);
                 cbor_bytes(
                     &mut out,
                     point.x().map(|x| x.as_slice()).unwrap_or_default(),
                 );
-                cbor_int(&mut out, -3);
+                cbor_int(&mut out, COSE_LABEL_Y);
                 cbor_bytes(
                     &mut out,
                     point.y().map(|y| y.as_slice()).unwrap_or_default(),
                 );
             }
             KeyInner::EdDsa(k) => {
-                cbor_head(&mut out, 5, 4);
-                cbor_int(&mut out, 1);
-                cbor_int(&mut out, 1); // OKP
-                cbor_int(&mut out, 3);
+                cbor_head(&mut out, CBOR_MAJOR_MAP, 4);
+                cbor_int(&mut out, COSE_LABEL_KTY);
+                cbor_int(&mut out, COSE_KTY_OKP);
+                cbor_int(&mut out, COSE_LABEL_ALG);
                 cbor_int(&mut out, ALG_EDDSA);
-                cbor_int(&mut out, -1);
-                cbor_int(&mut out, 6); // Ed25519
-                cbor_int(&mut out, -2);
+                cbor_int(&mut out, COSE_LABEL_CRV);
+                cbor_int(&mut out, COSE_CRV_ED25519);
+                cbor_int(&mut out, COSE_LABEL_X);
                 cbor_bytes(&mut out, k.verifying_key().as_bytes());
             }
             KeyInner::Rs256(k) => {
                 use rsa::traits::PublicKeyParts as _;
-                cbor_head(&mut out, 5, 4);
-                cbor_int(&mut out, 1);
-                cbor_int(&mut out, 3); // RSA
-                cbor_int(&mut out, 3);
+                cbor_head(&mut out, CBOR_MAJOR_MAP, 4);
+                cbor_int(&mut out, COSE_LABEL_KTY);
+                cbor_int(&mut out, COSE_KTY_RSA);
+                cbor_int(&mut out, COSE_LABEL_ALG);
                 cbor_int(&mut out, ALG_RS256);
-                cbor_int(&mut out, -1);
-                // Minimal big-endian unsigned integers (RFC 8230), e.g. `01 00 01` for e.
+                cbor_int(&mut out, COSE_LABEL_RSA_N);
+                // RFC 8230 requires minimal big-endian unsigned integers.
                 cbor_bytes(&mut out, &k.n().as_ref().to_be_bytes_trimmed_vartime());
-                cbor_int(&mut out, -2);
+                cbor_int(&mut out, COSE_LABEL_RSA_E);
                 cbor_bytes(&mut out, &k.e().to_be_bytes_trimmed_vartime());
             }
         }
         out
     }
 
-    /// DER SubjectPublicKeyInfo (`AuthenticatorAttestationResponse.getPublicKey()`).
     pub fn spki_der(&self) -> Vec<u8> {
         use p256::pkcs8::EncodePublicKey as _;
         let doc = match &self.0 {
@@ -233,7 +234,6 @@ impl PasskeyKey {
         doc.map(|d| d.as_bytes().to_vec()).unwrap_or_default()
     }
 
-    /// WebAuthn signature: ES256 → DER ECDSA/SHA-256, EdDSA → raw 64 bytes, RS256 → PKCS#1 v1.5.
     pub fn sign(&self, message: &[u8]) -> Vec<u8> {
         use p256::ecdsa::signature::Signer as _;
         match &self.0 {
@@ -246,8 +246,6 @@ impl PasskeyKey {
         }
     }
 }
-
-// ------------------------------------------------------------------------------------ CBOR
 
 fn cbor_head(out: &mut Vec<u8>, major: u8, value: u64) {
     let m = major << 5;
@@ -271,36 +269,33 @@ fn cbor_head(out: &mut Vec<u8>, major: u8, value: u64) {
 
 fn cbor_int(out: &mut Vec<u8>, v: i64) {
     if v >= 0 {
-        cbor_head(out, 0, v as u64);
+        cbor_head(out, CBOR_MAJOR_UINT, v as u64);
     } else {
-        cbor_head(out, 1, (-1 - v) as u64);
+        cbor_head(out, CBOR_MAJOR_NEGINT, (-1 - v) as u64);
     }
 }
 
 fn cbor_bytes(out: &mut Vec<u8>, b: &[u8]) {
-    cbor_head(out, 2, b.len() as u64);
+    cbor_head(out, CBOR_MAJOR_BYTES, b.len() as u64);
     out.extend_from_slice(b);
 }
 
 fn cbor_text(out: &mut Vec<u8>, s: &str) {
-    cbor_head(out, 3, s.len() as u64);
+    cbor_head(out, CBOR_MAJOR_TEXT, s.len() as u64);
     out.extend_from_slice(s.as_bytes());
 }
 
-/// `{"fmt": "none", "attStmt": {}, "authData": <bytes>}`
 fn attestation_object_none(auth_data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
-    cbor_head(&mut out, 5, 3);
+    cbor_head(&mut out, CBOR_MAJOR_MAP, 3);
     cbor_text(&mut out, "fmt");
     cbor_text(&mut out, "none");
     cbor_text(&mut out, "attStmt");
-    cbor_head(&mut out, 5, 0);
+    cbor_head(&mut out, CBOR_MAJOR_MAP, 0);
     cbor_text(&mut out, "authData");
     cbor_bytes(&mut out, auth_data);
     out
 }
-
-// ---------------------------------------------------------------------- WebAuthn client side
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserVerification {
@@ -324,7 +319,6 @@ pub struct RegistrationRequest {
     pub origin: String,
     pub rp_id: String,
     pub rp_name: String,
-    /// base64url `user.id` (becomes the user handle).
     pub user_id: String,
     pub user_name: String,
     pub user_display_name: String,
@@ -333,7 +327,6 @@ pub struct RegistrationRequest {
     pub exclude_credentials: Vec<String>,
     pub cred_props: bool,
     pub user_verification: UserVerification,
-    /// The app verified the user for this request (needed when UV is `Required`).
     pub verified: bool,
 }
 
@@ -342,10 +335,8 @@ pub struct AssertionRequest {
     pub origin: String,
     pub rp_id: String,
     pub challenge: String,
-    /// base64url credential ids the RP accepts (empty = discoverable credentials).
     pub allow_credentials: Vec<String>,
     pub user_verification: UserVerification,
-    /// The app verified the user for this request (needed when UV is `Required`).
     pub verified: bool,
 }
 
@@ -354,7 +345,6 @@ fn is_localhost(host: &str) -> bool {
     h == "localhost" || h.ends_with(".localhost")
 }
 
-/// Secure contexts only: `https://` origins, plus `localhost` for local development.
 pub fn origin_allowed(origin: &str) -> bool {
     let Ok(url) = url::Url::parse(origin) else {
         return false;
@@ -366,7 +356,6 @@ pub fn origin_allowed(origin: &str) -> bool {
     }
 }
 
-/// Effective domain (host) of an origin; IP addresses and invalid hosts are rejected.
 pub fn effective_domain(origin: &str) -> PasskeyResult<String> {
     let url = url::Url::parse(origin).map_err(|_| PasskeyError::OriginNotAllowed)?;
     let host = url
@@ -381,7 +370,6 @@ pub fn effective_domain(origin: &str) -> PasskeyResult<String> {
     Ok(host)
 }
 
-/// Is `rp_id` a registrable domain suffix of `host` (and not a public suffix)?
 fn is_registrable_suffix(rp_id: &str, host: &str) -> bool {
     if rp_id == host {
         return true;
@@ -392,8 +380,6 @@ fn is_registrable_suffix(rp_id: &str, host: &str) -> bool {
     psl::suffix_str(rp_id) != Some(rp_id)
 }
 
-/// RP ID defaults to the effective domain; an explicit one must be a registrable suffix of it
-/// (or the origin must be listed in the RP's related origins, WebAuthn L3).
 pub fn validate_rp_id(
     rp_id: Option<&str>,
     origin: &str,
@@ -430,13 +416,29 @@ fn credential_ids(v: Option<&Value>) -> Vec<String> {
 
 fn check_challenge(pk: &Value) -> PasskeyResult<String> {
     let challenge = str_of(pk, "challenge").unwrap_or_default();
-    if challenge.len() < 16 || b64url_decode(challenge).is_none() {
+    if challenge.len() < MIN_CHALLENGE_LEN || base64url_decode(challenge).is_none() {
         return Err(PasskeyError::InvalidChallenge);
     }
     Ok(challenge.to_string())
 }
 
-/// Binary fields in `pk` are base64url-encoded.
+fn select_algorithm(pk: &Value) -> PasskeyResult<i64> {
+    let params = pk
+        .get("pubKeyCredParams")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if params.is_empty() {
+        return Ok(ALG_ES256);
+    }
+    params
+        .iter()
+        .filter(|p| str_of(p, "type").is_none_or(|t| t == "public-key"))
+        .filter_map(|p| p.get("alg").and_then(Value::as_i64))
+        .find(|a| matches!(*a, ALG_ES256 | ALG_EDDSA | ALG_RS256))
+        .ok_or(PasskeyError::NoSupportedAlgorithms)
+}
+
 pub fn parse_creation_options(
     pk: &Value,
     origin: &str,
@@ -451,29 +453,13 @@ pub fn parse_creation_options(
     let challenge = check_challenge(pk)?;
     let user = pk.get("user").cloned().unwrap_or(Value::Null);
     let user_id = str_of(&user, "id").unwrap_or_default().to_string();
-    match b64url_decode(&user_id) {
-        Some(b) if (1..=64).contains(&b.len()) => {}
+    match base64url_decode(&user_id) {
+        Some(b) if (1..=MAX_USER_ID_BYTES).contains(&b.len()) => {}
         _ => return Err(PasskeyError::InvalidUserId),
     }
     let rp = pk.get("rp").cloned().unwrap_or(Value::Null);
     let rp_id = validate_rp_id(str_of(&rp, "id"), origin, related_origins)?;
-
-    // First supported algorithm in the RP's preference order; ES256 if none listed.
-    let params = pk
-        .get("pubKeyCredParams")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let algorithm = if params.is_empty() {
-        ALG_ES256
-    } else {
-        params
-            .iter()
-            .filter(|p| str_of(p, "type").is_none_or(|t| t == "public-key"))
-            .filter_map(|p| p.get("alg").and_then(Value::as_i64))
-            .find(|a| matches!(*a, ALG_ES256 | ALG_EDDSA | ALG_RS256))
-            .ok_or(PasskeyError::NoSupportedAlgorithms)?
-    };
+    let algorithm = select_algorithm(pk)?;
 
     let selection = pk
         .get("authenticatorSelection")
@@ -522,7 +508,6 @@ pub fn parse_request_options(
     })
 }
 
-/// `CollectedClientData` JSON in the WebAuthn serialization order.
 pub fn client_data_json(get: bool, challenge: &str, origin: &str) -> String {
     json!({
         "type": if get { "webauthn.get" } else { "webauthn.create" },
@@ -533,9 +518,7 @@ pub fn client_data_json(get: bool, challenge: &str, origin: &str) -> String {
     .to_string()
 }
 
-/// Authenticator data: rpIdHash ‖ flags ‖ signCount(0) [‖ attested credential data].
-/// UV is always set: an unlocked vault counts as verified, and when the RP *requires*
-/// verification the app performs it first (OS authentication or master password).
+// UV is always set: an unlocked vault is verified, and callers enforce Required UV before calling.
 pub fn authenticator_data(
     rp_id: &str,
     backup_eligible: bool,
@@ -564,22 +547,17 @@ pub fn authenticator_data(
     out
 }
 
-/// A passkey as stored in a KDBX entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredPasskey {
     pub rp_id: String,
     pub username: String,
-    /// base64url credential id.
     pub credential_id: String,
-    /// base64url user handle (`user.id`).
     pub user_handle: String,
     pub private_key_pem: String,
     pub backup_eligible: bool,
     pub backup_state: bool,
 }
 
-/// Create a new credential. Returns what to store and the `PublicKeyCredential` JSON.
-/// `userVerification: "required"` fails unless the caller verified the user (`req.verified`).
 pub fn create_credential(req: &RegistrationRequest) -> PasskeyResult<(StoredPasskey, Value)> {
     if req.user_verification == UserVerification::Required && !req.verified {
         return Err(PasskeyError::RequestCanceled);
@@ -587,7 +565,7 @@ pub fn create_credential(req: &RegistrationRequest) -> PasskeyResult<(StoredPass
     let key = PasskeyKey::generate(req.algorithm)?;
     let mut raw_id = [0u8; CREDENTIAL_ID_BYTES];
     getrandom::fill(&mut raw_id).map_err(|_| PasskeyError::UnknownError)?;
-    let credential_id = b64url(&raw_id);
+    let credential_id = base64url_encode(&raw_id);
     let cose = key.cose_public_key();
     let auth_data = authenticator_data(&req.rp_id, true, true, Some((&raw_id, &cose)));
     let client_data = client_data_json(false, &req.challenge, &req.origin);
@@ -602,11 +580,11 @@ pub fn create_credential(req: &RegistrationRequest) -> PasskeyResult<(StoredPass
         "id": credential_id,
         "type": "public-key",
         "response": {
-            "attestationObject": b64url(&attestation_object_none(&auth_data)),
-            "clientDataJSON": b64url(client_data.as_bytes()),
+            "attestationObject": base64url_encode(&attestation_object_none(&auth_data)),
+            "clientDataJSON": base64url_encode(client_data.as_bytes()),
             "clientExtensionResults": Value::Object(extension_results),
-            "authenticatorData": b64url(&auth_data),
-            "publicKey": b64url(&key.spki_der()),
+            "authenticatorData": base64url_encode(&auth_data),
+            "publicKey": base64url_encode(&key.spki_der()),
             "publicKeyAlgorithm": key.algorithm(),
         },
     });
@@ -622,7 +600,6 @@ pub fn create_credential(req: &RegistrationRequest) -> PasskeyResult<(StoredPass
     Ok((stored, credential))
 }
 
-/// Sign an assertion with a stored passkey. Returns the `PublicKeyCredential` JSON.
 pub fn get_assertion(req: &AssertionRequest, passkey: &StoredPasskey) -> PasskeyResult<Value> {
     if req.user_verification == UserVerification::Required && !req.verified {
         return Err(PasskeyError::RequestCanceled);
@@ -643,18 +620,15 @@ pub fn get_assertion(req: &AssertionRequest, passkey: &StoredPasskey) -> Passkey
         "id": passkey.credential_id,
         "type": "public-key",
         "response": {
-            "authenticatorData": b64url(&auth_data),
-            "clientDataJSON": b64url(client_data.as_bytes()),
+            "authenticatorData": base64url_encode(&auth_data),
+            "clientDataJSON": base64url_encode(client_data.as_bytes()),
             "clientExtensionResults": {},
-            "signature": b64url(&signature),
+            "signature": base64url_encode(&signature),
             "userHandle": passkey.user_handle,
         },
     }))
 }
 
-// ------------------------------------------------------------------------------- KDBX storage
-
-/// A stored passkey found for a relying party.
 #[derive(Debug, Clone)]
 pub struct PasskeyMatch {
     pub entry_id: Uuid,
@@ -670,7 +644,6 @@ fn flag_field(entry: &keepass::db::Entry, key: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// Fast, zero-allocation check matching [`passkey_from_entry`].
 pub(crate) fn entry_has_passkey(entry: &keepass::db::Entry) -> bool {
     entry.get(ATTR_PRIVATE_KEY_PEM).is_some()
         && entry.get(ATTR_RELYING_PARTY).is_some()
@@ -718,23 +691,18 @@ fn write_passkey(entry: &mut keepass::db::Entry, pk: &StoredPasskey) {
     }
 }
 
-/// Where a newly registered passkey should be stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasskeyTarget {
-    /// Replace the passkey of / add a passkey to this entry.
     Existing(Uuid),
-    /// Create a new entry.
     New,
 }
 
 impl Vault {
-    /// Passkey stored in an entry, if any.
     pub fn entry_passkey(&self, id: Uuid) -> Option<StoredPasskey> {
         let entry = self.db.entry(id.into())?;
         passkey_from_entry(&entry)
     }
 
-    /// Live (not trashed / archived) entries whose passkey belongs to `rp_id`, newest first.
     pub fn find_passkeys(&self, rp_id: &str) -> Vec<PasskeyMatch> {
         let bin = self.recycle_bin_id();
         let archive = self.archive_group_id();
@@ -768,8 +736,6 @@ impl Vault {
         out
     }
 
-    /// Remove the passkey from an entry (fields and `Passkey` tag). The previous version stays
-    /// in the entry history. Returns `false` when the entry has no passkey.
     pub fn remove_passkey(&mut self, id: Uuid) -> Result<bool> {
         if self.entry_passkey(id).is_none() {
             return Ok(false);
@@ -787,33 +753,33 @@ impl Vault {
         Ok(true)
     }
 
-    /// Pick where to save a new passkey: the entry already holding a passkey for the same
-    /// account (re-registration), else a matching login without a passkey (same site and
-    /// username, like 1Password), else a new entry.
-    pub fn passkey_target(&self, req: &RegistrationRequest) -> PasskeyTarget {
-        if let Some(m) = self
-            .find_passkeys(&req.rp_id)
-            .into_iter()
-            .find(|m| m.passkey.user_handle == req.user_id)
-        {
-            return PasskeyTarget::Existing(m.entry_id);
-        }
+    fn find_matching_login_without_passkey(&self, req: &RegistrationRequest) -> Option<Uuid> {
         if req.user_name.is_empty() {
-            return PasskeyTarget::New;
+            return None;
         }
         self.search_entries("")
             .into_iter()
             .find(|e| {
                 e.username.eq_ignore_ascii_case(&req.user_name)
-                    && handle_url(&e.url, &req.origin, "", false, false)
+                    && matches_entry_url(&e.url, &req.origin, "", false, false)
                     && self.entry_passkey(e.id).is_none()
             })
-            .map(|e| PasskeyTarget::Existing(e.id))
+            .map(|e| e.id)
+    }
+
+    pub fn passkey_target(&self, req: &RegistrationRequest) -> PasskeyTarget {
+        if let Some(existing) = self
+            .find_passkeys(&req.rp_id)
+            .into_iter()
+            .find(|m| m.passkey.user_handle == req.user_id)
+        {
+            return PasskeyTarget::Existing(existing.entry_id);
+        }
+        self.find_matching_login_without_passkey(req)
+            .map(PasskeyTarget::Existing)
             .unwrap_or(PasskeyTarget::New)
     }
 
-    /// Persist a passkey. New entries get the RP name as title, the origin as URL, and land in
-    /// `group` (or the root). Updates keep the previous version in entry history.
     pub fn store_passkey(
         &mut self,
         target: &PasskeyTarget,
@@ -868,9 +834,9 @@ mod tests {
 
     fn creation(rp_id: Option<&str>, algs: &[i64]) -> Value {
         let mut v = json!({
-            "challenge": b64url(b"0123456789abcdef0123"),
+            "challenge": base64url_encode(b"0123456789abcdef0123"),
             "rp": {"name": "Example"},
-            "user": {"id": b64url(b"user-1"), "name": "alice@example.com", "displayName": "Alice"},
+            "user": {"id": base64url_encode(b"user-1"), "name": "alice@example.com", "displayName": "Alice"},
             "pubKeyCredParams": algs.iter().map(|a| json!({"type":"public-key","alg":a})).collect::<Vec<_>>(),
             "authenticatorSelection": {"userVerification": "preferred"},
             "excludeCredentials": [],
@@ -954,13 +920,13 @@ mod tests {
 
     fn verify(stored: &StoredPasskey, cred: &Value, rp_id: &str) {
         let resp = &cred["response"];
-        let auth = b64url_decode(resp["authenticatorData"].as_str().unwrap()).unwrap();
+        let auth = base64url_decode(resp["authenticatorData"].as_str().unwrap()).unwrap();
         assert_eq!(&auth[..32], Sha256::digest(rp_id.as_bytes()).as_slice());
         assert_eq!(auth[32] & (FLAG_UP | FLAG_UV), FLAG_UP | FLAG_UV);
-        let cdj = b64url_decode(resp["clientDataJSON"].as_str().unwrap()).unwrap();
+        let cdj = base64url_decode(resp["clientDataJSON"].as_str().unwrap()).unwrap();
         let mut msg = auth.clone();
         msg.extend_from_slice(&Sha256::digest(&cdj));
-        let sig = b64url_decode(resp["signature"].as_str().unwrap()).unwrap();
+        let sig = base64url_decode(resp["signature"].as_str().unwrap()).unwrap();
         let key = PasskeyKey::from_pem(&stored.private_key_pem).unwrap();
         match &key.0 {
             KeyInner::Es256(k) => {
@@ -992,18 +958,17 @@ mod tests {
                 cred["response"]["clientExtensionResults"]["credProps"]["rk"],
                 true
             );
-            assert_eq!(stored.user_handle, b64url(b"user-1"));
+            assert_eq!(stored.user_handle, base64url_encode(b"user-1"));
             assert!(
                 stored
                     .private_key_pem
                     .starts_with("-----BEGIN PRIVATE KEY-----")
             );
 
-            // attestationObject → authData → attested credential data
             let att =
-                b64url_decode(cred["response"]["attestationObject"].as_str().unwrap()).unwrap();
+                base64url_decode(cred["response"]["attestationObject"].as_str().unwrap()).unwrap();
             let auth =
-                b64url_decode(cred["response"]["authenticatorData"].as_str().unwrap()).unwrap();
+                base64url_decode(cred["response"]["authenticatorData"].as_str().unwrap()).unwrap();
             assert!(att.windows(auth.len()).any(|w| w == auth.as_slice()));
             assert_eq!(auth[32] & FLAG_AT, FLAG_AT);
             assert_eq!(&auth[37..53], &AAGUID);
@@ -1014,7 +979,7 @@ mod tests {
             assert_eq!(&auth[55 + 32..], cose.as_slice());
 
             let get = json!({
-                "challenge": b64url(b"fedcba9876543210fedc"),
+                "challenge": base64url_encode(b"fedcba9876543210fedc"),
                 "rpId": "example.com",
                 "allowCredentials": [{"type":"public-key","id": stored.credential_id}],
                 "userVerification": "required",
@@ -1068,7 +1033,6 @@ mod tests {
             &[],
         )
         .unwrap();
-        // Matching login without a passkey gets the passkey attached
         let target = v.passkey_target(&req);
         assert_eq!(target, PasskeyTarget::Existing(login));
         let (stored, _) = create_credential(&req).unwrap();
@@ -1088,15 +1052,12 @@ mod tests {
         ));
         assert_eq!(entry.get(ATTR_FLAG_BE), Some("1"));
         assert!(entry.tags.iter().any(|t| t == PASSKEY_TAG));
-        // Password survives
         assert_eq!(entry.get(fields::PASSWORD), Some("pw"));
 
         let found = v.find_passkeys("example.com");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].passkey, stored);
-        // Re-registering the same account targets the same entry
         assert_eq!(v.passkey_target(&req), PasskeyTarget::Existing(login));
-        // The passkey is not exposed as a generic custom field
         assert!(
             v.get_entry(login)
                 .unwrap()

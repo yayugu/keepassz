@@ -13,6 +13,15 @@ use crate::passkey::StoredPasskey;
 use crate::template::EntryTemplate;
 use crate::vault::{CustomField, DraftAttachment, EntryDraft, normalize_totp_uri};
 
+const BW_ITEM_LOGIN: u8 = 1;
+const BW_ITEM_SECURE_NOTE: u8 = 2;
+const BW_ITEM_CARD: u8 = 3;
+const BW_ITEM_IDENTITY: u8 = 4;
+const BW_ITEM_SSH_KEY: u8 = 5;
+
+const BW_FIELD_HIDDEN: u8 = 1;
+const BW_FIELD_LINKED: u8 = 3;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BitwardenExport {
@@ -299,6 +308,164 @@ pub(crate) fn parse_bitwarden_zip(bytes: &[u8]) -> Result<ParsedImport> {
     parse_bitwarden_json(&json_bytes, Some(&attachments))
 }
 
+fn populate_card_fields(card: BwCard, custom_fields: &mut Vec<CustomField>) {
+    push_non_empty(
+        custom_fields,
+        "Cardholder Name",
+        card.cardholder_name.as_deref(),
+        false,
+    );
+    push_non_empty(custom_fields, "Card Number", card.number.as_deref(), true);
+    let exp = format_card_expiry(card.exp_month.as_deref(), card.exp_year.as_deref());
+    push_non_empty(custom_fields, "Expiration", exp.as_deref(), false);
+    push_non_empty(custom_fields, "CVV", card.code.as_deref(), true);
+    push_non_empty(custom_fields, "Brand", card.brand.as_deref(), false);
+}
+
+fn populate_identity_fields(id: BwIdentity, custom_fields: &mut Vec<CustomField>) {
+    let full_name = [
+        id.title.as_deref(),
+        id.first_name.as_deref(),
+        id.middle_name.as_deref(),
+        id.last_name.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ");
+    push_non_empty(custom_fields, "Full Name", Some(&full_name), false);
+
+    let has_passport = id
+        .passport_number
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_license = id
+        .license_number
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+
+    let id_number = id
+        .passport_number
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            id.license_number
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| id.ssn.as_deref().filter(|s| !s.trim().is_empty()));
+    push_non_empty(custom_fields, "ID Number", id_number, true);
+
+    if has_passport {
+        push_non_empty(
+            custom_fields,
+            "License Number",
+            id.license_number.as_deref(),
+            true,
+        );
+    }
+    if has_passport || has_license {
+        push_non_empty(custom_fields, "SSN", id.ssn.as_deref(), true);
+    }
+    push_non_empty(custom_fields, "Email", id.email.as_deref(), false);
+    push_non_empty(custom_fields, "Phone", id.phone.as_deref(), false);
+    push_non_empty(custom_fields, "Username", id.username.as_deref(), false);
+    push_non_empty(custom_fields, "Company", id.company.as_deref(), false);
+    let addr = [
+        id.address1.as_deref(),
+        id.address2.as_deref(),
+        id.address3.as_deref(),
+        id.city.as_deref(),
+        id.state.as_deref(),
+        id.postal_code.as_deref(),
+        id.country.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(", ");
+    push_non_empty(custom_fields, "Address", Some(&addr), false);
+}
+
+fn populate_ssh_key_fields(ssh: BwSshKey, custom_fields: &mut Vec<CustomField>) {
+    push_non_empty(
+        custom_fields,
+        "Private Key",
+        ssh.private_key.as_deref(),
+        true,
+    );
+    push_non_empty(
+        custom_fields,
+        "Public Key",
+        ssh.public_key.as_deref(),
+        false,
+    );
+    push_non_empty(
+        custom_fields,
+        "Fingerprint",
+        ssh.key_fingerprint.as_deref(),
+        false,
+    );
+}
+
+fn append_custom_fields(fields: Vec<BwField>, custom_fields: &mut Vec<CustomField>) {
+    for f in fields {
+        if f.field_type == BW_FIELD_LINKED {
+            continue;
+        }
+        let Some(name) = f.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(val) = f.value.as_deref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        custom_fields.push(CustomField {
+            name: name.to_string(),
+            value: val.to_string(),
+            protected: f.field_type == BW_FIELD_HIDDEN,
+        });
+    }
+}
+
+fn collect_item_attachments(
+    item_id: &str,
+    att_list: &[BwAttachment],
+    att_map: &HashMap<String, Vec<u8>>,
+) -> Vec<DraftAttachment> {
+    let mut attachments = Vec::new();
+    for att in att_list {
+        if att.file_name.is_empty() {
+            continue;
+        }
+        let by_name = format!("{item_id}/{}", att.file_name);
+        let by_id = format!("{item_id}/{}", att.id);
+        if let Some(data) = att_map.get(&by_name).or_else(|| att_map.get(&by_id)) {
+            attachments.push(DraftAttachment::New {
+                name: att.file_name.clone(),
+                data: data.clone(),
+                protected: true,
+            });
+        }
+    }
+    attachments
+}
+
+fn resolve_entry_title(name: &str, primary_url: &str) -> String {
+    if !name.trim().is_empty() {
+        return name.trim().to_string();
+    }
+    let derived = title_from_url(primary_url);
+    if derived.is_empty() {
+        "Untitled".into()
+    } else {
+        derived
+    }
+}
+
 pub(crate) fn parse_bitwarden_json(
     bytes: &[u8],
     zip_attachments: Option<&HashMap<String, Vec<u8>>>,
@@ -353,7 +520,7 @@ pub(crate) fn parse_bitwarden_json(
         let template;
 
         match item.item_type {
-            1 => {
+            BW_ITEM_LOGIN => {
                 template = Some(EntryTemplate::Login);
                 if let Some(login) = item.login {
                     username = login.username.unwrap_or_default();
@@ -379,131 +546,25 @@ pub(crate) fn parse_bitwarden_json(
                     }
                 }
             }
-            2 => {
+            BW_ITEM_SECURE_NOTE => {
                 template = Some(EntryTemplate::Note);
             }
-            3 => {
+            BW_ITEM_CARD => {
                 template = Some(EntryTemplate::CreditCard);
                 if let Some(card) = item.card {
-                    push_non_empty(
-                        &mut custom_fields,
-                        "Cardholder Name",
-                        card.cardholder_name.as_deref(),
-                        false,
-                    );
-                    push_non_empty(
-                        &mut custom_fields,
-                        "Card Number",
-                        card.number.as_deref(),
-                        true,
-                    );
-                    let exp =
-                        format_card_expiry(card.exp_month.as_deref(), card.exp_year.as_deref());
-                    push_non_empty(&mut custom_fields, "Expiration", exp.as_deref(), false);
-                    push_non_empty(&mut custom_fields, "CVV", card.code.as_deref(), true);
-                    push_non_empty(&mut custom_fields, "Brand", card.brand.as_deref(), false);
+                    populate_card_fields(card, &mut custom_fields);
                 }
             }
-            4 => {
+            BW_ITEM_IDENTITY => {
                 template = Some(EntryTemplate::Identity);
                 if let Some(id) = item.identity {
-                    let full_name = [
-                        id.title.as_deref(),
-                        id.first_name.as_deref(),
-                        id.middle_name.as_deref(),
-                        id.last_name.as_deref(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                    push_non_empty(&mut custom_fields, "Full Name", Some(&full_name), false);
-
-                    let id_number = id
-                        .passport_number
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| {
-                            id.license_number
-                                .as_deref()
-                                .filter(|s| !s.trim().is_empty())
-                        })
-                        .or_else(|| id.ssn.as_deref().filter(|s| !s.trim().is_empty()));
-                    push_non_empty(&mut custom_fields, "ID Number", id_number, true);
-
-                    if id
-                        .passport_number
-                        .as_deref()
-                        .is_some_and(|s| !s.trim().is_empty())
-                    {
-                        push_non_empty(
-                            &mut custom_fields,
-                            "License Number",
-                            id.license_number.as_deref(),
-                            true,
-                        );
-                    }
-                    if id
-                        .passport_number
-                        .as_deref()
-                        .is_some_and(|s| !s.trim().is_empty())
-                        || id
-                            .license_number
-                            .as_deref()
-                            .is_some_and(|s| !s.trim().is_empty())
-                    {
-                        push_non_empty(&mut custom_fields, "SSN", id.ssn.as_deref(), true);
-                    }
-                    push_non_empty(&mut custom_fields, "Email", id.email.as_deref(), false);
-                    push_non_empty(&mut custom_fields, "Phone", id.phone.as_deref(), false);
-                    push_non_empty(
-                        &mut custom_fields,
-                        "Username",
-                        id.username.as_deref(),
-                        false,
-                    );
-                    push_non_empty(&mut custom_fields, "Company", id.company.as_deref(), false);
-                    let addr = [
-                        id.address1.as_deref(),
-                        id.address2.as_deref(),
-                        id.address3.as_deref(),
-                        id.city.as_deref(),
-                        id.state.as_deref(),
-                        id.postal_code.as_deref(),
-                        id.country.as_deref(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                    push_non_empty(&mut custom_fields, "Address", Some(&addr), false);
+                    populate_identity_fields(id, &mut custom_fields);
                 }
             }
-            5 => {
+            BW_ITEM_SSH_KEY => {
                 template = Some(EntryTemplate::Password);
                 if let Some(ssh) = item.ssh_key {
-                    push_non_empty(
-                        &mut custom_fields,
-                        "Private Key",
-                        ssh.private_key.as_deref(),
-                        true,
-                    );
-                    push_non_empty(
-                        &mut custom_fields,
-                        "Public Key",
-                        ssh.public_key.as_deref(),
-                        false,
-                    );
-                    push_non_empty(
-                        &mut custom_fields,
-                        "Fingerprint",
-                        ssh.key_fingerprint.as_deref(),
-                        false,
-                    );
+                    populate_ssh_key_fields(ssh, &mut custom_fields);
                 }
             }
             _ => {
@@ -512,41 +573,15 @@ pub(crate) fn parse_bitwarden_json(
         }
 
         if let Some(fields) = item.fields {
-            for f in fields {
-                if f.field_type == 3 {
-                    continue;
-                }
-                let Some(name) = f.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                let Some(val) = f.value.as_deref().filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                custom_fields.push(CustomField {
-                    name: name.to_string(),
-                    value: val.to_string(),
-                    protected: f.field_type == 1,
-                });
-            }
+            append_custom_fields(fields, &mut custom_fields);
         }
 
-        let mut attachments = Vec::new();
-        if let (Some(att_map), Some(att_list)) = (zip_attachments, item.attachments.as_ref()) {
-            for att in att_list {
-                if att.file_name.is_empty() {
-                    continue;
-                }
-                let by_name = format!("{}/{}", item.id, att.file_name);
-                let by_id = format!("{}/{}", item.id, att.id);
-                if let Some(data) = att_map.get(&by_name).or_else(|| att_map.get(&by_id)) {
-                    attachments.push(DraftAttachment::New {
-                        name: att.file_name.clone(),
-                        data: data.clone(),
-                        protected: true,
-                    });
-                }
+        let attachments = match (zip_attachments, item.attachments.as_deref()) {
+            (Some(att_map), Some(att_list)) => {
+                collect_item_attachments(&item.id, att_list, att_map)
             }
-        }
+            _ => Vec::new(),
+        };
 
         let primary_url = urls.first().cloned().unwrap_or_default();
         let additional_urls = if urls.len() > 1 {
@@ -554,17 +589,7 @@ pub(crate) fn parse_bitwarden_json(
         } else {
             Vec::new()
         };
-
-        let title = if !item.name.trim().is_empty() {
-            item.name.trim().to_string()
-        } else {
-            let derived = title_from_url(&primary_url);
-            if derived.is_empty() {
-                "Untitled".into()
-            } else {
-                derived
-            }
-        };
+        let title = resolve_entry_title(&item.name, &primary_url);
 
         entries.push(ParsedEntry {
             draft: EntryDraft {

@@ -1,6 +1,3 @@
-//! A layout-transparent wrapper that scales how its child is painted (not laid out), for
-//! zoom transitions. Built on `Window::with_paint_scale` from the patched `gpui-pre`.
-
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -9,21 +6,16 @@ use gpui_kit::{
     LayoutId, Pixels, Point, Window,
 };
 
-/// Where a [`PaintScale`] scales around.
 #[derive(Clone, Copy, Debug)]
 pub enum ScaleOrigin {
-    /// The center of the wrapped element.
     Center,
-    /// A point in window coordinates.
     Window(Point<Pixels>),
 }
 
-/// Paints `child` scaled by `scale` around `origin`; layout and hit testing are unchanged.
 pub struct PaintScale {
     child: AnyElement,
     scale: f32,
     origin: ScaleOrigin,
-    /// Receives the child's laid-out bounds every frame (e.g. to zoom a screen around it).
     bounds_sink: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
 }
 

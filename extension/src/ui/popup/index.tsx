@@ -1,7 +1,7 @@
 import { render } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
-  getActiveTab, resolveEffectiveTheme, sendBg, subscribeEffectiveTheme, watchBrowserColorScheme,
+  getActiveTab, resolveEffectiveTheme, sendBackgroundMessage, subscribeEffectiveTheme, watchBrowserColorScheme,
 } from "../../shared/browser-api";
 import {
   type DefaultPmStatus, fetchDefaultPmStatus, resumePendingDefaultPm, setDefaultPmFromUserGesture,
@@ -30,12 +30,7 @@ interface Status {
   siteDisabled: boolean;
 }
 
-/**
- * Firefox opens the permission doorhanger at the toolbar, underneath this still-open popup,
- * where it can't be clicked. Close the popup as soon as the doorhanger takes focus: the prompt
- * stays up, and the background worker applies the pending change from `permissions.onAdded`.
- * Chrome shows its prompt above the popup, so it keeps the popup open.
- */
+// Firefox opens permission doorhangers beneath the toolbar popup; close on blur so the user can click it while the worker completes the change.
 function closeOnceDoorhangerTakesFocus() {
   if (__KPZ_TARGET__ !== "firefox") return;
   if (!document.hasFocus()) {
@@ -98,13 +93,11 @@ function PopupApp() {
     }
   };
 
-  // The worker retains the last popup state for 30 seconds.
   const update = (patch: Partial<PopupTransientState>) => setState((cur) => {
     const next = { ...cur, ...patch, updatedAt: Date.now() };
-    void sendBg({ type: "set-popup-state", state: next });
+    void sendBackgroundMessage({ type: "set-popup-state", state: next });
     return next;
   });
-
 
   const refresh = async () => {
     setLoading(true);
@@ -118,14 +111,13 @@ function PopupApp() {
         chrome.tabs.sendMessage(id, { type: "kpz-page-form-info" })
           .then((info) => setPageHasForm(Boolean(info?.hasForm)))
           .catch(() => setPageHasForm(false));
-        // Answered only by a frame with a field to put a new password in.
         chrome.tabs.sendMessage(id, { type: "kpz-generator-target" })
           .then((res) => setGeneratorRules((res?.rules as FieldRules | undefined) ?? null))
           .catch(() => setGeneratorRules(null));
       }
       const [status, saved, pm] = await Promise.all([
-        sendBg<Status>({ type: "get-status", url, tabId: id }),
-        sendBg<{ state: PopupTransientState | null }>({ type: "get-popup-state" }),
+        sendBackgroundMessage<Status>({ type: "get-status", url, tabId: id }),
+        sendBackgroundMessage<{ state: PopupTransientState | null }>({ type: "get-popup-state" }),
         resumePendingDefaultPm().then((result) => result ?? fetchDefaultPmStatus()),
       ]);
       setCapabilities(status.capabilities);
@@ -141,7 +133,6 @@ function PopupApp() {
   };
 
   useLayoutEffect(() => {
-    // Size the popup before waiting for the native app to respond.
     void loadSettings().then(setSettings);
     void loadGeneratorOptions().then(setGeneratorOptions);
     void loadPopupListWidth().then(setListWidth);
@@ -162,7 +153,7 @@ function PopupApp() {
     let cancelled = false;
     setSearchFailed(false);
     setSearching(true);
-    void sendBg<{ entries: EntrySummary[]; icons: IconBundle; error?: string }>({
+    void sendBackgroundMessage<{ entries: EntrySummary[]; icons: IconBundle; error?: string }>({
       type: "search-entries", query, filter: "suggested", url: tabUrl, limit: 120,
     }).then((res) => {
       if (cancelled) return;
@@ -194,12 +185,10 @@ function PopupApp() {
 
   const fill = async (uuid: string) => {
     if (!tabId || !host) return;
-    await sendBg({ type: "fill-entry-on-tab", tabId, uuid, url: tabUrl });
+    await sendBackgroundMessage({ type: "fill-entry-on-tab", tabId, uuid, url: tabUrl });
     window.close();
   };
-  // Drag the list/detail divider like the app's resizable panes. Pointer coordinates and rects are
-  // both in zoomed viewport pixels; the width is kept in unzoomed popup pixels so it survives a
-  // zoom change, and CSS clamps it again if the browser constrains the popup.
+  // Store width in unzoomed popup pixels so it survives zoom changes.
   const startResize = (event: PointerEvent) => {
     const handle = event.currentTarget as HTMLElement;
     const panes = panesRef.current?.getBoundingClientRect();
@@ -281,7 +270,7 @@ function PopupApp() {
     );
     setBusy(true);
     try {
-      const res = await sendBg<{ error?: string; unlocked?: boolean }>({ type });
+      const res = await sendBackgroundMessage<{ error?: string; unlocked?: boolean }>({ type });
       if (res?.error) {
         console.warn("[KeePassZ]", res.error);
         flash(failedMessage());
@@ -296,7 +285,7 @@ function PopupApp() {
   };
 
   const toggleSite = async () => {
-    const res = await sendBg<{ host: string; settings: ExtensionSettings }>({
+    const res = await sendBackgroundMessage<{ host: string; settings: ExtensionSettings }>({
       type: siteDisabled ? "enable-site" : "disable-site",
       host, url: tabUrl, tabId,
     });
@@ -391,7 +380,7 @@ function PopupApp() {
               else if (res.denied) flash(t("ext.popup.permission_skipped"));
             }}>{t("ext.popup.set_as_default")}</button>
             <button class="kpz-icon-btn" title={t("ext.popup.dismiss")} onClick={async () => {
-              const res = await sendBg<{ settings: ExtensionSettings }>({
+              const res = await sendBackgroundMessage<{ settings: ExtensionSettings }>({
                 type: "update-settings", patch: { defaultPmPromptDismissed: true },
               });
               if (res.settings) setSettings(res.settings);
@@ -464,9 +453,7 @@ function PopupApp() {
   );
 }
 
-// Firefox clips the popup to its panel's corner radius and sets the same radius on <body>
-// (24px, 18px with compact density, 0 where Linux can't draw rounded panels). Chrome popups
-// are square, so this stays 0 there.
+// Firefox clips popups to its panel radius on <body>; Chrome popups are square (0px).
 document.body.style.setProperty("--kpz-popup-corner",
   getComputedStyle(document.body).borderBottomLeftRadius || "0px");
 

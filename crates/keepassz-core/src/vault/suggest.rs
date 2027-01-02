@@ -1,23 +1,19 @@
-//! Account identifier suggestions (usernames and email addresses) for the entry editor.
-//!
-//! The editor offers the usernames and email addresses already used across the vault while the
-//! user fills a Username or email field, most used first, like 1Password's username dropdown.
-
 use std::collections::HashMap;
 
 use chrono::NaiveDateTime;
-use keepass::db::{GroupId, GroupRef, Value, fields};
+use keepass::db::{EntryRef, GroupId, GroupRef, Value, fields};
 
 use super::{Vault, is_additional_url_field, is_standard_field, natural_cmp, normalize_field_name};
 use crate::passkey::is_passkey_field;
 
-/// A username or email address already used in the vault.
+const MATCH_TIER_PREFIX: u8 = 0;
+const MATCH_TIER_WORD_START: u8 = 1;
+const MATCH_TIER_SUBSTRING: u8 = 2;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentitySuggestion {
     pub value: String,
-    /// Number of active entries using it.
     pub count: usize,
-    /// Latest modification or access among those entries.
     pub last_used: Option<NaiveDateTime>,
 }
 
@@ -27,14 +23,14 @@ impl IdentitySuggestion {
     }
 }
 
-/// True when a custom field name means an email address (`Email`, `E-mail`, `Recovery Email`,
-/// `Registered Email`, `メールアドレス`, ...), but not a password for one (`Email Password`).
 pub fn is_email_field_name(name: &str) -> bool {
     let norm = normalize_field_name(name);
-    if norm.contains("pass") || norm.contains("パスワード") || norm.contains("暗証") {
+    let is_secret_field =
+        norm.contains("pass") || norm.contains("パスワード") || norm.contains("暗証");
+    if is_secret_field {
         return false;
     }
-    // Whole words only, so `Voicemail` or `Mailing Address` don't count.
+    // Match whole words so "Voicemail" and "Mailing Address" are excluded.
     let words: Vec<&str> = norm.split_whitespace().collect();
     words.iter().any(|w| w.starts_with("email") || *w == "mail")
         || words
@@ -49,23 +45,39 @@ fn looks_like_email(value: &str) -> bool {
         .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty())
 }
 
-/// Field references (`{REF:U@I:...}`) resolve to another entry's value; never suggest them.
-fn is_field_reference(value: &str) -> bool {
+fn is_kdbx_field_reference(value: &str) -> bool {
     value.to_ascii_uppercase().contains("{REF:")
 }
 
 #[derive(Default)]
 struct Tally {
-    /// Spellings seen for this identifier with their counts; emails differing only in case
-    /// are one identifier, shown in their most used spelling.
     spellings: Vec<(String, usize)>,
     count: usize,
     last_used: Option<NaiveDateTime>,
 }
 
+impl Tally {
+    fn record(&mut self, spelling: &str, last_used: Option<NaiveDateTime>) {
+        self.count += 1;
+        self.last_used = self.last_used.max(last_used);
+        match self.spellings.iter_mut().find(|(s, _)| s == spelling) {
+            Some((_, n)) => *n += 1,
+            None => self.spellings.push((spelling.to_string(), 1)),
+        }
+    }
+
+    fn most_common_spelling(&self) -> Option<String> {
+        let mut best: Option<&(String, usize)> = None;
+        for spelling in &self.spellings {
+            if best.is_none_or(|b| spelling.1 > b.1) {
+                best = Some(spelling);
+            }
+        }
+        best.map(|(s, _)| s.clone())
+    }
+}
+
 impl Vault {
-    /// Usernames and unprotected email-field values of active entries (Trash and Archive are
-    /// left out), most used first, then most recently used.
     pub fn identity_suggestions(&self) -> Vec<IdentitySuggestion> {
         let skip = [self.recycle_bin_id(), self.archive_group_id()];
         let mut tallies: HashMap<String, Tally> = HashMap::new();
@@ -74,14 +86,8 @@ impl Vault {
         let mut out: Vec<IdentitySuggestion> = tallies
             .into_values()
             .filter_map(|tally| {
-                let mut best: Option<&(String, usize)> = None;
-                for spelling in &tally.spellings {
-                    if best.is_none_or(|b| spelling.1 > b.1) {
-                        best = Some(spelling);
-                    }
-                }
                 Some(IdentitySuggestion {
-                    value: best?.0.clone(),
+                    value: tally.most_common_spelling()?,
                     count: tally.count,
                     last_used: tally.last_used,
                 })
@@ -98,6 +104,49 @@ impl Vault {
     }
 }
 
+fn collect_entry_identities(entry: &EntryRef<'_>, tallies: &mut HashMap<String, Tally>) {
+    let last_used = entry.times.last_modification.max(entry.times.last_access);
+    let mut values: Vec<&str> = Vec::new();
+    // Usernames count even when protected because list rows display them.
+    if let Some(username) = entry.get(fields::USERNAME) {
+        values.push(username.trim());
+    }
+    for (key, value) in entry.fields.iter() {
+        if is_standard_field(key)
+            || is_passkey_field(key)
+            || is_additional_url_field(key)
+            || !is_email_field_name(key)
+        {
+            continue;
+        }
+        if let Value::Unprotected(s) = value
+            && looks_like_email(s.trim())
+        {
+            values.push(s.trim());
+        }
+    }
+
+    let mut seen_keys: Vec<String> = Vec::with_capacity(values.len());
+    for value in values {
+        if value.is_empty() || is_kdbx_field_reference(value) {
+            continue;
+        }
+        let key = if looks_like_email(value) {
+            value.to_lowercase()
+        } else {
+            value.to_string()
+        };
+        if seen_keys.contains(&key) {
+            continue;
+        }
+        tallies
+            .entry(key.clone())
+            .or_default()
+            .record(value, last_used);
+        seen_keys.push(key);
+    }
+}
+
 fn collect_identities(
     group: GroupRef<'_>,
     skip: &[Option<GroupId>; 2],
@@ -107,60 +156,31 @@ fn collect_identities(
         return;
     }
     for entry in group.entries() {
-        let last_used = entry.times.last_modification.max(entry.times.last_access);
-        let mut values: Vec<&str> = Vec::new();
-        // Usernames count even when memory-protected: the app shows them in every list row.
-        if let Some(username) = entry.get(fields::USERNAME) {
-            values.push(username.trim());
-        }
-        for (key, value) in entry.fields.iter() {
-            if is_standard_field(key)
-                || is_passkey_field(key)
-                || is_additional_url_field(key)
-                || !is_email_field_name(key)
-            {
-                continue;
-            }
-            if let Value::Unprotected(s) = value
-                && looks_like_email(s.trim())
-            {
-                values.push(s.trim());
-            }
-        }
-
-        let mut seen_keys: Vec<String> = Vec::with_capacity(values.len());
-        for value in values {
-            if value.is_empty() || is_field_reference(value) {
-                continue;
-            }
-            let key = if looks_like_email(value) {
-                value.to_lowercase()
-            } else {
-                value.to_string()
-            };
-            if seen_keys.contains(&key) {
-                continue;
-            }
-            let tally = tallies.entry(key.clone()).or_default();
-            seen_keys.push(key);
-            tally.count += 1;
-            tally.last_used = tally.last_used.max(last_used);
-            match tally.spellings.iter_mut().find(|(s, _)| s == value) {
-                Some((_, n)) => *n += 1,
-                None => tally.spellings.push((value.to_string(), 1)),
-            }
-        }
+        collect_entry_identities(&entry, tallies);
     }
     for sub in group.groups() {
         collect_identities(sub, skip, tallies);
     }
 }
 
-/// Up to `limit` values from `pool` (already sorted by [`Vault::identity_suggestions`]) matching
-/// what the user typed, case-insensitively: values starting with it first, then values where it
-/// starts a part (after `@ . + _ -` or a space), then any other containing it. An empty query
-/// returns the most used values. A value equal to the query is left out, as is anything but an
-/// email address when `emails_only`.
+fn suggestion_match_tier(value_lower: &str, query_lower: &str) -> Option<u8> {
+    if query_lower.is_empty() {
+        return Some(MATCH_TIER_PREFIX);
+    }
+    if value_lower == query_lower {
+        return None;
+    }
+    if value_lower.starts_with(query_lower) {
+        Some(MATCH_TIER_PREFIX)
+    } else if matches_after_delimiter(value_lower, query_lower) {
+        Some(MATCH_TIER_WORD_START)
+    } else if value_lower.contains(query_lower) {
+        Some(MATCH_TIER_SUBSTRING)
+    } else {
+        None
+    }
+}
+
 pub fn rank_identity_suggestions(
     pool: &[IdentitySuggestion],
     query: &str,
@@ -173,23 +193,8 @@ pub fn rank_identity_suggestions(
         .enumerate()
         .filter(|(_, s)| !emails_only || s.is_email())
         .filter_map(|(idx, s)| {
-            if query.is_empty() {
-                return Some((0, idx));
-            }
             let value = s.value.to_lowercase();
-            if value == query {
-                return None;
-            }
-            let tier = if value.starts_with(&query) {
-                0
-            } else if starts_a_part(&value, &query) {
-                1
-            } else if value.contains(&query) {
-                2
-            } else {
-                return None;
-            };
-            Some((tier, idx))
+            suggestion_match_tier(&value, &query).map(|tier| (tier, idx))
         })
         .collect();
     ranked.sort();
@@ -200,7 +205,7 @@ pub fn rank_identity_suggestions(
         .collect()
 }
 
-fn starts_a_part(value: &str, query: &str) -> bool {
+fn matches_after_delimiter(value: &str, query: &str) -> bool {
     value.match_indices(query).any(|(pos, _)| {
         value[..pos]
             .chars()

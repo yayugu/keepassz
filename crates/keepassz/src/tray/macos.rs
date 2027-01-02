@@ -1,12 +1,3 @@
-//! macOS menu bar icon backend using native AppKit `NSStatusBar` / `NSStatusItem`.
-//!
-//! - Uses a crisp Retina `36×36` PNG rendered at `18×18pt` logical size.
-//! - When `TrayIconStyle::Monochrome` + `TrayIconTheme::System` (the macOS default), marks the
-//!   `NSImage` as a template image (`setTemplate(true)`) so macOS natively adapts the icon color
-//!   to light/dark menu bars, per-display wallpapers, and inactive screens.
-//! - For `Color` or explicit `Light`/`Dark` modes, listens to `AppleInterfaceThemeChangedNotification`
-//!   via `NSDistributedNotificationCenter` so `System` stays synced live when macOS switches appearance.
-
 use std::cell::Cell;
 
 use keepassz_core::{TrayIconStyle, TrayIconTheme};
@@ -24,7 +15,6 @@ use objc2_foundation::{
 use super::TrayEvent;
 use super::icon;
 
-/// Logical size of a macOS menu bar icon in points (rasterized at 2× = 36px for Retina).
 const MENU_BAR_ICON_PT: f64 = 18.0;
 const MENU_BAR_ICON_PX: u32 = 36;
 
@@ -207,8 +197,7 @@ impl PlatformTray {
     }
 }
 
-/// Detect macOS's system-wide dark mode independently of `NSApplication.appearance` (which
-/// KeePassZ overrides when the user selects an explicit Light or Dark app theme).
+// Reads OS dark mode directly, bypassing NSApplication.appearance overrides.
 fn is_macos_dark() -> bool {
     let defaults = NSUserDefaults::standardUserDefaults();
     let key = NSString::from_str("AppleInterfaceStyle");
@@ -228,7 +217,7 @@ fn apply_icon(
     };
     let use_template = style == TrayIconStyle::Monochrome && theme == TrayIconTheme::System;
     let png = if use_template {
-        // Template images use alpha only and let AppKit tint for light/dark menu bars natively.
+        // Template images use alpha only so AppKit tints for light/dark menu bars natively.
         icon::render_png(
             TrayIconStyle::Monochrome,
             TrayIconTheme::Light,

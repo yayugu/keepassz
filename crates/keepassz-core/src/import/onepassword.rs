@@ -124,16 +124,32 @@ struct SectionField {
     value: Value,
 }
 
+const CATEGORY_LOGIN: &str = "001";
+const CATEGORY_CREDIT_CARD: &str = "002";
+const CATEGORY_SECURE_NOTE: &str = "003";
+const CATEGORY_IDENTITY: &str = "004";
+const CATEGORY_PASSWORD: &str = "005";
+const CATEGORY_SOFTWARE_LICENSE: &str = "100";
+const CATEGORY_BANK_ACCOUNT: &str = "101";
+const CATEGORY_DRIVER_LICENSE: &str = "103";
+const CATEGORY_PASSPORT: &str = "106";
+const CATEGORY_SSN: &str = "108";
+const CATEGORY_WIRELESS_ROUTER: &str = "109";
+
+const LOGIN_FIELD_TYPE_PASSWORD: &str = "P";
+
 fn map_category(category_uuid: &str) -> Option<EntryTemplate> {
     match category_uuid {
-        "001" => Some(EntryTemplate::Login),
-        "002" => Some(EntryTemplate::CreditCard),
-        "003" => Some(EntryTemplate::Note),
-        "004" | "103" | "106" | "108" => Some(EntryTemplate::Identity),
-        "005" => Some(EntryTemplate::Password),
-        "100" => Some(EntryTemplate::License),
-        "101" => Some(EntryTemplate::BankAccount),
-        "109" => Some(EntryTemplate::Wifi),
+        CATEGORY_LOGIN => Some(EntryTemplate::Login),
+        CATEGORY_CREDIT_CARD => Some(EntryTemplate::CreditCard),
+        CATEGORY_SECURE_NOTE => Some(EntryTemplate::Note),
+        CATEGORY_IDENTITY | CATEGORY_DRIVER_LICENSE | CATEGORY_PASSPORT | CATEGORY_SSN => {
+            Some(EntryTemplate::Identity)
+        }
+        CATEGORY_PASSWORD => Some(EntryTemplate::Password),
+        CATEGORY_SOFTWARE_LICENSE => Some(EntryTemplate::License),
+        CATEGORY_BANK_ACCOUNT => Some(EntryTemplate::BankAccount),
+        CATEGORY_WIRELESS_ROUTER => Some(EntryTemplate::Wifi),
         _ => None,
     }
 }
@@ -253,6 +269,280 @@ fn find_attachment<'a>(
         .map(|(_, v)| v.as_slice())
 }
 
+fn extract_section_field_value(kind: &str, raw_val: &Value) -> (String, bool) {
+    match kind {
+        "string" | "email" | "phone" | "url" | "creditCardType" | "menu" | "reference"
+        | "gender" | "sshKey" => (
+            raw_val.as_str().unwrap_or_default().trim().to_string(),
+            false,
+        ),
+        "concealed" | "creditCardNumber" => (
+            raw_val.as_str().unwrap_or_default().trim().to_string(),
+            true,
+        ),
+        "monthYear" => (
+            raw_val
+                .as_i64()
+                .and_then(format_month_year)
+                .unwrap_or_default(),
+            false,
+        ),
+        "date" => (
+            raw_val
+                .as_i64()
+                .and_then(format_unix_date)
+                .unwrap_or_default(),
+            false,
+        ),
+        "address" => (
+            raw_val.as_object().map(format_address).unwrap_or_default(),
+            false,
+        ),
+        _ => (
+            raw_val
+                .as_str()
+                .map(|x| x.trim().to_string())
+                .unwrap_or_default(),
+            false,
+        ),
+    }
+}
+
+fn extract_file_attachment(
+    raw_val: &Value,
+    files: &HashMap<String, Vec<u8>>,
+) -> Option<DraftAttachment> {
+    let fobj = raw_val.as_object()?;
+    let file_name = fobj
+        .get("fileName")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let doc_id = fobj
+        .get("documentId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if file_name.is_empty() {
+        return None;
+    }
+    let data = find_attachment(files, doc_id, file_name)?;
+    Some(DraftAttachment::New {
+        name: file_name.to_string(),
+        data: data.to_vec(),
+        protected: true,
+    })
+}
+
+fn parse_item(
+    item: Item,
+    vault_tag: Option<&str>,
+    files: &HashMap<String, Vec<u8>>,
+) -> Option<ParsedEntry> {
+    if item.state.eq_ignore_ascii_case("trashed") || item.state.eq_ignore_ascii_case("deleted") {
+        return None;
+    }
+    let archived = item.state.eq_ignore_ascii_case("archived");
+    let template = map_category(&item.category_uuid);
+
+    let mut urls = Vec::new();
+    if !item.overview.url.trim().is_empty() {
+        urls.push(item.overview.url.trim().to_string());
+    }
+    for u in &item.overview.urls {
+        let trimmed = u.url.trim();
+        if !trimmed.is_empty() && !urls.iter().any(|x| x == trimmed) {
+            urls.push(trimmed.to_string());
+        }
+    }
+
+    let mut username = String::new();
+    let mut password = item.details.password.clone();
+    let mut custom_fields: Vec<CustomField> = Vec::new();
+    let mut totp_uri = String::new();
+    let mut attachments: Vec<DraftAttachment> = Vec::new();
+
+    for lf in &item.details.login_fields {
+        let val = lf.value.as_str();
+        if val.is_empty() {
+            continue;
+        }
+        match lf.designation.as_str() {
+            "username" if username.is_empty() => username = val.to_string(),
+            "password" if password.is_empty() => password = val.to_string(),
+            _ => {
+                let label = if !lf.name.trim().is_empty() {
+                    lf.name.trim()
+                } else if !lf.designation.trim().is_empty() {
+                    lf.designation.trim()
+                } else {
+                    "Field"
+                };
+                custom_fields.push(CustomField {
+                    name: label.to_string(),
+                    value: val.to_string(),
+                    protected: lf.field_type == LOGIN_FIELD_TYPE_PASSWORD,
+                });
+            }
+        }
+    }
+
+    let mut id_first = String::new();
+    let mut id_last = String::new();
+
+    for section in &item.details.sections {
+        for field in &section.fields {
+            let Some(obj) = field.value.as_object() else {
+                continue;
+            };
+            let Some((kind, raw_val)) = obj.iter().next() else {
+                continue;
+            };
+            if raw_val.is_null() {
+                continue;
+            }
+
+            if kind == "file" {
+                if let Some(att) = extract_file_attachment(raw_val, files) {
+                    attachments.push(att);
+                }
+                continue;
+            }
+
+            if kind == "totp" {
+                if let Some(s) = raw_val.as_str() {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() && totp_uri.is_empty() {
+                        totp_uri = normalize_totp_uri(trimmed, &item.overview.title, &username);
+                    }
+                }
+                continue;
+            }
+
+            if kind == "url"
+                && matches!(
+                    template,
+                    Some(EntryTemplate::Login | EntryTemplate::License)
+                )
+                && let Some(trimmed) = raw_val.as_str().map(str::trim).filter(|s| !s.is_empty())
+            {
+                if !urls.iter().any(|x| x == trimmed) {
+                    urls.push(trimmed.to_string());
+                }
+                continue;
+            }
+
+            let (val_str, protected) = extract_section_field_value(kind.as_str(), raw_val);
+            if val_str.is_empty() {
+                continue;
+            }
+
+            let norm_id = field.id.trim().to_ascii_lowercase();
+            if template == Some(EntryTemplate::Wifi)
+                && norm_id == "wireless_password"
+                && password.is_empty()
+            {
+                password = val_str;
+                continue;
+            }
+            if template == Some(EntryTemplate::Identity) {
+                if norm_id == "firstname" {
+                    id_first = val_str;
+                    continue;
+                } else if norm_id == "lastname" {
+                    id_last = val_str;
+                    continue;
+                }
+            }
+
+            if let Some(name) = canonical_field_name(template, &field.id, &field.title, kind) {
+                custom_fields.push(CustomField {
+                    name: name.to_string(),
+                    value: val_str,
+                    protected,
+                });
+            }
+        }
+    }
+
+    if template == Some(EntryTemplate::Identity)
+        && (!id_first.is_empty() || !id_last.is_empty())
+        && !custom_fields
+            .iter()
+            .any(|f| f.name.eq_ignore_ascii_case("Full Name"))
+    {
+        let full_name = [id_first.as_str(), id_last.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        custom_fields.insert(
+            0,
+            CustomField {
+                name: "Full Name".into(),
+                value: full_name,
+                protected: false,
+            },
+        );
+    }
+
+    if let Some(doc) = &item.details.document_attributes
+        && !doc.file_name.is_empty()
+        && let Some(data) = find_attachment(files, &doc.document_id, &doc.file_name)
+    {
+        attachments.push(DraftAttachment::New {
+            name: doc.file_name.clone(),
+            data: data.to_vec(),
+            protected: true,
+        });
+    }
+
+    let primary_url = urls.first().cloned().unwrap_or_default();
+    let additional_urls = if urls.len() > 1 {
+        urls[1..].to_vec()
+    } else {
+        Vec::new()
+    };
+
+    let title = if !item.overview.title.trim().is_empty() {
+        item.overview.title.trim().to_string()
+    } else {
+        let derived = title_from_url(&primary_url);
+        if derived.is_empty() {
+            "Untitled".into()
+        } else {
+            derived
+        }
+    };
+
+    let mut tags = Vec::new();
+    for t in &item.overview.tags {
+        push_unique_tag(&mut tags, t);
+    }
+    if let Some(vt) = vault_tag {
+        push_unique_tag(&mut tags, vt);
+    }
+
+    Some(ParsedEntry {
+        draft: EntryDraft {
+            title,
+            username,
+            password,
+            url: primary_url,
+            additional_urls,
+            totp_uri,
+            notes: item.details.notes_plain,
+            custom_fields,
+            attachments: (!attachments.is_empty()).then_some(attachments),
+            tags,
+            favorite: item.fav_index > 0,
+            group_id: None,
+            template,
+            ..Default::default()
+        },
+        passkey: None,
+        archived,
+    })
+}
+
 pub(crate) fn parse_1pux(bytes: &[u8]) -> Result<ParsedImport> {
     let mut archive =
         zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| ImportError::CorruptedFile)?;
@@ -281,274 +571,9 @@ pub(crate) fn parse_1pux(bytes: &[u8]) -> Result<ParsedImport> {
             };
 
             for item in vault.items {
-                if item.state.eq_ignore_ascii_case("trashed")
-                    || item.state.eq_ignore_ascii_case("deleted")
-                {
-                    continue;
+                if let Some(entry) = parse_item(item, vault_tag.as_deref(), &files) {
+                    entries.push(entry);
                 }
-                let archived = item.state.eq_ignore_ascii_case("archived");
-                let template = map_category(&item.category_uuid);
-
-                let mut urls = Vec::new();
-                if !item.overview.url.trim().is_empty() {
-                    urls.push(item.overview.url.trim().to_string());
-                }
-                for u in &item.overview.urls {
-                    let trimmed = u.url.trim();
-                    if !trimmed.is_empty() && !urls.iter().any(|x| x == trimmed) {
-                        urls.push(trimmed.to_string());
-                    }
-                }
-
-                let mut username = String::new();
-                let mut password = item.details.password.clone();
-                let mut custom_fields: Vec<CustomField> = Vec::new();
-                let mut totp_uri = String::new();
-                let mut attachments: Vec<DraftAttachment> = Vec::new();
-
-                for lf in &item.details.login_fields {
-                    let val = lf.value.as_str();
-                    if val.is_empty() {
-                        continue;
-                    }
-                    match lf.designation.as_str() {
-                        "username" if username.is_empty() => username = val.to_string(),
-                        "password" if password.is_empty() => password = val.to_string(),
-                        _ => {
-                            let label = if !lf.name.trim().is_empty() {
-                                lf.name.trim()
-                            } else if !lf.designation.trim().is_empty() {
-                                lf.designation.trim()
-                            } else {
-                                "Field"
-                            };
-                            custom_fields.push(CustomField {
-                                name: label.to_string(),
-                                value: val.to_string(),
-                                protected: lf.field_type == "P",
-                            });
-                        }
-                    }
-                }
-
-                let mut id_first = String::new();
-                let mut id_last = String::new();
-
-                for section in &item.details.sections {
-                    for field in &section.fields {
-                        let Some(obj) = field.value.as_object() else {
-                            continue;
-                        };
-                        let Some((kind, raw_val)) = obj.iter().next() else {
-                            continue;
-                        };
-                        if raw_val.is_null() {
-                            continue;
-                        }
-
-                        if kind == "file" {
-                            if let Some(fobj) = raw_val.as_object() {
-                                let file_name = fobj
-                                    .get("fileName")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default();
-                                let doc_id = fobj
-                                    .get("documentId")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default();
-                                if !file_name.is_empty()
-                                    && let Some(data) = find_attachment(&files, doc_id, file_name)
-                                {
-                                    attachments.push(DraftAttachment::New {
-                                        name: file_name.to_string(),
-                                        data: data.to_vec(),
-                                        protected: true,
-                                    });
-                                }
-                            }
-                            continue;
-                        }
-
-                        if kind == "totp" {
-                            if let Some(s) = raw_val.as_str() {
-                                let trimmed = s.trim();
-                                if !trimmed.is_empty() && totp_uri.is_empty() {
-                                    totp_uri = normalize_totp_uri(
-                                        trimmed,
-                                        &item.overview.title,
-                                        &username,
-                                    );
-                                }
-                            }
-                            continue;
-                        }
-
-                        if kind == "url" {
-                            if let Some(s) = raw_val.as_str() {
-                                let trimmed = s.trim();
-                                if !trimmed.is_empty() {
-                                    if matches!(
-                                        template,
-                                        Some(EntryTemplate::Login | EntryTemplate::License)
-                                    ) {
-                                        if !urls.iter().any(|x| x == trimmed) {
-                                            urls.push(trimmed.to_string());
-                                        }
-                                        continue;
-                                    }
-                                }
-                            }
-                        }
-
-                        let (val_str, protected) = match kind.as_str() {
-                            "string" | "email" | "phone" | "url" | "creditCardType" | "menu"
-                            | "reference" | "gender" | "sshKey" => {
-                                let s = raw_val.as_str().unwrap_or_default().trim().to_string();
-                                (s, false)
-                            }
-                            "concealed" | "creditCardNumber" => {
-                                let s = raw_val.as_str().unwrap_or_default().trim().to_string();
-                                (s, true)
-                            }
-                            "monthYear" => (
-                                raw_val
-                                    .as_i64()
-                                    .and_then(format_month_year)
-                                    .unwrap_or_default(),
-                                false,
-                            ),
-                            "date" => (
-                                raw_val
-                                    .as_i64()
-                                    .and_then(format_unix_date)
-                                    .unwrap_or_default(),
-                                false,
-                            ),
-                            "address" => (
-                                raw_val.as_object().map(format_address).unwrap_or_default(),
-                                false,
-                            ),
-                            _ => {
-                                let s = raw_val
-                                    .as_str()
-                                    .map(|x| x.trim().to_string())
-                                    .unwrap_or_default();
-                                (s, false)
-                            }
-                        };
-
-                        if val_str.is_empty() {
-                            continue;
-                        }
-
-                        let norm_id = field.id.trim().to_ascii_lowercase();
-                        if template == Some(EntryTemplate::Wifi)
-                            && norm_id == "wireless_password"
-                            && password.is_empty()
-                        {
-                            password = val_str;
-                            continue;
-                        }
-                        if template == Some(EntryTemplate::Identity) {
-                            if norm_id == "firstname" {
-                                id_first = val_str;
-                                continue;
-                            } else if norm_id == "lastname" {
-                                id_last = val_str;
-                                continue;
-                            }
-                        }
-
-                        if let Some(name) =
-                            canonical_field_name(template, &field.id, &field.title, kind)
-                        {
-                            custom_fields.push(CustomField {
-                                name: name.to_string(),
-                                value: val_str,
-                                protected,
-                            });
-                        }
-                    }
-                }
-
-                if template == Some(EntryTemplate::Identity)
-                    && (!id_first.is_empty() || !id_last.is_empty())
-                    && !custom_fields
-                        .iter()
-                        .any(|f| f.name.eq_ignore_ascii_case("Full Name"))
-                {
-                    let full_name = [id_first.as_str(), id_last.as_str()]
-                        .into_iter()
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    custom_fields.insert(
-                        0,
-                        CustomField {
-                            name: "Full Name".into(),
-                            value: full_name,
-                            protected: false,
-                        },
-                    );
-                }
-
-                if let Some(doc) = &item.details.document_attributes
-                    && !doc.file_name.is_empty()
-                    && let Some(data) = find_attachment(&files, &doc.document_id, &doc.file_name)
-                {
-                    attachments.push(DraftAttachment::New {
-                        name: doc.file_name.clone(),
-                        data: data.to_vec(),
-                        protected: true,
-                    });
-                }
-
-                let primary_url = urls.first().cloned().unwrap_or_default();
-                let additional_urls = if urls.len() > 1 {
-                    urls[1..].to_vec()
-                } else {
-                    Vec::new()
-                };
-
-                let title = if !item.overview.title.trim().is_empty() {
-                    item.overview.title.trim().to_string()
-                } else {
-                    let derived = title_from_url(&primary_url);
-                    if derived.is_empty() {
-                        "Untitled".into()
-                    } else {
-                        derived
-                    }
-                };
-
-                let mut tags = Vec::new();
-                for t in &item.overview.tags {
-                    push_unique_tag(&mut tags, t);
-                }
-                if let Some(ref vt) = vault_tag {
-                    push_unique_tag(&mut tags, vt);
-                }
-
-                entries.push(ParsedEntry {
-                    draft: EntryDraft {
-                        title,
-                        username,
-                        password,
-                        url: primary_url,
-                        additional_urls,
-                        totp_uri,
-                        notes: item.details.notes_plain,
-                        custom_fields,
-                        attachments: (!attachments.is_empty()).then_some(attachments),
-                        tags,
-                        favorite: item.fav_index > 0,
-                        group_id: None,
-                        template,
-                        ..Default::default()
-                    },
-                    passkey: None,
-                    archived,
-                });
             }
         }
     }

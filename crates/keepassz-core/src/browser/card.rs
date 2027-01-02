@@ -1,26 +1,24 @@
-//! Payment card data for browser autofill, read from a Credit Card entry's custom fields.
-//!
-//! Card entries keep their data in ordinary KDBX `<String>` fields whose names vary by app and
-//! language (`Card Number`, `カード番号`, `Expiration`, `有効期限`, `MM/YY` values or separate
-//! month / year fields). This module reduces them to the parts a checkout form asks for.
-
 use serde_json::{Value, json};
 
 use crate::entry_icon::{detect_card_brand_icon, is_card_number_field};
 use crate::vault::{CustomField, normalize_field_name, semantic_field_rank};
 
-/// What a checkout form can be filled with.
+const RANK_CARDHOLDER: u16 = 10;
+const RANK_BRAND: u16 = 20;
+const RANK_CARD_NUMBER: u16 = 30;
+const RANK_EXPIRATION: u16 = 40;
+const RANK_CVV: u16 = 45;
+
+const MIN_CARD_NUMBER_DIGITS: usize = 12;
+const MAX_CARD_NUMBER_DIGITS: usize = 19;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CardFill {
     pub holder: String,
-    /// Digits only.
     pub number: String,
-    /// `01`..`12`, or empty when unknown.
     pub exp_month: String,
-    /// Four digits, or empty when unknown.
     pub exp_year: String,
     pub cvv: String,
-    /// `visa`, `mastercard`, `amex`, `jcb`, `diners`, `discover`, `unionpay`, or empty.
     pub brand: String,
 }
 
@@ -30,8 +28,6 @@ impl CardFill {
         &self.number[n.saturating_sub(4)..]
     }
 
-    /// JSON for the extension. Without `include_secret`, the number and CVV stay out (the last
-    /// four digits are shown in lists, like a printed receipt).
     pub fn to_json(&self, include_secret: bool) -> Value {
         json!({
             "holder": self.holder,
@@ -93,8 +89,6 @@ fn parse_year(raw: &str) -> Option<u32> {
     }
 }
 
-/// `(month, four-digit year)` from the usual ways an expiry is written: `03/27`, `03/2027`,
-/// `0327`, `2027-03`, `202703` (1Password export), `2027年3月`, `2027-03-31`.
 pub fn parse_expiry(raw: &str) -> Option<(u32, u32)> {
     let s = ascii_digits(raw);
     let groups: Vec<&str> = s
@@ -162,7 +156,6 @@ fn brand_from_number(digits: &str) -> &'static str {
     }
 }
 
-/// Card parts of a Credit Card entry, or `None` when it has no card number.
 pub fn card_fill(fields: &[CustomField]) -> Option<CardFill> {
     let mut card = CardFill::default();
     let mut brand_text = String::new();
@@ -186,16 +179,16 @@ pub fn card_fill(fields: &[CustomField]) -> Option<CardFill> {
             continue;
         }
         match semantic_field_rank(&cf.name).0 {
-            10 if card.holder.is_empty() => card.holder = value.to_string(),
-            20 if brand_text.is_empty() => brand_text = value.to_string(),
-            30 if card.number.is_empty() => {
+            RANK_CARDHOLDER if card.holder.is_empty() => card.holder = value.to_string(),
+            RANK_BRAND if brand_text.is_empty() => brand_text = value.to_string(),
+            RANK_CARD_NUMBER if card.number.is_empty() => {
                 let digits = digits_only(value);
-                if (12..=19).contains(&digits.len()) {
+                if (MIN_CARD_NUMBER_DIGITS..=MAX_CARD_NUMBER_DIGITS).contains(&digits.len()) {
                     card.number = digits;
                 }
             }
-            40 if expiry.is_empty() => expiry = value.to_string(),
-            45 if card.cvv.is_empty() => card.cvv = digits_only(value),
+            RANK_EXPIRATION if expiry.is_empty() => expiry = value.to_string(),
+            RANK_CVV if card.cvv.is_empty() => card.cvv = digits_only(value),
             _ if card.number.is_empty() && is_card_number_field(&cf.name, value) => {
                 card.number = digits_only(value);
             }

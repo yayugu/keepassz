@@ -11,10 +11,9 @@ interface Props {
   size?: number;
 }
 
-// Avatar colors live in `src/ui/controls.css` (`--kpz-avatar-0..6-{bg,fg}`).
 const AVATAR_PALETTE_COUNT = 7;
 
-// Match the desktop's wrapping usize on 64-bit platforms, even for long titles.
+// Matches desktop 64-bit wrapping djb2 hash.
 function paletteIndex(title: string, count: number): number {
   let hash = 5381n;
   for (const byte of new TextEncoder().encode(title)) {
@@ -36,7 +35,7 @@ function isWideScript(ch: string): boolean {
   );
 }
 
-/** Exact match to crates/keepassz/src/ui_helpers.rs::extract_initials ("Ga", "Gb", "Kt", "三"). */
+// Matches crates/keepassz/src/ui_helpers.rs::extract_initials.
 function extractInitials(title: string): string {
   const words = title
     .trim()
@@ -69,8 +68,7 @@ function extractInitials(title: string): string {
   return out;
 }
 
-// entry_icon.rs::emit_apple_squircle: three cubic segments per corner. Use the
-// same outline for clipping the whole tile and stroking its 1px inner edge.
+// Matches entry_icon.rs::emit_apple_squircle.
 const outlines = new Map<number, string>();
 function squircle(size: number): string {
   const cached = outlines.get(size);
@@ -97,8 +95,7 @@ function squircle(size: number): string {
 function tileBorder(tile: IconTile | undefined, dark: boolean, selected: boolean): BorderRgba | null {
   const border = selected ? tile?.selectedBorder : dark ? tile?.darkBorder : tile?.lightBorder;
   if (border !== undefined) return border;
-  // Older hosts have no border metadata. Keep white tiles visible without
-  // guessing brand categories from a palette that can change independently.
+  // Fallback borders for legacy hosts without border metadata.
   if (selected) return [255, 255, 255, 71];
   if (dark) return [255, 255, 255, 36];
   return !tile || tile.lightBg === "#ffffff" ? [17, 24, 44, 26] : null;

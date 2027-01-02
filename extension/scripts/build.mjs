@@ -12,10 +12,6 @@ const CHROME_DEV_KEY =
 
 const WORKSPACE_CARGO_TOML = path.resolve(root, "../Cargo.toml");
 
-/**
- * Single source of truth for the extension version: root `Cargo.toml`
- * `[workspace.package].version`, overridable via `KEEPASSZ_VERSION`.
- */
 function readWorkspaceVersion() {
   const override = process.env.KEEPASSZ_VERSION?.trim();
   if (override) return override.replace(/^v/, "");
@@ -76,7 +72,6 @@ function makeManifest(target, store, manifestVersion) {
     action: {
       default_title: "KeePassZ",
       default_popup: "popup.html",
-      // Firefox themes the SVG itself; Chrome starts light (see `toolbarIconPaths`).
       default_icon:
         target === "firefox"
           ? { "16": "icons/toolbar-active.svg", "32": "icons/toolbar-active.svg" }
@@ -91,15 +86,13 @@ function makeManifest(target, store, manifestVersion) {
       "tabs",
       "contextMenus",
       "nativeMessaging",
-      // HTTP Basic/Digest sign-in. No extra install warning: host access covers it.
       "webRequest",
       "webRequestAuthProvider",
     ],
     optional_permissions: ["privacy"],
     host_permissions: ["http://*/*", "https://*/*"],
     content_scripts: [
-      // Frames without a URL of their own (about:blank, srcdoc, blob:) get the scripts of
-      // the page that made them: sign-in and payment forms are often built in one.
+      // Inject into about:blank/srcdoc/blob frames where sign-in and payment forms are often built.
       {
         matches: ["http://*/*", "https://*/*"],
         js: ["main-world.js"],
@@ -168,7 +161,6 @@ function makeManifest(target, store, manifestVersion) {
     if (!store) {
       base.key = CHROME_DEV_KEY;
     }
-    // One-shot `prefers-color-scheme` check for the toolbar icon (no install warning).
     base.permissions.push("offscreen");
     base.background = {
       service_worker: "background.js",
@@ -210,10 +202,8 @@ async function buildTarget(target, watch, store, catalogs, versions) {
   fs.rmSync(outdir, { recursive: true, force: true });
   fs.mkdirSync(outdir, { recursive: true });
 
-  // Static assets, CSS, HTML pages, manifest, and WebExtension `_locales`
   copyDir(path.join(root, "public"), outdir);
   writeManifestLocales(outdir, catalogs);
-  // Package the desktop typefaces and their licenses, without a network dependency.
   copyDir(path.join(root, "../crates/keepassz/assets/fonts"), path.join(outdir, "fonts"));
   fs.copyFileSync(path.join(root, "node_modules/lucide-preact/LICENSE"), path.join(outdir, "LICENSE-Lucide.txt"));
   const styles = ["controls.css", "theme.css"].map((name) =>
@@ -272,7 +262,7 @@ async function buildTarget(target, watch, store, catalogs, versions) {
     entryPoints,
     outdir,
     bundle: true,
-    loader: { ".css": "text" }, // Shared controls in the field picker's shadow root.
+    loader: { ".css": "text" },
     format: "iife",
     target: ["chrome120", "firefox128"],
     jsx: "automatic",

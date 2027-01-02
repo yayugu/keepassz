@@ -1,6 +1,6 @@
 import type { ColorScheme } from "./types";
 
-export async function sendBg<T = unknown>(msg: Record<string, unknown>): Promise<T> {
+export async function sendBackgroundMessage<T = unknown>(msg: Record<string, unknown>): Promise<T> {
   return new Promise((resolve, reject) => {
     try {
       chrome.runtime.sendMessage(msg, (response) => {
@@ -22,7 +22,6 @@ export async function getActiveTab(): Promise<chrome.tabs.Tab | null> {
   return tabs[0] ?? null;
 }
 
-/** `system` is "Browser" in the settings: the light or dark mode the browser gives its pages. */
 export type ThemeSetting = "system" | "light" | "dark";
 
 export function resolveEffectiveTheme(setting: ThemeSetting): "light" | "dark" {
@@ -37,10 +36,6 @@ export function applyThemeAttribute(theme: "light" | "dark"): void {
   document.documentElement.dataset.theme = theme;
 }
 
-/**
- * Applies the resolved theme immediately and keeps it synchronized with live
- * browser/OS `prefers-color-scheme` changes when `setting === "system"`.
- */
 export function subscribeEffectiveTheme(
   setting: ThemeSetting,
   onChange?: (theme: "light" | "dark") => void,
@@ -66,13 +61,7 @@ export function subscribeEffectiveTheme(
   return () => mql.removeListener(listener);
 }
 
-/**
- * The browser's light/dark mode, for Chrome's toolbar icon (see `toolbarIconPaths`). Chrome has
- * no toolbar colour API and its service worker no `matchMedia`, so pages measure it: in a
- * top-level document `prefers-color-scheme` follows Chrome's Light / Dark / Device mode. (An
- * iframe's follows its embedder's `color-scheme`, so only top frames may report.) Firefox
- * themes its SVG toolbar icons itself: null there.
- */
+// Chrome has no toolbar color API or service-worker matchMedia; only top-level pages report true browser mode (iframes follow embedder color-scheme).
 export function browserColorScheme(): ColorScheme | null {
   if (__KPZ_TARGET__ !== "chrome") return null;
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return null;
@@ -81,7 +70,6 @@ export function browserColorScheme(): ColorScheme | null {
 
 export type PasskeyFallbackEnv = "windows" | "macos" | "linux-browser" | "linux-security-key";
 
-/** Picks the passkey fallback target description for the current OS and browser. */
 export function passkeyFallbackEnv(
   platform = typeof navigator !== "undefined"
     ? ((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform
@@ -97,11 +85,10 @@ export function passkeyFallbackEnv(
   return target === "firefox" ? "linux-security-key" : "linux-browser";
 }
 
-/** Reports the browser's light/dark mode to the background (now, if asked) and on every change. */
 export function watchBrowserColorScheme(reportNow = true): () => void {
   if (browserColorScheme() === null) return () => {};
   const report = () => {
-    void sendBg({ type: "color-scheme", scheme: browserColorScheme() }).catch(() => {});
+    void sendBackgroundMessage({ type: "color-scheme", scheme: browserColorScheme() }).catch(() => {});
   };
   if (reportNow) report();
   const mql = window.matchMedia("(prefers-color-scheme: dark)");

@@ -153,16 +153,13 @@ describe("toolbar action state", () => {
     expect(state(true, false, true)).toEqual({ icon: "muted", title: "KeePassZ — Locked" });
     expect(state(true, true, false)).toEqual({ icon: "connect", title: "KeePassZ — Not paired" });
     expect(state(false, false, false)).toEqual({ icon: "muted", title: "KeePassZ — Offline" });
-    // Disabled sites only show once everything else is fine.
     expect(state(false, false, false, true).icon).toBe("muted");
     expect(state(true, true, false, true).icon).toBe("connect");
   });
   it("lets the device's mode count only where Chrome follows it", () => {
     expect(schemeAfterDeviceProbe(undefined, undefined, "dark")).toBe("dark");
-    // Dark picked in Chrome on a light device: a restart keeps it.
     expect(schemeAfterDeviceProbe("dark", "light", "light")).toBe("dark");
     expect(schemeAfterDeviceProbe("dark", undefined, "light")).toBe("dark");
-    // Chrome followed the device, which changed while Chrome was closed.
     expect(schemeAfterDeviceProbe("light", "light", "dark")).toBe("dark");
   });
   it("uses light/dark PNGs on Chrome and the self-theming SVG on Firefox", () => {

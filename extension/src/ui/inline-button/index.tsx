@@ -9,7 +9,6 @@ function InlineButtonApp() {
   useOverlay(({ type, kind, surface }) => {
     if (type !== "kpz-button-state") return;
     if (kind === "generate" || kind === "totp" || kind === "login" || kind === "card") setKind(kind);
-    // The field's colour (or a neutral chip, painted by the host page, when it has none).
     document.body.style.background = typeof surface === "string" ? surface : "transparent";
   }, false);
   const title = kind === "generate" ? t("ext.inline.button_generate")

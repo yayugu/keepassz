@@ -42,10 +42,10 @@ const client = new NativeClient();
 installHttpAuth(client);
 const multiStepByTab = new Map<number, MultiStepMemory>();
 const pendingSaveByTab = new Map<number, PendingCredentialSave>();
-/** Credentials captured as the user pressed submit, until the page navigates or reports it. */
 const armedSaveByTab = new Map<number, { creds: SubmittedCredentials; at: number }>();
 const ARMED_SAVE_TTL_MS = 10_000;
 const PENDING_SAVE_TTL_MS = 15_000;
+const SAVE_TOAST_DELAY_MS = 350;
 
 let popupTransient: PopupTransientState | null = null;
 const POPUP_STATE_TTL_MS = 30_000;
@@ -60,14 +60,11 @@ async function broadcastToTabs(message: Record<string, unknown>): Promise<void> 
       }
     }
   } catch {
-    // ignore
   }
 }
 
 client.onEvent((ev) => {
   if (ev === "status") {
-    // Whatever changed it (an app broadcast, a request that found the app started or gone),
-    // the toolbar button and any open field menu follow.
     void broadcastToTabs({ type: "kpz-vault-event", event: "status" });
     scheduleActionRepaint();
     return;
@@ -80,19 +77,16 @@ client.onEvent((ev) => {
     armedSaveByTab.clear();
     void broadcastToTabs({ type: "kpz-vault-event", event: ev });
   }
-  // Re-query: a different answer raises `status`.
   void client.getCapabilities();
 });
 
-// Chrome's light/dark mode as last reported by a page, and the device's mode as last measured
-// off screen. Both are kept across browser restarts.
 const KEY_TOOLBAR_SCHEME = "kpz_toolbar_scheme";
 const KEY_DEVICE_SCHEME = "kpz_device_scheme";
 const OFFSCREEN_URL = "offscreen.html";
 let toolbarScheme: ColorScheme | undefined;
 
 async function currentToolbarScheme(): Promise<ColorScheme> {
-  if (__KPZ_TARGET__ !== "chrome") return "light"; // Firefox's SVG icons theme themselves.
+  if (__KPZ_TARGET__ !== "chrome") return "light";
   if (!toolbarScheme) {
     const stored = (await chrome.storage.local.get(KEY_TOOLBAR_SCHEME))[KEY_TOOLBAR_SCHEME];
     toolbarScheme ??= stored === "dark" ? "dark" : "light";
@@ -114,15 +108,10 @@ async function noteDeviceColorScheme(device: unknown): Promise<void> {
   await chrome.storage.local.set({ [KEY_DEVICE_SCHEME]: device });
   const known = stored[KEY_TOOLBAR_SCHEME] as ColorScheme | undefined;
   const scheme = schemeAfterDeviceProbe(known, stored[KEY_DEVICE_SCHEME] as ColorScheme | undefined, device);
-  if (scheme !== known) await noteBrowserColorScheme(scheme); // A page may have reported meanwhile.
+  if (scheme !== known) await noteBrowserColorScheme(scheme);
 }
 
-/**
- * Measures the device's mode once, without waiting for a page: it may have changed while the
- * browser was closed, and a new install has no stored value. The offscreen document reports
- * with a `color-scheme` message and is closed then. (It is never drawn, so it would not see
- * later changes; open pages report those.)
- */
+// One-shot offscreen probe for OS color scheme on startup; it is never rendered, so open pages report later changes.
 async function probeBrowserColorScheme(): Promise<void> {
   if (__KPZ_TARGET__ !== "chrome" || !chrome.offscreen) return;
   await chrome.offscreen
@@ -131,12 +120,12 @@ async function probeBrowserColorScheme(): Promise<void> {
       reasons: [chrome.offscreen.Reason.MATCH_MEDIA],
       justification: "Match the toolbar icon to the browser's light or dark mode.",
     })
-    .catch(() => {}); // Already open: it reports anyway.
+    .catch(() => {});
 }
 
 async function applyActionState(state: ToolbarActionState, tabId?: number): Promise<void> {
   const target = tabId !== undefined ? { tabId } : {};
-  // Incognito windows are always dark, and their pages report the device's mode.
+  // Chrome incognito windows are always dark while their pages report the OS mode.
   const incognito = __KPZ_TARGET__ === "chrome" && tabId !== undefined
     && (await chrome.tabs.get(tabId).catch(() => null))?.incognito;
   const scheme = incognito ? "dark" : await currentToolbarScheme();
@@ -153,7 +142,6 @@ async function refreshActionStateForTab(tabId: number, url?: string): Promise<vo
     const disabledOnSite = Boolean(url && isSiteDisabled(settings, url));
     await applyActionState(resolveToolbarActionState(cap, disabledOnSite, locale), tabId);
   } catch {
-    // ignore action errors on closed tabs
   }
 }
 
@@ -161,7 +149,6 @@ async function refreshActionStates(): Promise<void> {
   await paintActionStates(await client.getCapabilities());
 }
 
-/** Applies `cap` to the default button and every tab's. */
 async function paintActionStates(cap: Capabilities): Promise<void> {
   try {
     const [settings, tabs] = await Promise.all([loadSettings(), chrome.tabs.query({})]);
@@ -175,14 +162,12 @@ async function paintActionStates(cap: Capabilities): Promise<void> {
       }),
     );
   } catch {
-    // ignore
   }
 }
 
 let actionRepaint: Promise<void> | null = null;
 let actionRepaintAgain = false;
 
-/** Repaints every button with the newest known status, without asking the app again. */
 function scheduleActionRepaint(): void {
   if (actionRepaint) {
     actionRepaintAgain = true;
@@ -199,7 +184,6 @@ function scheduleActionRepaint(): void {
   });
 }
 
-// Context menus — focused on editable fields as a fallback when inline UI is absent or disabled
 async function syncContextMenus(): Promise<void> {
   const settings = await loadSettings();
   const locale = applyLocale(settings.language);
@@ -267,7 +251,6 @@ chrome.commands.onCommand.addListener(async (command) => {
   if (command === "autofill") {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (tab?.id === undefined) return;
-    // The frame the user is typing in, else the page itself, else a frame with a form.
     const claims = await collectClaims(tab.id, "autofill");
     const target = claims.find((c) => c.focused) ?? claims.find((c) => c.frameId === 0) ?? claims[0];
     if (target) {
@@ -281,7 +264,6 @@ function isCardEntry(entry: EntryDetail): boolean {
   return entry.category === "credit_card" || Boolean(entry.card?.number && !entry.password);
 }
 
-/** Login fields only (card numbers and CVVs stay out of login forms). */
 function loginPayload(entry: EntryDetail): Record<string, unknown> {
   return {
     uuid: entry.uuid,
@@ -297,10 +279,6 @@ async function sendToFrame(tabId: number, frameId: number, message: Record<strin
   return Boolean(res?.ok);
 }
 
-/**
- * Fills an entry into a tab from outside the page (popup, shortcut): every frame that may have
- * it, so sign-in and payment iframes work, and no other.
- */
 async function fillEntryOnTab(
   tabId: number,
   uuid: string,
@@ -332,7 +310,6 @@ async function fillEntryOnTab(
       username: entry.username,
       timestamp: Date.now(),
     });
-    // Picked by hand for a site it is not saved for: offer to remember the site.
     if (!matched) offerAddUrl(tabId, entry, topUrl);
   }
   return { ok: done.length > 0, filled: done.length };
@@ -349,12 +326,11 @@ function offerAddUrl(tabId: number, entry: Pick<EntryDetail, "uuid" | "title">, 
   }, { frameId: 0 }).catch(() => {});
 }
 
-/** Usernames and emails for sign-up forms, kept briefly: every field focus asks. */
 let identityCache: { at: number; items: IdentitySuggestion[] } | null = null;
-const IDENTITY_TTL_MS = 60_000;
+const IDENTITY_CACHE_TTL_MS = 60_000;
 
 async function identitySuggestions(): Promise<IdentitySuggestion[]> {
-  if (identityCache && Date.now() - identityCache.at < IDENTITY_TTL_MS) return identityCache.items;
+  if (identityCache && Date.now() - identityCache.at < IDENTITY_CACHE_TTL_MS) return identityCache.items;
   const items = await client.identitySuggestions(6).catch(() => []);
   identityCache = { at: Date.now(), items };
   return items;
@@ -370,7 +346,70 @@ interface SubmittedCredentials {
   password: string;
 }
 
-/** Decides whether a submitted login is new, changed or already saved, and queues the prompt. */
+function extractSubmittedCredentials(
+  msg: Record<string, unknown>,
+  sender: chrome.runtime.MessageSender,
+): SubmittedCredentials {
+  const url = String(msg.url ?? sender.url ?? "");
+  const rawTitle = String(msg.title ?? "");
+  const fallbackTitle = !rawTitle && sender.tab?.url && sameOrigin(url, sender.tab.url)
+    ? (sender.tab.title ?? "")
+    : "";
+  return {
+    url,
+    title: rawTitle || fallbackTitle,
+    ogSiteName: typeof msg.ogSiteName === "string" ? msg.ogSiteName : undefined,
+    applicationName: typeof msg.applicationName === "string" ? msg.applicationName : undefined,
+    appleAppTitle: typeof msg.appleAppTitle === "string" ? msg.appleAppTitle : undefined,
+    username: String(msg.username ?? ""),
+    password: String(msg.password ?? ""),
+  };
+}
+
+function isDuplicatePendingSave(
+  queued: PendingCredentialSave | undefined,
+  username: string,
+  password: string,
+): queued is PendingCredentialSave {
+  return Boolean(
+    queued
+    && queued.password === password
+    && Date.now() - queued.createdAt < PENDING_SAVE_TTL_MS
+    && (!username || queued.username === username),
+  );
+}
+
+async function fetchIconsForEntries(
+  entries: Array<{ iconId: string | null; customIconUuid: string | null }>,
+) {
+  const iconIds = Array.from(
+    new Set(entries.map((e) => e.iconId).filter((x): x is string => Boolean(x))),
+  );
+  const customIds = Array.from(
+    new Set(entries.map((e) => e.customIconUuid).filter((x): x is string => Boolean(x))),
+  );
+  if (iconIds.length === 0 && customIds.length === 0) return { builtin: {}, custom: {} };
+  return client.getIcons(iconIds, customIds).catch(() => ({ builtin: {}, custom: {} }));
+}
+
+function prioritizeMultiStepEntry<T extends { uuid: string; username: string }>(
+  entries: T[],
+  tabId: number,
+  url: string,
+): void {
+  const mem = tabId >= 0 ? multiStepByTab.get(tabId) : undefined;
+  if (!mem || Date.now() - mem.timestamp >= MULTISTEP_TTL_MS || mem.host !== normalizeHost(url)) {
+    return;
+  }
+  const typed = mem.username.trim().toLowerCase();
+  const idx = entries.findIndex((e) =>
+    mem.entryUuid ? e.uuid === mem.entryUuid : Boolean(typed) && e.username.toLowerCase() === typed);
+  if (idx > 0) {
+    const [picked] = entries.splice(idx, 1);
+    entries.unshift(picked);
+  }
+}
+
 async function prepareCredentialSave(
   tabId: number,
   creds: SubmittedCredentials,
@@ -386,10 +425,8 @@ async function prepareCredentialSave(
   const username = rawUsername || (memValid ? mem.username.trim() : "");
   if (!password) return { show: false };
 
-  // The same submit can arrive twice: from the page and from the navigation it started.
   const queued = tabId >= 0 ? pendingSaveByTab.get(tabId) : undefined;
-  if (queued && queued.password === password && Date.now() - queued.createdAt < PENDING_SAVE_TTL_MS
-    && (!username || queued.username === username)) {
+  if (isDuplicatePendingSave(queued, username, password)) {
     return { show: true, pending: queued };
   }
 
@@ -398,7 +435,6 @@ async function prepareCredentialSave(
     return { show: false };
   }
 
-  // Check existing entries on this URL to distinguish New vs Update vs Unchanged.
   const existing = await client.getLogins(url).catch(() => []);
   const { target, unchanged } = saveTarget(existing, username, password, memValid ? mem.entryUuid : undefined);
   if (unchanged) {
@@ -434,24 +470,22 @@ async function prepareCredentialSave(
   };
   if (tabId >= 0) {
     pendingSaveByTab.set(tabId, pending);
-    // KeePassZ may answer after the next page has finished loading.
     void deliverPendingSave(tabId, { navigatedOnly: true });
   }
   return { show: true, pending };
 }
 
-/** Shows the queued save prompt on the tab's current page if it is a later page of the site. */
 async function deliverPendingSave(tabId: number, opts: { navigatedOnly?: boolean } = {}): Promise<void> {
   const pending = pendingSaveByTab.get(tabId);
   if (!pending || Date.now() - pending.createdAt >= PENDING_SAVE_TTL_MS) return;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (tab?.status !== "complete" || !tab.url) return;
   if (normalizeHost(tab.url) !== normalizeHost(pending.url)) return;
-  // The submitting page shows the prompt itself while it is still there.
-  if (opts.navigatedOnly && tab.url === (pending.submittedUrl ?? pending.url)) return;
+  const isStillOnSubmittingPage = tab.url === (pending.submittedUrl ?? pending.url);
+  if (opts.navigatedOnly && isStillOnSubmittingPage) return;
   setTimeout(() => {
     chrome.tabs.sendMessage(tabId, { type: "kpz-show-save-toast", pending }).catch(() => {});
-  }, 350);
+  }, SAVE_TOAST_DELAY_MS);
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -462,8 +496,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "loading") {
-    // A submit that navigates can unload the page before its own message gets out. The
-    // snapshot taken as the user pressed submit stands in for it.
+    // Unloading navigations can drop the content script's submit message; promote the pre-submit snapshot.
     const armed = armedSaveByTab.get(tabId);
     armedSaveByTab.delete(tabId);
     if (armed && Date.now() - armed.at < ARMED_SAVE_TTL_MS) {
@@ -472,7 +505,6 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
   if (changeInfo.status === "complete" && tab.url) {
     void refreshActionStateForTab(tabId, tab.url);
-    // Deliver a save prompt queued just before navigation to the newly loaded page.
     void deliverPendingSave(tabId);
   }
 });
@@ -482,21 +514,15 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
     const tab = await chrome.tabs.get(tabId);
     await refreshActionStateForTab(tabId, tab.url);
   } catch {
-    // ignore
   }
 });
 
-// Coming back to the browser, e.g. after starting or locking the app: a changed answer raises
-// `status`, which repaints the buttons. (The app cannot reach a browser that is not connected.)
+// Re-check capabilities on focus since the desktop app cannot push to a disconnected browser.
 chrome.windows?.onFocusChanged?.addListener((windowId) => {
   if (windowId === chrome.windows.WINDOW_ID_NONE) return;
   void client.getCapabilities();
 });
 
-/**
- * The origin a passkey request is for. Content scripts send their frame's; the browser's
- * record of the sender wins where it has one.
- */
 function passkeyOrigin(msg: Record<string, unknown>, sender: chrome.runtime.MessageSender): string {
   const claimed = String(msg.origin ?? "");
   if (!sender.tab) return claimed;
@@ -504,7 +530,6 @@ function passkeyOrigin(msg: Record<string, unknown>, sender: chrome.runtime.Mess
   return actual && (!claimed || originOf(claimed) === actual) ? actual : "";
 }
 
-// Message router
 async function handleMessage(
   msg: Record<string, unknown>,
   sender: chrome.runtime.MessageSender,
@@ -514,10 +539,10 @@ async function handleMessage(
 
   switch (type) {
     case "get-status": {
-      // A top-level content script starts only once a real document replaces the auth prompt.
+      // Top-frame startup confirms a real document replaced any HTTP auth dialog.
       if (sender.frameId === 0 && sender.tab?.id !== undefined) finishHttpAuthNavigation(sender.tab.id);
-      // Content scripts' first message carries the mode, from top frames only (see `browserColorScheme`).
-      if (!sender.tab || (sender.frameId === 0 && !sender.tab.incognito)) void noteBrowserColorScheme(msg.colorScheme);
+      const isTopNormalFrame = !sender.tab || (sender.frameId === 0 && !sender.tab.incognito);
+      if (isTopNormalFrame) void noteBrowserColorScheme(msg.colorScheme);
       const [capabilities, settings] = await Promise.all([
         client.getCapabilities(),
         loadSettings(),
@@ -550,7 +575,6 @@ async function handleMessage(
 
     case "launch-and-connect": {
       await client.launchAndConnect();
-      // Tabs and buttons hear of the new state through `status`.
       const capabilities = await client.getCapabilities();
       return { ok: capabilities.connected, capabilities };
     }
@@ -569,16 +593,7 @@ async function handleMessage(
         limit: typeof msg.limit === "number" ? msg.limit : 100,
         offset: typeof msg.offset === "number" ? msg.offset : 0,
       });
-      const iconIds = Array.from(
-        new Set(res.entries.map((e) => e.iconId).filter((x): x is string => Boolean(x))),
-      );
-      const customIds = Array.from(
-        new Set(res.entries.map((e) => e.customIconUuid).filter((x): x is string => Boolean(x))),
-      );
-      let icons = { builtin: {}, custom: {} };
-      if (iconIds.length > 0 || customIds.length > 0) {
-        icons = await client.getIcons(iconIds, customIds).catch(() => ({ builtin: {}, custom: {} }));
-      }
+      const icons = await fetchIconsForEntries(res.entries);
       return { ...res, icons };
     }
 
@@ -587,12 +602,7 @@ async function handleMessage(
       const includeSecret = Boolean(msg.includeSecret);
       const matchUrl = typeof msg.matchUrl === "string" ? msg.matchUrl : "";
       const entry = await client.getEntry(uuid, includeSecret, matchUrl);
-      const iconIds = entry.iconId ? [entry.iconId] : [];
-      const customIds = entry.customIconUuid ? [entry.customIconUuid] : [];
-      const icons =
-        iconIds.length > 0 || customIds.length > 0
-          ? await client.getIcons(iconIds, customIds).catch(() => ({ builtin: {}, custom: {} }))
-          : { builtin: {}, custom: {} };
+      const icons = await fetchIconsForEntries([entry]);
       return { entry, icons };
     }
 
@@ -617,34 +627,9 @@ async function handleMessage(
       const res = await client.searchEntries({ url, filter: cards ? "cards" : "suggested", limit: 12 });
       const matched = cards ? res.entries : res.entries.filter((e) => e.matchedForUrl);
 
-      // On the password page of a multi-step login, the account from the first page goes first.
-      const mem = tabId >= 0 ? multiStepByTab.get(tabId) : undefined;
-      if (
-        !cards &&
-        mem &&
-        Date.now() - mem.timestamp < MULTISTEP_TTL_MS &&
-        mem.host === normalizeHost(url)
-      ) {
-        const typed = mem.username.trim().toLowerCase();
-        const idx = matched.findIndex((e) =>
-          mem.entryUuid ? e.uuid === mem.entryUuid : Boolean(typed) && e.username.toLowerCase() === typed);
-        if (idx > 0) {
-          const [picked] = matched.splice(idx, 1);
-          matched.unshift(picked);
-        }
-      }
+      if (!cards) prioritizeMultiStepEntry(matched, tabId, url);
       const identities = msg.identities ? await identitySuggestions() : [];
-
-      const iconIds = Array.from(
-        new Set(matched.map((e) => e.iconId).filter((x): x is string => Boolean(x))),
-      );
-      const customIds = Array.from(
-        new Set(matched.map((e) => e.customIconUuid).filter((x): x is string => Boolean(x))),
-      );
-      const icons =
-        iconIds.length > 0 || customIds.length > 0
-          ? await client.getIcons(iconIds, customIds).catch(() => ({ builtin: {}, custom: {} }))
-          : { builtin: {}, custom: {} };
+      const icons = await fetchIconsForEntries(matched);
 
       return {
         excluded: false,
@@ -664,7 +649,6 @@ async function handleMessage(
     case "kpz-claim-fill":
       return { ok: recordClaim(msg, sender) };
 
-    // A card picked in a page's field menu: that frame and the payment frames next to it.
     case "fill-card": {
       if (tabId < 0 || typeof sender.frameId !== "number") return { ok: false };
       return fillEntryOnTab(tabId, String(msg.uuid ?? ""), {
@@ -691,7 +675,6 @@ async function handleMessage(
       if (tabId < 0 || !username || !url) return { ok: false };
       const host = normalizeHost(url);
       const prev = multiStepByTab.get(tabId);
-      // Keep the entry the username was filled from.
       const sameAccount = prev && prev.host === host && prev.username.trim().toLowerCase() === username.toLowerCase();
       multiStepByTab.set(tabId, {
         host,
@@ -760,21 +743,8 @@ async function handleMessage(
 
     case "queue-credential-save": {
       armedSaveByTab.delete(tabId);
-      const url = String(msg.url ?? sender.url ?? "");
-      const rawTitle = String(msg.title ?? "");
-      const fallbackTitle = !rawTitle && sender.tab?.url && sameOrigin(url, sender.tab.url)
-        ? (sender.tab.title ?? "")
-        : "";
-      const res = await prepareCredentialSave(tabId, {
-        url,
-        title: rawTitle || fallbackTitle,
-        ogSiteName: typeof msg.ogSiteName === "string" ? msg.ogSiteName : undefined,
-        applicationName: typeof msg.applicationName === "string" ? msg.applicationName : undefined,
-        appleAppTitle: typeof msg.appleAppTitle === "string" ? msg.appleAppTitle : undefined,
-        username: String(msg.username ?? ""),
-        password: String(msg.password ?? ""),
-      });
-      // A sign-in iframe can be too small for the prompt: the page shows it.
+      const res = await prepareCredentialSave(tabId, extractSubmittedCredentials(msg, sender));
+      // Show the save prompt in the top frame since sign-in iframes may be too small.
       if (res.show && res.pending && tabId >= 0 && sender.frameId) {
         chrome.tabs.sendMessage(tabId, { type: "kpz-show-save-toast", pending: res.pending }, { frameId: 0 })
           .catch(() => {});
@@ -784,25 +754,9 @@ async function handleMessage(
     }
 
     case "arm-credential-save": {
-      const password = String(msg.password ?? "");
-      if (tabId < 0 || !password) return { ok: false };
-      const url = String(msg.url ?? sender.url ?? "");
-      const rawTitle = String(msg.title ?? "");
-      const fallbackTitle = !rawTitle && sender.tab?.url && sameOrigin(url, sender.tab.url)
-        ? (sender.tab.title ?? "")
-        : "";
-      armedSaveByTab.set(tabId, {
-        creds: {
-          url,
-          title: rawTitle || fallbackTitle,
-          ogSiteName: typeof msg.ogSiteName === "string" ? msg.ogSiteName : undefined,
-          applicationName: typeof msg.applicationName === "string" ? msg.applicationName : undefined,
-          appleAppTitle: typeof msg.appleAppTitle === "string" ? msg.appleAppTitle : undefined,
-          username: String(msg.username ?? ""),
-          password,
-        },
-        at: Date.now(),
-      });
+      const creds = extractSubmittedCredentials(msg, sender);
+      if (tabId < 0 || !creds.password) return { ok: false };
+      armedSaveByTab.set(tabId, { creds, at: Date.now() });
       return { ok: true };
     }
 
@@ -811,7 +765,6 @@ async function handleMessage(
       return { ok: true };
     }
 
-    // Per-site disable / enable
     case "disable-site": {
       const url = String(msg.url ?? sender.tab?.url ?? "");
       const settings = await disableSite(url);
@@ -913,7 +866,6 @@ async function handleMessage(
       return { response };
     }
 
-    // Passkeys for a page waiting with `mediation: "conditional"` (offered in its field menu).
     case "passkey-conditional": {
       const settings = await loadSettings();
       if (!settings.enablePasskeys) return { accounts: [] };

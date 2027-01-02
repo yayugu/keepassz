@@ -1,11 +1,3 @@
-//! Username / email suggestions in the entry editor.
-//!
-//! While the Username field or an (unprotected) email custom field is focused, a dropdown under
-//! the field offers the usernames and email addresses already used in the vault, most used
-//! first, like 1Password's username dropdown. It opens on focusing an empty field and while
-//! typing; `↓`/`↑` pick a row, `Enter` or a click fills it in, `Esc` closes only the dropdown
-//! (it never cancels the edit), and `↓` reopens it.
-
 use gpui_kit::base::Popup;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{
@@ -21,22 +13,21 @@ use keepassz_core::{is_email_field_name, rank_identity_suggestions};
 use super::{EditorForm, VaultWorkspace};
 use crate::ui_helpers::popover_opens_above;
 
-/// Rows shown at most; the dropdown never scrolls.
-const SUGGEST_LIMIT: usize = 6;
+const MAX_SUGGEST_ROWS: usize = 6;
 const SUGGEST_ROW_HEIGHT: f32 = 30.0;
+const SUGGEST_ROW_PAD_X: f32 = 12.0;
 const SUGGEST_PADDING: f32 = 4.0;
-/// Upper bound of the dropdown height, used to pick the side it opens on.
+const SUGGEST_BORDER: f32 = 1.0;
 const SUGGEST_MAX_HEIGHT: f32 =
-    SUGGEST_LIMIT as f32 * SUGGEST_ROW_HEIGHT + 2.0 * SUGGEST_PADDING + 2.0;
-/// Field rows pad their label + input column by 10px; the dropdown sits 2px past the row.
-const SUGGEST_OFFSET_Y: f32 = 12.0;
-/// Border + padding + row inset, so suggestion text starts where the field's text starts.
-const SUGGEST_TEXT_INSET: f32 = 1.0 + SUGGEST_PADDING + 12.0;
+    MAX_SUGGEST_ROWS as f32 * SUGGEST_ROW_HEIGHT + 2.0 * SUGGEST_PADDING + 2.0 * SUGGEST_BORDER;
+const FIELD_COLUMN_PAD_Y: f32 = 10.0;
+const SUGGEST_GAP_Y: f32 = 2.0;
+const SUGGEST_OFFSET_Y: f32 = FIELD_COLUMN_PAD_Y + SUGGEST_GAP_Y;
+const SUGGEST_TEXT_INSET: f32 = SUGGEST_BORDER + SUGGEST_PADDING + SUGGEST_ROW_PAD_X;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SuggestTarget {
     Username,
-    /// A custom field (by row id) whose name means an email address.
     CustomField(u64),
 }
 
@@ -46,17 +37,27 @@ pub(super) struct IdentitySuggest {
     highlighted: Option<usize>,
 }
 
+struct SuggestInput {
+    state: Entity<InputState>,
+    emails_only: bool,
+}
+
 impl EditorForm {
-    /// The input `target` fills and whether it only takes email addresses, while it qualifies.
-    fn identity_input(&self, target: SuggestTarget) -> Option<(Entity<InputState>, bool)> {
+    fn identity_input(&self, target: SuggestTarget) -> Option<SuggestInput> {
         match target {
-            SuggestTarget::Username => self.show_username.then(|| (self.username.clone(), false)),
+            SuggestTarget::Username => self.show_username.then(|| SuggestInput {
+                state: self.username.clone(),
+                emails_only: false,
+            }),
             SuggestTarget::CustomField(row_id) => self
                 .custom_fields
                 .iter()
                 .find(|r| r.row_id == row_id)
                 .filter(|r| !r.protected && is_email_field_name(&r.name))
-                .map(|r| (r.value.clone(), true)),
+                .map(|r| SuggestInput {
+                    state: r.value.clone(),
+                    emails_only: true,
+                }),
         }
     }
 
@@ -92,8 +93,8 @@ impl VaultWorkspace {
                     .identity_accepted
                     .take()
                     .is_some_and(|(t, v)| t == target && v == value);
-                // Programmatic changes to an unfocused field (Remove Username, ...) never open it.
-                if just_accepted || !state.read(cx).focus_handle(cx).is_focused(window) {
+                let is_focused = state.read(cx).focus_handle(cx).is_focused(window);
+                if just_accepted || !is_focused {
                     self.close_identity_suggest(target, cx);
                 } else {
                     self.open_identity_suggest(target, false, cx);
@@ -109,8 +110,6 @@ impl VaultWorkspace {
         }
     }
 
-    /// Shows the suggestions matching the field's text (or closes the dropdown when none do).
-    /// Returns whether it is open.
     fn open_identity_suggest(
         &mut self,
         target: SuggestTarget,
@@ -121,11 +120,11 @@ impl VaultWorkspace {
             return false;
         };
         let items = match form.identity_input(target) {
-            Some((input, emails_only)) => rank_identity_suggestions(
+            Some(input) => rank_identity_suggestions(
                 &form.identity_pool,
-                &input.read(cx).value(),
-                emails_only,
-                SUGGEST_LIMIT,
+                &input.state.read(cx).value(),
+                input.emails_only,
+                MAX_SUGGEST_ROWS,
             ),
             None => Vec::new(),
         };
@@ -142,7 +141,6 @@ impl VaultWorkspace {
         is_open
     }
 
-    /// Closes the dropdown if it belongs to `target`; returns whether it was open.
     pub(super) fn close_identity_suggest(
         &mut self,
         target: SuggestTarget,
@@ -159,7 +157,6 @@ impl VaultWorkspace {
         true
     }
 
-    /// `↓` / `↑`: moves the highlight (wrapping), or `↓` opens the dropdown on the first row.
     fn step_identity_suggest(
         &mut self,
         target: SuggestTarget,
@@ -186,7 +183,6 @@ impl VaultWorkspace {
         true
     }
 
-    /// Fills the field with suggestion `idx` and closes the dropdown; returns whether it did.
     fn accept_identity_suggestion(
         &mut self,
         target: SuggestTarget,
@@ -205,21 +201,21 @@ impl VaultWorkspace {
         else {
             return false;
         };
-        let Some((input, _)) = form.identity_input(target) else {
+        let Some(input) = form.identity_input(target) else {
             return false;
         };
         form.identity_suggest = None;
         form.identity_accepted = Some((target, value.clone()));
-        // `replace_all` keeps undo history, so Ctrl+Z brings back what was typed.
-        input.update(cx, |s, cx| s.replace_all(value, window, cx));
+        // Keeps undo history so Ctrl+Z restores what was typed.
+        input
+            .state
+            .update(cx, |s, cx| s.replace_all(value, window, cx));
         cx.notify();
         true
     }
 
-    /// Wraps the element holding a suggesting input so `↓ ↑ Enter Esc` reach the dropdown
-    /// before the input. GPUI dispatches key bindings before `on_key_down`, and the input
-    /// swallows `↑`/`↓` and lets `Esc` through to Cancel Edit, so they are taken in the
-    /// capture phase, and only while they act on the dropdown.
+    // Capture before the input swallows arrows or lets Esc cancel edit
+    // (GPUI dispatches key bindings before on_key_down).
     pub(super) fn identity_key_capture(
         &self,
         target: SuggestTarget,
@@ -256,8 +252,6 @@ impl VaultWorkspace {
         }))
     }
 
-    /// The dropdown for `target`, attached to the field's `.relative()` label + input column
-    /// (whose window bounds are `anchor`): below it, or above when it doesn't fit.
     pub(super) fn render_identity_suggest(
         &self,
         form: &EditorForm,
@@ -281,13 +275,13 @@ impl VaultWorkspace {
                 .flex()
                 .items_center()
                 .h(px(SUGGEST_ROW_HEIGHT))
-                .px_3()
+                .px(px(SUGGEST_ROW_PAD_X))
                 .rounded(px(6.0))
                 .cursor_pointer()
                 .text_sm()
                 .when(active, |el| el.bg(active_bg).text_color(active_fg))
                 .when(!active, |el| el.text_color(fg).hover(|s| s.bg(hover_bg)))
-                // On mouse down, before the field loses focus to the click.
+                // Commit on mouse down before blur closes the dropdown.
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {

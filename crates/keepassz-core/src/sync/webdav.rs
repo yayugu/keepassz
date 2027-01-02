@@ -5,7 +5,6 @@ use secrecy::{ExposeSecret, SecretString};
 use crate::sync::engine::sha256_hex;
 use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent};
 
-/// WebDAV sync backend (Nextcloud, ownCloud, Koofr, pCloud, Box, Synology, InfiniCLOUD, etc.).
 pub struct WebDavBackend {
     url: String,
     username: String,
@@ -120,7 +119,7 @@ impl SyncBackend for WebDavBackend {
             req = req.header("Authorization", &auth);
         }
         if let Some(rev) = expected_rev
-            && (rev.starts_with('"') || rev.starts_with("W/\""))
+            && is_quoted_etag(rev)
         {
             req = req.header("If-Match", rev);
         }
@@ -146,7 +145,6 @@ impl SyncBackend for WebDavBackend {
                         modified: None,
                     });
                 }
-                // Re-stat if server did not echo ETag on PUT.
                 if let Ok(Some(meta)) = self.stat() {
                     return Ok(meta);
                 }
@@ -161,4 +159,8 @@ impl SyncBackend for WebDavBackend {
             ))),
         }
     }
+}
+
+fn is_quoted_etag(rev: &str) -> bool {
+    rev.starts_with('"') || rev.starts_with("W/\"")
 }

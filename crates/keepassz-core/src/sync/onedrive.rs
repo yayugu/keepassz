@@ -10,11 +10,11 @@ use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent}
 const DEFAULT_API_BASE: &str = "https://graph.microsoft.com/v1.0";
 const DEFAULT_TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
 
-/// Simple PUT upload limit for Microsoft Graph is 4 MiB; larger vaults use an upload session.
+// Microsoft Graph simple PUT limit is 4 MiB; larger files require an upload session.
 const SIMPLE_UPLOAD_LIMIT: usize = 4 * 1024 * 1024;
+// Microsoft Graph requires upload-session chunks to be multiples of 320 KiB.
+const UPLOAD_SESSION_CHUNK_SIZE: usize = 320 * 1024 * 10;
 
-/// Personal OneDrive backend using Microsoft Graph v1.0, `eTag` / `If-Match` optimistic locking,
-/// transparent OAuth2 refresh (including refresh-token rotation), and remote `.kdbx` search.
 pub struct OneDriveBackend {
     remote_path: String,
     cached_item_id: Mutex<Option<String>>,
@@ -213,13 +213,7 @@ impl OneDriveBackend {
     }
 
     fn encoded_root_path(&self) -> String {
-        let trimmed = self.remote_path.trim_matches('/');
-        trimmed
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(percent_encode_segment)
-            .collect::<Vec<_>>()
-            .join("/")
+        encode_drive_path(&self.remote_path)
     }
 
     fn lookup_item(&self, token: &str) -> SyncResultVal<Option<OneDriveItem>> {
@@ -271,7 +265,6 @@ impl OneDriveBackend {
         Ok(Some(item))
     }
 
-    /// List `.kdbx` files in the user's OneDrive using Microsoft Graph search.
     pub fn list_kdbx_files(&self) -> SyncResultVal<Vec<RemoteVaultFile>> {
         self.with_auth_retry(|token| {
             let url = format!(
@@ -338,15 +331,8 @@ impl OneDriveBackend {
         })
     }
 
-    /// List immediate subfolders and `.kdbx` files in a OneDrive folder (`""` or `"/"` for root).
     pub fn list_folder(&self, folder_path: &str) -> SyncResultVal<Vec<RemoteBrowserItem>> {
-        let trimmed = folder_path.trim().trim_matches('/');
-        let encoded = trimmed
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(percent_encode_segment)
-            .collect::<Vec<_>>()
-            .join("/");
+        let encoded = encode_drive_path(folder_path);
         self.with_auth_retry(|token| {
             let url = if encoded.is_empty() {
                 format!(
@@ -480,14 +466,12 @@ impl OneDriveBackend {
             .read_json()
             .map_err(|e| SyncError::Protocol(e.to_string()))?;
 
-        // Upload in 3.2 MiB chunks (multiple of 320 KiB as required by Microsoft Graph).
-        let chunk_size = 320 * 1024 * 10;
         let total = bytes.len();
         let mut offset = 0;
         let mut final_item: Option<OneDriveItem> = None;
 
         while offset < total {
-            let end = (offset + chunk_size).min(total);
+            let end = (offset + UPLOAD_SESSION_CHUNK_SIZE).min(total);
             let slice = &bytes[offset..end];
             let content_range = format!("bytes {}-{}/{}", offset, end - 1, total);
             let mut put_resp = self
@@ -681,6 +665,16 @@ fn format_display_path(parent_path: Option<&str>, name: &str) -> String {
     } else {
         format!("/{dir}/{name}")
     }
+}
+
+fn encode_drive_path(path: &str) -> String {
+    path.trim()
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(percent_encode_segment)
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn percent_encode_segment(segment: &str) -> String {

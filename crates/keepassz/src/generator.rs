@@ -23,11 +23,9 @@ use crate::ui_helpers::{
     popover_label, popover_row, popover_surface, popover_switch_row, strength_bar,
 };
 
-/// The Edit screen's popover; the standalone modal is up to 400px.
 const POPOVER_WIDTH: f32 = 360.0;
+const MODAL_MAX_WIDTH: f32 = 400.0;
 
-/// Character sets offered as one segmented bar. The short label doubles as a sample of
-/// what the set adds; the long name goes to the tooltip and screen readers.
 #[derive(Clone, Copy)]
 enum Charset {
     Upper,
@@ -46,16 +44,15 @@ const CHARSETS: [(Charset, &str, &str); 4] = [
 const CHARSET_SEGMENT_WIDTH: f32 = 54.0;
 const CHARSET_BAR_HEIGHT: f32 = 30.0;
 const CHARSET_BAR_RADIUS: f32 = 8.0;
+const CHARSET_BORDER_PX: f32 = 1.0;
 
-/// Bar-local `(left, width)` of segment `i` including the 1px outline/divider lines on each
-/// side, so an overlay drawn there traces that segment's whole perimeter.
-fn charset_segment_edges(i: usize) -> (f32, f32) {
+fn charset_segment_outer_bounds(i: usize) -> (f32, f32) {
     let left = if i == 0 {
         0.0
     } else {
-        1.0 + i as f32 * CHARSET_SEGMENT_WIDTH
+        CHARSET_BORDER_PX + i as f32 * CHARSET_SEGMENT_WIDTH
     };
-    let right = 2.0 + (i + 1) as f32 * CHARSET_SEGMENT_WIDTH;
+    let right = 2.0 * CHARSET_BORDER_PX + (i + 1) as f32 * CHARSET_SEGMENT_WIDTH;
     (left, right - left)
 }
 
@@ -74,13 +71,13 @@ fn separator_label(sep: &str) -> SharedString {
     tr(key)
 }
 
-pub enum GeneratorEvent {
+pub enum PasswordGeneratorEvent {
     Close,
     Copy(String),
     UsePassword(String),
 }
 
-pub struct GeneratorDrawer {
+pub struct PasswordGenerator {
     passphrase: bool,
     pw_opts: PasswordOptions,
     phrase_opts: PassphraseOptions,
@@ -94,9 +91,9 @@ pub struct GeneratorDrawer {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<GeneratorEvent> for GeneratorDrawer {}
+impl EventEmitter<PasswordGeneratorEvent> for PasswordGenerator {}
 
-impl GeneratorDrawer {
+impl PasswordGenerator {
     pub fn new(can_apply: bool, cx: &mut Context<Self>) -> Self {
         let pw_opts = PasswordOptions::default();
         let phrase_opts = PassphraseOptions::default();
@@ -188,8 +185,8 @@ impl GeneratorDrawer {
             .iter()
             .filter(|(s, _, _)| self.charset_enabled(*s))
             .count();
-        // The last enabled set stays on: an empty pool has nothing to generate from.
-        if !enabled && enabled_count == 1 && self.charset_enabled(set) {
+        let is_last_enabled = enabled_count == 1 && self.charset_enabled(set);
+        if !enabled && is_last_enabled {
             return;
         }
         let flag = match set {
@@ -204,7 +201,6 @@ impl GeneratorDrawer {
         }
     }
 
-    /// GNOME Secrets-style segmented multi-toggle: one row instead of four switches.
     fn render_charset_row(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let muted_fg = theme.muted_foreground;
@@ -212,9 +208,7 @@ impl GeneratorDrawer {
         let list_hover = theme.list_hover;
         let p = crate::palette::palette(theme.is_dark());
         let teal = |alpha: f32| p.teal_tint.opacity(alpha);
-        // Dark: the teal tint alone reads as ON. Light: the same tint is barely distinct
-        // from white (~1.2:1) and hides the dividers, so ON segments also get a primary
-        // outline around their whole perimeter (Material 2 toggle-button style).
+        // Light mode adds a primary outline on ON segments because the subtle tint alone has low contrast.
         let (on_bg, on_hover, on_fg, track_bg, on_outline) = if theme.is_dark() {
             (
                 teal(0.24),
@@ -234,8 +228,7 @@ impl GeneratorDrawer {
         };
         let clear = p.transparent;
         let radius = px(CHARSET_BAR_RADIUS);
-        // Segments sit inside the 1px outline ring.
-        let inner_radius = px(CHARSET_BAR_RADIUS - 1.0);
+        let inner_radius = px(CHARSET_BAR_RADIUS - CHARSET_BORDER_PX);
         let last = CHARSETS.len() - 1;
         let enabled = CHARSETS.map(|(set, _, _)| self.charset_enabled(set));
         let enabled_count = enabled.iter().filter(|on| **on).count();
@@ -288,10 +281,9 @@ impl GeneratorDrawer {
                     .child(sample)
             });
 
-        // Decorative layers traced over segment `i`'s perimeter. They are siblings painted
-        // after the segments because GPUI paints a div's own border after its children.
+        // Painted as siblings after segments because GPUI draws a div's border on top of its children.
         let edge_layer = |i: usize| {
-            let (left, width) = charset_segment_edges(i);
+            let (left, width) = charset_segment_outer_bounds(i);
             div()
                 .absolute()
                 .top_0()
@@ -323,8 +315,7 @@ impl GeneratorDrawer {
                     .flex()
                     .flex_shrink_0()
                     .h(px(CHARSET_BAR_HEIGHT))
-                    // Reserves the 1px ring the outline layer paints into.
-                    .p(px(1.0))
+                    .p(px(CHARSET_BORDER_PX))
                     .rounded(radius)
                     .when_some(track_bg, |el, bg| el.bg(bg))
                     .children(segments)
@@ -478,8 +469,6 @@ impl GeneratorDrawer {
             &self.length_slider
         };
 
-        // Borderless 1Password-style hairline rows directly on the modal surface;
-        // `Passphrase` sits at the top so everything that depends on it follows below.
         let mut rows = div()
             .flex()
             .flex_col()
@@ -552,16 +541,161 @@ impl GeneratorDrawer {
 
         rows
     }
-}
 
-impl Render for GeneratorDrawer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let fg = cx.theme().foreground;
+        crate::window_chrome::closable_header(
+            cx,
+            div()
+                .text_base()
+                .font_semibold()
+                .text_color(fg)
+                .child(tr("generator.title")),
+            Button::new("gen-close")
+                .ghost()
+                .xsmall()
+                .icon(IconName::X)
+                .tooltip(tr("generator.close_tooltip"))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(PasswordGeneratorEvent::Close);
+                })),
+        )
+    }
+
+    fn render_password_preview(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let is_dark = theme.is_dark();
         let fg = theme.foreground;
         let strength = estimate_strength(&self.current);
         let generated = self.current.clone();
         let highlights = password_highlights(&generated, is_dark);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                grouped_card(theme.secondary, theme.border)
+                    .px_3p5()
+                    .py_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .font_weight(MONO_FONT_WEIGHT)
+                                    .text_size(px(15.0))
+                                    .line_height(px(23.0))
+                                    .text_color(fg)
+                                    .child(
+                                        StyledText::new(SharedString::from(generated))
+                                            .with_highlights(highlights),
+                                    ),
+                            )
+                            .child(
+                                Button::new("gen-regenerate")
+                                    .ghost()
+                                    .xsmall()
+                                    .flex_shrink_0()
+                                    .icon(IconName::RefreshCw)
+                                    .tooltip(tr("generator.regenerate_tooltip"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.regenerate(cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(strength_bar(strength, is_dark))
+    }
+
+    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let generated = self.current.clone();
+        if self.inline {
+            let pw_use = generated;
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .pt_1()
+                .child(
+                    Button::new("gen-cancel")
+                        .outline()
+                        .label(tr("common.cancel"))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(PasswordGeneratorEvent::Close);
+                        })),
+                )
+                .child(
+                    Button::new("gen-apply")
+                        .primary()
+                        .icon(IconName::Check)
+                        .label(tr("generator.use_short"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PasswordGeneratorEvent::UsePassword(pw_use.clone()));
+                        })),
+                )
+                .into_any_element()
+        } else if self.can_apply {
+            let pw_copy = generated.clone();
+            let pw_use = generated;
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .pt_1()
+                .child(
+                    Button::new("gen-copy")
+                        .outline()
+                        .icon(IconName::Copy)
+                        .label(tr("common.copy"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PasswordGeneratorEvent::Copy(pw_copy.clone()));
+                        })),
+                )
+                .child(
+                    div().flex_1().child(
+                        Button::new("gen-apply")
+                            .primary()
+                            .w_full()
+                            .icon(IconName::Check)
+                            .label(tr("generator.use_password"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(PasswordGeneratorEvent::UsePassword(pw_use.clone()));
+                            })),
+                    ),
+                )
+                .into_any_element()
+        } else {
+            let pw_copy = generated;
+            div()
+                .flex()
+                .items_center()
+                .pt_1()
+                .child(
+                    Button::new("gen-copy")
+                        .primary()
+                        .w_full()
+                        .icon(IconName::Copy)
+                        .label(tr("generator.copy_password"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PasswordGeneratorEvent::Copy(pw_copy.clone()));
+                        })),
+                )
+                .into_any_element()
+        }
+    }
+}
+
+impl Render for PasswordGenerator {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
         let is_popover = self.inline;
 
         let surface = if is_popover {
@@ -571,7 +705,7 @@ impl Render for GeneratorDrawer {
                 .flex()
                 .flex_col()
                 .w_full()
-                .max_w(px(400.0))
+                .max_w(px(MODAL_MAX_WIDTH))
                 .p_5()
                 .gap_3p5()
                 .bg(theme.background)
@@ -593,150 +727,9 @@ impl Render for GeneratorDrawer {
                     cx.stop_propagation();
                 }),
             )
-            // Header (standalone modal only; popover is dismissed via Cancel / Esc / outside click)
-            .when(!is_popover, |el| {
-                el.child(crate::window_chrome::closable_header(
-                    cx,
-                    div()
-                        .text_base()
-                        .font_semibold()
-                        .text_color(fg)
-                        .child(tr("generator.title")),
-                    Button::new("gen-close")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::X)
-                        .tooltip(tr("generator.close_tooltip"))
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(GeneratorEvent::Close);
-                        })),
-                ))
-            })
-            // Syntax-colored password box + slim strength bar directly underneath
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        grouped_card(theme.secondary, theme.border)
-                            .px_3p5()
-                            .py_3()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_start()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .font_family(theme.mono_font_family.clone())
-                                            .font_weight(MONO_FONT_WEIGHT)
-                                            .text_size(px(15.0))
-                                            .line_height(px(23.0))
-                                            .text_color(fg)
-                                            .child(
-                                                StyledText::new(SharedString::from(
-                                                    generated.clone(),
-                                                ))
-                                                .with_highlights(highlights),
-                                            ),
-                                    )
-                                    .child(
-                                        Button::new("gen-regenerate")
-                                            .ghost()
-                                            .xsmall()
-                                            .flex_shrink_0()
-                                            .icon(IconName::RefreshCw)
-                                            .tooltip(tr("generator.regenerate_tooltip"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.regenerate(cx);
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .child(strength_bar(strength, is_dark)),
-            )
-            // Borderless uniform-height options stack
+            .when(!is_popover, |el| el.child(self.render_header(cx)))
+            .child(self.render_password_preview(cx))
             .child(self.render_options(window, cx))
-            // Medium-size footer actions:
-            // - Edit popover: Cancel / Use (1Password-style, no Copy)
-            // - Standalone modal: Copy Password (or Copy / Use Password if editor is open via Ctrl+G)
-            .child(if is_popover {
-                let pw_use = generated;
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
-                    .pt_1()
-                    .child(
-                        Button::new("gen-cancel")
-                            .outline()
-                            .label(tr("common.cancel"))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(GeneratorEvent::Close);
-                            })),
-                    )
-                    .child(
-                        Button::new("gen-apply")
-                            .primary()
-                            .icon(IconName::Check)
-                            .label(tr("generator.use_short"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(GeneratorEvent::UsePassword(pw_use.clone()));
-                            })),
-                    )
-                    .into_any_element()
-            } else if self.can_apply {
-                let pw_copy = generated.clone();
-                let pw_use = generated;
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .pt_1()
-                    .child(
-                        Button::new("gen-copy")
-                            .outline()
-                            .icon(IconName::Copy)
-                            .label(tr("common.copy"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(GeneratorEvent::Copy(pw_copy.clone()));
-                            })),
-                    )
-                    .child(
-                        div().flex_1().child(
-                            Button::new("gen-apply")
-                                .primary()
-                                .w_full()
-                                .icon(IconName::Check)
-                                .label(tr("generator.use_password"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(GeneratorEvent::UsePassword(pw_use.clone()));
-                                })),
-                        ),
-                    )
-                    .into_any_element()
-            } else {
-                let pw_copy = generated;
-                div()
-                    .flex()
-                    .items_center()
-                    .pt_1()
-                    .child(
-                        Button::new("gen-copy")
-                            .primary()
-                            .w_full()
-                            .icon(IconName::Copy)
-                            .label(tr("generator.copy_password"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(GeneratorEvent::Copy(pw_copy.clone()));
-                            })),
-                    )
-                    .into_any_element()
-            })
+            .child(self.render_footer(cx))
     }
 }

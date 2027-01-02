@@ -9,9 +9,9 @@ use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent}
 
 const DEFAULT_API_BASE: &str = "https://www.googleapis.com";
 const DEFAULT_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+const DRIVE_FILE_FIELDS: &str = "id,name,md5Checksum,modifiedTime,size";
+const MULTIPART_BOUNDARY: &str = "keepassz_drive_boundary_2026";
 
-/// Google Drive API v3 sync backend with transparent OAuth2 refresh on HTTP 401
-/// and remote `.kdbx` file listing.
 pub struct GoogleDriveBackend {
     file_name: String,
     cached_file_id: Mutex<Option<String>>,
@@ -173,7 +173,6 @@ impl GoogleDriveBackend {
         }
     }
 
-    /// List `.kdbx` files available in Google Drive.
     pub fn list_kdbx_files(&self) -> SyncResultVal<Vec<RemoteVaultFile>> {
         self.with_auth_retry(|token| {
             let url = format!("{}/drive/v3/files", self.api_base);
@@ -220,7 +219,7 @@ impl GoogleDriveBackend {
     fn lookup_file(&self, token: &str) -> SyncResultVal<Option<DriveFileMeta>> {
         if let Some(id) = self.cached_file_id.lock().unwrap().clone() {
             let url = format!(
-                "{}/drive/v3/files/{}?fields=id,name,md5Checksum,modifiedTime,size",
+                "{}/drive/v3/files/{}?fields={DRIVE_FILE_FIELDS}",
                 self.api_base, id
             );
             let mut resp = self
@@ -256,7 +255,7 @@ impl GoogleDriveBackend {
             .get(&url)
             .header("Authorization", &format!("Bearer {token}"))
             .query("q", &query)
-            .query("fields", "files(id,name,md5Checksum,modifiedTime,size)")
+            .query("fields", format!("files({DRIVE_FILE_FIELDS})"))
             .query("pageSize", "1")
             .call()
             .map_err(|e| SyncError::Network(e.to_string()))?;
@@ -292,6 +291,92 @@ impl GoogleDriveBackend {
             size: meta.size.as_deref().and_then(|s| s.parse::<u64>().ok()),
             modified: meta.modified_time.clone(),
         }
+    }
+
+    fn update_existing_file(
+        &self,
+        token: &str,
+        file_id: &str,
+        bytes: &[u8],
+    ) -> SyncResultVal<RemoteMeta> {
+        let url = format!(
+            "{}/upload/drive/v3/files/{}?uploadType=media&fields={DRIVE_FILE_FIELDS}",
+            self.api_base, file_id
+        );
+        let mut resp = self
+            .agent
+            .patch(&url)
+            .header("Authorization", &format!("Bearer {token}"))
+            .header("Content-Type", "application/octet-stream")
+            .send(bytes)
+            .map_err(|e| SyncError::Network(e.to_string()))?;
+        let status = resp.status().as_u16();
+        if status == 401 || status == 403 {
+            return Err(SyncError::AuthFailed(format!("Google Drive HTTP {status}")));
+        }
+        if !(200..=299).contains(&status) {
+            return Err(SyncError::Protocol(format!(
+                "Google Drive update failed (HTTP {status})"
+            )));
+        }
+        let updated: DriveFileMeta = resp
+            .body_mut()
+            .read_json()
+            .map_err(|e| SyncError::Protocol(e.to_string()))?;
+        Ok(Self::meta_to_remote(&updated))
+    }
+
+    fn create_multipart_file(&self, token: &str, bytes: &[u8]) -> SyncResultVal<RemoteMeta> {
+        let name = if self.file_name.is_empty() {
+            "KeePassZ.kdbx"
+        } else {
+            &self.file_name
+        };
+        let meta_json = serde_json::json!({ "name": name }).to_string();
+        let mut body = Vec::with_capacity(bytes.len() + 256);
+        body.extend_from_slice(
+            format!(
+                "--{MULTIPART_BOUNDARY}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta_json}\r\n--{MULTIPART_BOUNDARY}\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{MULTIPART_BOUNDARY}--\r\n").as_bytes());
+
+        let url = format!(
+            "{}/upload/drive/v3/files?uploadType=multipart&fields={DRIVE_FILE_FIELDS}",
+            self.api_base
+        );
+        let mut resp = self
+            .agent
+            .post(&url)
+            .header("Authorization", &format!("Bearer {token}"))
+            .header(
+                "Content-Type",
+                &format!("multipart/related; boundary={MULTIPART_BOUNDARY}"),
+            )
+            .send(body.as_slice())
+            .map_err(|e| SyncError::Network(e.to_string()))?;
+
+        let status = resp.status().as_u16();
+        if status == 401 || status == 403 {
+            return Err(SyncError::AuthFailed(format!("Google Drive HTTP {status}")));
+        }
+        if !(200..=299).contains(&status) {
+            return Err(SyncError::Protocol(format!(
+                "Google Drive create failed (HTTP {status})"
+            )));
+        }
+        let created: DriveFileMeta = resp
+            .body_mut()
+            .read_json()
+            .map_err(|e| SyncError::Protocol(e.to_string()))?;
+        *self.cached_file_id.lock().unwrap() = Some(created.id.clone());
+        let mut remote = Self::meta_to_remote(&created);
+        if remote.revision.is_empty() {
+            remote.revision = sha256_hex(bytes);
+        }
+        Ok(remote)
     }
 }
 
@@ -358,85 +443,10 @@ impl SyncBackend for GoogleDriveBackend {
                         return Err(SyncError::Conflict);
                     }
                 }
-                let url = format!(
-                    "{}/upload/drive/v3/files/{}?uploadType=media&fields=id,name,md5Checksum,modifiedTime,size",
-                    self.api_base, existing.id
-                );
-                let mut resp = self
-                    .agent
-                    .patch(&url)
-                    .header("Authorization", &format!("Bearer {token}"))
-                    .header("Content-Type", "application/octet-stream")
-                    .send(bytes)
-                    .map_err(|e| SyncError::Network(e.to_string()))?;
-                let status = resp.status().as_u16();
-                if status == 401 || status == 403 {
-                    return Err(SyncError::AuthFailed(format!("Google Drive HTTP {status}")));
-                }
-                if !(200..=299).contains(&status) {
-                    return Err(SyncError::Protocol(format!(
-                        "Google Drive update failed (HTTP {status})"
-                    )));
-                }
-                let updated: DriveFileMeta = resp
-                    .body_mut()
-                    .read_json()
-                    .map_err(|e| SyncError::Protocol(e.to_string()))?;
-                return Ok(Self::meta_to_remote(&updated));
+                return self.update_existing_file(token, &existing.id, bytes);
             }
 
-            // Create new file via multipart upload.
-            let boundary = "keepassz_drive_boundary_2026";
-            let name = if self.file_name.is_empty() {
-                "KeePassZ.kdbx"
-            } else {
-                &self.file_name
-            };
-            let meta_json = serde_json::json!({ "name": name }).to_string();
-            let mut body = Vec::with_capacity(bytes.len() + 256);
-            body.extend_from_slice(
-                format!(
-                    "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta_json}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n"
-                )
-                .as_bytes(),
-            );
-            body.extend_from_slice(bytes);
-            body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-
-            let url = format!(
-                "{}/upload/drive/v3/files?uploadType=multipart&fields=id,name,md5Checksum,modifiedTime,size",
-                self.api_base
-            );
-            let mut resp = self
-                .agent
-                .post(&url)
-                .header("Authorization", &format!("Bearer {token}"))
-                .header(
-                    "Content-Type",
-                    &format!("multipart/related; boundary={boundary}"),
-                )
-                .send(body.as_slice())
-                .map_err(|e| SyncError::Network(e.to_string()))?;
-
-            let status = resp.status().as_u16();
-            if status == 401 || status == 403 {
-                return Err(SyncError::AuthFailed(format!("Google Drive HTTP {status}")));
-            }
-            if !(200..=299).contains(&status) {
-                return Err(SyncError::Protocol(format!(
-                    "Google Drive create failed (HTTP {status})"
-                )));
-            }
-            let created: DriveFileMeta = resp
-                .body_mut()
-                .read_json()
-                .map_err(|e| SyncError::Protocol(e.to_string()))?;
-            *self.cached_file_id.lock().unwrap() = Some(created.id.clone());
-            let mut remote = Self::meta_to_remote(&created);
-            if remote.revision.is_empty() {
-                remote.revision = sha256_hex(bytes);
-            }
-            Ok(remote)
+            self.create_multipart_file(token, bytes)
         })
     }
 }

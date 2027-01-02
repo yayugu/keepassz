@@ -28,7 +28,6 @@ pub use oauth::{
 pub use onedrive::OneDriveBackend;
 pub use webdav::WebDavBackend;
 
-/// Public sync guide URL opened from in-app help links.
 pub const SYNC_GUIDE_URL: &str = "https://keepassz.yayugu.net/sync";
 
 #[derive(Debug, Error)]
@@ -70,34 +69,23 @@ pub struct RemoteMeta {
     pub modified: Option<String>,
 }
 
-/// Uniform synchronous remote storage backend (executed on background threads).
 pub trait SyncBackend: Send + Sync {
     fn kind_label(&self) -> &'static str;
 
-    /// Fetch remote file metadata (`Ok(None)` when the remote file does not exist yet).
     fn stat(&self) -> SyncResultVal<Option<RemoteMeta>>;
 
-    /// Download raw encrypted `.kdbx` bytes from the remote location.
     fn download(&self) -> SyncResultVal<Vec<u8>>;
 
-    /// Upload encrypted `.kdbx` bytes. When `expected_rev` is `Some`, backends that support
-    /// conditional writes return `SyncError::Conflict` if the remote revision no longer matches.
     fn upload(&self, bytes: &[u8], expected_rev: Option<&str>) -> SyncResultVal<RemoteMeta>;
 
-    /// If an OAuth access token was refreshed during this sync session, return the fresh token
-    /// so callers can persist it in configuration.
     fn refreshed_access_token(&self) -> Option<String> {
         None
     }
 
-    /// If an OAuth refresh token was rotated during this sync session (e.g. OneDrive),
-    /// return the new refresh token so callers can persist it in configuration.
     fn refreshed_refresh_token(&self) -> Option<String> {
         None
     }
 
-    /// If the backend created or resolved a stable remote item ID (Google Drive / OneDrive),
-    /// return it so callers can persist it in configuration.
     fn resolved_remote_id(&self) -> Option<String> {
         None
     }
@@ -180,7 +168,6 @@ impl SyncBackendConfig {
         }
     }
 
-    /// Human-readable remote target description (path, file name, or URL) for status displays.
     pub fn target_display(&self) -> String {
         match self {
             Self::Dropbox { remote_path, .. } => remote_path.clone(),
@@ -208,7 +195,6 @@ impl SyncBackendConfig {
         }
     }
 
-    /// Connected account or username label when available.
     pub fn account_display(&self) -> Option<&str> {
         let s = match self {
             Self::Dropbox { account_label, .. }
@@ -250,15 +236,12 @@ fn default_auto_sync() -> bool {
     true
 }
 
-/// Build a `ureq::Agent` configured with `rustls-platform-verifier` (OS trust store) and the
-/// `ring` crypto provider (matching `gpui-kit`'s TLS stack so neither `webpki-roots` nor
-/// `aws-lc-rs` is needed).
+const HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub(crate) fn http_agent() -> ureq::Agent {
     static INIT_CRYPTO: std::sync::Once = std::sync::Once::new();
     INIT_CRYPTO.call_once(|| {
-        // `rustls::crypto::ring::default_provider` is marked deprecated in rustls 0.23.48+ because
-        // `ring` lacks post-quantum key exchange, but `gpui-kit` already pulls in `ring` and we
-        // intentionally reuse it to avoid building `aws-lc-rs` alongside it.
+        // Reuse gpui-kit's ring crypto provider to avoid pulling in aws-lc-rs alongside it.
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
@@ -268,7 +251,7 @@ pub(crate) fn http_agent() -> ureq::Agent {
         .build();
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .timeout_global(Some(HTTP_TIMEOUT))
         .tls_config(tls_config)
         .build();
     ureq::Agent::new_with_config(config)
@@ -347,7 +330,6 @@ mod tests {
             .expect("HTTPS request to example.com should succeed via platform-verifier");
         assert!(resp.status().is_success());
 
-        // Also confirm invalid certificates are rejected.
         let err = agent
             .head("https://expired.badssl.com/")
             .call()

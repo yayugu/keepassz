@@ -1,11 +1,3 @@
-//! Headless KeePassZ browser host for protocol testing without the GUI.
-//!
-//! ```bash
-//! cargo run -p keepassz-core --example browser_host -- Vault.kdbx demo1234 [--socket PATH] [--list]
-//! ```
-//! Serves the vault in memory (never writes it back). Association requests are approved as
-//! `headless`. `--list` prints associations and stored passkeys, then exits.
-
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -16,6 +8,8 @@ use keepassz_core::browser::{
 };
 use secrecy::SecretString;
 use serde_json::json;
+
+const HEADLESS_USER_VERIFIED: bool = true;
 
 struct Headless {
     vault: Mutex<Vault>,
@@ -71,14 +65,13 @@ impl BrowserHost for Headless {
                 target_entry_uuid,
                 ..
             } => Ok(HostReply::Passkey(
-                // No UI here: treat the operator as verified (`userVerification: "required"`).
                 v.browser_passkey_register_with_target(
                     &public_key,
                     &origin,
                     &related_origins,
                     &group_name,
                     target_entry_uuid,
-                    true,
+                    HEADLESS_USER_VERIFIED,
                 )
                 .response(),
             )),
@@ -89,8 +82,15 @@ impl BrowserHost for Headless {
                 keys,
                 chosen,
             } => Ok(HostReply::Passkey(
-                v.browser_passkey_get(&public_key, &origin, &related_origins, &keys, chosen, true)
-                    .response(),
+                v.browser_passkey_get(
+                    &public_key,
+                    &origin,
+                    &related_origins,
+                    &keys,
+                    chosen,
+                    HEADLESS_USER_VERIFIED,
+                )
+                .response(),
             )),
             HostRequest::KpzPasskeyCandidates {
                 public_key,

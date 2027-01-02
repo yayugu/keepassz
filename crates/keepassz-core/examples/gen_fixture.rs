@@ -1,12 +1,3 @@
-//! Generate a realistic KDBX4 fixture vault for screenshots, UI polish, and scrolling tests.
-//!
-//! Usage:
-//!   cargo run -p keepassz-core --example gen_fixture -- /tmp/Personal.kdbx [count] [password]
-//!
-//! When `count` is omitted, generates the curated showcase set (23 active + 1 archived)
-//! with realistic usage counts so sorting by "Frequently Used" surfaces everyday favorites.
-//! Pass a larger `count` (e.g. `500`) to pad the vault for scrolling and search benchmarks.
-
 use std::path::PathBuf;
 
 use keepassz_core::passkey::{PasskeyTarget, StoredPasskey};
@@ -15,41 +6,28 @@ use keepassz_core::{
     generate_password,
 };
 use secrecy::SecretString;
+use uuid::Uuid;
 
-fn record_uses(vault: &mut Vault, id: uuid::Uuid, uses: usize) {
+struct Groups {
+    personal: Uuid,
+    entertainment: Uuid,
+    finance: Uuid,
+    work: Uuid,
+    dev: Uuid,
+}
+
+fn record_uses(vault: &mut Vault, id: Uuid, uses: usize) {
     for _ in 0..uses {
         vault.record_entry_usage(id);
     }
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let out_path = args
-        .get(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("Personal.kdbx"));
-    let target_count: Option<usize> = args.get(2).and_then(|s| s.parse().ok());
-    let master_pw = args.get(3).map(String::as_str).unwrap_or("demo1234");
-
-    let mut vault = Vault::new("Personal");
-
-    let g_personal = vault.add_group("Personal");
-    let g_entertainment = vault.add_group("Entertainment");
-    let g_finance = vault.add_group("Finance");
-    let g_work = vault.add_group("Work");
-    let g_dev = vault.add_group("Developer");
-
-    let pw = PasswordOptions {
-        length: 22,
-        ..Default::default()
-    };
-
-    // Featured entry: GitHub with Passkey, live TOTP, notes, and recovery attachment
+fn add_featured_github_entry(vault: &mut Vault, group_id: Uuid, pw: &PasswordOptions) {
     let github_id = vault
         .add_entry(EntryDraft {
             title: "GitHub".into(),
             username: "alex@rivera.dev".into(),
-            password: generate_password(&pw),
+            password: generate_password(pw),
             url: "https://github.com/login".into(),
             totp_uri: "otpauth://totp/GitHub:alex-rivera?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"
                 .into(),
@@ -62,7 +40,7 @@ fn main() {
             }]),
             tags: vec!["dev".into(), "2fa".into()],
             favorite: true,
-            group_id: Some(g_dev),
+            group_id: Some(group_id),
             template: Some(EntryTemplate::Login),
             ..Default::default()
         })
@@ -82,12 +60,13 @@ fn main() {
             },
             "GitHub",
             "https://github.com",
-            Some(g_dev),
+            Some(group_id),
         )
         .expect("store GitHub passkey");
-    record_uses(&mut vault, github_id, 38);
+    record_uses(vault, github_id, 38);
+}
 
-    // Everyday familiar logins with crisp brand icons and natural usage counts
+fn add_showcase_logins(vault: &mut Vault, groups: &Groups, pw: &PasswordOptions) {
     let logins: Vec<(
         &str,
         &str,
@@ -95,7 +74,7 @@ fn main() {
         Option<&str>,
         &[&str],
         bool,
-        uuid::Uuid,
+        Uuid,
         &str,
         bool,
         usize,
@@ -107,7 +86,7 @@ fn main() {
             Some("otpauth://totp/Google:alex@rivera.dev?secret=ONSWG4TFOQ======&issuer=Google"),
             &["personal", "2fa"],
             true,
-            g_personal,
+            groups.personal,
             "Primary Google account, Gmail, YouTube, and Drive.",
             true,
             46,
@@ -119,7 +98,7 @@ fn main() {
             Some("otpauth://totp/Amazon:alex@rivera.dev?secret=MFRGGZDFMZTWQ2LK&issuer=Amazon"),
             &["personal", "2fa"],
             true,
-            g_personal,
+            groups.personal,
             "",
             false,
             32,
@@ -131,7 +110,7 @@ fn main() {
             Some("otpauth://totp/Discord:alex.rivera?secret=JBSWY3DPEHPK3PXP&issuer=Discord"),
             &["personal", "2fa"],
             true,
-            g_personal,
+            groups.personal,
             "",
             false,
             28,
@@ -143,7 +122,7 @@ fn main() {
             None,
             &["streaming"],
             false,
-            g_entertainment,
+            groups.entertainment,
             "",
             false,
             24,
@@ -155,7 +134,7 @@ fn main() {
             None,
             &["streaming"],
             false,
-            g_entertainment,
+            groups.entertainment,
             "",
             false,
             20,
@@ -167,7 +146,7 @@ fn main() {
             None,
             &["personal"],
             true,
-            g_personal,
+            groups.personal,
             "",
             true,
             17,
@@ -179,7 +158,7 @@ fn main() {
             None,
             &["personal"],
             false,
-            g_personal,
+            groups.personal,
             "",
             false,
             15,
@@ -191,7 +170,7 @@ fn main() {
             Some("otpauth://totp/Steam:alexrivera?secret=KRSXG5CTMVRXEZLU&issuer=Steam"),
             &["gaming", "2fa"],
             false,
-            g_entertainment,
+            groups.entertainment,
             "",
             false,
             13,
@@ -203,7 +182,7 @@ fn main() {
             Some("otpauth://totp/Dropbox:alex@rivera.dev?secret=NB2HI4DTHIXS653X&issuer=Dropbox"),
             &["cloud", "2fa"],
             false,
-            g_personal,
+            groups.personal,
             "",
             false,
             11,
@@ -215,7 +194,7 @@ fn main() {
             Some("otpauth://totp/PayPal:alex@rivera.dev?secret=ORSXG5A=&issuer=PayPal"),
             &["finance", "2fa"],
             true,
-            g_finance,
+            groups.finance,
             "",
             false,
             9,
@@ -227,7 +206,7 @@ fn main() {
             None,
             &["work"],
             false,
-            g_work,
+            groups.work,
             "",
             false,
             8,
@@ -239,7 +218,7 @@ fn main() {
             None,
             &["personal"],
             false,
-            g_personal,
+            groups.personal,
             "",
             false,
             7,
@@ -251,7 +230,7 @@ fn main() {
             Some("otpauth://totp/X:alexrivera?secret=JBSWY3DPEHPK3PXP&issuer=X"),
             &["personal", "2fa"],
             false,
-            g_personal,
+            groups.personal,
             "",
             false,
             6,
@@ -263,7 +242,7 @@ fn main() {
             None,
             &["work"],
             false,
-            g_work,
+            groups.work,
             "",
             false,
             4,
@@ -275,7 +254,7 @@ fn main() {
             None,
             &["streaming"],
             false,
-            g_entertainment,
+            groups.entertainment,
             "",
             false,
             3,
@@ -289,7 +268,7 @@ fn main() {
             ),
             &["dev", "2fa"],
             false,
-            g_dev,
+            groups.dev,
             "DNS & Pages for personal projects.",
             false,
             3,
@@ -301,7 +280,7 @@ fn main() {
             Some("otpauth://totp/Proton:alex.rivera@proton.me?secret=ORSXG5A=&issuer=Proton"),
             &["personal", "2fa"],
             false,
-            g_personal,
+            groups.personal,
             "Private correspondence & recovery email.",
             false,
             2,
@@ -313,7 +292,7 @@ fn main() {
             None,
             &["work"],
             false,
-            g_work,
+            groups.work,
             "",
             false,
             1,
@@ -325,7 +304,7 @@ fn main() {
             .add_entry(EntryDraft {
                 title: title.into(),
                 username: username.into(),
-                password: generate_password(&pw),
+                password: generate_password(pw),
                 url: url.into(),
                 totp_uri: totp.unwrap_or("").into(),
                 notes: notes.into(),
@@ -363,10 +342,11 @@ fn main() {
                 )
                 .expect("store passkey");
         }
-        record_uses(&mut vault, id, uses);
+        record_uses(vault, id, uses);
     }
+}
 
-    // Credit cards
+fn add_credit_cards(vault: &mut Vault, finance_group: Uuid) {
     for (title, holder, brand, number, exp, cvv, fav, uses) in [
         (
             "Visa Signature",
@@ -421,15 +401,16 @@ fn main() {
                 ],
                 tags: vec!["card".into()],
                 favorite: fav,
-                group_id: Some(g_finance),
+                group_id: Some(finance_group),
                 template: Some(EntryTemplate::CreditCard),
                 ..Default::default()
             })
             .expect("add card");
-        record_uses(&mut vault, card_id, uses);
+        record_uses(vault, card_id, uses);
     }
+}
 
-    // Wi-Fi
+fn add_non_login_and_archived_entries(vault: &mut Vault, groups: &Groups, pw: &PasswordOptions) {
     let wifi_id = vault
         .add_entry(EntryDraft {
             title: "Home Wi-Fi".into(),
@@ -449,97 +430,127 @@ fn main() {
                     protected: false,
                 },
             ],
-            group_id: Some(g_personal),
+            group_id: Some(groups.personal),
             template: Some(EntryTemplate::Wifi),
             ..Default::default()
         })
         .expect("add wifi");
-    record_uses(&mut vault, wifi_id, 2);
+    record_uses(vault, wifi_id, 2);
 
-    // Secure Note
     vault
         .add_entry(EntryDraft {
             title: "Passport & Emergency Info".into(),
             notes: "Passport No: X94812034\nExpires: 2033-05-14\nTravel insurance policy: NS-2026-88412"
                 .into(),
-            group_id: Some(g_personal),
+            group_id: Some(groups.personal),
             template: Some(EntryTemplate::Note),
             ..Default::default()
         })
         .expect("add note");
 
-    // Archived legacy item
     let legacy_id = vault
         .add_entry(EntryDraft {
             title: "Heroku (Legacy)".into(),
             username: "alex@rivera.dev".into(),
-            password: generate_password(&pw),
+            password: generate_password(pw),
             url: "https://id.heroku.com".into(),
             notes: "Migrated in 2025.".into(),
-            group_id: Some(g_dev),
+            group_id: Some(groups.dev),
             template: Some(EntryTemplate::Login),
             ..Default::default()
         })
         .expect("add archived");
     vault.archive_entry(legacy_id).expect("archive legacy");
+}
 
-    // Optional padding when caller asks for a larger benchmark/scrolling vault
-    if let Some(desired) = target_count
-        && desired > vault.active_count()
-    {
-        let extra_services = [
-            (
-                "Nintendo Account",
-                "accounts.nintendo.com",
-                "gaming",
-                g_entertainment,
-            ),
-            (
-                "PlayStation",
-                "www.playstation.com",
-                "gaming",
-                g_entertainment,
-            ),
-            (
-                "Disney+",
-                "www.disneyplus.com",
-                "streaming",
-                g_entertainment,
-            ),
-            ("GitLab", "gitlab.com", "dev", g_dev),
-            ("Nextcloud", "nextcloud.com", "cloud", g_personal),
-            ("JetBrains", "account.jetbrains.com", "dev", g_dev),
-            ("Zoom", "zoom.us", "work", g_work),
-            ("Docker Hub", "hub.docker.com", "dev", g_dev),
-            ("LinkedIn", "www.linkedin.com", "work", g_work),
-            ("WordPress", "wordpress.com", "work", g_work),
-        ];
-        let remaining = desired - vault.active_count();
-        for i in 0..remaining {
-            let (base_title, domain, tag, gid) = extra_services[i % extra_services.len()];
-            let title = if i < extra_services.len() {
-                base_title.to_string()
-            } else {
-                format!("{base_title} #{:03}", i + 1)
-            };
-            vault
-                .add_entry(EntryDraft {
-                    title,
-                    username: "alex@rivera.dev".into(),
-                    password: generate_password(&pw),
-                    url: format!("https://{domain}"),
-                    totp_uri: if i % 5 == 0 {
-                        "JBSWY3DPEHPK3PXP".into()
-                    } else {
-                        String::new()
-                    },
-                    tags: vec![tag.into()],
-                    group_id: Some(gid),
-                    template: Some(EntryTemplate::Login),
-                    ..Default::default()
-                })
-                .expect("add extra fixture entry");
-        }
+fn add_padding_entries(vault: &mut Vault, groups: &Groups, desired: usize, pw: &PasswordOptions) {
+    if desired <= vault.active_count() {
+        return;
+    }
+    let extra_services = [
+        (
+            "Nintendo Account",
+            "accounts.nintendo.com",
+            "gaming",
+            groups.entertainment,
+        ),
+        (
+            "PlayStation",
+            "www.playstation.com",
+            "gaming",
+            groups.entertainment,
+        ),
+        (
+            "Disney+",
+            "www.disneyplus.com",
+            "streaming",
+            groups.entertainment,
+        ),
+        ("GitLab", "gitlab.com", "dev", groups.dev),
+        ("Nextcloud", "nextcloud.com", "cloud", groups.personal),
+        ("JetBrains", "account.jetbrains.com", "dev", groups.dev),
+        ("Zoom", "zoom.us", "work", groups.work),
+        ("Docker Hub", "hub.docker.com", "dev", groups.dev),
+        ("LinkedIn", "www.linkedin.com", "work", groups.work),
+        ("WordPress", "wordpress.com", "work", groups.work),
+    ];
+    let remaining = desired - vault.active_count();
+    for i in 0..remaining {
+        let (base_title, domain, tag, gid) = extra_services[i % extra_services.len()];
+        let title = if i < extra_services.len() {
+            base_title.to_string()
+        } else {
+            format!("{base_title} #{:03}", i + 1)
+        };
+        vault
+            .add_entry(EntryDraft {
+                title,
+                username: "alex@rivera.dev".into(),
+                password: generate_password(pw),
+                url: format!("https://{domain}"),
+                totp_uri: if i % 5 == 0 {
+                    "JBSWY3DPEHPK3PXP".into()
+                } else {
+                    String::new()
+                },
+                tags: vec![tag.into()],
+                group_id: Some(gid),
+                template: Some(EntryTemplate::Login),
+                ..Default::default()
+            })
+            .expect("add extra fixture entry");
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let out_path = args
+        .get(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("Personal.kdbx"));
+    let target_count: Option<usize> = args.get(2).and_then(|s| s.parse().ok());
+    let master_pw = args.get(3).map(String::as_str).unwrap_or("demo1234");
+
+    let mut vault = Vault::new("Personal");
+    let groups = Groups {
+        personal: vault.add_group("Personal"),
+        entertainment: vault.add_group("Entertainment"),
+        finance: vault.add_group("Finance"),
+        work: vault.add_group("Work"),
+        dev: vault.add_group("Developer"),
+    };
+    let pw = PasswordOptions {
+        length: 22,
+        ..Default::default()
+    };
+
+    add_featured_github_entry(&mut vault, groups.dev, &pw);
+    add_showcase_logins(&mut vault, &groups, &pw);
+    add_credit_cards(&mut vault, groups.finance);
+    add_non_login_and_archived_entries(&mut vault, &groups, &pw);
+
+    if let Some(desired) = target_count {
+        add_padding_entries(&mut vault, &groups, desired, &pw);
     }
 
     if let Ok(assoc_key) = std::env::var("KEEPASSZ_FIXTURE_ASSOC_KEY")

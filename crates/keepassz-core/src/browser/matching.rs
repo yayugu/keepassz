@@ -1,19 +1,21 @@
-//! URL matching and result ordering for browser autofill.
-//!
-//! Uses Public Suffix List registrable ("base") domain matching (`eTLD+1`, like 1Password /
-//! Bitwarden) so logins saved on `www.`, `login.`, or regional subdomains match sibling
-//! subdomains of the same site while keeping multi-tenant suffixes (e.g. `github.io`) isolated.
-//! `sort_priority` still ranks exact URL, exact host, and parent-domain entries first, and
-//! `KP2A_URL*` wildcards / quoted exact URLs work the same as in KeePassXC.
-
 use std::net::IpAddr;
 
 use url::Url;
 
-/// Placeholder KeePassXC substitutes for `*` so wildcard URLs still parse as URLs.
+// KeePassXC's placeholder for `*` so wildcard URLs still parse with `url::Url`.
 const URL_WILDCARD: &str = "1kpxcwc1";
 
-/// Lowercased host of `url`, or an empty string when it does not parse.
+const SCORE_EXACT_URL: i32 = 100;
+const SCORE_EXACT_PATH: i32 = 90;
+const SCORE_PARENT_PATH: i32 = 85;
+const SCORE_SITE_HOST: i32 = 80;
+const SCORE_FORM_HOST: i32 = 70;
+const SCORE_SITE_SUPERDOMAIN: i32 = 60;
+const SCORE_FORM_SUPERDOMAIN: i32 = 50;
+const SCORE_SITE_BASE_DOMAIN: i32 = 40;
+const SCORE_FORM_BASE_DOMAIN: i32 = 30;
+const HTTP_UPGRADE_PENALTY: i32 = 1;
+
 pub fn url_host(url: &str) -> String {
     Url::parse(url)
         .ok()
@@ -21,7 +23,6 @@ pub fn url_host(url: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Host plus explicit non-default port, used for titles of newly saved logins.
 pub fn url_host_with_port(url: &str) -> String {
     match Url::parse(url) {
         Ok(u) => {
@@ -35,8 +36,6 @@ pub fn url_host_with_port(url: &str) -> String {
     }
 }
 
-/// Registrable ("base") domain via the Public Suffix List; IPs and single-label hosts are
-/// returned unchanged.
 pub fn base_domain(host: &str) -> String {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     let bare = host.trim_start_matches('[').trim_end_matches(']');
@@ -47,7 +46,6 @@ pub fn base_domain(host: &str) -> String {
 }
 
 fn has_scheme(s: &str) -> bool {
-    // ^[a-zA-Z][\w+.-]*://
     let Some(idx) = s.find("://") else {
         return false;
     };
@@ -57,7 +55,6 @@ fn has_scheme(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '.' | '-'))
 }
 
-/// `QUrl::fromUserInput` equivalent: URLs without a scheme are treated as `http://`.
 fn parse_user_input(s: &str) -> Option<Url> {
     let s = s.trim();
     if s.is_empty() {
@@ -77,8 +74,16 @@ fn strip_url(mut u: Url) -> Url {
     u
 }
 
-/// Does `entry_url` (an entry's URL or additional `KP2A_URL*`) match the page?
-pub fn handle_url(
+fn has_illegal_url_chars(s: &str) -> bool {
+    s.chars()
+        .any(|c| matches!(c, '<' | '>' | '^' | '`' | '{' | '|' | '}'))
+}
+
+fn strip_surrounding_quotes(s: &str) -> Option<&str> {
+    s.strip_prefix('"').and_then(|rest| rest.strip_suffix('"'))
+}
+
+pub fn matches_entry_url(
     entry_url: &str,
     site_url: &str,
     form_url: &str,
@@ -86,13 +91,7 @@ pub fn handle_url(
     allow_wildcards: bool,
 ) -> bool {
     let entry_url = entry_url.trim();
-    if entry_url.is_empty() {
-        return false;
-    }
-    if entry_url
-        .chars()
-        .any(|c| matches!(c, '<' | '>' | '^' | '`' | '{' | '|' | '}'))
-    {
+    if entry_url.is_empty() || has_illegal_url_chars(entry_url) {
         return false;
     }
     if site_url.starts_with("file://") {
@@ -102,9 +101,8 @@ pub fn handle_url(
     let mut temp = entry_url.to_string();
     let mut is_wildcard = false;
     if allow_wildcards {
-        // Exact match where the URL is wrapped in double quotes
-        if entry_url.len() >= 2 && entry_url.starts_with('"') && entry_url.ends_with('"') {
-            return &entry_url[1..entry_url.len() - 1] == site_url;
+        if let Some(exact) = strip_surrounding_quotes(entry_url) {
+            return exact == site_url;
         }
         is_wildcard = entry_url.contains('*');
         if is_wildcard {
@@ -115,7 +113,7 @@ pub fn handle_url(
     let entry = if has_scheme(entry_url) {
         Url::parse(&temp).ok()
     } else {
-        // Scheme-less entry URLs default to https (KeePassXC "match URL scheme" default)
+        // Scheme-less entry URLs default to https (KeePassXC compatibility).
         Url::parse(&format!("http://{temp}")).ok().map(|mut u| {
             let _ = u.set_scheme("https");
             u
@@ -155,7 +153,7 @@ pub fn handle_url(
     }
 
     if is_wildcard {
-        return handle_url_with_wildcards(&entry, &site);
+        return matches_entry_url_with_wildcards(&entry, &site);
     }
 
     let site_host = site
@@ -168,7 +166,7 @@ pub fn handle_url(
     base_domain(&site_host) == base_domain(&entry_host)
 }
 
-fn handle_url_with_wildcards(entry: &Url, site: &Url) -> bool {
+fn matches_entry_url_with_wildcards(entry: &Url, site: &Url) -> bool {
     fn match_part(entry_part: &str, site_part: &str, hostname: bool) -> bool {
         if entry_part == site_part {
             return true;
@@ -183,8 +181,7 @@ fn handle_url_with_wildcards(entry: &Url, site: &Url) -> bool {
                 s = "";
             }
         }
-        // KeePassXC documents "allow any path if the entry URL has none", but checks the
-        // literal comparison first which makes that rule unreachable; we honor the intent.
+        // Allow any path when the entry URL specifies no path.
         if !hostname && (e.is_empty() || (e == format!("/{URL_WILDCARD}") && s.is_empty())) {
             return true;
         }
@@ -199,7 +196,6 @@ fn handle_url_with_wildcards(entry: &Url, site: &Url) -> bool {
     match_part(&entry_host, &site_host, true) && match_part(entry.path(), site.path(), false)
 }
 
-/// Anchored glob match where `*` matches any (possibly empty) sequence.
 fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
@@ -228,7 +224,6 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-/// `QUrl::isParentOf` semantics.
 fn is_parent_of(parent: &Url, child: &Url) -> bool {
     if parent.scheme() != child.scheme()
         || parent.host_str() != child.host_str()
@@ -244,14 +239,92 @@ fn is_parent_of(parent: &Url, child: &Url) -> bool {
     ours.ends_with('/') || theirs.as_bytes()[ours.len()] == b'/'
 }
 
-/// Highest sort priority among `urls` for the page (`100` exact … `30` same base domain as form host).
+fn same_without_query(a: &Url, b: &Url) -> bool {
+    let mut a = a.clone();
+    let mut b = b.clone();
+    a.set_query(None);
+    b.set_query(None);
+    a.as_str() == b.as_str()
+}
+
+struct PageContext {
+    site: Url,
+    site_host: String,
+    site_base: String,
+    form: Option<Url>,
+    form_host: String,
+    form_base: String,
+}
+
+impl PageContext {
+    fn score(&self, given: &str) -> i32 {
+        let Some(mut url) = parse_user_input(given).map(strip_url) else {
+            return 0;
+        };
+        if !given.contains("://") {
+            let _ = url.set_scheme("https");
+        }
+        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+        if !host.contains('.') && host != "localhost" {
+            return 0;
+        }
+        let scheme_penalty = if url.scheme() == self.site.scheme() {
+            0
+        } else if url.scheme() == "http" && self.site.scheme() == "https" {
+            let _ = url.set_scheme("https");
+            HTTP_UPGRADE_PENALTY
+        } else {
+            return 0;
+        };
+        let entry_base = base_domain(&host);
+        let score = if url.as_str() == self.site.as_str()
+            || self
+                .form
+                .as_ref()
+                .is_some_and(|f| url.as_str() == f.as_str())
+        {
+            SCORE_EXACT_URL
+        } else if same_without_query(&url, &self.site)
+            || self
+                .form
+                .as_ref()
+                .is_some_and(|f| same_without_query(&url, f))
+        {
+            SCORE_EXACT_PATH
+        } else if is_parent_of(&url, &self.site)
+            || self.form.as_ref().is_some_and(|f| is_parent_of(&url, f))
+        {
+            SCORE_PARENT_PATH
+        } else if host == self.site_host {
+            SCORE_SITE_HOST
+        } else if !self.form_host.is_empty() && host == self.form_host {
+            SCORE_FORM_HOST
+        } else if !self.site_base.is_empty()
+            && entry_base == self.site_base
+            && self.site_host.ends_with(&format!(".{host}"))
+        {
+            SCORE_SITE_SUPERDOMAIN
+        } else if !self.form_base.is_empty()
+            && entry_base == self.form_base
+            && self.form_host.ends_with(&format!(".{host}"))
+        {
+            SCORE_FORM_SUPERDOMAIN
+        } else if !self.site_base.is_empty() && entry_base == self.site_base {
+            SCORE_SITE_BASE_DOMAIN
+        } else if !self.form_base.is_empty() && entry_base == self.form_base {
+            SCORE_FORM_BASE_DOMAIN
+        } else {
+            return 0;
+        };
+        score - scheme_penalty
+    }
+}
+
 pub fn sort_priority(urls: &[String], site_url: &str, form_url: &str) -> i32 {
-    let site = Url::parse(site_url).ok().map(strip_url);
-    let form = Url::parse(form_url).ok().map(strip_url);
-    let Some(site) = site else {
+    let Some(site) = Url::parse(site_url).ok().map(strip_url) else {
         return 0;
     };
-
+    let form = Url::parse(form_url).ok().map(strip_url);
     let site_host = site.host_str().unwrap_or_default().to_ascii_lowercase();
     let site_base = base_domain(&site_host);
     let form_host = form
@@ -264,69 +337,15 @@ pub fn sort_priority(urls: &[String], site_url: &str, form_url: &str) -> i32 {
     } else {
         base_domain(&form_host)
     };
-
-    let priority = |given: &str| -> i32 {
-        let Some(mut url) = parse_user_input(given).map(strip_url) else {
-            return 0;
-        };
-        if !given.contains("://") {
-            let _ = url.set_scheme("https");
-        }
-        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-        if !host.contains('.') && host != "localhost" {
-            return 0;
-        }
-        let scheme_penalty = if url.scheme() == site.scheme() {
-            0
-        } else if url.scheme() == "http" && site.scheme() == "https" {
-            let _ = url.set_scheme("https");
-            1
-        } else {
-            return 0;
-        };
-        let same = |a: &Url, b: &Url| a.as_str() == b.as_str();
-        let same_no_query = |a: &Url, b: &Url| {
-            let mut a = a.clone();
-            let mut b = b.clone();
-            a.set_query(None);
-            b.set_query(None);
-            a.as_str() == b.as_str()
-        };
-        let entry_base = base_domain(&host);
-        let score = if same(&url, &site) || form.as_ref().is_some_and(|f| same(&url, f)) {
-            100
-        } else if same_no_query(&url, &site)
-            || form.as_ref().is_some_and(|f| same_no_query(&url, f))
-        {
-            90
-        } else if is_parent_of(&url, &site) || form.as_ref().is_some_and(|f| is_parent_of(&url, f))
-        {
-            85
-        } else if host == site_host {
-            80
-        } else if !form_host.is_empty() && host == form_host {
-            70
-        } else if !site_base.is_empty()
-            && entry_base == site_base
-            && site_host.ends_with(&format!(".{host}"))
-        {
-            60
-        } else if !form_base.is_empty()
-            && entry_base == form_base
-            && form_host.ends_with(&format!(".{host}"))
-        {
-            50
-        } else if !site_base.is_empty() && entry_base == site_base {
-            40
-        } else if !form_base.is_empty() && entry_base == form_base {
-            30
-        } else {
-            return 0;
-        };
-        score - scheme_penalty
+    let ctx = PageContext {
+        site,
+        site_host,
+        site_base,
+        form,
+        form_host,
+        form_base,
     };
-
-    urls.iter().map(|u| priority(u)).max().unwrap_or(0)
+    urls.iter().map(|u| ctx.score(u)).max().unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -334,7 +353,7 @@ mod tests {
     use super::*;
 
     fn m(entry: &str, site: &str) -> bool {
-        handle_url(entry, site, site, false, false)
+        matches_entry_url(entry, site, site, false, false)
     }
 
     #[test]
@@ -347,7 +366,6 @@ mod tests {
             "http://github.kpz.test/login.html",
             "http://github.kpz.test/"
         ));
-        // Sibling subdomains within the same registrable domain match (e.g. www / login / ja)
         assert!(m(
             "https://www.aliexpress.com/item/123.html",
             "https://ja.aliexpress.com/item/456.html"
@@ -372,12 +390,9 @@ mod tests {
 
     #[test]
     fn scheme_rules() {
-        // Scheme-less entry URLs are treated as https
         assert!(m("example.com", "https://example.com/"));
         assert!(!m("example.com", "http://example.com/"));
-        // Never downgrade https entry to plaintext http
         assert!(!m("https://example.com", "http://example.com/"));
-        // Upgrading an older http entry to https is allowed
         assert!(m("http://example.com", "https://example.com/"));
         assert!(m(
             "http://s.aliexpress.com/x",
@@ -391,7 +406,6 @@ mod tests {
         assert!(m("https://bank.co.uk", "https://www.bank.co.uk/"));
         assert!(m("https://www.bank.co.uk", "https://online.bank.co.uk/"));
         assert!(!m("https://bank.co.uk", "https://other.co.uk/"));
-        // Multi-tenant hosting suffixes in the PSL private list stay isolated
         assert!(!m("https://alice.github.io", "https://bob.github.io/"));
         assert!(!m("https://github.io", "https://alice.github.io/"));
         assert!(m("https://alice.github.io", "https://app.alice.github.io/"));
@@ -405,7 +419,7 @@ mod tests {
 
     #[test]
     fn wildcards_and_quoted_urls_for_additional_urls() {
-        let w = |e: &str, s: &str| handle_url(e, s, s, false, true);
+        let w = |e: &str, s: &str| matches_entry_url(e, s, s, false, true);
         assert!(w("https://*.example.com", "https://a.b.example.com/login"));
         assert!(!w("https://*.example.com", "https://example.org/"));
         assert!(w("https://example.com/*", "https://example.com/"));
@@ -426,14 +440,14 @@ mod tests {
 
     #[test]
     fn omit_www_for_wildcards() {
-        assert!(!handle_url(
+        assert!(!matches_entry_url(
             "https://www.example.com/app/*",
             "https://example.com/app/login",
             "",
             false,
             true
         ));
-        assert!(handle_url(
+        assert!(matches_entry_url(
             "https://www.example.com/app/*",
             "https://example.com/app/login",
             "",
@@ -457,11 +471,10 @@ mod tests {
         );
         assert_eq!(p("http://github.kpz.test"), 85);
         assert_eq!(p("http://github.kpz.test/other.html"), 80);
-        assert_eq!(p("http://kpz.test"), 60); // site host is subdomain of entry host
-        assert_eq!(p("http://mail.kpz.test"), 40); // sibling subdomain (same base domain)
+        assert_eq!(p("http://kpz.test"), 60);
+        assert_eq!(p("http://mail.kpz.test"), 40);
         assert_eq!(p("https://github.kpz.test"), 0);
-        assert_eq!(p("github.kpz.test"), 0); // scheme-less → https ≠ http
-        // HTTPS site: exact scheme beats upgraded http entry at same specificity
+        assert_eq!(p("github.kpz.test"), 0);
         let https_site = "https://ja.aliexpress.com/item/1";
         assert_eq!(
             sort_priority(&["https://www.aliexpress.com/".into()], https_site, ""),

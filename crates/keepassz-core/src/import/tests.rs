@@ -420,7 +420,6 @@ GitHub,https://github.com,alice,Ap!1,My note,otpauth://totp/GitHub:alice?secret=
 
 #[test]
 fn import_generic_csv_lastpass_nordpass_dashlane_keeper_proton() {
-    // LastPass: must not be misclassified as Chrome despite having name,url,username,password
     let lastpass = b"url,username,password,totp,extra,name,grouping,fav\n\
 https://github.com/login,alice@example.com,Lp!Pass1,JBSWY3DPEHPK3PXP,Work account,GitHub,Work\\Dev,1\n\
 http://sn,,,,\"Line 1\nLine 2\",Recovery Note,Personal,0\n";
@@ -447,12 +446,10 @@ http://sn,,,,\"Line 1\nLine 2\",Recovery Note,Personal,0\n";
     assert_eq!(lp_note.notes, "Line 1\nLine 2");
     assert!(lp_note.tags.contains(&"Personal".to_string()));
 
-    // Dedup on re-import
     let r_lp_dup = v_lp.import_bytes(lastpass).unwrap();
     assert_eq!(r_lp_dup.imported, 0);
     assert_eq!(r_lp_dup.duplicates, 2);
 
-    // NordPass: skips hollow card & personal-info rows while keeping logins and notes
     let nordpass = b"name,url,username,password,note,cardholdername,cardnumber,cvc,expirydate,zipcode,folder,full_name,phone_number,email,address1,address2,city,country,state\n\
 GitHub,https://github.com,alice,Np!Pass1,Dev login,,,,,,Work,,,,,,,,\n\
 Secret Memo,,,,Keep safe,,,,,,Personal,,,,,,,,\n\
@@ -472,7 +469,6 @@ Home Address,,,,,,,,,,,Personal,Alice,+15550100,alice@example.com,123 Main,,,,\n
     assert_eq!(np_note.explicit_template, Some(EntryTemplate::Note));
     assert!(np_note.tags.contains(&"Personal".to_string()));
 
-    // Dashlane: username fallback + secondary username + category + otpSecret
     let dashlane = b"username,username2,username3,title,password,note,url,category,otpSecret\n\
 alice,alice@example.com,,GitHub,Dl!Pass1,Main,github.com,Work,JBSWY3DPEHPK3PXP\n\
 ,bob@example.com,,Example,Dl!Pass2,,https://example.org,Personal,\n";
@@ -494,7 +490,6 @@ alice,alice@example.com,,GitHub,Dl!Pass1,Main,github.com,Work,JBSWY3DPEHPK3PXP\n
     assert!(dl_gh.totp.is_some());
     assert!(dl_gh.tags.contains(&"Work".to_string()));
 
-    // Keeper: Folder, Title, Login, Password, Website Address, Notes, Two-Factor
     let keeper = b"Folder,Title,Login,Password,Website Address,Notes,Two-Factor\n\
 Work/Cloud,AWS,ops@acme.dev,Kp!Pass1,https://console.aws.amazon.com,Prod console,otpauth://totp/AWS:ops?secret=JBSWY3DPEHPK3PXP&issuer=AWS\n";
     let mut v_kp = Vault::new("Keeper");
@@ -510,7 +505,6 @@ Work/Cloud,AWS,ops@acme.dev,Kp!Pass1,https://console.aws.amazon.com,Prod console
     assert!(aws.tags.contains(&"Work".to_string()));
     assert!(aws.tags.contains(&"Cloud".to_string()));
 
-    // Proton Pass: email + username, multiple URLs, vault tag, note type
     let proton = b"name,url,email,username,password,note,totp,vault,type\n\
 GitHub,\"https://github.com, https://gist.github.com\",alice@example.com,alice_gh,Pp!Pass1,Dev,JBSWY3DPEHPK3PXP,Work,login\n\
 Mail,https://mail.example.com,alice@example.com,,Pp!Pass2,,,Personal,login\n\
@@ -544,7 +538,6 @@ WiFi Note,,,,,Passcode 1234,,Home,note\n";
 
 #[test]
 fn import_custom_csv_and_header_validation() {
-    // Full custom CSV matching the docs example
     let custom = b"title,url,username,password,totp,notes,tags\n\
 My App,https://app.example.com,user1,Secret#1,JBSWY3DPEHPK3PXP,Hello,\"work, critical; dev\"\n";
     let mut v = Vault::new("Custom");
@@ -561,7 +554,6 @@ My App,https://app.example.com,user1,Secret#1,JBSWY3DPEHPK3PXP,Hello,\"work, cri
     assert_eq!(d.notes, "Hello");
     assert_eq!(d.tags, vec!["critical", "dev", "work"]);
 
-    // Minimal custom CSVs: password + one of url / username / title
     for (csv_bytes, expected_title) in [
         (
             b"url,password\nhttps://example.org,p1\n".as_slice(),
@@ -578,7 +570,6 @@ My App,https://app.example.com,user1,Secret#1,JBSWY3DPEHPK3PXP,Hello,\"work, cri
         assert_eq!(em[0].title, expected_title);
     }
 
-    // KeePassXC CSV strips leading "Root/" from Group
     let kpxc = b"Group,Title,Username,Password,URL,Notes,TOTP\n\
 Root/Work/Ops,Bastion,admin,Kpxc!1,https://bastion.example.com,,\n";
     let mut vk = Vault::new("KPXC");
@@ -588,7 +579,6 @@ Root/Work/Ops,Bastion,admin,Kpxc!1,https://bastion.example.com,,\n";
     let dk = vk.get_entry(ek[0].id).unwrap();
     assert_eq!(dk.tags, vec!["Ops", "Work"]);
 
-    // Invalid CSVs rejected cleanly
     let mut verr = Vault::new("Err");
     assert!(matches!(
         verr.import_bytes(b"title,url,username\nGitHub,https://github.com,alice\n"),

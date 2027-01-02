@@ -1,6 +1,4 @@
-// Renders the Chrome toolbar PNGs from the adaptive SVGs in public/icons (Firefox uses the SVGs
-// directly). librsvg ignores @media, so the dark variant is forced with a user stylesheet.
-// usage: node scripts/toolbar-icons.mjs   (needs rsvg-convert)
+// librsvg ignores @media (prefers-color-scheme), so force light/dark via user stylesheets (requires rsvg-convert).
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";

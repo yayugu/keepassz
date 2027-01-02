@@ -1,10 +1,6 @@
-/* Shared by extension documents and the field picker's closed shadow root.
-   All extension UI colors are defined here in OKLCH; host-page inline styles
-   live in `src/shared/palette.ts`. */
 :root, :host {
   color-scheme: light;
 
-  /* ── Surfaces & Borders (Light neutrals H = 264°) ─────────────────── */
   --kpz-bg: oklch(1.000 0.000 0.0);
   --kpz-sidebar: oklch(0.970 0.003 264.0);
   --kpz-card: oklch(0.982 0.003 264.0);
@@ -18,7 +14,6 @@
   --kpz-input-border: oklch(0.887 0.012 264.0);
   --kpz-hairline: color-mix(in srgb, var(--kpz-border) 72%, transparent);
 
-  /* ── Text & Scrollbar ─────────────────────────────────────────────── */
   --kpz-text: oklch(0.210 0.032 264.0);
   --kpz-text-muted: oklch(0.554 0.041 264.0);
   --kpz-on-primary: oklch(1.000 0.000 0.0);
@@ -26,7 +21,6 @@
   --kpz-scrollbar-thumb: oklch(0.683 0.000 0.0 / 27%);
   --kpz-scrollbar-thumb-hover: oklch(0.683 0.000 0.0 / 47%);
 
-  /* ── Brand Teal (H = 181°) ────────────────────────────────────────── */
   --kpz-accent: oklch(0.585 0.101 181.0);
   --kpz-accent-hover: oklch(0.522 0.089 181.0);
   --kpz-accent-active: oklch(0.460 0.078 181.0);
@@ -45,14 +39,11 @@
   --kpz-charset-bg: oklch(0.708 0.121 181.0 / 8%);
   --kpz-charset-hover: oklch(0.708 0.121 181.0 / 14%);
   --kpz-charset-fg: var(--kpz-accent);
-  /* Teal-outlined secondary-weight primary (.kpz-btn-accent): the border sits the same lightness
-     step from the background as --kpz-border, so it reads no heavier than a neutral button. */
   --kpz-btn-accent-border: oklch(0.875 0.050 181.0);
   --kpz-btn-accent-bg: var(--kpz-input-bg);
   --kpz-btn-accent-hover: color-mix(in srgb, var(--kpz-teal-tint) 9%, var(--kpz-input-bg));
   --kpz-btn-accent-active: color-mix(in srgb, var(--kpz-teal-tint) 16%, var(--kpz-input-bg));
 
-  /* ── Semantic, Syntax & Strength ──────────────────────────────────── */
   --kpz-danger: oklch(0.580 0.210 26.5);
   --kpz-saved-fg: oklch(0.566 0.143 149.7);
   --kpz-saved-bg: oklch(0.632 0.159 149.7 / 12%);
@@ -65,7 +56,6 @@
   --kpz-strength-strong: oklch(0.700 0.185 148.0);
   --kpz-strength-fantastic: oklch(0.650 0.190 149.0);
 
-  /* ── Controls, Shadows & Overlays ─────────────────────────────────── */
   --kpz-inline-trigger-hover: oklch(0.208 0.040 264.0 / 7%);
   --kpz-thumb-border: oklch(0.000 0.000 0.0 / 20%);
   --kpz-shadow: 0 10px 28px oklch(0.208 0.040 264.0 / 16%), 0 2px 6px oklch(0.208 0.040 264.0 / 8%);
@@ -73,7 +63,6 @@
   --kpz-shadow-sm: 0 1px 2px oklch(0.000 0.000 0.0 / 13%);
   --kpz-shadow-thumb: 0 1px 3px oklch(0.000 0.000 0.0 / 13%);
 
-  /* ── Monogram Avatars (Light: crisp original hues) ────────────────── */
   --kpz-avatar-sel-bg: oklch(1.000 0.000 0.0 / 22%);
   --kpz-avatar-0-bg: oklch(0.615 0.150 250.3 / 16%);
   --kpz-avatar-0-fg: oklch(0.513 0.133 251.0);
@@ -95,7 +84,6 @@
 :root[data-theme="dark"], :host([data-theme="dark"]) {
   color-scheme: dark;
 
-  /* ── Surfaces & Borders (Dark neutrals H = 271°) ──────────────────── */
   --kpz-bg: oklch(0.240 0.006 271.0);
   --kpz-sidebar: oklch(0.209 0.006 271.0);
   --kpz-card: oklch(0.277 0.011 271.0);
@@ -108,11 +96,9 @@
   --kpz-border: oklch(0.338 0.016 271.0);
   --kpz-input-border: oklch(0.338 0.016 271.0);
 
-  /* ── Text ─────────────────────────────────────────────────────────── */
   --kpz-text: oklch(0.961 0.005 271.0);
   --kpz-text-muted: oklch(0.683 0.020 271.0);
 
-  /* ── Brand Teal (H = 181°) ────────────────────────────────────────── */
   --kpz-accent: oklch(0.631 0.106 181.0);
   --kpz-accent-hover: oklch(0.692 0.116 181.0);
   --kpz-accent-active: oklch(0.554 0.092 181.0);
@@ -135,7 +121,6 @@
   --kpz-btn-accent-active: color-mix(in srgb, var(--kpz-teal-tint) 22%, var(--kpz-input-bg));
   --kpz-charset-fg: oklch(0.860 0.105 181.0);
 
-  /* ── Semantic, Syntax & Strength ──────────────────────────────────── */
   --kpz-danger: oklch(0.710 0.175 24.0);
   --kpz-saved-fg: oklch(0.786 0.142 152.7);
   --kpz-saved-bg: oklch(0.689 0.175 149.6 / 18%);
@@ -143,11 +128,9 @@
   --kpz-ch-symbol: oklch(0.765 0.125 50.0);
   --kpz-strength-track: oklch(1.000 0.000 0.0 / 8%);
 
-  /* ── Controls, Shadows & Overlays ─────────────────────────────────── */
   --kpz-inline-trigger-hover: oklch(1.000 0.000 0.0 / 12%);
   --kpz-shadow: 0 12px 32px oklch(0.000 0.000 0.0 / 47%), 0 2px 8px oklch(0.000 0.000 0.0 / 27%);
 
-  /* ── Monogram Avatars ─────────────────────────────────────────────── */
   --kpz-avatar-0-bg: oklch(0.660 0.140 250.0 / 22%);
   --kpz-avatar-0-fg: oklch(0.790 0.105 250.0);
   --kpz-avatar-1-bg: oklch(0.660 0.140 154.0 / 22%);

@@ -7,7 +7,6 @@ export const EXTENSION_ROOT = path.resolve(__dirname, "..");
 export const LOCALES_DIR = path.resolve(EXTENSION_ROOT, "../crates/keepassz/locales");
 export const GENERATED_TS_PATH = path.join(EXTENSION_ROOT, "src/shared/i18n.generated.ts");
 
-/** Keys written into WebExtension `_locales/<lang>/messages.json` for `manifest.json`. */
 export const MANIFEST_KEY_MAP = {
   extName: "ext.manifest.name",
   extShortName: "ext.manifest.short_name",
@@ -97,10 +96,7 @@ const SHARED_EXACT_KEYS = new Set([
   "workspace.toast.copied",
 ]);
 
-/**
- * Strict parser for the 2-space nested YAML subset used by `crates/keepassz/locales/*.yml`
- * (mirrors `crates/keepassz/src/i18n.rs::parse_locale_yaml`).
- */
+// Mirrors crates/keepassz/src/i18n.rs::parse_locale_yaml.
 export function parseLocaleYaml(content, sourceName = "<yaml>") {
   const out = new Map();
   const stack = [];
@@ -167,7 +163,6 @@ export function isExtensionRuntimeKey(key) {
   return SHARED_EXACT_KEYS.has(key);
 }
 
-/** Converts BCP 47 locale codes (e.g. `zh-CN`) to WebExtension `_locales/` folder names (`zh_CN`). */
 export function toWebExtLocaleDir(code) {
   return code.replace(/-/g, "_");
 }

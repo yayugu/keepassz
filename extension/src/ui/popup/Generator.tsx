@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { sendBg } from "../../shared/browser-api";
+import { sendBackgroundMessage } from "../../shared/browser-api";
 import { type FieldRules, type GeneratedPassword, type GeneratorOptions, generatePassword } from "../../shared/generator";
 import { activeLocale, t } from "../../shared/i18n";
 import type { GeneratedRecord } from "../../shared/types";
@@ -9,13 +9,10 @@ import { splitGeneratedHistory, usedAgo } from "./presentation";
 
 interface Props {
   options: GeneratorOptions;
-  /** Requirements of the page's new-password field; `null` when there is nothing to fill. */
   rules: FieldRules | null;
   host: string;
   onOptions: (next: GeneratorOptions) => void;
-  /** Copies to the clipboard; resolves `false` when that failed. The view records the use. */
   onCopy: (password: string) => Promise<boolean>;
-  /** Fills the page; resolves `false` when nothing was filled. */
   onFill?: (password: string) => Promise<boolean>;
   onBack: () => void;
 }
@@ -23,10 +20,9 @@ interface Props {
 export function GeneratorView({ options, rules, host, onOptions, onCopy, onFill, onBack }: Props) {
   const [nonce, setNonce] = useState(0);
   const [history, setHistory] = useState<GeneratedRecord[]>([]);
-  // A new password for every option change or refresh; it is recorded only once used.
   const result = useMemo(() => generatePassword(options, rules ?? {}), [options, rules, nonce]);
 
-  const reload = () => sendBg<{ items: GeneratedRecord[] }>({ type: "get-generated-history" })
+  const reload = () => sendBackgroundMessage<{ items: GeneratedRecord[] }>({ type: "get-generated-history" })
     .then((res) => setHistory(res.items ?? []))
     .catch(() => {});
   useEffect(() => { void reload(); }, []);
@@ -34,7 +30,7 @@ export function GeneratorView({ options, rules, host, onOptions, onCopy, onFill,
   const use = async (password: string, action: "copied" | "filled") => {
     const done = action === "filled" ? await onFill?.(password) : await onCopy(password);
     if (!done) return;
-    await sendBg({ type: "record-generated", password, url: host ? `https://${host}/` : "", action }).catch(() => {});
+    await sendBackgroundMessage({ type: "record-generated", password, url: host ? `https://${host}/` : "", action }).catch(() => {});
     if (action === "filled") window.close();
     else await reload();
   };
@@ -53,9 +49,9 @@ export function GeneratorView({ options, rules, host, onOptions, onCopy, onFill,
         <HistoryPane items={history} host={host}
           onCopy={(pw) => void use(pw, "copied")}
           onFill={onFill ? (pw) => void use(pw, "filled") : undefined}
-          onRemove={(pw) => void sendBg<{ items: GeneratedRecord[] }>({ type: "remove-generated", password: pw })
+          onRemove={(pw) => void sendBackgroundMessage<{ items: GeneratedRecord[] }>({ type: "remove-generated", password: pw })
             .then((res) => setHistory(res.items ?? []))}
-          onClear={() => void sendBg<{ items: GeneratedRecord[] }>({ type: "clear-generated" })
+          onClear={() => void sendBackgroundMessage<{ items: GeneratedRecord[] }>({ type: "clear-generated" })
             .then((res) => setHistory(res.items ?? []))} />
       </div>
     </main>

@@ -1,19 +1,5 @@
-//! In-app fingerprint verification for the lock screen (Linux: fprintd over D-Bus).
-//!
-//! polkit asks through its own dialog (see [`crate::authenticate`]). fprintd lets a process in
-//! the active local session verify the caller's own prints without one
-//! (`net.reactivated.fprint.device.verify` is `allow_active=yes`), so the lock screen can wait
-//! for a finger while the master password field stays usable, like the macOS lock screen.
-//!
-//! While claimed, the reader is unavailable to everyone else (sudo, the screen locker,
-//! polkit's dialog): claim it only while the lock screen is in front, and stop as soon as it
-//! isn't. Only used where [`crate::availability`] reports [`crate::Method::Fingerprint`] (the
-//! polkit policy is installed and the `polkit-1` PAM stack uses `pam_fprintd`, so the system
-//! accepts fingerprints for this).
-
 use async_channel::{Receiver, Sender};
 
-/// How the reader is used (for the prompt wording).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanType {
     Press,
@@ -27,13 +13,12 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// Touch ID on Apple Silicon (the Secure Enclave driver on Asahi Linux).
+    // Asahi Linux exposes the Apple Silicon Touch ID sensor with an "Apple " prefix.
     pub fn is_touch_id(&self) -> bool {
         self.name.starts_with("Apple ")
     }
 }
 
-/// A scan the reader couldn't use; it keeps waiting for the finger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryHint {
     Rescan,
@@ -47,14 +32,9 @@ pub enum RetryHint {
 pub enum Outcome {
     Match,
     NoMatch,
-    /// The reader refuses to match until the account password goes through PAM once (Touch ID
-    /// locks out after failed matches and after boot), or failed in a way fprintd doesn't
-    /// explain.
     PasswordRequired,
-    /// The laptop lid is closed, so the built-in reader is out of reach.
     LidClosed,
     Cancelled,
-    /// No reader, no prints, or the reader is busy (claimed by sudo, the screen locker, ...).
     Unavailable(String),
 }
 
@@ -64,7 +44,6 @@ pub enum Event {
     Done(Outcome),
 }
 
-/// The default reader (blocking D-Bus query); `None` when there is none.
 pub fn reader() -> Option<Reader> {
     #[cfg(all(debug_assertions, target_os = "linux"))]
     if let Some(name) = mock::reader_name() {
@@ -85,10 +64,6 @@ pub fn reader() -> Option<Reader> {
     }
 }
 
-/// Claims the default reader and verifies one finger against the caller's prints, sending
-/// retry hints and finally [`Event::Done`] to `events`. Stops early when `cancel` receives a
-/// message or is closed (the lock screen went away). Always stops verifying and releases the
-/// reader before reporting `Done`.
 pub async fn verify(events: Sender<Event>, cancel: Receiver<()>) {
     #[cfg(all(debug_assertions, target_os = "linux"))]
     if let Some(mode) = mock::mode() {
@@ -106,7 +81,6 @@ pub async fn verify(events: Sender<Event>, cancel: Receiver<()>) {
     let _ = events.send(Event::Done(outcome)).await;
 }
 
-/// What a `VerifyStatus` result means.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 enum Status {
@@ -125,8 +99,7 @@ fn classify(result: &str) -> Status {
         "verify-finger-not-centered" => Status::Retry(RetryHint::NotCentered),
         "verify-remove-and-retry" => Status::Retry(RetryHint::RemoveFinger),
         "verify-too-fast" => Status::Retry(RetryHint::TooFast),
-        // A Touch ID lockout reaches fprintd as a device error: newer builds name it, older
-        // ones only say "unknown error". Either way the password is the way forward.
+        // Older fprintd builds report Touch ID lockout as "verify-unknown-error".
         "verify-lockout" | "verify-unknown-error" => Status::Final(Outcome::PasswordRequired),
         "verify-disconnected" => Status::Final(Outcome::Unavailable(
             "The fingerprint reader was disconnected.".into(),
@@ -137,17 +110,24 @@ fn classify(result: &str) -> Status {
 
 #[cfg(target_os = "linux")]
 mod imp {
+    use async_channel::{Receiver, Sender};
     use futures_lite::StreamExt as _;
     use zbus::proxy::CacheProperties;
     use zbus::{Connection, OwnedObjectPath, Proxy};
 
     use super::{Event, Outcome, Reader, ScanType, Status, classify};
-    use async_channel::{Receiver, Sender};
 
     const DEST: &str = "net.reactivated.Fprint";
     const MANAGER_PATH: &str = "/net/reactivated/Fprint/Manager";
     const MANAGER_IFACE: &str = "net.reactivated.Fprint.Manager";
     const DEVICE_IFACE: &str = "net.reactivated.Fprint.Device";
+    const CURRENT_USER: &str = "";
+    const ANY_FINGER: &str = "any";
+
+    enum ScanStep {
+        Restart,
+        Done(Outcome),
+    }
 
     pub(super) fn reader() -> Option<Reader> {
         zbus::block_on(reader_async())
@@ -172,7 +152,7 @@ mod imp {
         })
     }
 
-    async fn proxy(
+    async fn uncached_proxy(
         conn: &Connection,
         path: OwnedObjectPath,
         iface: &'static str,
@@ -184,6 +164,17 @@ mod imp {
             .cache_properties(CacheProperties::No)
             .build()
             .await
+    }
+
+    async fn default_device(conn: &Connection) -> zbus::Result<Proxy<'static>> {
+        let manager = uncached_proxy(
+            conn,
+            OwnedObjectPath::try_from(MANAGER_PATH)?,
+            MANAGER_IFACE,
+        )
+        .await?;
+        let path: OwnedObjectPath = manager.call("GetDefaultDevice", &()).await?;
+        uncached_proxy(conn, path, DEVICE_IFACE).await
     }
 
     async fn lid_closed(conn: &Connection) -> bool {
@@ -221,6 +212,24 @@ mod imp {
         }
     }
 
+    async fn handle_verify_status(
+        result: &str,
+        done: bool,
+        events: &Sender<Event>,
+    ) -> Option<ScanStep> {
+        match classify(result) {
+            Status::Retry(hint) => {
+                let _ = events.send(Event::Retry(hint)).await;
+                done.then_some(ScanStep::Restart)
+            }
+            Status::Final(outcome) => Some(ScanStep::Done(outcome)),
+            Status::Unknown if done => Some(ScanStep::Done(Outcome::Unavailable(format!(
+                "Unexpected fingerprint reader status: {result}"
+            )))),
+            Status::Unknown => None,
+        }
+    }
+
     pub(super) async fn verify(events: &Sender<Event>, cancel: &Receiver<()>) -> Outcome {
         let conn = match Connection::system().await {
             Ok(conn) => conn,
@@ -231,33 +240,21 @@ mod imp {
         if lid_closed(&conn).await {
             return Outcome::LidClosed;
         }
-        let device = async {
-            let manager = proxy(
-                &conn,
-                OwnedObjectPath::try_from(MANAGER_PATH)?,
-                MANAGER_IFACE,
-            )
-            .await?;
-            let path: OwnedObjectPath = manager.call("GetDefaultDevice", &()).await?;
-            proxy(&conn, path, DEVICE_IFACE).await
-        };
-        let device = match device.await {
+        let device = match default_device(&conn).await {
             Ok(device) => device,
             Err(e) => return Outcome::Unavailable(error_text(&e)),
         };
-        // Subscribe before starting so no status is missed. The stream only accepts signals
-        // from the current owner of fprintd's bus name.
+        // Subscribe before VerifyStart so early VerifyStatus signals are not missed.
         let mut statuses = match device.receive_signal("VerifyStatus").await {
             Ok(stream) => stream,
             Err(e) => return Outcome::Unavailable(error_text(&e)),
         };
-        // An empty user name means the caller.
-        if let Err(e) = device.call_method("Claim", &("")).await {
+        if let Err(e) = device.call_method("Claim", &(CURRENT_USER)).await {
             return Outcome::Unavailable(error_text(&e));
         }
 
         let outcome = loop {
-            if let Err(e) = device.call_method("VerifyStart", &("any")).await {
+            if let Err(e) = device.call_method("VerifyStart", &(ANY_FINGER)).await {
                 break Outcome::Unavailable(error_text(&e));
             }
             let wait = async {
@@ -265,34 +262,20 @@ mod imp {
                     let Ok((result, done)) = msg.body().deserialize::<(String, bool)>() else {
                         continue;
                     };
-                    match classify(&result) {
-                        Status::Retry(hint) => {
-                            let _ = events.send(Event::Retry(hint)).await;
-                            if done {
-                                // The driver ended this scan; start the next one.
-                                return None;
-                            }
-                        }
-                        Status::Final(outcome) => return Some(outcome),
-                        Status::Unknown if done => {
-                            return Some(Outcome::Unavailable(format!(
-                                "Unexpected fingerprint reader status: {result}"
-                            )));
-                        }
-                        Status::Unknown => {}
+                    if let Some(step) = handle_verify_status(&result, done, events).await {
+                        return step;
                     }
                 }
-                Some(Outcome::Unavailable("fprintd stopped.".into()))
+                ScanStep::Done(Outcome::Unavailable("fprintd stopped.".into()))
             };
             let cancelled = async {
                 let _ = cancel.recv().await;
-                Some(Outcome::Cancelled)
+                ScanStep::Done(Outcome::Cancelled)
             };
-            let ended = futures_lite::future::or(wait, cancelled).await;
-            // Required after every verification before the next one, and stops the capture
-            // when cancelled.
+            let step = futures_lite::future::or(wait, cancelled).await;
+            // fprintd requires VerifyStop after every VerifyStart, even on completion or cancel.
             let _ = device.call_method("VerifyStop", &()).await;
-            if let Some(outcome) = ended {
+            if let ScanStep::Done(outcome) = step {
                 break outcome;
             }
         };
@@ -301,22 +284,15 @@ mod imp {
     }
 }
 
-/// Debug builds only: `KEEPASSZ_FPRINT_MOCK` replaces fprintd so the lock screen's
-/// fingerprint states can be exercised without touching the real reader. Any
-/// `KEEPASSZ_AUTH_MOCK` turns it on as `wait`.
-///
-/// - `wait`: never matches (until cancelled)
-/// - `match:<ms>` / `nomatch:<ms>`: that outcome after `<ms>`
-/// - `retry:<ms>`: a "center your finger" hint after `<ms>`, then waits
-/// - `password` / `lid` / `busy`: that outcome at once
-///
-/// `KEEPASSZ_FPRINT_MOCK_READER` names the reader (`Apple ...` reads as Touch ID).
 #[cfg(all(debug_assertions, target_os = "linux"))]
 mod mock {
     use std::time::Duration;
 
-    use super::{Event, Outcome, RetryHint};
     use async_channel::{Receiver, Sender};
+
+    use super::{Event, Outcome, RetryHint};
+
+    const DEFAULT_MOCK_DELAY_MS: u64 = 1500;
 
     fn env(name: &str) -> Option<String> {
         std::env::var(name).ok().filter(|v| !v.is_empty())
@@ -336,8 +312,8 @@ mod mock {
         events: &Sender<Event>,
         cancel: &Receiver<()>,
     ) -> Outcome {
-        let (kind, ms) = mode.split_once(':').unwrap_or((mode, "1500"));
-        let delay = Duration::from_millis(ms.parse().unwrap_or(1500));
+        let (kind, ms) = mode.split_once(':').unwrap_or((mode, ""));
+        let delay = Duration::from_millis(ms.parse().unwrap_or(DEFAULT_MOCK_DELAY_MS));
         let after = |outcome: Outcome| async move {
             async_io::Timer::after(delay).await;
             outcome

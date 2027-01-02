@@ -12,11 +12,6 @@ use gpui_kit::{
 use crate::theme::detail_label_color;
 use crate::ui_helpers::{composite_over, with_alpha};
 
-/// Shared color tokens for interactive detail rows and note cards.
-///
-/// Computing opaque `hover_surface` and `active_surface` once and applying those
-/// exact colors to the row background, the fade gradient's opaque end, and the
-/// right action strip guarantees seamless visual matching with zero alpha seams.
 #[derive(Clone, Copy, Debug)]
 pub struct DetailRowColors {
     pub hover_surface: Hsla,
@@ -26,13 +21,7 @@ pub struct DetailRowColors {
     pub border: Hsla,
     pub note_surface: Hsla,
     pub label: Hsla,
-    /// Resting icon color of row icon buttons (`Show`, `Hide`, `Copy URL`, `Save As…`).
     pub button_fg: Hsla,
-    /// Row icon button style. These buttons are only ever hovered while their row is
-    /// hovered, i.e. while they sit on the teal-tinted `hover_surface`, so the ghost
-    /// variant's neutral gray hover fill reads as a muddy patch there. Instead they
-    /// deepen the same teal tint one step, press to the row's `active_surface`, and
-    /// switch the icon to `action_fg` so they match the `Copy` label.
     pub button: ButtonCustomVariant,
 }
 
@@ -73,27 +62,18 @@ fn row_button_variant(
     hover_bg: Hsla,
     active_bg: Hsla,
 ) -> ButtonCustomVariant {
-    // `foreground` is the hover / pressed icon color; the resting color is applied
-    // separately via `Styled::text_color` (see `DetailRowButton::into_row_button`).
     ButtonCustomVariant::new(cx)
         .foreground(hover_fg)
         .hover(hover_bg)
         .active(active_bg)
 }
 
-/// Returns the GPUI hover group name used by `DetailActionRow` for `key`.
-///
-/// Useful when row body content needs to react to row hover (e.g. underlining
-/// a URL when hovering anywhere on the Website row).
 pub fn detail_row_group(key: &str) -> SharedString {
     SharedString::from(format!("drow-grp-{key}"))
 }
 
-/// Left-to-right gradient fading from transparent `surface` to opaque `surface`.
-///
-/// Using the same RGB with `alpha = 0.0` at the left stop prevents dark
-/// interpolation fringing on light backgrounds.
 pub fn left_fade_gradient(surface: Hsla) -> Background {
+    // Same RGB at alpha 0 avoids dark interpolation fringing on light surfaces.
     linear_gradient(
         90.0,
         linear_color_stop(with_alpha(surface, 0.0), 0.0),
@@ -101,7 +81,6 @@ pub fn left_fade_gradient(surface: Hsla) -> Background {
     )
 }
 
-/// Icon button specification used inside `DetailActionRow` and `DetailNoteCard`.
 pub struct DetailRowButton {
     id: SharedString,
     icon: IconName,
@@ -137,14 +116,12 @@ impl DetailRowButton {
             .on_click(self.on_click)
     }
 
-    /// Icon button for a `DetailActionRow`'s action strip, tinted for `hover_surface`.
     fn into_row_button(self, colors: &DetailRowColors) -> Button {
         Button::new(self.id)
             .custom(colors.button)
             .w(px(ROW_BUTTON_SIZE))
             .h(px(ROW_BUTTON_SIZE))
-            // Caller style overrides the variant's resting `foreground` only; the
-            // hover / active states still paint `action_fg`.
+            // Variant foreground paints hover/active; .text_color overrides resting only.
             .text_color(colors.button_fg)
             .tooltip(self.tooltip)
             .icon(Icon::new(self.icon).size(px(self.icon_size)))
@@ -156,25 +133,12 @@ const CARD_OUTER_RADIUS: f32 = 12.0;
 const CARD_INNER_RADIUS: f32 = 11.0;
 const STANDALONE_RADIUS: f32 = 8.0;
 
-/// Size of the icon buttons in a row's action strip (`Show`, `Hide`, `Copy URL`, …).
 const ROW_BUTTON_SIZE: f32 = 34.0;
-/// Inset between the row's right edge and its trailing icon button.
 const ACTION_EDGE_INSET: f32 = 6.0;
-/// Gap on each side of the divider between the primary label and the icon button.
-///
-/// The hover overlay (`Copy | Show`) and the in-flow trailing strip (`Copy | Hide`)
-/// both lay out as `label · gap · divider · gap · button · inset`, so `Copy`, the
-/// divider and the eye icon stay put when toggling Show ⇄ Hide.
 const ACTION_GAP: f32 = 8.0;
+const BODY_RIGHT_PAD_DEFAULT: f32 = 16.0;
+const BODY_RIGHT_PAD_INLINE: f32 = 12.0;
 
-/// Unified interactive row for the entry detail pane (`Username`, `Password`,
-/// `One-Time Password`, single-line `Custom Fields`, `Website`, `Attachments`).
-///
-/// All hover/active surface syncing, transparent-to-opaque left fade caps,
-/// corner radii clipping, non-occluding overlay secondary buttons (`Show`,
-/// `Copy URL`, `Save As…`), clickable inline trailing accessories (TOTP
-/// countdown), and in-flow outside trailing buttons (`Hide` when revealed)
-/// live in this single component.
 pub struct DetailActionRow {
     key: SharedString,
     colors: DetailRowColors,
@@ -258,34 +222,204 @@ impl DetailActionRow {
         self
     }
 
-    /// Element shown on the right only while idle (fades out on row hover),
-    /// e.g. the password strength indicator while masked.
     pub fn idle_right(mut self, el: impl IntoElement) -> Self {
         self.idle_right = Some(el.into_any_element());
         self
     }
 
-    /// Secondary icon button placed inside the hover overlay to the right of
-    /// the primary action label (`Show`, `Copy URL`, `Save As…`).
     pub fn overlay_button(mut self, button: DetailRowButton) -> Self {
         self.overlay_button = Some(button);
         self
     }
 
-    /// Always-visible trailing accessory inside the primary click target
-    /// (e.g. TOTP countdown timer), so clicking it also triggers primary action.
     pub fn inline_trailing(mut self, el: impl IntoElement) -> Self {
         self.inline_trailing = Some(el.into_any_element());
         self
     }
 
-    /// Always-visible in-flow trailing button outside the primary click target
-    /// (e.g. `Hide` when a secret is revealed), so long text wraps before it
-    /// and never gets obscured behind it.
     pub fn outside_trailing(mut self, button: DetailRowButton) -> Self {
         self.outside_trailing = Some(button);
         self
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_hover_overlay(
+    key: &SharedString,
+    row_group: &SharedString,
+    colors: DetailRowColors,
+    primary_label: SharedString,
+    primary_icon: Option<IconName>,
+    overlay_button: Option<DetailRowButton>,
+    fade_width: f32,
+    overlay_right: f32,
+    mask_right_inset: f32,
+    variant_tag: &'static str,
+) -> Div {
+    let hover_surface = colors.hover_surface;
+    let active_surface = colors.active_surface;
+    let action_fg = colors.action_fg;
+    let divider_color = colors.divider;
+    let has_overlay_btn = overlay_button.is_some();
+    let fade_id = SharedString::from(format!("drow-fade-{key}-{variant_tag}"));
+    let mask_id = SharedString::from(format!("drow-mask-{key}-{variant_tag}"));
+
+    // .cursor_pointer() forces GPUI to allocate a hitbox so .group_active listeners fire.
+    let fade_cap = div()
+        .id(fade_id)
+        .w(px(fade_width))
+        .h_full()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .bg(left_fade_gradient(hover_surface))
+        .group_active(row_group.clone(), move |s| {
+            s.bg(left_fade_gradient(active_surface))
+        });
+
+    #[cfg(test)]
+    let fade_cap = fade_cap.debug_selector({
+        let key = key.clone();
+        move || format!("drow-fade:{key}")
+    });
+
+    let opaque_mask = div()
+        .id(mask_id)
+        .flex_1()
+        .h_full()
+        .cursor_pointer()
+        .bg(hover_surface)
+        .group_active(row_group.clone(), move |s| s.bg(active_surface));
+
+    #[cfg(test)]
+    let opaque_mask = opaque_mask.debug_selector({
+        let key = key.clone();
+        move || format!("drow-mask:{key}")
+    });
+
+    let text_hiding_backdrop = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .right(px(mask_right_inset))
+        .flex()
+        .items_stretch()
+        .child(fade_cap)
+        .child(opaque_mask);
+
+    let actions = div()
+        .relative()
+        .flex()
+        .items_center()
+        .h_full()
+        .pl(px(fade_width + 4.0))
+        .when(has_overlay_btn, |el| el.gap(px(ACTION_GAP)))
+        .child({
+            let label = div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .text_sm()
+                .font_semibold()
+                .text_color(action_fg)
+                .when_some(primary_icon, |el, icon| {
+                    el.child(Icon::new(icon).size(px(15.0)).text_color(action_fg))
+                })
+                .child(primary_label);
+
+            #[cfg(test)]
+            let label = label.debug_selector({
+                let key = key.clone();
+                move || format!("drow-primary:{key}")
+            });
+
+            label
+        })
+        .when_some(overlay_button, |el, btn| {
+            let btn_wrap = div()
+                .flex()
+                .items_center()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(btn.into_row_button(&colors));
+
+            #[cfg(test)]
+            let btn_wrap = btn_wrap.debug_selector({
+                let key = key.clone();
+                move || format!("drow-ov-btn:{key}")
+            });
+
+            let divider = div().w(px(1.0)).h(px(22.0)).bg(divider_color);
+
+            #[cfg(test)]
+            let divider = divider.debug_selector({
+                let key = key.clone();
+                move || format!("drow-divider:{key}")
+            });
+
+            el.child(divider).child(btn_wrap)
+        });
+
+    #[cfg(test)]
+    let actions = actions.debug_selector({
+        let key = key.clone();
+        move || format!("drow-actions:{key}")
+    });
+
+    div()
+        .absolute()
+        .right(px(overlay_right))
+        .top_0()
+        .bottom_0()
+        .flex()
+        .items_stretch()
+        .opacity(0.0)
+        .group_hover(row_group.clone(), |s| s.opacity(1.0))
+        .child(text_hiding_backdrop)
+        .child(actions)
+}
+
+fn build_outside_trailing(
+    key: &SharedString,
+    row_group: &SharedString,
+    colors: DetailRowColors,
+    btn: DetailRowButton,
+) -> Div {
+    let _ = key;
+    let divider = div()
+        .w(px(1.0))
+        .h(px(22.0))
+        .bg(colors.divider)
+        .opacity(0.0)
+        .group_hover(row_group.clone(), |s| s.opacity(1.0));
+
+    #[cfg(test)]
+    let divider = divider.debug_selector({
+        let key = key.clone();
+        move || format!("drow-divider:{key}")
+    });
+
+    let trailing_wrap = div()
+        .flex()
+        .items_center()
+        .gap(px(ACTION_GAP))
+        .pr(px(ACTION_EDGE_INSET))
+        .flex_shrink_0()
+        .cursor_default()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(divider)
+        .child(btn.into_row_button(&colors));
+
+    #[cfg(test)]
+    let trailing_wrap = trailing_wrap.debug_selector({
+        let key = key.clone();
+        move || format!("drow-outside:{key}")
+    });
+
+    trailing_wrap
 }
 
 impl IntoElement for DetailActionRow {
@@ -308,40 +442,31 @@ impl IntoElement for DetailActionRow {
         } else {
             "std"
         };
-        let fade_id = SharedString::from(format!("drow-fade-{}-{variant_tag}", self.key));
-        let mask_id = SharedString::from(format!("drow-mask-{}-{variant_tag}", self.key));
 
         let top_r = px(self.top_radius);
         let bot_r = px(self.bottom_radius);
-
         let v_pad = if self.compact_vertical {
             px(8.0)
         } else {
             px(10.0)
         };
-        // Text ends `body_pr` from `content_col`'s right edge, which is always >= 16px from the
-        // card's right edge (> 11px card inner corner radius / > 8px standalone corner radius).
-        // The text-hiding opaque mask stops at that exact `body_pr` boundary, so it covers 100%
-        // of overflowing text while never touching any rounded corner.
         let body_pr: f32 = if has_outside {
-            // The overlay sits flush with this padding, giving the label-to-divider gap.
             ACTION_GAP
         } else if has_inline {
-            12.0
+            BODY_RIGHT_PAD_INLINE
         } else {
-            16.0
+            BODY_RIGHT_PAD_DEFAULT
         };
         let overlay_right: f32 = if has_overlay_btn {
             ACTION_EDGE_INSET
         } else {
             body_pr
         };
+        // Stop the opaque text mask at body_pr so it never touches rounded row corners.
         let mask_right_inset = (body_pr - overlay_right).max(0.0);
 
         let hover_surface = colors.hover_surface;
         let active_surface = colors.active_surface;
-        let action_fg = colors.action_fg;
-        let divider_color = colors.divider;
 
         let content_col = div()
             .relative()
@@ -371,128 +496,18 @@ impl IntoElement for DetailActionRow {
             })
             .when(clickable, |col| {
                 col.when_some(self.primary_label, |col, primary_label| {
-                    let primary_icon = self.primary_icon;
-                    let overlay_button = self.overlay_button;
-                    let fade_width = self.fade_width;
-
-                    // Both mask parts set `.cursor_pointer()` so GPUI's `should_insert_hitbox`
-                    // allocates a hitbox and registers their `.group_active` listeners.
-                    let fade_cap = div()
-                        .id(fade_id)
-                        .w(px(fade_width))
-                        .h_full()
-                        .flex_shrink_0()
-                        .cursor_pointer()
-                        .bg(left_fade_gradient(hover_surface))
-                        .group_active(row_group.clone(), move |s| {
-                            s.bg(left_fade_gradient(active_surface))
-                        });
-
-                    #[cfg(test)]
-                    let fade_cap = fade_cap.debug_selector({
-                        let key = self.key.clone();
-                        move || format!("drow-fade:{key}")
-                    });
-
-                    let opaque_mask = div()
-                        .id(mask_id)
-                        .flex_1()
-                        .h_full()
-                        .cursor_pointer()
-                        .bg(hover_surface)
-                        .group_active(row_group.clone(), move |s| s.bg(active_surface));
-
-                    #[cfg(test)]
-                    let opaque_mask = opaque_mask.debug_selector({
-                        let key = self.key.clone();
-                        move || format!("drow-mask:{key}")
-                    });
-
-                    let actions = div()
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .h_full()
-                        .pl(px(fade_width + 4.0))
-                        .when(has_overlay_btn, |el| el.gap(px(ACTION_GAP)))
-                        .child({
-                            let label = div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .text_sm()
-                                .font_semibold()
-                                .text_color(action_fg)
-                                .when_some(primary_icon, |el, icon| {
-                                    el.child(Icon::new(icon).size(px(15.0)).text_color(action_fg))
-                                })
-                                .child(primary_label);
-
-                            #[cfg(test)]
-                            let label = label.debug_selector({
-                                let key = self.key.clone();
-                                move || format!("drow-primary:{key}")
-                            });
-
-                            label
-                        })
-                        .when_some(overlay_button, |el, btn| {
-                            let btn_wrap = div()
-                                .flex()
-                                .items_center()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .child(btn.into_row_button(&colors));
-
-                            #[cfg(test)]
-                            let btn_wrap = btn_wrap.debug_selector({
-                                let key = self.key.clone();
-                                move || format!("drow-ov-btn:{key}")
-                            });
-
-                            let divider = div().w(px(1.0)).h(px(22.0)).bg(divider_color);
-
-                            #[cfg(test)]
-                            let divider = divider.debug_selector({
-                                let key = self.key.clone();
-                                move || format!("drow-divider:{key}")
-                            });
-
-                            el.child(divider).child(btn_wrap)
-                        });
-
-                    #[cfg(test)]
-                    let actions = actions.debug_selector({
-                        let key = self.key.clone();
-                        move || format!("drow-actions:{key}")
-                    });
-
-                    let overlay = div()
-                        .absolute()
-                        .right(px(overlay_right))
-                        .top_0()
-                        .bottom_0()
-                        .flex()
-                        .items_stretch()
-                        .opacity(0.0)
-                        .group_hover(row_group.clone(), |s| s.opacity(1.0))
-                        // Text-hiding backdrop: strictly inside the non-curved text area.
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left_0()
-                                .right(px(mask_right_inset))
-                                .flex()
-                                .items_stretch()
-                                .child(fade_cap)
-                                .child(opaque_mask),
-                        )
-                        .child(actions);
-
-                    col.child(overlay)
+                    col.child(build_hover_overlay(
+                        &self.key,
+                        &row_group,
+                        colors,
+                        primary_label,
+                        self.primary_icon,
+                        self.overlay_button,
+                        self.fade_width,
+                        overlay_right,
+                        mask_right_inset,
+                        variant_tag,
+                    ))
                 })
             });
 
@@ -503,8 +518,6 @@ impl IntoElement for DetailActionRow {
             .flex()
             .items_stretch()
             .w_full()
-            // Only the row container itself touches the card border, so corner radii live
-            // exclusively here; hover and active fills cover the entire row uniformly.
             .rounded_tl(top_r)
             .rounded_tr(top_r)
             .rounded_bl(bot_r)
@@ -536,41 +549,7 @@ impl IntoElement for DetailActionRow {
                 row.child(trailing_wrap)
             })
             .when_some(self.outside_trailing, |row, btn| {
-                let divider = div()
-                    .w(px(1.0))
-                    .h(px(22.0))
-                    .bg(divider_color)
-                    .opacity(0.0)
-                    .group_hover(row_group.clone(), |s| s.opacity(1.0));
-
-                #[cfg(test)]
-                let divider = divider.debug_selector({
-                    let key = self.key.clone();
-                    move || format!("drow-divider:{key}")
-                });
-
-                let trailing_wrap = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(ACTION_GAP))
-                    .pr(px(ACTION_EDGE_INSET))
-                    .flex_shrink_0()
-                    .cursor_default()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(divider)
-                    // No extra resting dim: `button_fg` is already muted, so the always-visible
-                    // Hide icon matches the hover-only Show icon it replaces.
-                    .child(btn.into_row_button(&colors));
-
-                #[cfg(test)]
-                let trailing_wrap = trailing_wrap.debug_selector({
-                    let key = self.key.clone();
-                    move || format!("drow-outside:{key}")
-                });
-
-                row.child(trailing_wrap)
+                row.child(build_outside_trailing(&self.key, &row_group, colors, btn))
             });
 
         #[cfg(test)]
@@ -583,11 +562,6 @@ impl IntoElement for DetailActionRow {
     }
 }
 
-/// Bordered rounded card containing stacked `DetailActionRow`s.
-///
-/// Automatically sets `border_bottom` and inner corner radii (`11px` inside the
-/// `12px` outer radius + `1px` border) on the first and last rows so hover and
-/// active backgrounds never bleed outside the card's rounded corners.
 pub struct DetailRowCard {
     border: Hsla,
     background: Hsla,
@@ -640,12 +614,6 @@ impl IntoElement for DetailRowCard {
     }
 }
 
-/// Tinted multi-line detail card shared by KDBX `Notes` and multi-line custom fields.
-///
-/// When `header_hide` is provided (revealed protected multi-line field), the Hide
-/// button sits in-flow in the header row alongside a hover-only Copy button so
-/// revealed text is never obscured. Otherwise, action buttons float in the
-/// top-right corner on hover with a short transparent-to-opaque fade cap.
 pub struct DetailNoteCard {
     key: SharedString,
     label: SharedString,
@@ -972,8 +940,6 @@ mod tests {
         let mask_bounds = selector_bounds(&mut cx, "drow-mask:test");
         let ov_btn_center = selector_center(&mut cx, "drow-ov-btn:test");
 
-        // The opaque text mask must stop at least 16px before the row's right edge so it never
-        // touches the 11px card / 8px standalone corner arcs.
         let right_clearance = f32::from(outer_bounds.right()) - f32::from(mask_bounds.right());
         assert!(
             right_clearance >= 15.5,
@@ -983,7 +949,6 @@ mod tests {
         let left_text_pt = point(outer_bounds.origin.x + px(24.0), outer_bounds.center().y);
         let copy_label_pt = point(mask_bounds.origin.x + px(14.0), mask_bounds.center().y);
 
-        // 0. While idle (not hovered), neither the row nor the overlay paints hover_surface.
         assert_ne!(
             quad_background_for(&mut cx, "drow-outer:test"),
             Some(Background::from(colors.hover_surface))
@@ -993,7 +958,6 @@ mod tests {
             Some(Background::from(colors.hover_surface))
         );
 
-        // 1. Hovering the row paints hover_surface across outer row, fade cap, and text mask.
         move_mouse(&mut cx, left_text_pt);
         assert_eq!(
             quad_background_for(&mut cx, "drow-outer:test"),
@@ -1008,7 +972,6 @@ mod tests {
             Some(Background::from(colors.hover_surface))
         );
 
-        // 2. Pressing on left text updates outer row, fade cap, AND text mask to active_surface.
         mouse_down(&mut cx, left_text_pt);
         assert_eq!(
             quad_background_for(&mut cx, "drow-outer:test"),
@@ -1025,7 +988,6 @@ mod tests {
         mouse_up(&mut cx, left_text_pt);
         assert_eq!(primary_clicks.get(), 1);
 
-        // 3. After mouse up, outer row, fade cap, and text mask return to hover_surface.
         assert_eq!(
             quad_background_for(&mut cx, "drow-outer:test"),
             Some(Background::from(colors.hover_surface))
@@ -1039,7 +1001,6 @@ mod tests {
             Some(Background::from(colors.hover_surface))
         );
 
-        // 4. Pressing directly on "Copy" ALSO turns everything active and copies.
         move_mouse(&mut cx, copy_label_pt);
         mouse_down(&mut cx, copy_label_pt);
         assert_eq!(
@@ -1058,7 +1019,6 @@ mod tests {
         assert_eq!(primary_clicks.get(), 2);
         assert_eq!(overlay_clicks.get(), 0);
 
-        // 4b. Pressing directly on the left fade cap ALSO activates everything and copies.
         move_mouse(&mut cx, fade_center);
         mouse_down(&mut cx, fade_center);
         assert_eq!(
@@ -1076,14 +1036,11 @@ mod tests {
         mouse_up(&mut cx, fade_center);
         assert_eq!(primary_clicks.get(), 3);
 
-        // 5. Hovering the secondary "Show" button keeps the overlay opaque (does not vanish!),
-        //    and clicking it fires ONLY Show without flashing the row active or triggering Copy.
         move_mouse(&mut cx, ov_btn_center);
         assert_eq!(
             quad_background_for(&mut cx, "drow-mask:test"),
             Some(Background::from(colors.hover_surface))
         );
-        // The hovered button deepens the row's teal tint instead of the ghost variant's gray.
         assert_eq!(
             quad_background_for(&mut cx, "drow-ov-btn:test"),
             Some(Background::from(test_button_hover()))
@@ -1115,7 +1072,6 @@ mod tests {
         let outer_bounds = selector_bounds(&mut cx, "drow-outer:test");
         let left_pt = point(outer_bounds.origin.x + px(24.0), outer_bounds.center().y);
 
-        // Clicking outside Hide button does NOT activate row or trigger Copy.
         move_mouse(&mut cx, outside_center);
         mouse_down(&mut cx, outside_center);
         assert_eq!(
@@ -1130,7 +1086,6 @@ mod tests {
         assert_eq!(outside_clicks.get(), 1);
         assert_eq!(primary_clicks.get(), 0);
 
-        // Clicking primary region activates the entire outer row (including behind Hide) + mask and fires Copy.
         move_mouse(&mut cx, left_pt);
         mouse_down(&mut cx, left_pt);
         assert_eq!(
@@ -1208,7 +1163,6 @@ mod tests {
             })
         };
 
-        // Top row (r0): outer owns top 11px corners; text mask stays strictly inside (> 11px from right edge).
         let r0_outer = selector_bounds(&mut cx, "drow-outer:r0");
         let r0_mask = selector_bounds(&mut cx, "drow-mask:r0");
         assert!(f32::from(r0_outer.right()) - f32::from(r0_mask.right()) > CARD_INNER_RADIUS);
@@ -1225,7 +1179,6 @@ mod tests {
         );
         mouse_up(&mut cx, r0_pt);
 
-        // Bottom row (r1, with Hide): single outer quad covers full width (including behind Hide) with bottom 11px corners.
         let r1_outer = selector_bounds(&mut cx, "drow-outer:r1");
         let r1_mask = selector_bounds(&mut cx, "drow-mask:r1");
         assert!(f32::from(r1_outer.right()) - f32::from(r1_mask.right()) > CARD_INNER_RADIUS);
@@ -1262,8 +1215,6 @@ mod tests {
                         .child(div().text_xs().child("Password"))
                         .child(div().text_sm().child("••••••••••"))
                 };
-                // Same row in its masked (`Copy | Show` overlay) and revealed
-                // (`Copy | Hide` in-flow trailing) states, stacked in one card.
                 let masked = DetailActionRow::new("masked", self.colors, body())
                     .primary_action("Copy", |_, _, _| {})
                     .overlay_button(DetailRowButton::new(
@@ -1310,7 +1261,6 @@ mod tests {
 
         assert_same_x(&mut cx, "drow-primary:masked", "drow-primary:revealed");
         assert_same_x(&mut cx, "drow-divider:masked", "drow-divider:revealed");
-        // The overlay button wrapper and the trailing strip both end at the button's right edge.
         let show = selector_bounds(&mut cx, "drow-ov-btn:masked");
         let hide_strip = selector_bounds(&mut cx, "drow-outside:revealed");
         let hide_right = f32::from(hide_strip.right()) - ACTION_EDGE_INSET;

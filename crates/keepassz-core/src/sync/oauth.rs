@@ -14,30 +14,17 @@ use url::Url;
 use crate::sync::{SyncError, SyncResultVal};
 
 pub const DEFAULT_OAUTH_PORT: u16 = 53682;
-/// Registered loopback callback ports for KeePassZ's built-in Dropbox app.
-///
-/// Dropbox requires exact-match redirect URIs (no RFC 8252 dynamic loopback port matching), so we
-/// pre-register several ports spread across the 1024–32767 range — outside Linux's default
-/// ephemeral range (32768–60999) and Windows/macOS ephemeral + Hyper-V excluded port ranges
-/// (49152–65535) — and keep [`DEFAULT_OAUTH_PORT`] as a final fallback.
+// Dropbox requires exact-match redirect URIs; ports stay outside OS ephemeral / Hyper-V ranges.
 pub const DROPBOX_OAUTH_PORTS: &[u16] = &[17382, 23482, 29182, 31482, DEFAULT_OAUTH_PORT];
 pub const DROPBOX_REDIRECT_URI: &str = "http://127.0.0.1:53682/oauth/dropbox/callback";
 pub const GOOGLE_REDIRECT_URI: &str = "http://127.0.0.1/oauth/google/callback";
 pub const ONEDRIVE_REDIRECT_URI: &str = "http://localhost/oauth/onedrive/callback";
 
-/// Built-in public PKCE App Key for KeePassZ Dropbox integration (dev status; no client secret).
 pub const BUILTIN_DROPBOX_APP_KEY: &str = "n6b3pv7vzfza41o";
 
-/// Built-in Microsoft Entra ID application (client) ID for KeePassZ OneDrive integration.
-/// Public client (personal Microsoft accounts, PKCE + loopback redirect; no client secret).
 pub const BUILTIN_ONEDRIVE_CLIENT_ID: &str = "877737f6-20c9-460f-81d0-83d9e3a2ba8f";
 
-/// Salt for the built-in credential obfuscation key (`SHA-256("keepassz" || salt)`).
-///
-/// Google "Desktop app" OAuth clients are distributed inside the binary and Google does not
-/// treat their client secret as confidential (PKCE + loopback redirect protect the flow).
-/// The values below are only obfuscated so they are not trivially grep-able / scraped from
-/// the public repository; this is not a security boundary.
+// Obfuscated only to deter repo scraping; Google desktop OAuth secrets are public (PKCE protects the flow).
 const BUILTIN_CREDENTIAL_SALT: &[u8] = b"55ExdFiiom3ZoWW36ZkFRDWm";
 
 #[rustfmt::skip]
@@ -56,8 +43,6 @@ const BUILTIN_GOOGLE_CLIENT_SECRET_ENC: [u8; 35] = [
     0x58, 0x8d, 0x89,
 ];
 
-/// Decrypts a built-in credential: XOR with a SHA-256 counter-mode keystream derived from
-/// `SHA-256(SHA-256("keepassz" || salt) || label)`.
 fn decode_builtin_credential(label: &str, data: &[u8]) -> String {
     let key = Sha256::new()
         .chain_update(b"keepassz")
@@ -93,12 +78,16 @@ fn builtin_google_client_secret() -> String {
     decode_builtin_credential("google_client_secret", &BUILTIN_GOOGLE_CLIENT_SECRET_ENC)
 }
 
-/// Non-sensitive Google Drive scope: grants access only to files created by KeePassZ or
-/// explicitly chosen by the user via Google Picker (no CASA audit required).
+// Non-sensitive scope (no CASA audit); accesses only app-created or Picker-selected files.
 pub const GOOGLE_DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 
-/// Delegated scopes for personal OneDrive (Microsoft Graph).
 pub const ONEDRIVE_SCOPES: &str = "Files.ReadWrite User.Read offline_access";
+
+const OAUTH_CALLBACK_TIMEOUT: Duration = Duration::from_secs(180);
+const CALLBACK_POLL_INTERVAL: Duration = Duration::from_millis(25);
+const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const PORT_BIND_MAX_ROUNDS: usize = 8;
+const PORT_BIND_RETRY_DELAY: Duration = Duration::from_millis(25);
 
 const DROPBOX_AUTH_URL: &str = "https://www.dropbox.com/oauth2/authorize";
 const DROPBOX_TOKEN_URL: &str = "https://api.dropboxapi.com/oauth2/token";
@@ -130,22 +119,17 @@ pub struct OAuthTokens {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteVaultFile {
     pub name: String,
-    /// Full path for Dropbox (`/KeePassZ/Personal.kdbx`), file ID for Google Drive / OneDrive.
     pub path_or_id: String,
-    /// Optional human-readable folder path (used by OneDrive / Dropbox).
     pub display_path: Option<String>,
     pub size: Option<u64>,
     pub modified: Option<String>,
 }
 
-/// Entry shown in the interactive remote folder browser (folders and `.kdbx` files).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteBrowserItem {
     pub name: String,
     pub is_folder: bool,
-    /// Full path for Dropbox (`/Docs/Vault.kdbx`), or Graph item ID for OneDrive.
     pub path_or_id: String,
-    /// Human-readable full path from the drive root (e.g. `/Docs` or `/Docs/Vault.kdbx`).
     pub display_path: String,
     pub size: Option<u64>,
     pub modified: Option<String>,
@@ -319,8 +303,15 @@ pub fn build_onedrive_auth_url(
     Ok(url.into())
 }
 
-/// Bind a loopback HTTP listener on `127.0.0.1:<port>`, wait for the OAuth2 redirect callback,
-/// validate `state`, return the authorization `code`, and serve a clean confirmation page.
+fn drain_http_headers(reader: &mut BufReader<std::net::TcpStream>) {
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+    }
+}
+
 pub fn wait_for_oauth_callback(
     listener: TcpListener,
     expected_path: &str,
@@ -331,8 +322,6 @@ pub fn wait_for_oauth_callback(
     wait_for_oauth_callback_cancellable(listener, expected_path, expected_state, timeout, &never)
 }
 
-/// Cancellable variant of [`wait_for_oauth_callback`]. Returns `Err(SyncError::Cancelled)` promptly
-/// when `cancel` is set to `true`, dropping `listener` so the loopback port is freed immediately.
 pub fn wait_for_oauth_callback_cancellable(
     listener: TcpListener,
     expected_path: &str,
@@ -357,22 +346,13 @@ pub fn wait_for_oauth_callback_cancellable(
         match listener.accept() {
             Ok((stream, _)) => {
                 let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = stream.set_read_timeout(Some(CALLBACK_READ_TIMEOUT));
                 let mut reader = BufReader::new(stream);
                 let mut first_line = String::new();
                 if reader.read_line(&mut first_line).unwrap_or(0) == 0 {
                     continue;
                 }
-                // Drain remaining request headers.
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0
-                        || line == "\r\n"
-                        || line == "\n"
-                    {
-                        break;
-                    }
-                }
+                drain_http_headers(&mut reader);
                 let raw_target = first_line.split_whitespace().nth(1).unwrap_or("/");
                 let parsed = Url::parse(&format!("http://127.0.0.1{raw_target}"))
                     .map_err(|e| SyncError::Protocol(e.to_string()))?;
@@ -443,7 +423,7 @@ pub fn wait_for_oauth_callback_cancellable(
                 return Ok(auth_code);
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(25));
+                std::thread::sleep(CALLBACK_POLL_INTERVAL);
             }
             Err(e) => return Err(SyncError::Network(e.to_string())),
         }
@@ -547,7 +527,6 @@ pub fn exchange_dropbox_code(
         .read_json()
         .map_err(|e| SyncError::Protocol(e.to_string()))?;
 
-    // Best-effort account email/name lookup.
     let mut account_label = String::new();
     if let Ok(mut acc_resp) = agent
         .post(account_url)
@@ -685,10 +664,8 @@ pub fn exchange_onedrive_code(
     })
 }
 
-/// Interactive browser OAuth2 PKCE flow, split so the caller can open the authorization URL
-/// itself. GUI callers should open [`PendingOAuth::auth_url`] through the toolkit (gpui's
-/// `cx.open_url` passes an `xdg_activation_v1` token on Wayland, so compositors focus the browser
-/// instead of keeping KeePassZ in front), then run [`PendingOAuth::finish`] on a background thread.
+// Split so GUI callers can open auth_url via the toolkit (Wayland xdg_activation_v1 focus),
+// then wait for the callback on a background thread.
 pub struct PendingOAuth {
     provider: OAuthProvider,
     listener: TcpListener,
@@ -712,13 +689,10 @@ enum OAuthProvider {
 }
 
 impl PendingOAuth {
-    /// Authorization URL to open in the user's browser.
     pub fn auth_url(&self) -> &str {
         &self.auth_url
     }
 
-    /// Waits for the loopback redirect (up to 3 minutes, or until `cancel` is set) and exchanges
-    /// the authorization code for tokens. Blocking: call from a background thread.
     pub fn finish(self, cancel: &AtomicBool) -> SyncResultVal<OAuthTokens> {
         let callback_path = match self.provider {
             OAuthProvider::Dropbox { .. } => "/oauth/dropbox/callback",
@@ -729,7 +703,7 @@ impl PendingOAuth {
             self.listener,
             callback_path,
             &self.state,
-            Duration::from_secs(180),
+            OAUTH_CALLBACK_TIMEOUT,
             cancel,
         )?;
         let verifier = &self.pkce.verifier;
@@ -766,16 +740,12 @@ impl PendingOAuth {
         }
     }
 
-    /// Opens the authorization URL with the platform launcher (no activation token on Wayland)
-    /// and completes the flow. Blocking.
     fn open_and_finish(self, cancel: &AtomicBool) -> SyncResultVal<OAuthTokens> {
         open_in_browser(&self.auth_url)?;
         self.finish(cancel)
     }
 }
 
-/// Binds an OS-assigned ephemeral loopback port (`127.0.0.1:0`) for RFC 8252-compliant providers
-/// (Google Drive, OneDrive) that accept any loopback port dynamically.
 fn bind_ephemeral_oauth_listener() -> SyncResultVal<(TcpListener, u16)> {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|e| SyncError::Network(format!("Failed to bind local OAuth callback: {e}")))?;
@@ -786,16 +756,10 @@ fn bind_ephemeral_oauth_listener() -> SyncResultVal<(TcpListener, u16)> {
     Ok((listener, port))
 }
 
-/// Tries to bind each candidate loopback port in order, falling back across both `AddrInUse` and
-/// OS-level restrictions such as Windows Hyper-V excluded port ranges (`PermissionDenied`).
-///
-/// If every candidate fails and at least one failed with `AddrInUse`, retries briefly so cancelling
-/// and immediately restarting a single-port custom Dropbox flow waits for the previous background
-/// thread to drop its listener.
+// Falls back across AddrInUse/PermissionDenied (Hyper-V excluded ports) and retries briefly on AddrInUse.
 fn bind_oauth_listener_from_ports(ports: &[u16]) -> SyncResultVal<(TcpListener, u16)> {
     let mut last_err = None;
-    let max_rounds = 8;
-    for round in 0..max_rounds {
+    for round in 0..PORT_BIND_MAX_ROUNDS {
         let mut saw_addr_in_use = false;
         for &port in ports {
             match TcpListener::bind(("127.0.0.1", port)) {
@@ -814,8 +778,8 @@ fn bind_oauth_listener_from_ports(ports: &[u16]) -> SyncResultVal<(TcpListener, 
                 }
             }
         }
-        if saw_addr_in_use && round + 1 < max_rounds {
-            std::thread::sleep(Duration::from_millis(25));
+        if saw_addr_in_use && round + 1 < PORT_BIND_MAX_ROUNDS {
+            std::thread::sleep(PORT_BIND_RETRY_DELAY);
         } else {
             break;
         }
@@ -829,7 +793,6 @@ fn bind_oauth_listener_from_ports(ports: &[u16]) -> SyncResultVal<(TcpListener, 
     )))
 }
 
-/// Prepares the Dropbox OAuth2 PKCE flow (binds the loopback callback; non-blocking).
 pub fn begin_dropbox_oauth(app_key: &str) -> SyncResultVal<PendingOAuth> {
     let app_key = app_key.trim();
     if app_key.is_empty() {
@@ -859,9 +822,6 @@ pub fn begin_dropbox_oauth(app_key: &str) -> SyncResultVal<PendingOAuth> {
     })
 }
 
-/// Prepares the Google Drive OAuth2 PKCE flow (`drive.file` scope; non-blocking).
-/// Set `trigger_picker = true` when linking an existing `.kdbx` file so Google opens
-/// its hosted file picker during sign-in.
 pub fn begin_google_oauth(
     client_id: &str,
     client_secret: &str,
@@ -891,7 +851,6 @@ pub fn begin_google_oauth(
     })
 }
 
-/// Prepares the personal OneDrive (Microsoft Account) OAuth2 PKCE flow (non-blocking).
 pub fn begin_onedrive_oauth(client_id: &str) -> SyncResultVal<PendingOAuth> {
     let client_id = client_id.trim();
     if client_id.is_empty() {
@@ -916,13 +875,11 @@ pub fn begin_onedrive_oauth(client_id: &str) -> SyncResultVal<PendingOAuth> {
     })
 }
 
-/// Interactive browser OAuth2 PKCE flow for Dropbox (blocking; opens the browser itself).
 pub fn run_dropbox_oauth(app_key: &str) -> SyncResultVal<OAuthTokens> {
     let never = AtomicBool::new(false);
     run_dropbox_oauth_cancellable(app_key, &never)
 }
 
-/// Cancellable variant of [`run_dropbox_oauth`].
 pub fn run_dropbox_oauth_cancellable(
     app_key: &str,
     cancel: &AtomicBool,
@@ -930,7 +887,6 @@ pub fn run_dropbox_oauth_cancellable(
     begin_dropbox_oauth(app_key)?.open_and_finish(cancel)
 }
 
-/// Interactive browser OAuth2 PKCE flow for Google Drive (blocking; opens the browser itself).
 pub fn run_google_oauth(
     client_id: &str,
     client_secret: &str,
@@ -940,7 +896,6 @@ pub fn run_google_oauth(
     run_google_oauth_cancellable(client_id, client_secret, trigger_picker, &never)
 }
 
-/// Cancellable variant of [`run_google_oauth`].
 pub fn run_google_oauth_cancellable(
     client_id: &str,
     client_secret: &str,
@@ -950,13 +905,11 @@ pub fn run_google_oauth_cancellable(
     begin_google_oauth(client_id, client_secret, trigger_picker)?.open_and_finish(cancel)
 }
 
-/// Interactive browser OAuth2 PKCE flow for personal OneDrive (blocking; opens the browser).
 pub fn run_onedrive_oauth(client_id: &str) -> SyncResultVal<OAuthTokens> {
     let never = AtomicBool::new(false);
     run_onedrive_oauth_cancellable(client_id, &never)
 }
 
-/// Cancellable variant of [`run_onedrive_oauth`].
 pub fn run_onedrive_oauth_cancellable(
     client_id: &str,
     cancel: &AtomicBool,

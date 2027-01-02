@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { sendBg } from "../../shared/browser-api";
+import { sendBackgroundMessage } from "../../shared/browser-api";
 import { customFieldDisplayLabel, strengthLabel, t } from "../../shared/i18n";
 import type { EntryDetail, IconBundle } from "../../shared/types";
 import { EntryBadge } from "../components/EntryBadge";
@@ -8,8 +8,6 @@ import { Countdown, Password } from "../components/Entry";
 import { IconCopy, IconEye, IconEyeOff, IconPasskey } from "../components/Icons";
 import { fieldTypography, strengthStyle } from "./presentation";
 
-// The primary action floats over the value. A separate button keeps secondary
-// actions keyboard accessible without nesting controls or reflowing long values.
 function Field({ label, children, onClick, action, actionTitle, idle, secondary, persistent, trailing }: {
   label: string;
   children: ComponentChildren;
@@ -74,7 +72,6 @@ function Note({ label, value, onCopy }: { label: string; value: string; onCopy: 
   );
 }
 
-// Keyed by UUID so changing selection resets scroll, reveal state and in-flight requests.
 export function Detail({ uuid, icons, dark, onFill, copy }: {
   uuid: string;
   icons: IconBundle;
@@ -90,7 +87,7 @@ export function Detail({ uuid, icons, dark, onFill, copy }: {
     let cancelled = false;
     let timer: ReturnType<typeof setInterval> | undefined;
     const refresh = async () => {
-      const res = await sendBg<{ entry: EntryDetail; icons?: IconBundle }>({
+      const res = await sendBackgroundMessage<{ entry: EntryDetail; icons?: IconBundle }>({
         type: "get-entry", uuid, includeSecret: false,
       });
       if (cancelled || !res.entry) return;
@@ -122,7 +119,7 @@ export function Detail({ uuid, icons, dark, onFill, copy }: {
   }, [uuid]);
 
   const withPassword = async (action: (password: string) => void) => {
-    const res = await sendBg<{ entry: EntryDetail }>({ type: "get-entry", uuid, includeSecret: true });
+    const res = await sendBackgroundMessage<{ entry: EntryDetail }>({ type: "get-entry", uuid, includeSecret: true });
     if (res.entry?.password) action(res.entry.password);
   };
 
@@ -136,7 +133,7 @@ export function Detail({ uuid, icons, dark, onFill, copy }: {
     <section class="kpz-detail">
       <div class="kpz-detail-toolbar">
         <button class="kpz-btn kpz-compact" title={t("ext.detail.open_in_app_tooltip")} onClick={async () => {
-          await sendBg({ type: "open-entry", uuid });
+          await sendBackgroundMessage({ type: "open-entry", uuid });
           window.close();
         }}>{t("ext.detail.open_in_app")}</button>
         {onFill && <button class="kpz-btn kpz-btn-accent kpz-compact" onClick={onFill}>{t("ext.detail.autofill")}</button>}

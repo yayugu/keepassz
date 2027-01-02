@@ -86,21 +86,18 @@ describe("suggestSiteTitle", () => {
       applicationName: "dev.to",
     })).toBe("dev.to");
 
-    // Reject URL in og:site_name -> recover from title
     expect(suggestSiteTitle({
       url: "https://miro.com/login/",
       title: "Log in | Miro",
       ogSiteName: "https://miro.com/",
     })).toBe("Miro");
 
-    // Reject SEO tagline in og:site_name -> recover brand from it or title
     expect(suggestSiteTitle({
       url: "https://dashboard.render.com/login",
       title: "Login",
       ogSiteName: "Cloud Application Hosting for Developers | Render",
     })).toBe("Render");
 
-    // Reject internal build codename and third-party auth vendor name
     expect(suggestSiteTitle({
       url: "https://ipoteka.alfabank.ru/login",
       title: "Вход",
@@ -113,7 +110,6 @@ describe("suggestSiteTitle", () => {
       applicationName: "FusionAuth",
     })).toBe("Mediahuis");
 
-    // Reject Mastodon hosted-on boilerplate
     expect(suggestSiteTitle({
       url: "https://mstdn.jp/auth/sign_in",
       title: "ログイン - mstdn.jp",
@@ -180,13 +176,11 @@ describe("suggestSiteTitle", () => {
       title: "\u2068Anmelden oder Konto erstellen\u2069 – \u2068Mozilla-Konten\u2069",
     })).toBe("Firefox");
 
-    // Reject promotional CJK tagline and fall back to PSL domain
     expect(suggestSiteTitle({
       url: "https://www.nitori-net.jp/ec/login",
       title: "ログイン | ニトリネット【公式】 家具・インテリア通販",
     })).toBe("Nitori Net");
 
-    // Lowercase domain in title (not intentional lowercase brand) -> Title Case
     expect(suggestSiteTitle({
       url: "https://www.akakce.com/hesabim/giris",
       title: "akakce.com Giriş",
@@ -245,7 +239,6 @@ describe("suggestSiteTitle", () => {
       title: "MyApp - Sign In",
     })).toBe("MyApp (Vercel)");
 
-    // Generic auth subdomains on multi-tenant / private suffixes stay as the platform itself
     expect(suggestSiteTitle({
       url: "https://login.okta.com/",
       title: "Log in to your Okta org",

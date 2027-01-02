@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-/// Well-known desktop cloud-sync or local-sync service detected for a vault's directory.
+const SYNCTHING_ROOT_MARKER: &str = ".stfolder";
+const GDRIVE_VIRTUAL_ROOT_MARKER: &str = ".shortcut-targets-by-id";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncedFolderProvider {
     Dropbox,
@@ -33,7 +35,6 @@ impl SyncedFolderProvider {
     }
 }
 
-/// Result of detecting that a `.kdbx` vault already lives inside a locally-synced folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectedSyncFolder {
     pub provider: SyncedFolderProvider,
@@ -77,12 +78,6 @@ impl DetectionEnv {
     }
 }
 
-/// Detect whether `vault_path` is located inside a well-known cloud or peer-to-peer synced folder
-/// (e.g., Dropbox, OneDrive, iCloud Drive, Google Drive, Syncthing, Nextcloud, Proton Drive).
-///
-/// Detection is strictly local and fast: it checks provider metadata (`info.json`, env vars),
-/// sync-root marker files (`.stfolder`, `.sync_*.db`), macOS `Library/CloudStorage` /
-/// `Library/Mobile Documents`, and standard home-directory folder names.
 pub fn detect_synced_folder(vault_path: &Path) -> Option<DetectedSyncFolder> {
     detect_synced_folder_with_env(vault_path, &DetectionEnv::from_os())
 }
@@ -98,9 +93,15 @@ pub(crate) fn detect_synced_folder_with_env(
         target.parent().map(Path::to_path_buf).unwrap_or(target)
     };
 
-    // 1. Exact configured roots from provider metadata / environment variables.
+    detect_by_configured_roots(&target_dir, env)
+        .or_else(|| detect_macos_roots(&target_dir, env))
+        .or_else(|| detect_by_ancestor_markers(&target_dir))
+        .or_else(|| detect_home_default_folders(&target_dir, env))
+}
+
+fn detect_by_configured_roots(target_dir: &Path, env: &DetectionEnv) -> Option<DetectedSyncFolder> {
     for root in dropbox_info_roots(env) {
-        if path_is_within(&target_dir, &root, env.case_insensitive) {
+        if path_is_within(target_dir, &root, env.case_insensitive) {
             return Some(DetectedSyncFolder {
                 provider: SyncedFolderProvider::Dropbox,
                 root_path: root,
@@ -110,7 +111,7 @@ pub(crate) fn detect_synced_folder_with_env(
 
     for root in &env.onedrive_vars {
         let root = normalize_path(root);
-        if path_is_within(&target_dir, &root, env.case_insensitive) {
+        if path_is_within(target_dir, &root, env.case_insensitive) {
             return Some(DetectedSyncFolder {
                 provider: SyncedFolderProvider::OneDrive,
                 root_path: root,
@@ -118,78 +119,67 @@ pub(crate) fn detect_synced_folder_with_env(
         }
     }
 
-    // 2. macOS File Provider & iCloud Drive roots (`~/Library/CloudStorage/...`,
-    //    `~/Library/Mobile Documents/com~apple~CloudDocs`).
-    if let Some(home) = env.home.as_deref() {
-        let home = normalize_path(home);
-        let icloud_macos = home
-            .join("Library")
-            .join("Mobile Documents")
-            .join("com~apple~CloudDocs");
-        if path_is_within(&target_dir, &icloud_macos, env.case_insensitive) {
+    None
+}
+
+fn detect_macos_roots(target_dir: &Path, env: &DetectionEnv) -> Option<DetectedSyncFolder> {
+    let home = normalize_path(env.home.as_deref()?);
+    let icloud_macos = home
+        .join("Library")
+        .join("Mobile Documents")
+        .join("com~apple~CloudDocs");
+    if path_is_within(target_dir, &icloud_macos, env.case_insensitive) {
+        return Some(DetectedSyncFolder {
+            provider: SyncedFolderProvider::ICloudDrive,
+            root_path: icloud_macos,
+        });
+    }
+
+    let cloud_storage = home.join("Library").join("CloudStorage");
+    detect_macos_cloud_storage(target_dir, &cloud_storage, env)
+}
+
+fn detect_home_default_folders(
+    target_dir: &Path,
+    env: &DetectionEnv,
+) -> Option<DetectedSyncFolder> {
+    let home = normalize_path(env.home.as_deref()?);
+    let candidates: &[(&str, SyncedFolderProvider)] = &[
+        ("Dropbox", SyncedFolderProvider::Dropbox),
+        ("OneDrive", SyncedFolderProvider::OneDrive),
+        ("iCloudDrive", SyncedFolderProvider::ICloudDrive),
+        ("Google Drive", SyncedFolderProvider::GoogleDrive),
+        ("GoogleDrive", SyncedFolderProvider::GoogleDrive),
+        ("Nextcloud", SyncedFolderProvider::Nextcloud),
+        ("ownCloud", SyncedFolderProvider::OwnCloud),
+        ("Proton Drive", SyncedFolderProvider::ProtonDrive),
+        ("pCloudDrive", SyncedFolderProvider::PCloud),
+    ];
+    for (folder_name, provider) in candidates {
+        let root = home.join(folder_name);
+        if path_is_within(target_dir, &root, env.case_insensitive) {
             return Some(DetectedSyncFolder {
-                provider: SyncedFolderProvider::ICloudDrive,
-                root_path: icloud_macos,
+                provider: *provider,
+                root_path: root,
             });
         }
-
-        let cloud_storage = home.join("Library").join("CloudStorage");
-        if let Some(detected) = detect_macos_cloud_storage(&target_dir, &cloud_storage, env) {
-            return Some(detected);
-        }
     }
 
-    // 3. Filesystem sync-root markers on ancestor directories (works anywhere on disk).
-    if let Some(detected) = detect_by_ancestor_markers(&target_dir) {
-        return Some(detected);
-    }
-
-    // 4. Well-known default folder names directly under `$HOME` / `%USERPROFILE%`.
-    if let Some(home) = env.home.as_deref() {
-        let home = normalize_path(home);
-        let candidates: &[(&str, SyncedFolderProvider)] = &[
-            ("Dropbox", SyncedFolderProvider::Dropbox),
-            ("OneDrive", SyncedFolderProvider::OneDrive),
-            ("iCloudDrive", SyncedFolderProvider::ICloudDrive),
-            ("Google Drive", SyncedFolderProvider::GoogleDrive),
-            ("GoogleDrive", SyncedFolderProvider::GoogleDrive),
-            ("Nextcloud", SyncedFolderProvider::Nextcloud),
-            ("ownCloud", SyncedFolderProvider::OwnCloud),
-            ("Proton Drive", SyncedFolderProvider::ProtonDrive),
-            ("pCloudDrive", SyncedFolderProvider::PCloud),
-        ];
-        for (folder_name, provider) in candidates {
-            let root = home.join(folder_name);
-            if path_is_within(&target_dir, &root, env.case_insensitive) {
-                return Some(DetectedSyncFolder {
-                    provider: *provider,
-                    root_path: root,
-                });
-            }
-        }
-        // Windows also uses `OneDrive - <Name>` or `Dropbox (...)` under `%USERPROFILE%`.
-        if let Ok(rel) = strip_prefix_compat(&target_dir, &home, env.case_insensitive)
-            && let Some(first) = rel.components().next()
-        {
-            let name = first.as_os_str().to_string_lossy();
-            let lower = name.to_ascii_lowercase();
-            let provider = if lower.starts_with("onedrive - ") || lower.starts_with("onedrive-") {
-                Some(SyncedFolderProvider::OneDrive)
-            } else if lower.starts_with("dropbox (") {
-                Some(SyncedFolderProvider::Dropbox)
-            } else {
-                None
-            };
-            if let Some(provider) = provider {
-                return Some(DetectedSyncFolder {
-                    provider,
-                    root_path: home.join(first.as_os_str()),
-                });
-            }
-        }
-    }
-
-    None
+    let rel = strip_prefix_compat(target_dir, &home, env.case_insensitive).ok()?;
+    let first = rel.components().next()?;
+    let name = first.as_os_str().to_string_lossy();
+    let lower = name.to_ascii_lowercase();
+    let provider = if lower.starts_with("onedrive - ") || lower.starts_with("onedrive-") {
+        SyncedFolderProvider::OneDrive
+    } else if lower.starts_with("dropbox (") {
+        SyncedFolderProvider::Dropbox
+    } else {
+        return None;
+    };
+    Some(DetectedSyncFolder {
+        provider,
+        root_path: home.join(first.as_os_str()),
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -273,22 +263,19 @@ fn detect_by_ancestor_markers(target_dir: &Path) -> Option<DetectedSyncFolder> {
         if ancestor.as_os_str().is_empty() {
             continue;
         }
-        // Syncthing always creates `.stfolder` at the root of every synced folder.
-        if ancestor.join(".stfolder").exists() {
+        if ancestor.join(SYNCTHING_ROOT_MARKER).exists() {
             return Some(DetectedSyncFolder {
                 provider: SyncedFolderProvider::Syncthing,
                 root_path: ancestor.to_path_buf(),
             });
         }
-        // Google Drive for Desktop virtual drive root marker (`My Drive` / localized + `.shortcut-targets-by-id`).
-        if ancestor.join(".shortcut-targets-by-id").exists() {
+        if ancestor.join(GDRIVE_VIRTUAL_ROOT_MARKER).exists() {
             return Some(DetectedSyncFolder {
                 provider: SyncedFolderProvider::GoogleDrive,
                 root_path: ancestor.to_path_buf(),
             });
         }
-        // Nextcloud / ownCloud desktop client stores `.sync_<hash>.db` in the sync root.
-        if has_nextcloud_sync_db(ancestor) {
+        if has_nextcloud_owncloud_sync_db(ancestor) {
             let is_owncloud = ancestor
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -306,7 +293,7 @@ fn detect_by_ancestor_markers(target_dir: &Path) -> Option<DetectedSyncFolder> {
     None
 }
 
-fn has_nextcloud_sync_db(dir: &Path) -> bool {
+fn has_nextcloud_owncloud_sync_db(dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
     };

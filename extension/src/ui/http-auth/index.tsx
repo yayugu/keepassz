@@ -1,6 +1,6 @@
 import { render } from "preact";
 import { useEffect, useLayoutEffect, useState } from "preact/hooks";
-import { sendBg, subscribeEffectiveTheme } from "../../shared/browser-api";
+import { sendBackgroundMessage, subscribeEffectiveTheme } from "../../shared/browser-api";
 import { applyLocale, t, useDocumentTitle, useLocale } from "../../shared/i18n";
 import { loadSettings } from "../../shared/storage";
 import type { EntrySummary, IconBundle } from "../../shared/types";
@@ -9,6 +9,7 @@ import { EntryBadge } from "../components/EntryBadge";
 import { KpzLogoMark } from "../components/Icons";
 
 const id = new URLSearchParams(location.search).get("id") ?? "";
+const KEEPALIVE_INTERVAL_MS = 20_000;
 
 interface Challenge {
   host: string;
@@ -18,7 +19,7 @@ interface Challenge {
 }
 
 function dismiss(cancel: boolean) {
-  void sendBg({ type: "http-auth-dismiss", id, cancel }).catch(() => window.close());
+  void sendBackgroundMessage({ type: "http-auth-dismiss", id, cancel }).catch(() => window.close());
 }
 
 function HttpAuthApp() {
@@ -38,16 +39,16 @@ function HttpAuthApp() {
     return () => unsubscribe();
   }, []);
   useEffect(() => {
-    void sendBg<Challenge>({ type: "http-auth-get", id }).then((res) => {
+    void sendBackgroundMessage<Challenge>({ type: "http-auth-get", id }).then((res) => {
       if (res?.entries?.length) setChallenge(res);
       else window.close();
     }).catch(() => window.close());
-    // Keep the worker holding the browser's request alive; close orphaned pickers.
-    const timer = setInterval(() => {
-      void sendBg<{ ok: boolean }>({ type: "http-auth-ping", id })
+    // Keep the MV3 service worker alive while it holds the webRequest callback.
+    const keepaliveTimer = setInterval(() => {
+      void sendBackgroundMessage<{ ok: boolean }>({ type: "http-auth-ping", id })
         .then((res) => { if (!res?.ok) window.close(); }).catch(() => window.close());
-    }, 20_000);
-    return () => clearInterval(timer);
+    }, KEEPALIVE_INTERVAL_MS);
+    return () => clearInterval(keepaliveTimer);
   }, []);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -79,7 +80,7 @@ function HttpAuthApp() {
   const signIn = () => {
     if (submitting) return;
     setSubmitting(true);
-    void sendBg({ type: "http-auth-choose", id, uuid: entry.uuid }).catch(() => window.close());
+    void sendBackgroundMessage({ type: "http-auth-choose", id, uuid: entry.uuid }).catch(() => window.close());
   };
   return (
     <main class="kpz-http-auth">

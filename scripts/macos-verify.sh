@@ -1,14 +1,9 @@
 #!/usr/bin/env bash
-# Sandboxed macOS build, launch, and screenshot verification helper for KeePassZ.
-#
-# Isolates XDG_CONFIG_HOME, browser manifests, IPC sockets, and uses a synthetic KDBX4 fixture
-# vault so GUI verification never touches real user vaults or browser settings.
-#
-# Usage:
-#   scripts/macos-verify.sh [--build] [--theme light|dark|system|both] [--out DIR] [--keep-open]
 set -euo pipefail
 
 export PATH="$HOME/.cargo/bin:$PATH"
+
+FIRST_FRAME_SETTLE_SEC=0.7
 
 repo_root="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 do_build=0
@@ -44,7 +39,6 @@ if [ "$do_build" -eq 1 ] || [ ! -x "$repo_root/target/debug/keepassz" ]; then
   cargo build --manifest-path "$repo_root/Cargo.toml" -p keepassz -p keepassz-proxy
 fi
 
-# Find the CGWindowID owned by a PID via Quartz (ships with macOS / Swift).
 find_window_id() {
   local pid="$1"
   swift -e "
@@ -123,8 +117,7 @@ EOF
     return 1
   fi
 
-  # Let the first frame and animations settle.
-  sleep 0.7
+  sleep "$FIRST_FRAME_SETTLE_SEC"
   local shot_path="$out_dir/${name}.png"
   if screencapture -x -l "$wid" "$shot_path" 2>/dev/null && [ -s "$shot_path" ]; then
     echo "[macos-verify] Captured $shot_path (window $wid)"

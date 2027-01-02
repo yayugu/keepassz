@@ -15,8 +15,6 @@ const docTemplate = fs.readFileSync(
   "utf8"
 );
 
-// Sidebar navigation structure. Items whose target page does not exist yet in a
-// locale are automatically omitted so intermediate builds never render 404 links.
 const SIDEBAR_GROUPS = [
   {
     label: "Docs",
@@ -165,7 +163,6 @@ function buildSidebarHtml(locale, currentSlug, existingSlugs) {
 }
 
 function buildPagerHtml(currentSlug, orderedItems) {
-  // Only show sequential Prev/Next pager across Docs pages.
   const guideItems = orderedItems.filter((item) => item.groupLabel === "Docs");
   const idx = guideItems.findIndex((item) => item.slug === currentSlug);
   if (idx === -1 || guideItems.length < 2) return "";
@@ -239,19 +236,22 @@ function syncLandingFaq(indexPath, faqMarkdown) {
   return syncedCount;
 }
 
-// 1. Clean dist and copy static public assets (LP + images)
-fs.rmSync(distDir, { recursive: true, force: true });
-fs.cpSync(publicDir, distDir, { recursive: true });
+function writeLegacySyncRedirect(locale, existingSlugs) {
+  if (!existingSlugs.has("docs/sync") || existingSlugs.has("sync")) return;
+  const targetUrl = urlFor(locale, "docs/sync");
+  const redirectOut =
+    locale === DEFAULT_LOCALE
+      ? path.join(distDir, "sync", "index.html")
+      : path.join(distDir, locale, "sync", "index.html");
+  fs.mkdirSync(path.dirname(redirectOut), { recursive: true });
+  fs.writeFileSync(
+    redirectOut,
+    `<!doctype html><html lang="${escapeHtml(locale)}"><head><meta charset="utf-8"><title>Redirecting…</title><link rel="canonical" href="${SITE_ORIGIN}${targetUrl}"><meta http-equiv="refresh" content="0; url=${escapeHtml(targetUrl)}"><script>location.replace(${JSON.stringify(targetUrl)});</script></head><body><p>Redirecting to <a href="${escapeHtml(targetUrl)}">${escapeHtml(targetUrl)}</a>…</p></body></html>\n`,
+    "utf8"
+  );
+}
 
-// 2. Render Markdown pages per locale
-const locales = fs
-  .readdirSync(contentDir, { withFileTypes: true })
-  .filter((d) => d.isDirectory())
-  .map((d) => d.name);
-
-let pageCount = 0;
-
-for (const locale of locales) {
+function renderLocalePages(locale) {
   const localeDir = path.join(contentDir, locale);
   const mdFiles = collectMarkdownFiles(localeDir);
   const pages = mdFiles.map((rel) => ({
@@ -260,11 +260,11 @@ for (const locale of locales) {
     raw: fs.readFileSync(path.join(localeDir, rel), "utf8"),
   }));
   const existingSlugs = new Set(pages.map((p) => p.slug));
-
   const guideEntryHref = existingSlugs.has("docs")
     ? urlFor(locale, "docs")
     : urlFor(locale, "sync");
 
+  let count = 0;
   for (const page of pages) {
     const { meta, body } = parseFrontmatter(page.raw);
     const { html: htmlBody, toc } = renderMarkdownWithToc(body);
@@ -305,10 +305,7 @@ for (const locale of locales) {
       .replaceAll("{{faq_href}}", escapeHtml(urlFor(locale, "faq")))
       .replaceAll("{{privacy_href}}", escapeHtml(urlFor(locale, "privacy")))
       .replaceAll("{{terms_href}}", escapeHtml(urlFor(locale, "terms")))
-      .replaceAll(
-        "{{nav_guide}}",
-        isGuideNav ? ' aria-current="page"' : ""
-      )
+      .replaceAll("{{nav_guide}}", isGuideNav ? ' aria-current="page"' : "")
       .replaceAll("{{nav_faq}}", isFaqNav ? ' aria-current="page"' : "")
       .replace("{{sidebar}}", sidebarHtml)
       .replace("{{toc}}", tocHtml)
@@ -318,27 +315,24 @@ for (const locale of locales) {
 
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, rendered, "utf8");
-    pageCount += 1;
+    count += 1;
 
     if (locale === DEFAULT_LOCALE && page.slug === "faq") {
       syncLandingFaq(path.join(distDir, "index.html"), body);
     }
   }
 
-  // Keep /sync working as a clean redirect whenever /docs/sync supersedes it.
-  if (existingSlugs.has("docs/sync") && !existingSlugs.has("sync")) {
-    const targetUrl = urlFor(locale, "docs/sync");
-    const redirectOut =
-      locale === DEFAULT_LOCALE
-        ? path.join(distDir, "sync", "index.html")
-        : path.join(distDir, locale, "sync", "index.html");
-    fs.mkdirSync(path.dirname(redirectOut), { recursive: true });
-    fs.writeFileSync(
-      redirectOut,
-      `<!doctype html><html lang="${escapeHtml(locale)}"><head><meta charset="utf-8"><title>Redirecting…</title><link rel="canonical" href="${SITE_ORIGIN}${targetUrl}"><meta http-equiv="refresh" content="0; url=${escapeHtml(targetUrl)}"><script>location.replace(${JSON.stringify(targetUrl)});</script></head><body><p>Redirecting to <a href="${escapeHtml(targetUrl)}">${escapeHtml(targetUrl)}</a>…</p></body></html>\n`,
-      "utf8"
-    );
-  }
+  writeLegacySyncRedirect(locale, existingSlugs);
+  return count;
 }
 
+fs.rmSync(distDir, { recursive: true, force: true });
+fs.cpSync(publicDir, distDir, { recursive: true });
+
+const locales = fs
+  .readdirSync(contentDir, { withFileTypes: true })
+  .filter((d) => d.isDirectory())
+  .map((d) => d.name);
+
+const pageCount = locales.reduce((sum, locale) => sum + renderLocalePages(locale), 0);
 console.log(`Built ${pageCount} Markdown page(s) into site/dist/`);

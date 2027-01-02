@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-/**
- * Zero-dependency Mozilla Add-ons (AMO) API v5 uploader & listed version creator.
- *
- * Environment variables:
- *   AMO_JWT_ISSUER      - AMO API key (JWT issuer, e.g. `user:12345678:987`)
- *   AMO_JWT_SECRET      - AMO API secret (JWT secret)
- *   AMO_ADDON_ID        - Optional; defaults to `keepassz-browser@keepassz.org`
- *   AMO_ZIP_PATH        - Optional; can also be passed via `--zip <path>`
- *   AMO_SOURCE_ZIP_PATH - Optional; can also be passed via `--source <path>`
- *   BUN_VERSION         - Optional; Bun version recorded in reviewer build instructions
- *
- * Flags:
- *   --zip <path>        - Path to the built Firefox extension ZIP
- *   --source <path>     - Path to the repository source archive ZIP for AMO reviewers
- *   --dry-run           - Validate inputs, print approval notes, and exit without calling AMO
- */
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -131,9 +115,7 @@ async function readJsonResponse(res, context) {
   let data = null;
   try {
     data = text ? JSON.parse(text) : {};
-  } catch {
-    // Keep raw text for error diagnostics.
-  }
+  } catch {}
   if (!res.ok) {
     const detail = data ? JSON.stringify(data, null, 2) : text;
     throw new Error(`${context} failed (HTTP ${res.status}):\n${detail}`);

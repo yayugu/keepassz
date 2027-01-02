@@ -8,9 +8,8 @@ use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent}
 
 const DEFAULT_API_BASE: &str = "https://api.dropboxapi.com";
 const DEFAULT_CONTENT_BASE: &str = "https://content.dropboxapi.com";
+const MAX_PAGINATION_PAGES: usize = 5;
 
-/// Dropbox API v2 sync backend with revision-checked optimistic locking (`mode: update`),
-/// transparent OAuth2 token refresh on HTTP 401, and remote `.kdbx` file listing.
 pub struct DropboxBackend {
     remote_path: String,
     access_token: Mutex<SecretString>,
@@ -186,7 +185,6 @@ impl DropboxBackend {
         Ok(parsed.access_token)
     }
 
-    /// Search for `.kdbx` files anywhere in Dropbox using `/2/files/search_v2`.
     pub fn list_kdbx_files(&self) -> SyncResultVal<Vec<RemoteVaultFile>> {
         self.with_auth_retry(|token| {
             let mut found = Vec::new();
@@ -227,7 +225,7 @@ impl DropboxBackend {
                 .read_json()
                 .map_err(|e| SyncError::Protocol(e.to_string()))?;
 
-            for _ in 0..5 {
+            for _ in 0..MAX_PAGINATION_PAGES {
                 for m in page.matches {
                     let Some(entry) = m.metadata.and_then(|w| w.metadata) else {
                         continue;
@@ -272,7 +270,6 @@ impl DropboxBackend {
         })
     }
 
-    /// List immediate subfolders and `.kdbx` files in a Dropbox folder (`""` or `"/"` for root).
     pub fn list_folder(&self, folder_path: &str) -> SyncResultVal<Vec<RemoteBrowserItem>> {
         let trimmed = folder_path.trim().trim_end_matches('/');
         let api_path = if trimmed.is_empty() {
@@ -327,7 +324,7 @@ impl DropboxBackend {
                 .read_json()
                 .map_err(|e| SyncError::Protocol(e.to_string()))?;
 
-            for _ in 0..5 {
+            for _ in 0..MAX_PAGINATION_PAGES {
                 for entry in page.entries {
                     if entry.tag == "folder" {
                         items.push(RemoteBrowserItem {

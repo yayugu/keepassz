@@ -1,6 +1,3 @@
-//! Linux system tray backend using pure-Rust `ksni` (StatusNotifierItem over D-Bus)
-//! with live `org.freedesktop.portal.Settings` `color-scheme` tracking.
-
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +19,9 @@ const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const PORTAL_SETTINGS_IFACE: &str = "org.freedesktop.portal.Settings";
 const APPEARANCE_NAMESPACE: &str = "org.freedesktop.appearance";
 const COLOR_SCHEME_KEY: &str = "color-scheme";
+const COLOR_SCHEME_PREFER_DARK: u32 = 1;
+const COLOR_SCHEME_PREFER_LIGHT: u32 = 2;
+const DEFAULT_PANEL_DARK: bool = true;
 
 struct KeePassZTray {
     tx: async_channel::Sender<TrayEvent>,
@@ -56,9 +56,7 @@ impl KeePassZTray {
 }
 
 impl Tray for KeePassZTray {
-    // Left-click invokes `activate` directly on KDE, Hyprland/Quickshell, Waybar, XFCE, etc.
-    // Hosts that prefer menus on click (e.g. Ubuntu AppIndicator) still get `menu()` with
-    // "Open KeePassZ" as the primary item.
+    // Left-click invokes activate() directly; hosts that prefer menus (e.g. AppIndicator) still use menu().
     const MENU_ON_ACTIVATE: bool = false;
 
     fn id(&self) -> String {
@@ -126,8 +124,7 @@ impl Tray for KeePassZTray {
         if self.available.swap(false, Ordering::SeqCst) {
             let _ = self.tx.try_send(TrayEvent::AvailabilityChanged(false));
         }
-        // Keep the service listening so tray icons recover automatically when the shell
-        // restarts or an SNI host (such as AppIndicator) is enabled later.
+        // Keep listening so the icon recovers when the shell restarts or an SNI host appears later.
         true
     }
 }
@@ -163,9 +160,8 @@ impl PlatformTray {
         std::thread::Builder::new()
             .name("keepassz-tray-init".into())
             .spawn(move || {
-                // Default to dark panel when the desktop does not declare a color-scheme
-                // preference (most Linux top bars / panels default dark).
-                let os_dark = read_portal_color_scheme_dark().unwrap_or(true);
+                // Default to dark panel when the desktop declares no color-scheme preference.
+                let os_dark = read_portal_color_scheme_dark().unwrap_or(DEFAULT_PANEL_DARK);
                 let (cur_style, cur_theme) = {
                     let guard = shared_bg.lock().expect("tray mutex poisoned");
                     (guard.style, guard.theme)
@@ -181,10 +177,10 @@ impl PlatformTray {
                     available: Arc::clone(&available),
                 };
                 // Flatpak sandboxes cannot own arbitrary well-known bus names.
-                let is_flatpak = Path::new("/.flatpak-info").exists();
+                let disable_dbus_name = is_flatpak();
 
                 match tray
-                    .disable_dbus_name(is_flatpak)
+                    .disable_dbus_name(disable_dbus_name)
                     .assume_sni_available(true)
                     .spawn()
                 {
@@ -233,7 +229,7 @@ impl PlatformTray {
             guard.handle.clone()
         };
         if let Some(handle) = handle {
-            // Update off the GPUI thread so D-Bus I/O never stalls rendering.
+            // Run D-Bus I/O off the GPUI thread.
             std::thread::Builder::new()
                 .name("keepassz-tray-icon".into())
                 .spawn(move || {
@@ -271,6 +267,10 @@ impl PlatformTray {
     }
 }
 
+fn is_flatpak() -> bool {
+    Path::new("/.flatpak-info").exists()
+}
+
 fn build_ksni_icons(style: TrayIconStyle, theme: TrayIconTheme, os_dark: bool) -> Vec<Icon> {
     icon::render_argb32_variants(style, theme, os_dark)
         .into_iter()
@@ -282,20 +282,17 @@ fn build_ksni_icons(style: TrayIconStyle, theme: TrayIconTheme, os_dark: bool) -
         .collect()
 }
 
-/// Parse Freedesktop `color-scheme` (`1` = prefer dark, `2` = prefer light, `0` = no preference)
-/// out of either a direct `Variant::U32` or a nested `Variant::Variant(...)`.
 fn parse_color_scheme_dark(mut value: &Variant<'_>) -> Option<bool> {
     while let Variant::Variant(inner) = value {
         value = inner;
     }
     match value {
-        Variant::U32(1) => Some(true),
-        Variant::U32(2) => Some(false),
+        Variant::U32(COLOR_SCHEME_PREFER_DARK) => Some(true),
+        Variant::U32(COLOR_SCHEME_PREFER_LIGHT) => Some(false),
         _ => None,
     }
 }
 
-/// Read the current Freedesktop portal `color-scheme` setting once at startup.
 fn read_portal_color_scheme_dark() -> Option<bool> {
     zbus::block_on(async {
         let conn = Connection::session().await.ok()?;
@@ -314,8 +311,6 @@ fn read_portal_color_scheme_dark() -> Option<bool> {
     })
 }
 
-/// Watch `org.freedesktop.portal.Settings::SettingChanged` in the background so scheduled or
-/// manual OS light/dark theme switches update the tray icon immediately (even when closed to tray).
 fn spawn_portal_theme_watcher(handle: Handle<KeePassZTray>, shutdown: Arc<AtomicBool>) {
     std::thread::Builder::new()
         .name("keepassz-portal-theme".into())

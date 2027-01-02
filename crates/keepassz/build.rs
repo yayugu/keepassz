@@ -3,6 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const WINDOWS_MAIN_STACK_BYTES: usize = 8 * 1024 * 1024; // Windows defaults to 1 MiB; GPUI debug trees need 8 MiB.
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=locales");
@@ -18,11 +20,29 @@ fn main() {
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let icons_dir = manifest_dir.join("../../data/icons/windows");
-
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let rc_path = out_dir.join("keepassz_icons.rc");
     let res_path = out_dir.join("keepassz_icons.res");
 
+    write_windows_icon_rc(&icons_dir, &rc_path);
+
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if target_env == "gnu" {
+        compile_with_windres(&rc_path, &res_path);
+        println!("cargo:rustc-link-arg=-Wl,--stack,{WINDOWS_MAIN_STACK_BYTES}");
+    } else {
+        compile_with_windows_rc(&rc_path, &res_path);
+        println!("cargo:rustc-link-arg=/STACK:{WINDOWS_MAIN_STACK_BYTES}");
+        // Skip PDB merging in dev builds ([profile.dev] debug = 0) to keep incremental links fast.
+        if env::var("PROFILE").as_deref() == Ok("debug") {
+            println!("cargo:rustc-link-arg=/DEBUG:NONE");
+        }
+    }
+
+    println!("cargo:rustc-link-arg-bin=keepassz={}", res_path.display());
+}
+
+fn write_windows_icon_rc(icons_dir: &Path, rc_path: &Path) {
     // ICON_BIG and ICON_SMALL need different artwork even at the same pixel size.
     let mut rc_content = String::new();
     for (id, variant) in [
@@ -36,27 +56,7 @@ fn main() {
         assert!(path.is_file(), "Missing Windows icon: {}", path.display());
         rc_content.push_str(&format!("{id} ICON \"{}\"\n", rc_escape_path(&path)));
     }
-    fs::write(&rc_path, rc_content).expect("failed to write keepassz_icons.rc");
-
-    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
-    if target_env == "gnu" {
-        compile_with_windres(&rc_path, &res_path);
-        // Match macOS/Linux's 8 MiB default main-thread stack (Windows defaults to 1 MiB,
-        // which unoptimized GPUI render/layout trees can overflow in debug builds).
-        println!("cargo:rustc-link-arg=-Wl,--stack,8388608");
-    } else {
-        compile_with_windows_rc(&rc_path, &res_path);
-        // Match macOS/Linux's 8 MiB default main-thread stack (Windows defaults to 1 MiB,
-        // which unoptimized GPUI render/layout trees can overflow in debug builds).
-        println!("cargo:rustc-link-arg=/STACK:8388608");
-        // Skip PDB emission in `dev` builds (`[profile.dev] debug = 0`) so incremental
-        // `cargo run` does not spend link time merging std/runtime debug info into a PDB.
-        if env::var("PROFILE").as_deref() == Ok("debug") {
-            println!("cargo:rustc-link-arg=/DEBUG:NONE");
-        }
-    }
-
-    println!("cargo:rustc-link-arg-bin=keepassz={}", res_path.display());
+    fs::write(rc_path, rc_content).expect("failed to write keepassz_icons.rc");
 }
 
 fn rc_escape_path(path: &Path) -> String {
@@ -91,8 +91,7 @@ fn compile_with_windres(rc_path: &Path, res_path: &Path) {
     assert!(status.success(), "windres failed with status {status}");
 }
 
-/// Prefer the newest Microsoft Windows SDK `rc.exe` over PATH so third-party tools
-/// (e.g. Borland/Embarcadero `rc.exe`) cannot shadow the MSVC resource compiler.
+// Prefer Microsoft's SDK rc.exe over PATH so third-party rc.exe tools cannot shadow it.
 fn find_windows_sdk_rc() -> Option<PathBuf> {
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("aarch64") => "arm64",

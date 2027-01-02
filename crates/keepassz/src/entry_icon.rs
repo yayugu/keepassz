@@ -1,13 +1,3 @@
-//! Password entry visual badges (`EntryIcon`):
-//! - Curated flat Service Icons & Category Icons (see `docs/entry-icon-design.md`)
-//! - Exact 1:1 device-pixel rasterization (`RenderImage`) to avoid no-mipmap GPU downscaling aliasing,
-//!   done in the background (`IconCache`)
-//! - KDBX4 `CustomIcon` PNG rendering & normalization (128x128 PNG)
-//! - Fallback to KeePassZ's pastel monogram placeholder (`ui_helpers::avatar_badge`)
-//!
-//! Strictly distinct from `app_icon` (OS desktop icon), `brand_icon` (KeePassZ's padlock mark),
-//! and `ExtraIcons` (Lucide UI chrome controls).
-
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -26,11 +16,23 @@ use image::{DynamicImage, Frame, GenericImageView as _, ImageBuffer, Rgba, RgbaI
 use keepassz_core::{EntryIcon, Vault};
 use uuid::Uuid;
 
-use crate::ui_helpers::{avatar_badge, avatar_badge_selected};
+use crate::ui_helpers::{monogram_badge, monogram_badge_selected};
 
 const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
 const MAX_SOURCE_DIM: u32 = 8192;
 const KDBX_ICON_SIZE: u32 = 128;
+
+const WHITE_TILE_LIGHT_HEX: u32 = 0xFFFFFF;
+const WHITE_TILE_DARK_HEX: u32 = 0x2C2F38;
+const NEUTRAL_TILE_LIGHT_HEX: u32 = 0xEEF1F5;
+const NEUTRAL_TILE_DARK_HEX: u32 = 0x2B2E36;
+
+const BORDER_SELECTED: [u8; 4] = [255, 255, 255, 71];
+const BORDER_DARK_VIVID: [u8; 4] = [255, 255, 255, 31];
+const BORDER_DARK_BRAND: [u8; 4] = [255, 255, 255, 41];
+const BORDER_DARK_SURFACE: [u8; 4] = [255, 255, 255, 36];
+const BORDER_LIGHT_WHITE_TILE: [u8; 4] = [17, 24, 44, 26];
+const BORDER_LIGHT_NEUTRAL_TILE: [u8; 4] = [17, 24, 44, 23];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryIconKind {
@@ -38,16 +40,11 @@ pub enum EntryIconKind {
     Category,
 }
 
-/// Tile color grammar from `docs/entry-icon-design.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileTone {
-    /// Vivid brand/category color fill (subtle inner ring in Dark Mode).
     Vivid { light: u32, dark: u32 },
-    /// Black / ultra-dark brand tile (lifted to charcoal `#2E323B` + hairline in Dark Mode).
     DarkBrand { light: u32, dark: u32 },
-    /// White tile in Light Mode (`#FFFFFF` + subtle dark hairline) -> elevated charcoal `#2C2F38` in Dark Mode.
     WhiteBase,
-    /// Calm neutral monotone tile (`#EEF1F5` in Light, `#2B2E36` in Dark) for repeated icons without highlight noise.
     NeutralMonotone,
 }
 
@@ -75,35 +72,35 @@ impl EntryIconSpec {
         let (bg_hex, base_border) = match self.tone {
             TileTone::Vivid { light, dark: d } => {
                 if dark {
-                    (d, Some([255, 255, 255, 31]))
+                    (d, Some(BORDER_DARK_VIVID))
                 } else {
                     (light, None)
                 }
             }
             TileTone::DarkBrand { light, dark: d } => {
                 if dark {
-                    (d, Some([255, 255, 255, 41]))
+                    (d, Some(BORDER_DARK_BRAND))
                 } else {
                     (light, None)
                 }
             }
             TileTone::WhiteBase => {
                 if dark {
-                    (0x2C2F38, Some([255, 255, 255, 36]))
+                    (WHITE_TILE_DARK_HEX, Some(BORDER_DARK_SURFACE))
                 } else {
-                    (0xFFFFFF, Some([17, 24, 44, 26]))
+                    (WHITE_TILE_LIGHT_HEX, Some(BORDER_LIGHT_WHITE_TILE))
                 }
             }
             TileTone::NeutralMonotone => {
                 if dark {
-                    (0x2B2E36, Some([255, 255, 255, 36]))
+                    (NEUTRAL_TILE_DARK_HEX, Some(BORDER_DARK_SURFACE))
                 } else {
-                    (0xEEF1F5, Some([17, 24, 44, 23]))
+                    (NEUTRAL_TILE_LIGHT_HEX, Some(BORDER_LIGHT_NEUTRAL_TILE))
                 }
             }
         };
         let border = if selected {
-            Some([255, 255, 255, 71])
+            Some(BORDER_SELECTED)
         } else {
             base_border
         };
@@ -121,8 +118,8 @@ impl EntryIconSpec {
     fn light_bg_hex(&self) -> u32 {
         match self.tone {
             TileTone::Vivid { light, .. } | TileTone::DarkBrand { light, .. } => light,
-            TileTone::WhiteBase => 0xFFFFFF,
-            TileTone::NeutralMonotone => 0xEEF1F5,
+            TileTone::WhiteBase => WHITE_TILE_LIGHT_HEX,
+            TileTone::NeutralMonotone => NEUTRAL_TILE_LIGHT_HEX,
         }
     }
 }
@@ -155,9 +152,7 @@ macro_rules! entry_icon {
     };
 }
 
-/// Authoritative catalog of curated built-in Entry Icons (Service Icons + Category Icons).
 pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
-    // --- Services ---
     entry_icon!(
         "github",
         "GitHub",
@@ -406,7 +401,6 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
             dark: 0x0A9648
         }
     ),
-    // --- Batch 1: Tech, Dev, Cloud & SaaS ---
     entry_icon!(
         "box",
         "Box",
@@ -745,7 +739,6 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
             dark: 0x2A6CF5
         }
     ),
-    // --- Batch 2: JP Dev/Work, Social/Media & Entertainment ---
     entry_icon!(
         "qiita",
         "Qiita",
@@ -1076,7 +1069,6 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
             dark: 0xE01424
         }
     ),
-    // --- Batch 3: Gaming, Tickets, Books, EC & Delivery ---
     entry_icon!(
         "playstation",
         "PlayStation",
@@ -1290,7 +1282,6 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         TileTone::WhiteBase,
         dark_svg: "kakaku-dark.svg"
     ),
-    // --- Batch 4: Finance, JP Banks, Crypto, Travel, Telecom & Utilities ---
     entry_icon!(
         "wise",
         "Wise",
@@ -1581,7 +1572,6 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
         TileTone::WhiteBase,
         dark_svg: "tokyo-gas-dark.svg"
     ),
-    // --- Batch 5-9: Expanded Services & JP Ecosystem (117) ---
     entry_icon!(
         "airtable",
         "Airtable",
@@ -2670,7 +2660,6 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
             dark: 0x0064A3,
         }
     ),
-    // --- Batch 10: Globally Popular Services ---
     entry_icon!(
         "yahoo",
         "Yahoo",
@@ -2973,7 +2962,6 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
             dark: 0x08C74D
         }
     ),
-    // --- Batch 11: Globally Popular Services (Expanded) ---
     entry_icon!(
         "23andme",
         "23andMe",
@@ -5061,7 +5049,6 @@ pub const ENTRY_ICON_CATALOG: &[EntryIconSpec] = &[
             dark: 0x0468F4
         }
     ),
-    // --- Categories ---
     entry_icon!(
         "card-visa",
         "Visa",
@@ -5186,9 +5173,7 @@ pub fn find_entry_icon(id: &str) -> Option<&'static EntryIconSpec> {
     ENTRY_ICON_CATALOG.iter().find(|s| s.id == id)
 }
 
-/// Apple `UIBezierPath` / `CALayerCornerCurve.continuous` normalized corner constants.
-/// Produces a G2-continuous squircle whose curvature ramps monotonically from 0 along each
-/// straight edge to ~1.053/r across the corner arc with zero curvature discontinuity.
+// Apple CALayerCornerCurve.continuous normalized G2-continuous squircle constants.
 const APPLE_CORNER_RADIUS_RATIO: f32 = 0.235;
 const APPLE_CORNER_EXTENT: f32 = 1.528_664_83;
 const APPLE_C1_U: f32 = 1.088_493_23;
@@ -5233,7 +5218,7 @@ impl SquircleSink for PathBuilder {
         PathBuilder::line_to(self, point(px(x), px(y)));
     }
     fn cubic_to(&mut self, c1x: f32, c1y: f32, c2x: f32, c2y: f32, tx: f32, ty: f32) {
-        // Note: GPUI's `cubic_bezier_to` takes `(to, ctrl1, ctrl2)`.
+        // GPUI's cubic_bezier_to takes (to, ctrl1, ctrl2).
         PathBuilder::cubic_bezier_to(
             self,
             point(px(tx), px(ty)),
@@ -5243,7 +5228,6 @@ impl SquircleSink for PathBuilder {
     }
 }
 
-/// Emit the 4 clockwise Apple continuous corners (12 cubic Bézier segments) for `[x0, x0+w] x [y0, y0+h]`.
 fn emit_apple_squircle<S: SquircleSink>(x0: f32, y0: f32, w: f32, h: f32, sink: &mut S) {
     let x1 = x0 + w;
     let y1 = y0 + h;
@@ -5258,33 +5242,28 @@ fn emit_apple_squircle<S: SquircleSink>(x0: f32, y0: f32, w: f32, h: f32, sink: 
             sink.line_to(p0x, p0y);
         }
 
-        // Segment 1: straight edge -> easing curve into corner arc (kappa 0 -> 1.053/r)
         let (c1x, c1y) = p(APPLE_C1_U, 0.0);
         let (c2x, c2y) = p(APPLE_C2_U, 0.0);
         let (p1x, p1y) = p(APPLE_P1_U, APPLE_P1_V);
         sink.cubic_to(c1x, c1y, c2x, c2y, p1x, p1y);
 
-        // Segment 2: constant-curvature corner arc (kappa ~ 1.053/r)
         let (c3x, c3y) = p(APPLE_C3_U, APPLE_C3_V);
         let (c4x, c4y) = p(APPLE_C3_V, APPLE_C3_U);
         let (p2x, p2y) = p(APPLE_P1_V, APPLE_P1_U);
         sink.cubic_to(c3x, c3y, c4x, c4y, p2x, p2y);
 
-        // Segment 3: corner arc -> easing curve back onto perpendicular edge (kappa 1.053/r -> 0)
         let (c5x, c5y) = p(0.0, APPLE_C2_U);
         let (c6x, c6y) = p(0.0, APPLE_C1_U);
         let (p3x, p3y) = p(0.0, APPLE_CORNER_EXTENT);
         sink.cubic_to(c5x, c5y, c6x, c6y, p3x, p3y);
     };
 
-    // Top-right -> bottom-right -> bottom-left -> top-left (clockwise)
     emit_corner(true, &|u, v| (x1 - u, y0 + v), sink);
     emit_corner(false, &|u, v| (x1 - v, y1 - u), sink);
     emit_corner(false, &|u, v| (x0 + u, y1 - v), sink);
     emit_corner(false, &|u, v| (x0 + v, y0 + u), sink);
 }
 
-/// Build an Apple continuous-corner squircle `tiny_skia::Path` for a `size x size` canvas.
 fn build_apple_squircle_skia_path(size: f32) -> Option<tiny_skia::Path> {
     let mut pb = tiny_skia::PathBuilder::new();
     emit_apple_squircle(0.0, 0.0, size, size, &mut pb);
@@ -5292,7 +5271,6 @@ fn build_apple_squircle_skia_path(size: f32) -> Option<tiny_skia::Path> {
     pb.finish()
 }
 
-/// Build an Apple continuous-corner squircle GPUI fill `Path` for placeholder avatars.
 pub fn build_apple_squircle_gpui_path(x0: f32, y0: f32, w: f32, h: f32) -> Option<gpui_kit::Path> {
     let mut pb = PathBuilder::fill();
     emit_apple_squircle(x0, y0, w, h, &mut pb);
@@ -5300,9 +5278,6 @@ pub fn build_apple_squircle_gpui_path(x0: f32, y0: f32, w: f32, h: f32) -> Optio
     pb.build().ok()
 }
 
-/// Cached 4x4-supersampled Apple squircle alpha coverage mask (`device_px * device_px`).
-/// Rasterized once per unique `device_px` (typically 4 sizes per app session) for silky-smooth
-/// edges with zero aliasing or double-edge hardening.
 fn squircle_alpha_mask(device_px: u32) -> Option<Arc<Vec<u8>>> {
     static MASK_CACHE: OnceLock<Mutex<HashMap<u32, Arc<Vec<u8>>>>> = OnceLock::new();
     let cache = MASK_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -5312,8 +5287,8 @@ fn squircle_alpha_mask(device_px: u32) -> Option<Arc<Vec<u8>>> {
         return Some(hit.clone());
     }
 
-    const SS: u32 = 4;
-    let hi = device_px.checked_mul(SS)?;
+    const SUPERSAMPLE_FACTOR: u32 = 4;
+    let hi = device_px.checked_mul(SUPERSAMPLE_FACTOR)?;
     let path = build_apple_squircle_skia_path(hi as f32)?;
     let mut hi_pixmap = tiny_skia::Pixmap::new(hi, hi)?;
     let mut paint = tiny_skia::Paint::default();
@@ -5331,13 +5306,13 @@ fn squircle_alpha_mask(device_px: u32) -> Option<Arc<Vec<u8>>> {
     let hi_stride = (hi * 4) as usize;
     let mut mask = vec![0u8; (device_px * device_px) as usize];
     for y in 0..device_px {
-        let sy_base = (y * SS) as usize;
+        let sy_base = (y * SUPERSAMPLE_FACTOR) as usize;
         for x in 0..device_px {
-            let sx_base = (x * SS) as usize;
+            let sx_base = (x * SUPERSAMPLE_FACTOR) as usize;
             let mut sum = 0u32;
-            for dy in 0..SS as usize {
+            for dy in 0..SUPERSAMPLE_FACTOR as usize {
                 let row = (sy_base + dy) * hi_stride;
-                for dx in 0..SS as usize {
+                for dx in 0..SUPERSAMPLE_FACTOR as usize {
                     sum += src[row + (sx_base + dx) * 4 + 3] as u32;
                 }
             }
@@ -5352,10 +5327,7 @@ fn squircle_alpha_mask(device_px: u32) -> Option<Arc<Vec<u8>>> {
     Some(arc)
 }
 
-/// Paint an inset hairline border seamlessly along the Apple squircle boundary onto an opaque
-/// canvas. Because the stroke is centered on the outer squircle path at `2 * border_device_px`,
-/// the inner half forms an exact inset hairline while the outer half bleeds the exact border-tinted
-/// color past the mask edge — preventing any dark halo even under subpixel bilinear sampling.
+// Double-width stroke centered on the mask edge bleeds border color outward, preventing dark halos.
 fn stroke_squircle_inner_border(
     pixmap: &mut tiny_skia::Pixmap,
     border_rgba: [u8; 4],
@@ -5393,12 +5365,6 @@ fn hex_to_rgb8(hex: u32) -> (u8, u8, u8) {
     )
 }
 
-/// Convert a solid-background opaque RGBA pixmap into a straight BGRA GPUI `RenderImage`
-/// masked by the 4x4-supersampled Apple squircle coverage mask.
-///
-/// RGB channels stay filled with the opaque tile/border color even in the transparent corners,
-/// so GPUI's `blend_color` produces a single crisp, halo-free antialiased edge without needing
-/// GPU corner-radius clipping or stacked border divs.
 fn squircle_pixmap_to_render_image(pixmap: tiny_skia::Pixmap) -> Option<Arc<RenderImage>> {
     let w = pixmap.width();
     let h = pixmap.height();
@@ -5408,8 +5374,7 @@ fn squircle_pixmap_to_render_image(pixmap: tiny_skia::Pixmap) -> Option<Arc<Rend
     let mask = squircle_alpha_mask(w)?;
     let mut data = pixmap.take();
     for (px, &alpha) in data.chunks_exact_mut(4).zip(mask.iter()) {
-        // Source pixmap is opaque (A=255), so RGB is already unpremultiplied;
-        // swap R<->B for GPUI BGRA and write the supersampled squircle coverage to A.
+        // Source is opaque (A=255), so RGB is straight; swap R<->B for GPUI BGRA and write mask alpha.
         px.swap(0, 2);
         px[3] = alpha;
     }
@@ -5417,8 +5382,6 @@ fn squircle_pixmap_to_render_image(pixmap: tiny_skia::Pixmap) -> Option<Arc<Rend
     Some(Arc::new(RenderImage::new(vec![Frame::new(buf)])))
 }
 
-/// Draw an SVG or bitmap onto an opaque tile with an optional inset border and the Apple squircle
-/// mask, at exact 1:1 device pixels. Takes milliseconds, so [`IconCache`] runs it in the background.
 fn rasterize_tile(
     file: &[u8],
     (tile_hex, border): (u32, Option<[u8; 4]>),
@@ -5472,31 +5435,30 @@ fn rasterize_tile(
 
 pub(crate) fn custom_border_rgba(dark: bool, selected: bool) -> [u8; 4] {
     if selected {
-        [255, 255, 255, 71]
+        BORDER_SELECTED
     } else if dark {
-        [255, 255, 255, 36]
+        BORDER_DARK_SURFACE
     } else {
-        [17, 24, 44, 26]
+        BORDER_LIGHT_WHITE_TILE
     }
 }
 
 pub fn custom_tile_bg_hex(dark: bool) -> u32 {
-    if dark { 0x2C2F38 } else { 0xFFFFFF }
+    if dark {
+        WHITE_TILE_DARK_HEX
+    } else {
+        WHITE_TILE_LIGHT_HEX
+    }
 }
 
-/// Where the picture of an entry icon comes from.
 #[derive(Clone, Copy)]
 pub enum IconArt<'a> {
     BuiltIn(&'static EntryIconSpec),
-    /// KDBX4 `CustomIcon` stored in the vault.
     Custom(&'a Vault, Uuid),
-    /// Image file picked in the editor but not saved yet.
     Unsaved(&'a [u8]),
 }
 
 impl<'a> IconArt<'a> {
-    /// `None` means the monogram. `custom_icon_id` stands in for a built-in icon that this version
-    /// does not know.
     pub fn for_entry(
         icon: &EntryIcon,
         custom_icon_id: Option<Uuid>,
@@ -5549,7 +5511,6 @@ enum ArtId {
     Unsaved(u64),
 }
 
-/// Everything that changes the pixels of an icon.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct IconKey {
     art: ArtId,
@@ -5560,20 +5521,14 @@ struct IconKey {
 }
 
 struct IconLoad {
-    /// Empty while loading. `None` if the file is not a valid image.
     image: Arc<OnceLock<Option<Arc<RenderImage>>>>,
-    /// Dropping it cancels the work.
     _task: Task<()>,
 }
 
-/// Images of the entry icons of one unlocked vault. They are rasterized in the background, so
-/// drawing never waits for them.
 #[derive(Default)]
 pub struct IconCache(RefCell<HashMap<IconKey, IconLoad>>);
 
 impl IconCache {
-    /// The icon as it can be drawn now. While its image is loading, this is a blank tile, and the
-    /// current view is drawn again on the next frame.
     pub fn tile(
         &self,
         art: Option<IconArt>,
@@ -5592,7 +5547,6 @@ impl IconCache {
         IconTile { size_px, content }
     }
 
-    /// `None` if there is no valid image.
     fn load(
         &self,
         art: IconArt,
@@ -5641,7 +5595,6 @@ impl IconCache {
         })
     }
 
-    /// Free all images, including their GPU copies.
     pub fn clear(&self, cx: &mut App) {
         for load in self.0.take().into_values() {
             if let Some(Some(image)) = load.image.get() {
@@ -5651,7 +5604,6 @@ impl IconCache {
     }
 }
 
-/// An entry icon ready to draw, made by [`IconCache::tile`].
 #[derive(Clone, IntoElement)]
 pub struct IconTile {
     size_px: f32,
@@ -5679,16 +5631,14 @@ impl RenderOnce for IconTile {
             IconContent::Monogram {
                 title,
                 selected: true,
-            } => avatar_badge_selected(&title, self.size_px).into_any_element(),
+            } => monogram_badge_selected(&title, self.size_px).into_any_element(),
             IconContent::Monogram { title, .. } => {
-                avatar_badge(&title, self.size_px, cx.theme().is_dark()).into_any_element()
+                monogram_badge(&title, self.size_px, cx.theme().is_dark()).into_any_element()
             }
         }
     }
 }
 
-/// Squircle badge of the Login template, which has no built-in icon: vivid indigo with a crisp
-/// white Globe glyph (matches `TileTone::Vivid`).
 pub fn render_login_template_tile(size_px: f32, dark: bool) -> AnyElement {
     let fill = if dark { rgb(0x554CE8) } else { rgb(0x4F46E5) };
     div()
@@ -5731,9 +5681,6 @@ pub(crate) fn is_svg_bytes(bytes: &[u8]) -> bool {
     head.contains("<svg")
 }
 
-/// Rasterize a curated built-in `EntryIcon` (Light-mode Apple squircle tile + glyph) to a 128x128
-/// PNG suitable for embedding in KDBX4 `Meta/CustomIcons` (cross-client parity with KeePassium,
-/// KeePassDX, and KeePassXC).
 pub fn rasterize_builtin_to_png(id: &str) -> Option<Vec<u8>> {
     let spec = find_entry_icon(id)?;
     let opts = resvg::usvg::Options::default();
@@ -5755,7 +5702,7 @@ pub fn rasterize_builtin_to_png(id: &str) -> Option<Vec<u8>> {
         stroke_squircle_inner_border(&mut pixmap, [15, 23, 42, 31], 3.0);
     }
 
-    // Apply the Apple squircle alpha mask as premultiplied RGBA for `tiny_skia::Pixmap::encode_png`.
+    // Premultiply RGB by squircle alpha as required by tiny_skia::Pixmap::encode_png.
     let mask = squircle_alpha_mask(KDBX_ICON_SIZE)?;
     for (px, &alpha) in pixmap.data_mut().chunks_exact_mut(4).zip(mask.iter()) {
         let a = alpha as u32;
@@ -5768,7 +5715,6 @@ pub fn rasterize_builtin_to_png(id: &str) -> Option<Vec<u8>> {
     pixmap.encode_png().ok()
 }
 
-/// Decode and normalize a user-selected local image file into a crisp 128x128 PNG for KDBX4 storage.
 pub fn normalize_local_image_to_png(raw_bytes: &[u8]) -> Result<Vec<u8>, String> {
     if raw_bytes.is_empty() {
         return Err("Selected file is empty.".into());
@@ -5905,7 +5851,6 @@ mod tests {
                 spec.id
             );
 
-            // Also verify exact 1:1 device-pixel RenderImage for 36px@2x (72px) in both Light & Dark
             for dark in [false, true] {
                 let style = spec.tile_hex_and_border_rgba(dark, false);
                 let ri = rasterize_tile(spec.glyph_bytes_for_theme(dark), style, 72, 2.0)
@@ -5913,7 +5858,6 @@ mod tests {
                 assert_eq!(ri.size(0).width.0, 72);
                 assert_eq!(ri.size(0).height.0, 72);
                 let bytes = ri.as_bytes(0).unwrap();
-                // Corner pixel is transparent (A=0) outside the Apple squircle, center is opaque (A=255)
                 assert_eq!(bytes[3], 0);
                 let center_idx = ((36 * 72 + 36) * 4) as usize;
                 assert_eq!(bytes[center_idx + 3], 255);
@@ -5923,7 +5867,6 @@ mod tests {
 
     struct IconView {
         icons: IconCache,
-        /// `None` shows a built-in icon.
         file: Option<Vec<u8>>,
         selected: bool,
         shown: Option<IconContent>,
@@ -5951,7 +5894,6 @@ mod tests {
             selected: false,
             shown: None,
         });
-        // What the view shows right after a change, and what it shows once loading is done.
         let mut show = |file: Option<&[u8]>, selected| {
             let draw = |cx: &mut VisualTestContext| {
                 cx.update(|window, cx| {
@@ -5975,7 +5917,6 @@ mod tests {
                 panic!("the icon did not load");
             };
             assert!(file.is_none() || matches!(first, IconContent::Blank { .. }));
-            // Selecting keeps the normal icon until the selected one is ready.
             let (first, second) = show(file, true);
             assert!(matches!(first, IconContent::Image(image) if image.id == normal.id));
             assert!(matches!(second, IconContent::Image(image) if image.id != normal.id));

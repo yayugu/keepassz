@@ -73,7 +73,9 @@ describe("popup list/detail divider", () => {
     expect(clampListWidth(300.4, 640)).toBe(300);
     expect(clampListWidth(120, 640)).toBe(200);
     expect(clampListWidth(500, 640)).toBe(340);
-    // A browser-constrained popup can't fit both minimums; the list keeps its own.
+  });
+
+  it("keeps the list minimum when a browser-constrained popup cannot fit both panes", () => {
     expect(clampListWidth(260, 420)).toBe(200);
   });
 

@@ -163,11 +163,8 @@ describe("default password manager control", () => {
   it("resumes a pending enable flow after privacy permission is granted", async () => {
     const state = installMockChrome({ hasPrivacy: false });
     await setPendingDefaultPm(true);
-
-    // Permission still not granted -> clears pending and returns null
     expect(await resumePendingDefaultPm()).toBeNull();
 
-    // Simulate Firefox popup closing while permission prompt was accepted
     await setPendingDefaultPm(true);
     state.hasPrivacy = true;
     const resumed = await resumePendingDefaultPm();
@@ -181,7 +178,6 @@ describe("default password manager control", () => {
     const run = setDefaultPmFromUserGesture(true, false, {
       onPermissionPrompt: () => seen.push(state.sessionStore.kpz_pending_default_pm),
     });
-    // permissions.request must run synchronously inside the click handler.
     expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
     const res = await run;
     expect(seen).toEqual([true]);

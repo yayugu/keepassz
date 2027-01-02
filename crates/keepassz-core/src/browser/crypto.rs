@@ -1,9 +1,3 @@
-//! NaCl `crypto_box` (X25519 + XSalsa20-Poly1305) helpers for the browser extension protocol.
-//!
-//! The extension uses TweetNaCl's `nacl.box`, which is byte-compatible with libsodium's
-//! `crypto_box_easy` (16-byte Poly1305 tag prepended to the ciphertext). Keys, nonces, and
-//! ciphertexts travel as standard base64 strings.
-
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use crypto_box::aead::generic_array::GenericArray;
@@ -14,8 +8,9 @@ use crypto_box::{PublicKey, SalsaBox, SecretKey};
 
 pub const NONCE_LEN: usize = 24;
 pub const KEY_LEN: usize = 32;
+const POLY1305_TAG_LEN: usize = 16;
 
-/// Largest plaintext we are willing to encrypt or decrypt (matches KeePassXC's 1 MiB limit).
+// Matches KeePassXC's 1 MiB plaintext limit.
 pub const MAX_MESSAGE_LEN: usize = 1024 * 1024;
 
 pub fn b64_encode(bytes: &[u8]) -> String {
@@ -26,8 +21,7 @@ pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
     B64.decode(s.trim()).ok()
 }
 
-/// Little-endian increment of a base64 nonce (libsodium `sodium_increment`).
-/// Every reply must carry the request nonce incremented by one.
+// Little-endian increment matching libsodium's `sodium_increment`; replies carry request nonce + 1.
 pub fn increment_nonce(nonce_b64: &str) -> Option<String> {
     let mut n = b64_decode(nonce_b64)?;
     if n.len() != NONCE_LEN {
@@ -42,14 +36,12 @@ pub fn increment_nonce(nonce_b64: &str) -> Option<String> {
     Some(b64_encode(&n))
 }
 
-/// Fresh random 24-byte nonce (used by tests and the dev client).
 pub fn random_nonce() -> String {
     let mut n = [0u8; NONCE_LEN];
     getrandom::fill(&mut n).expect("OS RNG unavailable");
     b64_encode(&n)
 }
 
-/// Ephemeral X25519 key pair generated per browser connection (`change-public-keys`).
 pub struct KeyPair {
     secret: SecretKey,
 }
@@ -65,7 +57,6 @@ impl KeyPair {
         b64_encode(self.secret.public_key().as_bytes())
     }
 
-    /// Precompute the shared box for talking with `peer_public_b64`.
     pub fn session_with(&self, peer_public_b64: &str) -> Option<SessionBox> {
         let bytes = b64_decode(peer_public_b64)?;
         let arr: [u8; KEY_LEN] = bytes.try_into().ok()?;
@@ -76,7 +67,6 @@ impl KeyPair {
     }
 }
 
-/// Precomputed `crypto_box` shared key between our ephemeral secret and the peer public key.
 #[derive(Clone)]
 pub struct SessionBox {
     inner: Arc<SalsaBox>,
@@ -98,7 +88,7 @@ impl SessionBox {
     pub fn decrypt(&self, ciphertext_b64: &str, nonce_b64: &str) -> Option<Vec<u8>> {
         let nonce = decode_nonce(nonce_b64)?;
         let ct = b64_decode(ciphertext_b64)?;
-        if ct.len() > MAX_MESSAGE_LEN + 16 {
+        if ct.len() > MAX_MESSAGE_LEN + POLY1305_TAG_LEN {
             return None;
         }
         self.inner
@@ -139,12 +129,10 @@ mod tests {
         let nonce = random_nonce();
         let ct = c2s.encrypt(b"{\"action\":\"x\"}", &nonce).unwrap();
         assert_eq!(s2c.decrypt(&ct, &nonce).unwrap(), b"{\"action\":\"x\"}");
-        // Wrong nonce fails authentication
         assert!(s2c.decrypt(&ct, &random_nonce()).is_none());
     }
 
-    /// Known-answer test from the original NaCl distribution (`tests/box.c`): Alice -> Bob.
-    /// Confirms the MAC-prepended `crypto_box_easy` layout TweetNaCl uses.
+    // NaCl tests/box.c Alice -> Bob vector; verifies TweetNaCl's MAC-prepended crypto_box_easy layout.
     #[test]
     fn nacl_box_known_answer() {
         let alice_sk: [u8; 32] = [
@@ -182,9 +170,9 @@ mod tests {
         let ct = bx
             .encrypt(GenericArray::from_slice(&nonce), &msg[..])
             .unwrap();
-        assert_eq!(ct.len(), msg.len() + 16);
+        assert_eq!(ct.len(), msg.len() + POLY1305_TAG_LEN);
         assert_eq!(
-            &ct[..16],
+            &ct[..POLY1305_TAG_LEN],
             &expected_prefix,
             "Poly1305 tag must be prepended"
         );

@@ -1,14 +1,3 @@
-//! Quick Unlock kept after a restart (Windows, Settings → Security → Keep after restart).
-//!
-//! One vault at a time: the master password of the vault unlocked last, sealed to a key pair
-//! that only Windows Hello can open ([`HelloKey`]). Kept in
-//! `%LOCALAPPDATA%\keepassz\quick-unlock.json`, next to the Windows Hello credential it needs:
-//! local rather than roaming, since that credential never leaves this PC.
-//!
-//! The key pair is made on the first Quick Unlock with Windows Hello (which shows the dialog
-//! anyway); after that, every unlock and master password change re-seals the password to it
-//! without a prompt. Unlocking another vault replaces the one kept.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -23,7 +12,6 @@ const FILE_VERSION: u32 = 1;
 #[derive(Clone, Debug)]
 pub struct StoredQuickUnlock {
     pub key: Arc<HelloKey>,
-    /// The vault kept, if any (dropped when its password stops working).
     pub vault: Option<StoredVault>,
 }
 
@@ -31,7 +19,6 @@ pub struct StoredQuickUnlock {
 pub struct StoredVault {
     pub path: PathBuf,
     pub keyfile: Option<PathBuf>,
-    /// Master password sealed with [`HelloKey::seal`].
     pub sealed_password: Arc<Vec<u8>>,
 }
 
@@ -59,7 +46,6 @@ impl StoredQuickUnlock {
         }
     }
 
-    /// Keep `path`'s credentials (replacing the vault kept). No prompt.
     pub fn with_vault(
         &self,
         path: &Path,
@@ -115,8 +101,8 @@ impl StoredQuickUnlock {
     }
 }
 
-/// `%LOCALAPPDATA%\keepassz\quick-unlock.json` (elsewhere: next to `config.json`).
 pub fn file_path() -> Option<PathBuf> {
+    // Store under LOCALAPPDATA (non-roaming) because the Windows Hello key never leaves this machine.
     #[cfg(windows)]
     if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|p| !p.is_empty()) {
         return Some(
@@ -140,10 +126,13 @@ pub fn save(stored: &StoredQuickUnlock) {
     let Ok(body) = stored.to_json() else {
         return;
     };
+    write_atomic_private(&path, &body);
+}
+
+fn write_atomic_private(path: &Path, body: &str) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    // Write-then-rename so a crash never leaves half a file.
     let tmp = path.with_extension("json.tmp");
     if std::fs::write(&tmp, body).is_ok() {
         #[cfg(unix)]
@@ -151,7 +140,7 @@ pub fn save(stored: &StoredQuickUnlock) {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
         }
-        if std::fs::rename(&tmp, &path).is_err() {
+        if std::fs::rename(&tmp, path).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
     }
@@ -167,9 +156,8 @@ pub fn remove() {
 mod tests {
     use super::*;
 
-    /// A key in `HelloKey`'s byte format: version, challenge, public key (the X25519 base
-    /// point, which seals fine), nonce, wrapped secret.
-    fn key() -> HelloKey {
+    fn dummy_hello_key() -> HelloKey {
+        // X25519 basepoint so HelloKey::seal succeeds.
         let mut public_key = [0u8; 32];
         public_key[0] = 9;
         let mut bytes = vec![1u8];
@@ -184,7 +172,7 @@ mod tests {
 
     #[test]
     fn json_roundtrip_keeps_one_vault() {
-        let stored = StoredQuickUnlock::new(key())
+        let stored = StoredQuickUnlock::new(dummy_hello_key())
             .with_vault(
                 Path::new(r"C:\Vaults\Personal.kdbx"),
                 &SecretString::from("pw".to_string()),
@@ -203,7 +191,6 @@ mod tests {
             stored.vault.as_ref().unwrap().sealed_password
         );
 
-        // Another vault replaces it, with the same key.
         let other = stored
             .with_vault(
                 Path::new(r"D:\Work\work.kdbx"),
@@ -219,14 +206,14 @@ mod tests {
 
     #[test]
     fn key_without_vault_roundtrips() {
-        let json = StoredQuickUnlock::new(key()).to_json().unwrap();
+        let json = StoredQuickUnlock::new(dummy_hello_key()).to_json().unwrap();
         assert!(!json.contains("vault"));
         assert!(StoredQuickUnlock::from_json(&json).unwrap().vault.is_none());
     }
 
     #[test]
     fn rejects_other_versions_and_garbage() {
-        let json = StoredQuickUnlock::new(key())
+        let json = StoredQuickUnlock::new(dummy_hello_key())
             .to_json()
             .unwrap()
             .replace("\"version\": 1", "\"version\": 2");

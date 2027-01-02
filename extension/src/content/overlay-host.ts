@@ -1,21 +1,31 @@
 import { PAGE_COLORS } from "../shared/palette";
 
-/** Isolated overlays promoted above page dialogs via the popover top layer. */
 export type OverlayMessageHandler = (data: Record<string, unknown>) => void;
 type Anchor = Pick<DOMRect, "left" | "top" | "bottom" | "width">;
 type Bounds = Pick<DOMRect, "left" | "top" | "width" | "height">;
 
-/** Position in page CSS pixels, including at non-default browser zoom. */
-export function menuBounds(anchor: Anchor, naturalHeight: number, viewport: { width: number; height: number }): Bounds {
-  const margin = 8;
-  const gap = 4;
-  const width = Math.max(1, Math.min(340, Math.max(300, anchor.width), viewport.width - 2 * margin));
-  const left = Math.max(margin, Math.min(anchor.left, viewport.width - width - margin));
-  const below = viewport.height - anchor.bottom - gap - margin;
-  const above = anchor.top - gap - margin;
-  const openBelow = below >= naturalHeight || below >= above;
-  const height = Math.max(1, Math.min(naturalHeight, openBelow ? below : above));
-  const top = openBelow ? anchor.bottom + gap : anchor.top - gap - height;
+const MENU_VIEWPORT_MARGIN = 8;
+const MENU_ANCHOR_GAP = 4;
+const MENU_MIN_WIDTH = 300;
+const MENU_MAX_WIDTH = 340;
+const DEFAULT_MENU_HEIGHT = 300;
+const MAX_Z_INDEX = "2147483647";
+
+export function menuBounds(
+  anchor: Anchor,
+  naturalHeight: number,
+  viewport: { width: number; height: number },
+): Bounds {
+  const width = Math.max(
+    1,
+    Math.min(MENU_MAX_WIDTH, Math.max(MENU_MIN_WIDTH, anchor.width), viewport.width - 2 * MENU_VIEWPORT_MARGIN),
+  );
+  const left = Math.max(MENU_VIEWPORT_MARGIN, Math.min(anchor.left, viewport.width - width - MENU_VIEWPORT_MARGIN));
+  const spaceBelow = viewport.height - anchor.bottom - MENU_ANCHOR_GAP - MENU_VIEWPORT_MARGIN;
+  const spaceAbove = anchor.top - MENU_ANCHOR_GAP - MENU_VIEWPORT_MARGIN;
+  const openBelow = spaceBelow >= naturalHeight || spaceBelow >= spaceAbove;
+  const height = Math.max(1, Math.min(naturalHeight, openBelow ? spaceBelow : spaceAbove));
+  const top = openBelow ? anchor.bottom + MENU_ANCHOR_GAP : anchor.top - MENU_ANCHOR_GAP - height;
   return { left, top, width, height };
 }
 
@@ -29,12 +39,22 @@ export class IframeOverlay {
   private anchor?: Anchor;
   private queued: Record<string, unknown>[] = [];
   private readonly extOrigin: string;
-  private readonly msgListener: (ev: MessageEvent) => void;
+  private readonly onMessage: OverlayMessageHandler;
 
   constructor(pagePath: string, onMessage: OverlayMessageHandler) {
     this.autoSize = pagePath !== "inline-button.html";
+    this.onMessage = onMessage;
     const url = chrome.runtime.getURL(`${pagePath}?token=${encodeURIComponent(this.token)}`);
     this.extOrigin = new URL(url).origin;
+
+    this.configureHost(pagePath);
+    this.configureIframe(url);
+    this.host.appendChild(this.iframe);
+    (document.documentElement ?? document.body).appendChild(this.host);
+    window.addEventListener("message", this.handleWindowMessage);
+  }
+
+  private configureHost(pagePath: string): void {
     this.host.setAttribute("data-kpz-overlay", pagePath);
     Object.assign(this.host.style, {
       position: "fixed",
@@ -48,10 +68,13 @@ export class IframeOverlay {
       boxShadow: this.autoSize ? PAGE_COLORS.overlayShadow : "none",
       maxWidth: pagePath === "toast.html" ? "calc(100vw - 32px)" : "none",
       maxHeight: pagePath === "toast.html" ? "calc(100vh - 28px)" : "none",
-      zIndex: "2147483647",
+      zIndex: MAX_Z_INDEX,
       pointerEvents: "none",
       display: "none",
     });
+  }
+
+  private configureIframe(url: string): void {
     this.iframe.src = url;
     this.iframe.setAttribute("aria-label", "KeePassZ");
     this.iframe.setAttribute("tabindex", "-1");
@@ -66,28 +89,25 @@ export class IframeOverlay {
       display: "block",
       pointerEvents: "auto",
     });
-    this.host.appendChild(this.iframe);
-    (document.documentElement ?? document.body).appendChild(this.host);
-
-    this.msgListener = (ev) => {
-      if (ev.origin !== this.extOrigin || ev.source !== this.iframe.contentWindow) return;
-      const d = ev.data as Record<string, unknown> | null;
-      if (!d || d.token !== this.token) return;
-      if (d.type === "kpz-iframe-ready") {
-        this.ready = true;
-        for (const m of this.queued.splice(0)) this.post(m);
-      } else if (d.type === "kpz-iframe-resize") {
-        if (!this.autoSize || typeof d.height !== "number" || d.height <= 0) return;
-        this.measuredHeight = Math.ceil(d.height);
-        if (this.anchor) this.positionMenu(this.anchor);
-        else this.host.style.height = `${this.measuredHeight}px`;
-        this.host.style.visibility = "visible";
-      } else {
-        onMessage(d);
-      }
-    };
-    window.addEventListener("message", this.msgListener);
   }
+
+  private handleWindowMessage = (ev: MessageEvent): void => {
+    if (ev.origin !== this.extOrigin || ev.source !== this.iframe.contentWindow) return;
+    const data = ev.data as Record<string, unknown> | null;
+    if (!data || data.token !== this.token) return;
+    if (data.type === "kpz-iframe-ready") {
+      this.ready = true;
+      for (const message of this.queued.splice(0)) this.post(message);
+    } else if (data.type === "kpz-iframe-resize") {
+      if (!this.autoSize || typeof data.height !== "number" || data.height <= 0) return;
+      this.measuredHeight = Math.ceil(data.height);
+      if (this.anchor) this.positionMenu(this.anchor);
+      else this.host.style.height = `${this.measuredHeight}px`;
+      this.host.style.visibility = "visible";
+    } else {
+      this.onMessage(data);
+    }
+  };
 
   post(data: Record<string, unknown>): void {
     if (!this.ready || !this.iframe.contentWindow) {
@@ -105,9 +125,12 @@ export class IframeOverlay {
   }
 
   private positionMenu(anchor: Anchor): void {
-    this.position(menuBounds(anchor, this.measuredHeight ?? 300, {
-      width: window.innerWidth, height: window.innerHeight,
-    }));
+    this.position(
+      menuBounds(anchor, this.measuredHeight ?? DEFAULT_MENU_HEIGHT, {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      }),
+    );
   }
 
   private show(): void {
@@ -142,7 +165,7 @@ export class IframeOverlay {
       if (this.host.matches(":popover-open")) this.host.hidePopover();
       this.host.showPopover();
     } catch {
-      // Fall back to fixed positioning and z-index.
+      // Fall back to fixed positioning and z-index when Popover API is unavailable.
     }
   }
 
@@ -153,13 +176,12 @@ export class IframeOverlay {
     if (this.host.hidePopover && this.host.matches(":popover-open")) this.host.hidePopover();
   }
 
-  /** Viewport box, for reading what is behind it. */
   bounds(): Bounds {
     const r = this.host.getBoundingClientRect();
     return { left: r.left, top: r.top, width: r.width, height: r.height };
   }
 
-  /** Frame and document agree on the scheme, so Chrome does not back the frame with an opaque canvas. */
+  // Matching color-scheme prevents Chrome from backing the iframe with an opaque canvas.
   setScheme(scheme: "light" | "dark"): void {
     this.iframe.style.colorScheme = scheme;
   }
@@ -169,7 +191,7 @@ export class IframeOverlay {
   }
 
   destroy(): void {
-    window.removeEventListener("message", this.msgListener);
+    window.removeEventListener("message", this.handleWindowMessage);
     this.host.remove();
   }
 }

@@ -1,4 +1,4 @@
-import { sendBg } from "./browser-api";
+import { sendBackgroundMessage } from "./browser-api";
 import { saveSettings } from "./storage";
 
 export type DefaultPmControlState =
@@ -64,7 +64,6 @@ export async function setPendingDefaultPm(pending: boolean): Promise<void> {
       await area.remove(KEY_PENDING_DEFAULT_PM);
     }
   } catch {
-    // ignore
   }
 }
 
@@ -76,10 +75,6 @@ export async function hasPrivacyPermission(): Promise<boolean> {
   }
 }
 
-/**
- * Releases any legacy `autofillEnabled` override written by earlier dev builds
- * so browser address/card autofill is not unintentionally suppressed.
- */
 async function releaseLegacyAutofillOverride(services: PrivacyServicesLike): Promise<void> {
   const legacy = services.autofillEnabled;
   if (!legacy) return;
@@ -89,15 +84,9 @@ async function releaseLegacyAutofillOverride(services: PrivacyServicesLike): Pro
       await legacy.clear({});
     }
   } catch {
-    // ignore unsupported/deprecated API errors
   }
 }
 
-/**
- * Reads the live browser state of `privacy.services.passwordSavingEnabled`.
- * Note: does NOT store or trust a shadow boolean in extension settings — the
- * browser's own `levelOfControl` & `value` are the single source of truth.
- */
 export async function getDefaultPmStatus(): Promise<DefaultPmStatus> {
   const hasPermission = await hasPrivacyPermission();
   if (!hasPermission) {
@@ -163,14 +152,6 @@ export async function getDefaultPmStatus(): Promise<DefaultPmStatus> {
   }
 }
 
-/**
- * Applies or clears the browser built-in password manager override.
- * Assumes `"privacy"` permission is already granted (safe to call from background
- * or UI after permission grant).
- *
- * Uses `clear({})` when turning OFF so we relinquish control cleanly instead of
- * forcing `value: true` and locking out the user's own browser preference.
- */
 export async function applyDefaultPmSetting(enabled: boolean): Promise<DefaultPmStatus> {
   const hasPermission = await hasPrivacyPermission();
   if (!hasPermission) {
@@ -201,20 +182,16 @@ export async function applyDefaultPmSetting(enabled: boolean): Promise<DefaultPm
         await saveSettings({ defaultPmPromptDismissed: true });
       }
     } else {
+      // clear() relinquishes control instead of forcing value: true over the user's own preference.
       await pwSaving.clear({});
     }
   } catch {
-    // Re-read real state below so callers never show a stale value.
   }
 
   await setPendingDefaultPm(false);
   return getDefaultPmStatus();
 }
 
-/**
- * Completes a pending enable request after Firefox/Chrome grants `"privacy"`
- * (e.g. when the Firefox popup closes while the permission dialog is shown).
- */
 export async function resumePendingDefaultPm(): Promise<DefaultPmStatus | null> {
   if (!(await getPendingDefaultPm())) return null;
   if (!(await hasPrivacyPermission())) {
@@ -224,11 +201,6 @@ export async function resumePendingDefaultPm(): Promise<DefaultPmStatus | null> 
   return applyDefaultPmSetting(true);
 }
 
-/**
- * Subscribes to external changes to the `"privacy"` permission or
- * `passwordSavingEnabled` setting (e.g., another extension taking over or
- * the user revoking permissions in browser settings).
- */
 export function subscribeDefaultPmChanges(onChange: () => void): () => void {
   const cleanups: Array<() => void> = [];
 
@@ -258,36 +230,23 @@ export function subscribeDefaultPmChanges(onChange: () => void): () => void {
   };
 }
 
-/**
- * Fetches live default-PM status from the UI page, falling back to the
- * background worker if `chrome.privacy` is not bound in this window yet.
- */
 export async function fetchDefaultPmStatus(): Promise<DefaultPmStatus> {
   const local = await getDefaultPmStatus();
   if (local.hasPermission && local.state === "unsupported") {
+    // Fall back to the background worker if chrome.privacy isn't bound in this window yet.
     try {
-      const res = await sendBg<{ status?: DefaultPmStatus }>({ type: "get-default-pm-status" });
+      const res = await sendBackgroundMessage<{ status?: DefaultPmStatus }>({ type: "get-default-pm-status" });
       if (res.status) return res.status;
     } catch {
-      // fall through to local result
     }
   }
   return local;
 }
 
-/**
- * MUST be invoked directly inside a UI click/change handler so Firefox and
- * Chrome preserve the user gesture for `chrome.permissions.request`.
- */
 export async function setDefaultPmFromUserGesture(
   targetEnabled: boolean,
   currentHasPermission: boolean,
   options: {
-    /**
-     * Called once the permission prompt is requested and the pending intent is persisted, so
-     * the caller may close its window (the background worker then completes the change from
-     * `permissions.onAdded`).
-     */
     onPermissionPrompt?: () => void;
   } = {},
 ): Promise<{ status: DefaultPmStatus; denied?: boolean }> {
@@ -295,7 +254,7 @@ export async function setDefaultPmFromUserGesture(
     if (typeof chrome.permissions?.request !== "function") {
       return { status: await fetchDefaultPmStatus(), denied: true };
     }
-    // Call permissions.request synchronously BEFORE any await so Firefox keeps the user gesture.
+    // Invoke permissions.request synchronously before any await so Firefox preserves the user gesture.
     const reqPromise = Promise.resolve(chrome.permissions.request({ permissions: ["privacy"] }))
       .then(Boolean, () => false);
     await setPendingDefaultPm(true);
@@ -306,10 +265,9 @@ export async function setDefaultPmFromUserGesture(
     }
   }
 
-  // Apply via background worker so `chrome.privacy` is guaranteed to be bound
-  // immediately after granting the optional permission.
+  // Route through the background worker where chrome.privacy is bound immediately after grant.
   try {
-    const res = await sendBg<{ status?: DefaultPmStatus }>({
+    const res = await sendBackgroundMessage<{ status?: DefaultPmStatus }>({
       type: "apply-default-pm",
       enabled: targetEnabled,
     });
@@ -317,7 +275,6 @@ export async function setDefaultPmFromUserGesture(
       return { status: res.status };
     }
   } catch {
-    // fallback to applying directly in this page
   }
 
   const status = await applyDefaultPmSetting(targetEnabled);

@@ -9,6 +9,9 @@ use crate::import::{
 use crate::template::EntryTemplate;
 use crate::vault::{CustomField, EntryDraft, normalize_totp_uri};
 
+const OTPAUTH_PREFIX: &str = "otpauth://";
+const LASTPASS_SECURE_NOTE_URL: &str = "http://sn";
+
 fn header_index(headers: &csv::StringRecord) -> HashMap<String, usize> {
     let mut map = HashMap::new();
     for (i, h) in headers.iter().enumerate() {
@@ -43,11 +46,40 @@ fn normalize_totp(raw: &str, title: &str, username: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    if trimmed.len() >= 10 && trimmed[..10].eq_ignore_ascii_case("otpauth://") {
-        format!("otpauth://{}", &trimmed[10..])
+    if trimmed.len() >= OTPAUTH_PREFIX.len()
+        && trimmed[..OTPAUTH_PREFIX.len()].eq_ignore_ascii_case(OTPAUTH_PREFIX)
+    {
+        format!("{OTPAUTH_PREFIX}{}", &trimmed[OTPAUTH_PREFIX.len()..])
     } else {
         normalize_totp_uri(trimmed, title, username)
     }
+}
+
+fn resolve_csv_title(raw_title: &str, url: &str, fallback_username: &str) -> String {
+    if !raw_title.is_empty() {
+        return raw_title.to_string();
+    }
+    let derived = title_from_url(url);
+    if !derived.is_empty() {
+        return derived;
+    }
+    if !fallback_username.is_empty() {
+        return fallback_username.to_string();
+    }
+    "Untitled".into()
+}
+
+// Disallowing extra columns prevents matching richer CSVs (LastPass, NordPass, Proton Pass).
+fn is_chromium_csv_headers(headers: &csv::StringRecord, idx: &HashMap<String, usize>) -> bool {
+    idx.contains_key("name")
+        && idx.contains_key("url")
+        && idx.contains_key("username")
+        && idx.contains_key("password")
+        && headers
+            .iter()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .all(|h| matches!(h, "name" | "url" | "username" | "password" | "note"))
 }
 
 pub(crate) fn parse_csv(bytes: &[u8]) -> Result<ParsedImport> {
@@ -93,21 +125,7 @@ pub(crate) fn parse_csv(bytes: &[u8]) -> Result<ParsedImport> {
         return parse_firefox_csv(&mut rdr, &idx);
     }
 
-    // Chromium browsers (Chrome, Edge, Brave, Vivaldi, Opera, Arc) export only
-    // `name,url,username,password[,note]`. Requiring all non-empty headers to be
-    // within that set prevents misclassifying richer CSVs (LastPass, NordPass,
-    // Proton Pass, etc.) that also contain those four columns.
-    let is_chromium_csv = idx.contains_key("name")
-        && idx.contains_key("url")
-        && idx.contains_key("username")
-        && idx.contains_key("password")
-        && headers
-            .iter()
-            .map(str::trim)
-            .filter(|h| !h.is_empty())
-            .all(|h| matches!(h, "name" | "url" | "username" | "password" | "note"));
-
-    if is_chromium_csv {
+    if is_chromium_csv_headers(&headers, &idx) {
         return parse_chrome_csv(&mut rdr, &idx);
     }
 
@@ -132,16 +150,7 @@ fn parse_chrome_csv(
             continue;
         }
 
-        let title = if !name.is_empty() {
-            name.to_string()
-        } else {
-            let derived = title_from_url(url);
-            if derived.is_empty() {
-                "Untitled".into()
-            } else {
-                derived
-            }
-        };
+        let title = resolve_csv_title(name, url, "");
 
         entries.push(ParsedEntry {
             draft: EntryDraft {
@@ -188,16 +197,7 @@ fn parse_apple_csv(
             continue;
         }
 
-        let title = if !raw_title.is_empty() {
-            raw_title.to_string()
-        } else {
-            let derived = title_from_url(url);
-            if derived.is_empty() {
-                "Untitled".into()
-            } else {
-                derived
-            }
-        };
+        let title = resolve_csv_title(raw_title, url, "");
 
         let totp_uri = normalize_totp(otp_raw, &title, username);
 
@@ -472,14 +472,14 @@ fn looks_like_uri(s: &str) -> bool {
 
 fn split_urls(raw: &str) -> (String, Vec<String>) {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("http://sn") {
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(LASTPASS_SECURE_NOTE_URL) {
         return (String::new(), Vec::new());
     }
 
     let mut urls: Vec<String> = Vec::new();
     for line in trimmed.lines() {
         let line = line.trim();
-        if line.is_empty() || line.eq_ignore_ascii_case("http://sn") {
+        if line.is_empty() || line.eq_ignore_ascii_case(LASTPASS_SECURE_NOTE_URL) {
             continue;
         }
         // Proton Pass and similar exports join multiple URLs with ", ".
@@ -518,19 +518,20 @@ fn is_truthy_favorite(raw: &str) -> bool {
     )
 }
 
+fn strip_keepassxc_root_prefix(raw: &str) -> &str {
+    raw.strip_prefix("Root/")
+        .or_else(|| raw.strip_prefix("Root\\"))
+        .or_else(|| raw.strip_prefix("root/"))
+        .or_else(|| raw.strip_prefix("root\\"))
+        .unwrap_or(raw)
+}
+
 fn push_generic_folder_tags(tags: &mut Vec<String>, raw: &str) {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("root") {
         return;
     }
-    // KeePassXC CSV prefixes groups with "Root/" (e.g. "Root/Work/Email").
-    let without_root = trimmed
-        .strip_prefix("Root/")
-        .or_else(|| trimmed.strip_prefix("Root\\"))
-        .or_else(|| trimmed.strip_prefix("root/"))
-        .or_else(|| trimmed.strip_prefix("root\\"))
-        .unwrap_or(trimmed);
-    push_folder_tags(tags, without_root);
+    push_folder_tags(tags, strip_keepassxc_root_prefix(trimmed));
 }
 
 fn parse_generic_csv(
@@ -560,9 +561,7 @@ fn parse_generic_csv(
 
         if !raw_email.is_empty() {
             if username.is_empty() {
-                // Only promote `email` into login username when `email` is the sole
-                // user column or the row carries login data (avoids turning NordPass
-                // personal-info rows with only an email into empty logins).
+                // Avoid turning non-login rows (e.g. NordPass personal info) into empty logins.
                 if email_is_only_user_col || has_cred_or_url {
                     username = raw_email.to_string();
                 }
@@ -601,18 +600,7 @@ fn parse_generic_csv(
             continue;
         }
 
-        let title = if !raw_title.is_empty() {
-            raw_title.to_string()
-        } else {
-            let derived = title_from_url(&url);
-            if !derived.is_empty() {
-                derived
-            } else if !username.is_empty() {
-                username.clone()
-            } else {
-                "Untitled".into()
-            }
-        };
+        let title = resolve_csv_title(raw_title, &url, &username);
 
         let totp_uri = normalize_totp(otp_raw, &title, &username);
 

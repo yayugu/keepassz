@@ -1,23 +1,3 @@
-//! Windows Hello through WinRT `IUserConsentVerifierInterop` (face, fingerprint, or PIN), only
-//! together with TPM 2.0, and the Windows Hello credential (`KeyCredentialManager`) that keeps a
-//! saved master password ([`crate::persist`]).
-//!
-//! `CredentialUIBroker.exe` opens the Windows Hello dialog centered on the window it is given as
-//! owner. Desktop apps that give none (they have no `CoreWindow`) get it in the middle of the
-//! screen or at `(0, 0)`, often behind the active window. A prompt can also come from a browser
-//! extension while KeePassZ is minimized, in the tray or on another monitor, so each prompt
-//! creates a transient, invisible, topmost anchor `HWND` near the mouse cursor and passes it as
-//! the owner: `IUserConsentVerifierInterop::RequestVerificationForWindowAsync` for Quick Unlock and
-//! passkeys, `KeyCredentialManager.RequestCreateForWindowAsync` /
-//! `KeyCredential.RequestSignForWindowAsync` (Windows 11 24H2) for the saved master password.
-//!
-//! Every prompt is placed by one rule: the cursor on the left button of the dialog's footer. That
-//! is OK once Windows Hello has recognized a face ("select OK to continue"), and empty footer
-//! space while Cancel stands alone on the right — never Cancel. The dialog opens centered on the
-//! anchor and grows downward when a face is recognized; the anchor's size and place are worked
-//! out so that OK then lands under the cursor. The dialog itself is left where Windows puts it:
-//! moves from another process don't take.
-
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,27 +50,21 @@ use windows_future::{AsyncOperationCompletedHandler, IAsyncOperation};
 use crate::{AuthError, Availability, Method, Purpose, WINDOWS_REQUIREMENT};
 
 const ANCHOR_CLASS_NAME: PCWSTR = w!("KeePassZWindowsHelloAnchor");
-/// Name of the Windows Hello credential that wraps the saved master password's key.
 const CREDENTIAL_NAME: &str = "KeePassZ Quick Unlock";
 const WM_AUTH_COMPLETE: u32 = WM_APP + 1;
+const STANDARD_DPI: u32 = 96;
 
-/// The anchor's size in 96-DPI logical pixels: the dialog's width, and the height the dialog
-/// would have if it were centered on the anchor with OK under the cursor. The dialog opens
-/// shorter and grows downward when a face is recognized (unlock prompt: 378 px, then 402 px with
-/// OK), which this height absorbs: OK lands within a couple of pixels of the cursor.
+// Logical (96 DPI) anchor size; extra height absorbs CredentialUIBroker growing downward
+// once face recognition reveals the OK button, keeping OK under the cursor.
 const ESTIMATED_DIALOG_WIDTH_LOGICAL: i32 = 456;
 const ESTIMATED_DIALOG_HEIGHT_LOGICAL: i32 = 430;
 const WORK_AREA_MARGIN_LOGICAL: i32 = 8;
 
-/// The dialog's footer in 96-DPI logical pixels: 24 px padding around 32 px buttons, 8 px
-/// apart, two equal halves. It stays at the bottom whatever the dialog shows above it. With two
-/// buttons the left one is OK and the right one Cancel; Cancel alone sits in the right half.
+// Windows Hello footer layout in 96-DPI logical pixels (two equal buttons: OK left, Cancel right).
 const FOOTER_PADDING_LOGICAL: i32 = 24;
 const FOOTER_BUTTON_GAP_LOGICAL: i32 = 8;
 const FOOTER_BUTTON_HEIGHT_LOGICAL: i32 = 32;
 
-/// Windows Hello and TPM 2.0, checked as a set: Quick Unlock keeps the master password with a
-/// TPM-backed Windows Hello credential, so neither is any use without the other.
 pub fn availability() -> Availability {
     let hello = matches!(
         UserConsentVerifier::CheckAvailabilityAsync().and_then(|op| op.join()),
@@ -105,7 +79,6 @@ pub fn availability() -> Availability {
     }
 }
 
-/// A TPM 2.0 is present and enabled (TPM Base Services; no admin rights needed).
 fn tpm20_present() -> bool {
     let mut info = TPM_DEVICE_INFO::default();
     let rc = unsafe {
@@ -167,8 +140,6 @@ fn authenticate_with_anchor(
     await_with_anchor(anchor, op)
 }
 
-/// Wait for `op` while pumping messages on this thread, with the anchor (the owner of the
-/// Windows Hello dialog `op` may open) in the foreground.
 fn await_with_anchor<T: RuntimeType + 'static>(
     anchor: &AnchorWindow,
     op: IAsyncOperation<T>,
@@ -216,19 +187,11 @@ fn await_with_anchor<T: RuntimeType + 'static>(
         .map_err(|e| AuthError::Failed(e.to_string()))
 }
 
-// ------------------------------------------------------------------------ saved master password
-
-/// Sign `challenge` with the Windows Hello credential (creating or replacing it first when
-/// `create` is set). Shows the Windows Hello dialog; creating the credential also verifies the
-/// user.
 pub fn hello_sign(challenge: &[u8], create: bool) -> Result<Vec<u8>, AuthError> {
     let _ro = RoInitGuard::init_sta();
     let _dpi = PhysicalPixelsGuard::enter();
     let anchor = AnchorWindow::create(capture_placement_context());
     let name = HSTRING::from(CREDENTIAL_NAME);
-
-    // With an owner window the dialog opens over the anchor; without one Windows puts it in
-    // the middle of the screen.
     let owner = anchor.as_ref().map(|a| a.hwnd);
 
     let retrieval = if create {
@@ -267,7 +230,6 @@ pub fn hello_sign(challenge: &[u8], create: bool) -> Result<Vec<u8>, AuthError> 
     Ok(signature.to_vec())
 }
 
-/// Delete the Windows Hello credential (best effort).
 pub fn delete_hello_key() {
     if let Ok(op) = KeyCredentialManager::DeleteAsync(&HSTRING::from(CREDENTIAL_NAME)) {
         let _ = op.join();
@@ -288,20 +250,14 @@ fn failed(e: windows::core::Error) -> AuthError {
     AuthError::Failed(e.to_string())
 }
 
-// ------------------------------------------------------------------------ owner window for keys
-
-// `KeyCredentialManager.RequestCreateForWindowAsync` and `KeyCredential.RequestSignForWindowAsync`
-// (Windows 11 24H2, UniversalApiContract 19) are the same requests with an owner window, as
-// `IUserConsentVerifierInterop` gives `UserConsentVerifier`. The `windows` crate's metadata
-// predates them, so they are called through their vtables. Older Windows answers
-// `E_NOINTERFACE` and the plain requests are used.
+// Windows 11 24H2 (UniversalApiContract 19) window-owned KeyCredential APIs are absent from
+// windows-rs metadata; call via vtables and fall back when older Windows returns E_NOINTERFACE.
 
 const IID_KEY_CREDENTIAL_WITH_WINDOW: GUID =
     GUID::from_u128(0x050deb3b_b19c_4635_9df6_5650d66c62b1);
 const IID_KEY_CREDENTIAL_MANAGER_CREATE_WITH_WINDOW_STATICS: GUID =
     GUID::from_u128(0x30b1b9c9_61ef_43e8_88ac_cc433b38d1a6);
 
-/// `Windows.UI.WindowId`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct WindowId {
@@ -331,7 +287,6 @@ struct KeyCredentialManagerCreateWithWindowStaticsVtbl {
     ) -> HRESULT,
 }
 
-/// `credential.RequestSignForWindowAsync(owner, data)`.
 fn request_sign_for_window(
     credential: &KeyCredential,
     owner: HWND,
@@ -348,7 +303,6 @@ fn request_sign_for_window(
     }
 }
 
-/// `KeyCredentialManager.RequestCreateForWindowAsync(owner, name, ReplaceExisting)`.
 fn request_create_for_window(
     owner: HWND,
     name: &HSTRING,
@@ -391,8 +345,7 @@ unsafe fn operation<T: RuntimeType + 'static>(
     Ok(unsafe { IAsyncOperation::from_raw(raw) })
 }
 
-/// The `Windows.UI.WindowId` of `hwnd`: `GetWindowIdFromWindow` where Windows has it, else the
-/// handle's value (which is what it returns for a top-level window).
+// Falls back to the raw HWND value on Windows builds without GetWindowIdFromWindow.
 fn window_id(hwnd: HWND) -> WindowId {
     type GetWindowIdFromWindowFn = unsafe extern "system" fn(HWND, *mut WindowId) -> HRESULT;
     static GET_WINDOW_ID: OnceLock<Option<GetWindowIdFromWindowFn>> = OnceLock::new();
@@ -433,9 +386,6 @@ fn map_credential_status(status: KeyCredentialStatus) -> AuthError {
     }
 }
 
-// ------------------------------------------------------------------------ placement & math
-
-/// Where the prompt was asked for: the cursor at that moment and the work area of its monitor.
 #[derive(Debug, Clone, Copy)]
 struct PlacementContext {
     cursor: Option<POINT>,
@@ -483,14 +433,11 @@ fn capture_placement_context() -> PlacementContext {
 }
 
 fn scale_px(logical: i32, dpi: u32) -> i32 {
-    let dpi = if dpi == 0 { 96 } else { dpi };
-    ((i64::from(logical) * i64::from(dpi) + 48) / 96) as i32
+    let dpi = if dpi == 0 { STANDARD_DPI } else { dpi };
+    let base = i64::from(STANDARD_DPI);
+    ((i64::from(logical) * i64::from(dpi) + base / 2) / base) as i32
 }
 
-/// The point of a `dialog_w` × `dialog_h` dialog (physical pixels at `dpi`) that goes under
-/// the cursor, relative to its top-left corner: the center of the footer's left button. That
-/// is OK once Windows Hello has recognized a face, and empty footer space while Cancel stands
-/// alone on the right. Measured from the bottom, so it holds whatever height the dialog has.
 fn ok_button_center(dialog_w: i32, dialog_h: i32, dpi: u32) -> (i32, i32) {
     let padding = scale_px(FOOTER_PADDING_LOGICAL, dpi);
     let gap = scale_px(FOOTER_BUTTON_GAP_LOGICAL, dpi);
@@ -499,11 +446,6 @@ fn ok_button_center(dialog_w: i32, dialog_h: i32, dpi: u32) -> (i32, i32) {
     (padding + button_w / 2, dialog_h - padding - button_h / 2)
 }
 
-/// Computes the top-left origin of a dialog of size `(dialog_w, dialog_h)` so that:
-/// - `hotspot` (relative to the dialog's top-left, see [`ok_button_center`]) sits under the
-///   cursor.
-/// - The entire dialog stays clamped within `work_area` (respecting taskbars on any edge).
-/// - When no cursor coordinate is available, centers within `work_area`.
 fn compute_dialog_origin(
     cursor: Option<(i32, i32)>,
     work: RECT,
@@ -544,8 +486,6 @@ fn compute_dialog_origin(
     (x, y)
 }
 
-// ------------------------------------------------------------------------ anchor window
-
 struct RoInitGuard {
     should_uninit: bool,
 }
@@ -572,9 +512,7 @@ impl Drop for RoInitGuard {
     }
 }
 
-/// Makes this thread per-monitor DPI aware while a prompt runs, so the cursor, the work area
-/// and the anchor all come in physical pixels, whatever the host process declares (the app's
-/// manifest already does; a bare binary such as `auth_probe` doesn't).
+// Ensures cursor, work area, and anchor use physical pixels even in non-DPI-aware hosts.
 struct PhysicalPixelsGuard {
     previous: DPI_AWARENESS_CONTEXT,
 }
@@ -613,8 +551,7 @@ impl AnchorWindow {
                 y: placement.work_area.top,
             });
 
-            // Create initially hidden at the target monitor so we can configure 0% layered
-            // alpha and read the exact per-monitor DPI before revealing it — zero flash.
+            // Create hidden on the target monitor first to set 0% alpha and query its DPI without flashing.
             let hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
                 ANCHOR_CLASS_NAME,
@@ -634,7 +571,7 @@ impl AnchorWindow {
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
 
             let dpi = match GetDpiForWindow(hwnd) {
-                0 => 96,
+                0 => STANDARD_DPI,
                 d => d,
             };
             let est_w = scale_px(ESTIMATED_DIALOG_WIDTH_LOGICAL, dpi);
@@ -656,22 +593,22 @@ impl AnchorWindow {
             })
         }
     }
+
+    unsafe fn should_restore_foreground(&self) -> bool {
+        let current_fg = unsafe { GetForegroundWindow() };
+        (current_fg == self.hwnd || current_fg.is_invalid())
+            && !self.prev_foreground.is_invalid()
+            && self.prev_foreground != self.hwnd
+            && unsafe { IsWindow(Some(self.prev_foreground)).as_bool() }
+            && unsafe { IsWindowVisible(self.prev_foreground).as_bool() }
+            && !unsafe { IsIconic(self.prev_foreground).as_bool() }
+    }
 }
 
 impl Drop for AnchorWindow {
     fn drop(&mut self) {
         unsafe {
-            // If our invisible anchor holds foreground right after Windows Hello closes,
-            // return focus cleanly to whichever window was active beforehand (e.g. browser
-            // for Passkey, or KeePassZ for Quick Unlock).
-            let current_fg = GetForegroundWindow();
-            if (current_fg == self.hwnd || current_fg.is_invalid())
-                && !self.prev_foreground.is_invalid()
-                && self.prev_foreground != self.hwnd
-                && IsWindow(Some(self.prev_foreground)).as_bool()
-                && IsWindowVisible(self.prev_foreground).as_bool()
-                && !IsIconic(self.prev_foreground).as_bool()
-            {
+            if self.should_restore_foreground() {
                 let _ = SetForegroundWindow(self.prev_foreground);
             }
             let _ = DestroyWindow(self.hwnd);
@@ -720,10 +657,8 @@ unsafe fn bring_window_to_foreground(hwnd: HWND) {
         if SetForegroundWindow(hwnd).as_bool() {
             return;
         }
-        // When invoked from a background process (e.g. Passkey from a browser extension while
-        // KeePassZ is behind the browser or in the tray), briefly attach to the foreground
-        // thread's input queue so Windows grants foreground activation cleanly without injecting
-        // synthetic keystrokes.
+        // Background processes are blocked from SetForegroundWindow; briefly attach to the
+        // foreground thread's input queue so Windows grants activation cleanly.
         let fg = GetForegroundWindow();
         if !fg.is_invalid() && fg != hwnd {
             let cur_tid = GetCurrentThreadId();
@@ -757,7 +692,6 @@ mod tests {
         }
     }
 
-    /// Origin for a dialog of `size` at `dpi` with OK under `cursor`.
     fn origin(cursor: Option<(i32, i32)>, work: RECT, size: (i32, i32), dpi: u32) -> (i32, i32) {
         let hotspot = ok_button_center(size.0, size.1, dpi);
         compute_dialog_origin(
@@ -771,10 +705,7 @@ mod tests {
 
     #[test]
     fn ok_button_center_is_the_left_footer_button() {
-        // 100 %: 24 px padding, two 200 px buttons 8 px apart, 32 px high, 24 px off the
-        // bottom (as measured on a Windows 11 face prompt: OK at (124, height − 40)).
         assert_eq!(ok_button_center(456, 402, 96), (124, 402 - 40));
-        // 175 %: 42 px padding, 14 px gap, 350 px buttons, 56 px high.
         assert_eq!(ok_button_center(798, 735, 168), (42 + 175, 735 - 42 - 28));
     }
 
@@ -787,8 +718,6 @@ mod tests {
 
     #[test]
     fn ok_lands_under_cursor_once_the_centered_dialog_grows() {
-        // Recorded at 175 % on Windows 11: the unlock prompt opened 661 px tall, centered on
-        // the anchor, and grew downward to 703 px with OK when a face was recognized.
         let work = rect(84, 0, 3840, 2160);
         let cursor = (1291, 829);
         let w = scale_px(ESTIMATED_DIALOG_WIDTH_LOGICAL, 168);
@@ -806,14 +735,11 @@ mod tests {
 
     #[test]
     fn clamps_to_work_area_with_left_taskbar_and_top_right_extension_click() {
-        // 4K 175% display with an 84px vertical taskbar on the left
         let work = rect(84, 0, 3840, 2160);
-        // Cursor near top-right browser extension icon
         let (x, y) = origin(Some((3700, 120)), work, (798, 735), 168);
         assert_eq!(x, 3840 - 14 - 798);
         assert_eq!(y, 14);
 
-        // Cursor near left taskbar edge
         let (lx, ly) = origin(Some((110, 2100)), work, (798, 735), 168);
         assert_eq!(lx, 84 + 14);
         assert_eq!(ly, 2160 - 14 - 735);
@@ -825,7 +751,6 @@ mod tests {
         let (x, y) = origin(Some((-960, 600)), work, (456, 400), 96);
         assert_eq!((x, y), (-960 - 124, 600 - 360));
 
-        // Clamped to left edge of secondary monitor
         let (clamped_x, _) = origin(Some((-1900, 600)), work, (456, 400), 96);
         assert_eq!(clamped_x, -1920 + 8);
     }
@@ -849,7 +774,7 @@ mod tests {
     #[test]
     fn scale_px_rounds_accurately() {
         assert_eq!(scale_px(456, 96), 456);
-        assert_eq!(scale_px(456, 168), 798); // 175%
+        assert_eq!(scale_px(456, 168), 798);
         assert_eq!(scale_px(456, 0), 456);
     }
 

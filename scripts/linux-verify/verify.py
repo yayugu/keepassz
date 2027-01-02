@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Cross-platform Linux desktop verification harness for KeePassZ (Podman & Docker).
-
-Runs isolated Ubuntu 26.04 GNOME (Wayland CSD + Nautilus + Yaru) or KDE Plasma
-(Wayland SSD + Dolphin + Breeze) sessions with Mesa lavapipe (software Vulkan),
-XWayland, fractional scaling, live light/dark switching, noVNC for humans, and
-screenshot + RFB input automation for agents.
-
-Zero external Python dependencies — runs on Linux, Windows, and macOS.
-"""
 
 from __future__ import annotations
 
@@ -17,7 +8,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -44,7 +34,6 @@ def detect_runtime(requested: str) -> str:
             raise SystemExit(f"Container runtime '{requested}' not found in PATH")
         return requested
 
-    # Prefer rootless podman when usable, otherwise fall back to docker.
     for cand in ("podman", "docker"):
         if shutil.which(cand):
             res = subprocess.run([cand, "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -126,6 +115,22 @@ def cmd_build_image(rt: str, args: argparse.Namespace) -> int:
     return 0
 
 
+def wait_for_session_ready(rt: str, de: str, timeout: int) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not container_running(rt, de):
+            print("[verify] ERROR: container exited during startup. Logs:", file=sys.stderr)
+            run_cmd([rt, "logs", container_name(de)], check=False)
+            return False
+        res = exec_in(rt, de, ["test", "-f", "/tmp/kpz-ready"], check=False, capture=True)
+        if res.returncode == 0:
+            return True
+        time.sleep(0.5)
+    print("[verify] ERROR: timed out waiting for desktop session. Logs:", file=sys.stderr)
+    run_cmd([rt, "logs", container_name(de)], check=False)
+    return False
+
+
 def cmd_up(rt: str, args: argparse.Namespace) -> int:
     de = args.de
     if not image_exists(rt, de) or args.rebuild_image:
@@ -133,7 +138,6 @@ def cmd_up(rt: str, args: argparse.Namespace) -> int:
 
     ensure_volumes(rt)
 
-    # Replace existing container of the same DE cleanly
     run_cmd([rt, "rm", "-f", container_name(de)], check=False, capture=True)
 
     width, height = args.size.lower().split("x", 1)
@@ -174,20 +178,7 @@ def cmd_up(rt: str, args: argparse.Namespace) -> int:
     print(f"[verify] Starting {container_name(de)} ({de}, {width}x{height}, scale={args.scale}, theme={args.theme}) ...")
     run_cmd(cmd)
 
-    # Wait for desktop session readiness
-    deadline = time.time() + args.timeout
-    while time.time() < deadline:
-        if not container_running(rt, de):
-            print("[verify] ERROR: container exited during startup. Logs:", file=sys.stderr)
-            run_cmd([rt, "logs", container_name(de)], check=False)
-            return 1
-        res = exec_in(rt, de, ["test", "-f", "/tmp/kpz-ready"], check=False, capture=True)
-        if res.returncode == 0:
-            break
-        time.sleep(0.5)
-    else:
-        print("[verify] ERROR: timed out waiting for desktop session. Logs:", file=sys.stderr)
-        run_cmd([rt, "logs", container_name(de)], check=False)
+    if not wait_for_session_ready(rt, de, args.timeout):
         return 1
 
     print(f"[verify] Ready! Open noVNC in your browser:")
@@ -308,20 +299,24 @@ def cmd_shot(rt: str, args: argparse.Namespace) -> int:
     return 0
 
 
+def rewrite_seq_shots(ops: list[str]) -> tuple[list[str], list[tuple[str, Path]]]:
+    rewritten: list[str] = []
+    shots_to_copy: list[tuple[str, Path]] = []
+    for idx, op in enumerate(ops):
+        if op.startswith("shot:") or op.startswith("shot-grid:"):
+            kind, dest = op.split(":", 1)
+            container_path = f"/tmp/seq_shot_{os.getpid()}_{idx}.png"
+            rewritten.append(f"{kind}:{container_path}")
+            shots_to_copy.append((container_path, Path(dest)))
+        else:
+            rewritten.append(op)
+    return rewritten, shots_to_copy
+
+
 def cmd_input(rt: str, args: argparse.Namespace) -> int:
     de = find_active_de(rt, args.de)
     if args.subcmd == "seq":
-        # Translate host-side shot:/shot-grid: destinations to temp paths inside container, then copy back
-        rewritten: list[str] = []
-        shots_to_copy: list[tuple[str, Path]] = []
-        for idx, op in enumerate(args.ops):
-            if op.startswith("shot:") or op.startswith("shot-grid:"):
-                kind, dest = op.split(":", 1)
-                cpath = f"/tmp/seq_shot_{os.getpid()}_{idx}.png"
-                rewritten.append(f"{kind}:{cpath}")
-                shots_to_copy.append((cpath, Path(dest)))
-            else:
-                rewritten.append(op)
+        rewritten, shots_to_copy = rewrite_seq_shots(args.ops)
         exec_in(rt, de, ["python3", "/opt/linux-verify/vnc_input.py", "seq", *rewritten])
         for cpath, hpath in shots_to_copy:
             copy_out(rt, de, cpath, hpath)

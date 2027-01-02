@@ -1,6 +1,6 @@
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { sendBg, subscribeEffectiveTheme, watchBrowserColorScheme } from "../../shared/browser-api";
+import { sendBackgroundMessage, subscribeEffectiveTheme, watchBrowserColorScheme } from "../../shared/browser-api";
 import {
   type DefaultPmStatus, fetchDefaultPmStatus, resumePendingDefaultPm,
   setDefaultPmFromUserGesture, subscribeDefaultPmChanges,
@@ -75,7 +75,7 @@ function OptionsApp() {
   useEffect(() => subscribeEffectiveTheme(settings.theme), [settings.theme]);
   useEffect(() => watchBrowserColorScheme(), []);
   useEffect(() => {
-    void sendBg<{ settings: ExtensionSettings }>({ type: "get-settings" }).then((res) => {
+    void sendBackgroundMessage<{ settings: ExtensionSettings }>({ type: "get-settings" }).then((res) => {
       if (res.settings) setSettings(res.settings);
     });
     const refresh = async () => {
@@ -97,7 +97,7 @@ function OptionsApp() {
   }, []);
 
   const save = async (message: Record<string, unknown>) => {
-    const res = await sendBg<{ settings: ExtensionSettings }>(message);
+    const res = await sendBackgroundMessage<{ settings: ExtensionSettings }>(message);
     if (res.settings) {
       applyLocale(res.settings.language);
       setSettings(res.settings);
@@ -109,7 +109,6 @@ function OptionsApp() {
   const toggleDefaultPm = (enabled: boolean) => {
     if (defaultPmBusy || !defaultPm.canToggle) return;
     setDefaultPmBusy(true);
-    // Request permission in the user gesture, before yielding to the worker.
     void setDefaultPmFromUserGesture(enabled, defaultPm.hasPermission)
       .then(({ status, denied }) => {
         setDefaultPm(status);
