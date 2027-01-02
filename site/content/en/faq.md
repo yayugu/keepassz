@@ -35,7 +35,7 @@ And most importantly: **Bitwarden charges for TOTP** (one-time passwords). In Ke
 
 ## Can I trust this software?
 
-Fair question. Every release is built from a clean checkout of the public repository in **stateless CI** ([`build.yml`](https://github.com/yayugu/keepassz/blob/main/.github/workflows/build.yml), [`extension.yml`](https://github.com/yayugu/keepassz/blob/main/.github/workflows/extension.yml)), with **no hidden build state** outside the repo. It's also **easy to [build from source](https://github.com/yayugu/keepassz/blob/main/docs/build.md)** if you'd rather build and run it yourself.
+Fair question. Every release is built from a clean checkout of the public repository in **stateless CI** ([`build.yml`](https://github.com/yayugu/keepassz/blob/main/.github/workflows/build.yml), [`extension.yml`](https://github.com/yayugu/keepassz/blob/main/.github/workflows/extension.yml)), with **no hidden build state** outside the repo. Releases are **immutable** and include **build provenance attestations**, and it's **easy to [build from source](https://github.com/yayugu/keepassz/blob/main/docs/build.md)** if you'd rather build and run it yourself.
 
 ## Is there an iOS or Android app?
 

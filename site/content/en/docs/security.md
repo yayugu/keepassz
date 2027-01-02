@@ -35,3 +35,10 @@ Pairing requires one-time approval in the desktop app, each session is encrypted
 ## Release Builds
 
 Official desktop binaries and browser extensions are built and published from a clean checkout of the public repository in stateless CI.
+
+Published releases are **immutable** and include **SLSA build provenance attestations**. You can verify a downloaded file or release tag with:
+
+```bash
+gh attestation verify <downloaded-file> -R yayugu/keepassz
+gh release verify <tag> -R yayugu/keepassz
+```
