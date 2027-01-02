@@ -4493,7 +4493,7 @@ dependencies = [
 
 [[package]]
 name = "keepassz"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
@@ -4522,7 +4522,7 @@ dependencies = [
 
 [[package]]
 name = "keepassz-auth"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-channel",
  "async-io",
@@ -4547,7 +4547,7 @@ dependencies = [
 
 [[package]]
 name = "keepassz-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4578,7 +4578,7 @@ dependencies = [
 
 [[package]]
 name = "keepassz-proxy"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "khronos-egl"
