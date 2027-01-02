@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::sync::engine::sha256_hex;
 use crate::sync::oauth::{ONEDRIVE_SCOPES, RemoteBrowserItem, RemoteVaultFile};
-use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent};
+use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent, read_vault_body};
 
 const DEFAULT_API_BASE: &str = "https://graph.microsoft.com/v1.0";
 const DEFAULT_TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
@@ -572,10 +572,7 @@ impl SyncBackend for OneDriveBackend {
             match status {
                 401 | 403 => Err(SyncError::AuthFailed(format!("OneDrive HTTP {status}"))),
                 404 => Err(SyncError::NotFound),
-                200..=299 => resp
-                    .body_mut()
-                    .read_to_vec()
-                    .map_err(|e| SyncError::Network(e.to_string())),
+                200..=299 => read_vault_body(resp.body_mut()),
                 other => Err(SyncError::Protocol(format!(
                     "OneDrive download failed (HTTP {other})"
                 ))),

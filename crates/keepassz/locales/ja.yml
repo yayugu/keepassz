@@ -88,6 +88,9 @@ sync:
     google_drive: "Google Drive"
     onedrive: "OneDrive"
     webdav: "WebDAV"
+  error:
+    conflict: "同期中に保管庫が更新されました。もう一度同期してください。"
+    vault_too_large: "同期できる保管庫のサイズは%{limit} MiBまでです。"
   outcome:
     up_to_date: "最新"
     uploaded: "初回アップロード完了"

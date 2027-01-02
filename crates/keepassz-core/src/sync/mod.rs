@@ -35,6 +35,9 @@ pub enum SyncError {
     #[error("remote file changed concurrently (conflict)")]
     Conflict,
 
+    #[error("Vault exceeds {0} MiB")]
+    VaultTooLarge(u64),
+
     #[error("authentication failed: {0}")]
     AuthFailed(String),
 
@@ -236,7 +239,19 @@ fn default_auto_sync() -> bool {
     true
 }
 
-const HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const MAX_VAULT_MIB: u64 = 256;
+const MAX_VAULT_BYTES: u64 = MAX_VAULT_MIB * 1024 * 1024;
+const HTTP_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn read_vault_body(body: &mut ureq::Body) -> SyncResultVal<Vec<u8>> {
+    body.with_config()
+        .limit(MAX_VAULT_BYTES)
+        .read_to_vec()
+        .map_err(|err| match err {
+            ureq::Error::BodyExceedsLimit(_) => SyncError::VaultTooLarge(MAX_VAULT_MIB),
+            _ => SyncError::Network(err.to_string()),
+        })
+}
 
 pub(crate) fn http_agent() -> ureq::Agent {
     static INIT_CRYPTO: std::sync::Once = std::sync::Once::new();
@@ -251,7 +266,10 @@ pub(crate) fn http_agent() -> ureq::Agent {
         .build();
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .timeout_global(Some(HTTP_TIMEOUT))
+        .timeout_resolve(Some(HTTP_IO_TIMEOUT))
+        .timeout_connect(Some(HTTP_IO_TIMEOUT))
+        .timeout_per_read(Some(HTTP_IO_TIMEOUT))
+        .timeout_per_write(Some(HTTP_IO_TIMEOUT))
         .tls_config(tls_config)
         .build();
     ureq::Agent::new_with_config(config)

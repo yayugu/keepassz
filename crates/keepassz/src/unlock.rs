@@ -1949,8 +1949,11 @@ impl UnlockView {
                     }
                     Err(err) => {
                         this.error_message = Some(
-                            rust_i18n::t!("unlock.error_cloud_open_failed", error = err)
-                                .into_owned(),
+                            rust_i18n::t!(
+                                "unlock.error_cloud_open_failed",
+                                error = i18n::sync_error_message(&err)
+                            )
+                            .into_owned(),
                         );
                         cx.notify();
                     }

@@ -3,7 +3,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::sync::engine::sha256_hex;
-use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent};
+use crate::sync::{
+    MAX_VAULT_BYTES, MAX_VAULT_MIB, RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent,
+    read_vault_body,
+};
 
 pub struct WebDavBackend {
     url: String,
@@ -100,10 +103,7 @@ impl SyncBackend for WebDavBackend {
         match status {
             404 => Err(SyncError::NotFound),
             401 | 403 => Err(SyncError::AuthFailed(format!("WebDAV HTTP {status}"))),
-            200..=299 => resp
-                .body_mut()
-                .read_to_vec()
-                .map_err(|e| SyncError::Network(e.to_string())),
+            200..=299 => read_vault_body(resp.body_mut()),
             other => Err(SyncError::Protocol(format!(
                 "WebDAV GET failed with HTTP {other}"
             ))),
@@ -118,11 +118,23 @@ impl SyncBackend for WebDavBackend {
         if let Some(auth) = self.auth_header() {
             req = req.header("Authorization", &auth);
         }
-        if let Some(rev) = expected_rev
-            && is_quoted_etag(rev)
-        {
-            req = req.header("If-Match", rev);
+        if bytes.len() as u64 > MAX_VAULT_BYTES {
+            return Err(SyncError::VaultTooLarge(MAX_VAULT_MIB));
         }
+        req = match expected_rev {
+            None => req.header("If-None-Match", "*"),
+            Some(rev) if is_strong_etag(rev) => req.header("If-Match", rev),
+            Some(rev) => {
+                let current = self.stat()?.ok_or(SyncError::Conflict)?;
+                if current.revision != rev {
+                    return Err(SyncError::Conflict);
+                }
+                match current.modified {
+                    Some(date) => req.header("If-Unmodified-Since", date),
+                    None => req,
+                }
+            }
+        };
 
         let resp = req
             .send(bytes)
@@ -138,18 +150,8 @@ impl SyncBackend for WebDavBackend {
                     .get("etag")
                     .and_then(|v| v.to_str().ok())
                     .map(|s| s.trim().to_string());
-                if let Some(rev) = etag {
-                    return Ok(RemoteMeta {
-                        revision: rev,
-                        size: Some(bytes.len() as u64),
-                        modified: None,
-                    });
-                }
-                if let Ok(Some(meta)) = self.stat() {
-                    return Ok(meta);
-                }
                 Ok(RemoteMeta {
-                    revision: sha256_hex(bytes),
+                    revision: etag.unwrap_or_else(|| sha256_hex(bytes)),
                     size: Some(bytes.len() as u64),
                     modified: None,
                 })
@@ -161,6 +163,8 @@ impl SyncBackend for WebDavBackend {
     }
 }
 
-fn is_quoted_etag(rev: &str) -> bool {
-    rev.starts_with('"') || rev.starts_with("W/\"")
+fn is_strong_etag(rev: &str) -> bool {
+    rev.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .is_some_and(|tag| tag.bytes().all(|b| matches!(b, b'!' | b'#'..=b'~')))
 }

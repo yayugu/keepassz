@@ -247,6 +247,7 @@ fn webdav_backend_sync_and_412_conflict_merge() {
     struct DavStore {
         data: Option<Vec<u8>>,
         version: u64,
+        conflicts_remaining: usize,
     }
     let store = Arc::new(Mutex::new(DavStore::default()));
     let store_srv = Arc::clone(&store);
@@ -277,11 +278,21 @@ fn webdav_backend_sync_and_412_conflict_merge() {
                 ),
             },
             "PUT" => {
-                if let Some(if_match) = req.headers.get("if-match") {
-                    let current = format!("\"v{}\"", st.version);
-                    if if_match != &current {
-                        return (412, vec![], b"precondition failed".to_vec());
+                if req.headers.get("if-none-match").map(String::as_str) == Some("*") {
+                    if st.data.is_some() {
+                        return (412, vec![], vec![]);
                     }
+                } else if let Some(rev) = req.headers.get("if-match") {
+                    if st.data.is_none() || rev != &format!("\"v{}\"", st.version) {
+                        return (412, vec![], vec![]);
+                    }
+                } else {
+                    return (400, vec![], b"missing precondition".to_vec());
+                }
+                if st.conflicts_remaining > 0 {
+                    st.conflicts_remaining -= 1;
+                    st.version += 1;
+                    return (412, vec![], b"precondition failed".to_vec());
                 }
                 st.version += 1;
                 st.data = Some(req.body);
@@ -314,6 +325,10 @@ fn webdav_backend_sync_and_412_conflict_merge() {
     let r1 = sync_vault(&local_path, &pw, None, &backend, &SyncState::default()).unwrap();
     assert_eq!(r1.outcome, SyncOutcome::Uploaded);
     assert_eq!(r1.state.last_remote_rev.as_deref(), Some("\"v1\""));
+    assert!(matches!(
+        backend.upload(b"other", None),
+        Err(SyncError::Conflict)
+    ));
 
     let mut remote_v = Vault::open_file(&local_path, &pw, None).unwrap();
     remote_v
@@ -328,6 +343,7 @@ fn webdav_backend_sync_and_412_conflict_merge() {
         let mut st = store.lock().unwrap();
         st.version += 1;
         st.data = Some(remote_v.save_bytes(&pw, None).unwrap());
+        st.conflicts_remaining = 2;
     }
 
     vault
@@ -339,6 +355,13 @@ fn webdav_backend_sync_and_412_conflict_merge() {
         })
         .unwrap();
     vault.save_file(&local_path, &pw, None).unwrap();
+    let before = std::fs::read(&local_path).unwrap();
+    assert!(matches!(
+        sync_vault(&local_path, &pw, None, &backend, &r1.state),
+        Err(SyncError::Conflict)
+    ));
+    assert!(std::fs::read(&local_path).unwrap() == before);
+    assert_eq!(store.lock().unwrap().conflicts_remaining, 0);
 
     let r2 = sync_vault(&local_path, &pw, None, &backend, &r1.state).unwrap();
     assert!(matches!(r2.outcome, SyncOutcome::Merged { .. }));
@@ -349,6 +372,84 @@ fn webdav_backend_sync_and_412_conflict_merge() {
         .map(|e| e.title)
         .collect();
     assert_eq!(titles, vec!["Alpha", "Local Entry", "Remote Entry"]);
+
+    let mut edited = merged;
+    edited
+        .add_entry(EntryDraft {
+            title: "Another edit".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    edited.save_file(&local_path, &pw, None).unwrap();
+    store.lock().unwrap().conflicts_remaining = 1;
+    let pushed = sync_vault(&local_path, &pw, None, &backend, &r2.state).unwrap();
+    assert_eq!(pushed.outcome, SyncOutcome::Pushed);
+    assert!(backend.download().unwrap() == std::fs::read(&local_path).unwrap());
+}
+
+#[test]
+fn webdav_updates_with_weak_or_missing_etags() {
+    const DATE: &str = "Wed, 21 Oct 2015 07:28:00 GMT";
+    let base = spawn_test_server(|req| {
+        let mut headers = Vec::new();
+        if req.path.starts_with("/weak") {
+            headers.push(("ETag".into(), "W/\"v1\"".into()));
+        }
+        let modified = req.path.ends_with("-dated").then_some(DATE);
+        if let Some(date) = modified {
+            headers.push(("Last-Modified".into(), date.into()));
+        }
+        let status = match req.method.as_str() {
+            "HEAD" => 200,
+            "PUT"
+                if !req.headers.contains_key("if-match")
+                    && !req.headers.contains_key("if-none-match")
+                    && req.headers.get("if-unmodified-since").map(String::as_str) == modified =>
+            {
+                204
+            }
+            _ => 400,
+        };
+        (status, headers, vec![])
+    });
+    for path in ["weak", "weak-dated", "missing", "missing-dated"] {
+        let dav = WebDavBackend::new(&format!("{base}/{path}"), "", "").unwrap();
+        let current = dav.stat().unwrap().unwrap();
+        dav.upload(b"data", Some(&current.revision)).unwrap();
+        assert!(matches!(
+            dav.upload(b"stale", Some("W/\"v0\"")),
+            Err(SyncError::Conflict)
+        ));
+    }
+}
+
+#[test]
+fn vault_downloads_exceed_http_default_limit() {
+    const SIZE: usize = 10 * 1024 * 1024 + 1;
+    let base = spawn_test_server(|req| {
+        let body = match req.path.as_str() {
+            "/2/files/download"
+            | "/drive/v3/files/id?alt=media"
+            | "/me/drive/items/id/content"
+            | "/vault.kdbx" => vec![42; SIZE],
+            _ => br#"{"id":"id","name":"vault.kdbx","file":{}}"#.to_vec(),
+        };
+        (200, vec![], body)
+    });
+    let dropbox =
+        DropboxBackend::with_endpoints("/vault.kdbx", "token", "", "", &base, &base).unwrap();
+    let google =
+        GoogleDriveBackend::with_endpoints("vault.kdbx", "id", "token", "", "", "", &base, &base)
+            .unwrap();
+    let onedrive =
+        OneDriveBackend::with_endpoints("/vault.kdbx", "id", "token", "", "", &base, &base)
+            .unwrap();
+    let webdav = WebDavBackend::new(&format!("{base}/vault.kdbx"), "", "").unwrap();
+    for backend in [&dropbox as &dyn SyncBackend, &google, &onedrive, &webdav] {
+        let bytes = backend.download().unwrap();
+        assert_eq!(bytes.len(), SIZE, "{}", backend.kind_label());
+        assert_eq!(bytes.last(), Some(&42));
+    }
 }
 
 #[test]

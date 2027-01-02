@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::sync::engine::sha256_hex;
 use crate::sync::oauth::RemoteVaultFile;
-use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent};
+use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent, read_vault_body};
 
 const DEFAULT_API_BASE: &str = "https://www.googleapis.com";
 const DEFAULT_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -423,10 +423,7 @@ impl SyncBackend for GoogleDriveBackend {
             match status {
                 401 | 403 => Err(SyncError::AuthFailed(format!("Google Drive HTTP {status}"))),
                 404 => Err(SyncError::NotFound),
-                200..=299 => resp
-                    .body_mut()
-                    .read_to_vec()
-                    .map_err(|e| SyncError::Network(e.to_string())),
+                200..=299 => read_vault_body(resp.body_mut()),
                 other => Err(SyncError::Protocol(format!(
                     "Google Drive download failed (HTTP {other})"
                 ))),

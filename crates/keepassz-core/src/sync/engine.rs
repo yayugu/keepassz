@@ -149,6 +149,20 @@ pub fn sync_vault(
     backend: &dyn SyncBackend,
     prev_state: &SyncState,
 ) -> SyncResultVal<SyncResult> {
+    let attempt = || sync_once(local_path, password, keyfile, backend, prev_state);
+    match attempt() {
+        Err(SyncError::Conflict) => attempt(),
+        result => result,
+    }
+}
+
+fn sync_once(
+    local_path: &Path,
+    password: &SecretString,
+    keyfile: Option<&Path>,
+    backend: &dyn SyncBackend,
+    prev_state: &SyncState,
+) -> SyncResultVal<SyncResult> {
     let local_bytes = fs::read(local_path)?;
     let local_hash = sha256_hex(&local_bytes);
     let now = Utc::now();
@@ -181,23 +195,20 @@ pub fn sync_vault(
         ));
     }
 
-    if local_changed && !remote_changed {
-        match backend.upload(&local_bytes, Some(&meta.revision)) {
-            Ok(uploaded) => {
-                return Ok(build_sync_result(
-                    SyncOutcome::Pushed,
-                    local_hash,
-                    uploaded.revision,
-                    now,
-                    None,
-                    None,
-                    backend,
-                ));
-            }
-            // Remote raced between stat and upload; fall through to merge.
-            Err(SyncError::Conflict) => {}
-            Err(err) => return Err(err),
-        }
+    let push = || {
+        let uploaded = backend.upload(&local_bytes, Some(&meta.revision))?;
+        Ok(build_sync_result(
+            SyncOutcome::Pushed,
+            local_hash.clone(),
+            uploaded.revision,
+            now,
+            None,
+            None,
+            backend,
+        ))
+    };
+    if !remote_changed {
+        return push();
     }
 
     let remote_bytes = backend.download()?;
@@ -215,10 +226,13 @@ pub fn sync_vault(
         ));
     }
 
-    // Verify decryption and credentials before modifying the local file.
+    if prev_state.last_local_sha256.as_deref() == Some(remote_hash.as_str()) {
+        return push();
+    }
+
     let remote_vault = Vault::open_bytes(&remote_bytes, password, keyfile)?;
 
-    if !local_changed && remote_changed {
+    if !local_changed {
         let backup_path = create_rotating_backup(local_path)?;
         write_bytes_atomic(local_path, &remote_bytes)?;
         return Ok(build_sync_result(
@@ -232,14 +246,14 @@ pub fn sync_vault(
         ));
     }
 
-    let backup_path = create_rotating_backup(local_path)?;
     let mut local_vault = Vault::open_bytes(&local_bytes, password, keyfile)?;
     let merged_events = local_vault.merge_from(&remote_vault)?;
     let merged_bytes = local_vault.save_bytes(password, keyfile)?;
     let merged_hash = sha256_hex(&merged_bytes);
 
+    let uploaded = backend.upload(&merged_bytes, Some(&meta.revision))?;
+    let backup_path = create_rotating_backup(local_path)?;
     write_bytes_atomic(local_path, &merged_bytes)?;
-    let uploaded = backend.upload(&merged_bytes, None)?;
 
     Ok(build_sync_result(
         SyncOutcome::Merged { merged_events },

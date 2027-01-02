@@ -2437,7 +2437,7 @@ impl VaultWorkspace {
                 }
             }
             Err(err) => {
-                let msg = err.to_string();
+                let msg = i18n::sync_error_message(&err);
                 if trigger == SyncTrigger::Background {
                     // Tolerate one transient failure (e.g. network down right after wake) before surfacing an error.
                     self.background_sync_failures += 1;

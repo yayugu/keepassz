@@ -4,7 +4,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
 use crate::sync::oauth::{RemoteBrowserItem, RemoteVaultFile};
-use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent};
+use crate::sync::{RemoteMeta, SyncBackend, SyncError, SyncResultVal, http_agent, read_vault_body};
 
 const DEFAULT_API_BASE: &str = "https://api.dropboxapi.com";
 const DEFAULT_CONTENT_BASE: &str = "https://content.dropboxapi.com";
@@ -472,10 +472,7 @@ impl SyncBackend for DropboxBackend {
             match status {
                 401 => Err(SyncError::AuthFailed("Dropbox HTTP 401".into())),
                 409 => Err(SyncError::NotFound),
-                200..=299 => resp
-                    .body_mut()
-                    .read_to_vec()
-                    .map_err(|e| SyncError::Network(e.to_string())),
+                200..=299 => read_vault_body(resp.body_mut()),
                 other => Err(SyncError::Protocol(format!(
                     "Dropbox download failed (HTTP {other})"
                 ))),

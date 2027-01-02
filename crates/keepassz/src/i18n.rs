@@ -3,8 +3,8 @@ use std::sync::RwLock;
 use gpui_kit::SharedString;
 use keepassz_auth::Method;
 use keepassz_core::{
-    EntryCategory, EntryTemplate, PasswordStrength, SortField, SyncBackendKind, SyncOutcome,
-    VaultError,
+    EntryCategory, EntryTemplate, PasswordStrength, SortField, SyncBackendKind, SyncError,
+    SyncOutcome, VaultError,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,6 +300,17 @@ pub fn sync_backend_label(kind: SyncBackendKind) -> SharedString {
         SyncBackendKind::OneDrive => "sync.backend.onedrive",
         SyncBackendKind::WebDav => "sync.backend.webdav",
     })
+}
+
+pub fn sync_error_message(err: &SyncError) -> String {
+    match err {
+        SyncError::Conflict => ts("sync.error.conflict"),
+        SyncError::VaultTooLarge(limit) => {
+            rust_i18n::t!("sync.error.vault_too_large", limit = limit).into_owned()
+        }
+        SyncError::Vault(err) => vault_error_message(err),
+        _ => err.to_string(),
+    }
 }
 
 pub fn sync_outcome_summary(outcome: &SyncOutcome) -> String {

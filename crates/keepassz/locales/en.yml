@@ -79,6 +79,9 @@ sync:
     google_drive: "Google Drive"
     onedrive: "OneDrive"
     webdav: "WebDAV"
+  error:
+    conflict: "The vault changed during sync. Sync again."
+    vault_too_large: "This vault exceeds the %{limit} MiB sync limit."
   outcome:
     up_to_date: "Up to date"
     uploaded: "Uploaded initial vault"
